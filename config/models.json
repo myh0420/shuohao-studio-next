@@ -144,7 +144,8 @@
   "defaults": {
     "image_profile": "media-gateway-image",
     "video_profile": "media-gateway-video",
-    "llm_profile": "free-llm-gateway"
+    "llm_profile": "free-llm-gateway",
+    "vision_profile": "agnes"
   },
   "credentials": {
     "agnes": "",

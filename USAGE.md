@@ -11,7 +11,7 @@
 | --------------------------------------------------- | ------------------------------------------------------ | ------------------- | -------------------------------------------------------------------------- |
 | `AGNES_API_KEY`                                     | Agnes 图片 / 视频 / LLM 引擎密钥                               | 用 `agnes` profile 时 | 见 Step 3b / Step 9 及各技能 README                                             |
 | `ARK_API_KEY`                                       | 火山 Ark（豆包 Seedream / Seedance）密钥                       | 用 `ark` profile 时   | 见「多模型配置中心 / 故障转移」                                                          |
-| `CQ_API_KEY` / `CQ_API_BASE` / `CQ_API_MODEL`       | character-qc 漂移检测「远端视觉后端」                              | 跑漂移检测时              | `INTEGRATION.md` 有详述                                                       |
+| `CQ_API_KEY` / `CQ_API_BASE` / `CQ_API_MODEL`       | character-qc 漂移检测「远端视觉后端」——默认由配置中心 `vision_profile` 注入（不再硬绑 agnes） | 跑漂移检测时（或想手工覆盖 vision_profile 时） | `INTEGRATION.md` 有详述；`vision_profile` 可在「模型选择」卡片单独设           |
 | `CQ_LOCAL_BASE` / `CQ_LOCAL_MODEL` / `CQ_LOCAL_KEY` | 漂移检测「本地视觉网关」（如 OmniStudio 8787）                        | 可选，不设走远端            | 例：`http://localhost:8787/v1`                                               |
 | `CQ_HTTP_TIMEOUT` / `CQ_HTTP_RETRIES`               | 漂移检测单次超时(秒) / 每后端重试                                    | 可选，默认 `120` / `2`   | —                                                                          |
 | `OPENAI_API_KEY`                                    | character-refs 的 `openai` 引擎 / character-qc 兜底         | 可选                  | —                                                                          |
@@ -649,17 +649,19 @@ outline.json ──→ cast.json ──→ character-refs (gen ten-view)
 
 ## 多模型配置中心
 
-项目通过 `config/models.json` 统一管理对话(llm)/图片/video/profile，所有出图/出视频步骤都跟随当前 profile 走：
+项目通过 `config/models.json` 统一管理对话(llm)/图片(image)/视频(video)/漂移检测视觉(vision) 四类 profile，所有出图/出视频/漂移检测步骤都跟随各自 profile 走（互不干扰，可单独切换）：
 
 ```bash
 # 查看当前默认 profile
 python webapp/model-config.py get image    # 输出当前 image_profile 及 key 状态
 python webapp/model-config.py get video    # 输出当前 video_profile 及 key 状态
+python webapp/model-config.py get vision   # 输出当前 vision_profile（⑩ 漂移检测用的视觉模型）及 key 状态
 python webapp/model-config.py list         # 列出所有已配置 profile
 
 # 切换默认 profile
 python webapp/model-config.py set image ark    # 图片切到火山方舟
 python webapp/model-config.py set video ark    # 视频切到火山方舟
+python webapp/model-config.py set vision openai  # 漂移检测视觉模型切到 OpenAI（如 gpt-4o）
 
 # 设置 API Key（支持多 key 池）
 python webapp/model-config.py credentials ark "sk-volc-xxx"
@@ -993,7 +995,7 @@ docker compose exec studio python scripts/runtime_deps.py check   # 进容器先
 | `drift_qc_concurrency`                 | 3                | 并发比对数（越大越快，也越吃并发配额）                 |
 | `drift_qc_per_check_timeout`           | 60               | 单组「帧×角色」比对的超时秒数                     |
 | `drift_qc_timeout`                     | 按规模动态算           | 整步超时；不填则按 `组数 ÷ 并发 × 单组超时 + 300` 计算 |
-| `drift_qc_api_base` / `drift_qc_model` | 跟随当前 llm_profile | 覆盖 QC 用的 vision 端点与模型               |
+| `drift_qc_api_base` / `drift_qc_model` | 跟随 `vision_profile`（默认 agnes，配置中心可单独改；缺省回退 llm_profile） | 覆盖 QC 用的 vision 端点与模型（单任务级，优先级高于 vision_profile） |
 
 **LLM 调用（大纲 / 剧本 / 切镜 / 补拍裁剪都走这套）**
 

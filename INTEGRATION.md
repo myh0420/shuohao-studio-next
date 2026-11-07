@@ -367,7 +367,7 @@ bun x electrobun dev
 
 1. **`--char-refs` 路径必须是目录**，不能是文件。脚本会扫描目录下各角色的 `asset.json` + `default/ten-view.v<N>.png`。
 2. **圣经卡必须先于分镜生成**。如果角色没有 ten-view 卡，gate 19 会报缺失，分镜中该角色回退到普通 sheet 引用。
-3. **漂移检测需要视觉 API key**。配置 `config.local.json` 或环境变量 `CQ_API_KEY`。无 key 时可跑 `--dry-run` 验证管线。
+3. **漂移检测需要视觉 API key**。webapp 内置的 ⑩ 漂移检测现在由配置中心 `vision_profile` 驱动（默认 `agnes`，可在「模型选择」卡片单独指定到任意 OpenAI 兼容视觉模型，如 `openai`/`gpt-4o`），不再硬绑 agnes；单任务还可用 `drift_qc_api_base`/`drift_qc_model` 覆盖。命令行单独跑 `character-qc.mjs` 时则用 `config.local.json` 或 `CQ_API_*` 环境变量（详见 `skills/character-qc/README.md`）。无 key 时可跑 `--dry-run` 验证管线。
 4. **Electrobun 桌面版**需要 Bun 运行时。本机无 Bun，但源码完整，可在有 Bun 的机器上构建分发。
 
 ## 续修 11：多任务并发隔离与系统自检（2026-11-07）

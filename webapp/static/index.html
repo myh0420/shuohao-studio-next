@@ -591,6 +591,13 @@ a { color: var(--accent2); text-decoration: none; }
                 <option value="">-- 选择 --</option>
               </select>
             </div>
+            <div class="form-group">
+              <label class="form-label">漂移检测视觉模型（⑩ 角色一致性）</label>
+              <select class="form-select" id="visionModel" onchange="switchModel('vision')">
+                <option value="">-- 选择 --</option>
+              </select>
+              <div class="form-hint">角色漂移检测用的视觉大模型，独立于对话/图片/视频，可单独指定（默认回退到对话模型）。</div>
+            </div>
           </div>
         <div id="modelStatus" style="margin-top:12px;font-size:12px;color:var(--text2)"></div>
       </div>
@@ -2779,10 +2786,12 @@ async function loadModels() {
     const llmSel = document.getElementById('llmModel');
     const imgSel = document.getElementById('imgModel');
     const vidSel = document.getElementById('vidModel');
+    const visionSel = document.getElementById('visionModel');
     llmSel.innerHTML = '<option value="">-- 选择 --</option>';
     imgSel.innerHTML = '<option value="">-- 选择 --</option>';
     vidSel.innerHTML = '<option value="">-- 选择 --</option>';
-    
+    visionSel.innerHTML = '<option value="">-- 选择 --</option>';
+
     for (const p of modelProfiles) {
       const tagTxt = p.tag ? `【${p.tag}】` : '';
       if (p.supports_llm) {
@@ -2803,12 +2812,20 @@ async function loadModels() {
         opt.textContent = `${p.label}${tagTxt} ${p.is_default_video ? '✓' : ''}`;
         vidSel.appendChild(opt);
       }
+      // 漂移检测视觉模型 = 具备 llm（vision chat）能力的 profile
+      if (p.supports_vision) {
+        const opt = document.createElement('option');
+        opt.value = p.name;
+        opt.textContent = `${p.label}${tagTxt} ${p.is_default_vision ? '✓' : ''}`;
+        visionSel.appendChild(opt);
+      }
     }
-    
+
     // 设置当前默认值
     llmSel.value = data.defaults?.llm_profile || '';
     imgSel.value = data.defaults?.image_profile || '';
     vidSel.value = data.defaults?.video_profile || '';
+    visionSel.value = data.defaults?.vision_profile || '';
     
     updateModelStatus(data);
     renderFailover(data);
@@ -2886,11 +2903,11 @@ async function probeAllModels(btn) {
 }
 
 async function switchModel(type) {
-  const elId = type === 'image' ? 'imgModel' : type === 'video' ? 'vidModel' : 'llmModel';
+  const elId = type === 'image' ? 'imgModel' : type === 'video' ? 'vidModel' : type === 'vision' ? 'visionModel' : 'llmModel';
   const sel = document.getElementById(elId);
   const profile = sel.value;
   if (!profile) return;
-  const label = type === 'llm' ? '对话' : type === 'image' ? '图片' : '视频';
+  const label = type === 'llm' ? '对话' : type === 'image' ? '图片' : type === 'video' ? '视频' : '漂移检测视觉';
   
   try {
     const res = await fetch(API + '/api/models/default', {

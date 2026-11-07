@@ -1322,6 +1322,61 @@ def _llm_spec_for(profile_name):
     }
 
 
+def _vision_spec():
+    """取⑩漂移检测用的视觉大模型配置（config/models.json 的 vision_profile）。
+
+    漂移检测 = OpenAI 兼容的 vision chat completions，复用「带 llm 能力、模型支持看图」的 profile。
+    默认回退链：vision_profile → llm_profile → agnes（旧配置只有 agnes 时仍可用，向后兼容）。
+    返回 None 表示该后端不可用（无 profile 或无可用 key）。
+    """
+    cfg = load_models()
+    defaults = cfg.get("defaults", {}) or {}
+    profiles = cfg.get("profiles", {}) or {}
+    name = defaults.get("vision_profile") or defaults.get("llm_profile") or "agnes"
+    profile = profiles.get(name)
+    if not profile or not profile.get("llm"):
+        # 配置里的 vision/llm_profile 不可用（改过 profile / 不支持 llm）时，找任意带 llm 且配好 key 的
+        for pn, p in profiles.items():
+            if isinstance(p, dict) and p.get("llm") and resolve_profile_keys(pn):
+                name, profile = pn, p
+                break
+        else:
+            profile = None
+    if not profile or not profile.get("llm"):
+        return None
+    m = profile.get("llm") or {}
+    pool = resolve_profile_keys(name)
+    if not pool:
+        env_name = m.get("env_key") or ""
+        env_val = os.environ.get(env_name, "") if env_name else ""
+        if env_val and env_val not in PLACEHOLDER_KEYS:
+            pool = KeyPool([env_val])
+    if not pool:
+        return None
+    return {
+        "name": name,
+        "label": profile.get("label", name),
+        "api_base": (profile.get("api_base") or "").rstrip("/"),
+        "endpoint": "/" + (m.get("endpoint") or "chat/completions").lstrip("/"),
+        "model_id": m.get("model_id") or "",
+        "pool": pool,
+    }
+
+
+def _vision_chat_base(spec):
+    """把 profile 的 api_base + llm.endpoint 拼成 backends.mjs 期望的 OpenAI 兼容 base。
+
+    backends.mjs 会自己追加 '/chat/completions'，所以这里要把 endpoint 末尾的
+    '/chat/completions' 剥掉（agnes: …/v1；openai: …/v1；本地网关: …/v1）。
+    """
+    if not spec:
+        return ""
+    ep = (spec.get("endpoint") or "/chat/completions")
+    if ep.endswith("/chat/completions"):
+        ep = ep[: -len("/chat/completions")]
+    return (spec.get("api_base", "").rstrip("/") + ep).rstrip("/")
+
+
 def profile_usable(name, model_type, models_cfg=None):
     """判断某个 profile 在该类型上是否真的能被调用（供故障转移链过滤）。
 
@@ -1642,9 +1697,11 @@ def list_profiles():
             "supports_image": has_img,
             "supports_video": has_vid,
             "supports_llm": has_llm,
+            "supports_vision": has_llm,  # 漂移检测走 vision chat（= llm 能力）
             "is_default_image": defaults.get("image_profile") == name,
             "is_default_video": defaults.get("video_profile") == name,
             "is_default_llm": defaults.get("llm_profile") == name,
+            "is_default_vision": defaults.get("vision_profile") == name,
             "has_api_key": img_key or vid_key or llm_key,
             "key_source": key_source,
         })
@@ -6025,10 +6082,13 @@ def run_pipeline(novel_text, output_dir, cfg, outline_data=None, progress_callba
         _stage_skip("⑪合集", "concat")
     if _stage_on("qc"):
         _check_cancelled(job_id or _current_job_id(), "⑩漂移检测")
-        # ⑩ 漂移检测（需要 agnes key）。本函数内没有现成的 frames 变量，
+        # ⑩ 漂移检测：复用「多模型配置中心」的 vision_profile（默认回退 llm_profile → agnes）。
+        # 不再硬绑 agnes——可在配置中心「模型选择」里把漂移检测单独指定到任意 OpenAI 兼容视觉模型。
+        # 本函数内没有现成的 frames 变量，
         # 之前误用 frames_dir（那是 generate_videos_for_board 的入参名）→ 走到这里必 NameError。
         frames = output_path / "frames"
-        if has_agnes and not cfg.get("skip_drift_qc", False) and (frames / "seedance-manifest.json").exists():
+        vision_spec = _vision_spec()
+        if vision_spec and not cfg.get("skip_drift_qc", False) and (frames / "seedance-manifest.json").exists():
             # 帧→角色真映射在 frames/E*/manifest.json（{key:{file,characters}}）；
             # seedance-manifest.json 是段级附件清单（列表），传给 scan 永远查不到
             # → 旧行为退化为「每帧×全部角色」比对，60 帧能烧出 360 次 vision 调用（这就是 300s 看门狗超时的根因）。
@@ -6068,14 +6128,13 @@ def run_pipeline(novel_text, output_dir, cfg, outline_data=None, progress_callba
             per_check = max(10, int(cfg.get("drift_qc_per_check_timeout", 60)))
             drift_timeout = int(cfg.get("drift_qc_timeout") or max(900, (total_checks or 40) * per_check // drift_conc + 300))
             qc_args += ["--concurrency", str(drift_conc)]
-            # 接通 vision 后端：agnes 端点 OpenAI 兼容，agnes-2.5-flash 支持 images。
-            # （此前 QC 从未真正工作过：backends.mjs 只认 CQ_* 环境变量，而 server 只给了 AGNES_API_KEY。）
-            env["CQ_API_BASE"] = str(cfg.get("drift_qc_api_base") or "https://apihub.agnes-ai.com/v1")
-            env["CQ_API_MODEL"] = str(cfg.get("drift_qc_model") or "agnes-2.5-flash")
-            env["CQ_API_KEY"] = agnes_pool.pick()
+            # 接通 vision 后端：走 vision_profile（默认 agnes-2.5-flash，可在配置中心改）。
+            # backends.mjs 只认 CQ_* 环境变量；drift_qc_api_base/model 仍可作单任务覆盖。
+            env["CQ_API_BASE"] = str(cfg.get("drift_qc_api_base") or _vision_chat_base(vision_spec))
+            env["CQ_API_MODEL"] = str(cfg.get("drift_qc_model") or vision_spec["model_id"])
+            env["CQ_API_KEY"] = vision_spec["pool"].pick()
             run("⑩漂移检测", qc_args, timeout=drift_timeout)
-            steps[-1]["stdout"] = (steps[-1].get("stdout") or "") + f"\n（超时预算 {drift_timeout}s：{total_checks or '?'} 组比对 ÷ 并发 {drift_conc} × {per_check}s/组 + 冗余）"
-            env["AGNES_API_KEY"] = agnes_pool.pick()
+            steps[-1]["stdout"] = (steps[-1].get("stdout") or "") + f"\n（后端 {vision_spec['name']} / 超时预算 {drift_timeout}s：{total_checks or '?'} 组比对 ÷ 并发 {drift_conc} × {per_check}s/组 + 冗余）"
             run("⑩QC报告", [NODE, str(SKILLS_DIR / "character-qc" / "scripts" / "character-qc.mjs"), "report", str(output_path / "qc-results.json"), "--out", str(output_path / "qc-report.html")])
 
     else:
@@ -6670,7 +6729,7 @@ class Handler(BaseHTTPRequestHandler):
         if path == "/api/models/default":
             model_type = data.get("type")
             profile_name = data.get("profile")
-            if model_type in ("image", "video", "llm") and profile_name:
+            if model_type in ("image", "video", "llm", "vision") and profile_name:
                 cfg = load_models()
                 cfg.setdefault("defaults", {})
                 cfg["defaults"][f"{model_type}_profile"] = profile_name
