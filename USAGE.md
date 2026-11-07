@@ -36,6 +36,32 @@
 > 设置示例（PowerShell）：`$env:AGNES_API_KEY = "你的密钥"`；bash：`export AGNES_API_KEY="你的密钥"`。
 > 桌面端本机 Python 若不在 PATH，推荐在 `webapp/electron/local-config.json` 写 `{"python":"C:/.../python.exe"}`，或在启动前 `set SHUOHAO_PYTHON=...`，二者等效。
 
+### 路径约定：REPO_ROOT（代码内常量，不是环境变量）
+
+`REPO_ROOT` 是 Python 脚本里的一个常量，用来**取代写死的本机绝对路径**（如 `E:/mayuh/AI/shuohao-studio-next/...`），让仓库克隆到任何机器、任何目录都能直接运行，且代码里不暴露开发者的真实路径（即「路径匿名化」的核心约定）。
+
+定义方式（两种，取决于脚本所在层级）：
+
+```python
+from pathlib import Path
+# 仓库根目录下的脚本（如 resume_monitor.py）：
+REPO_ROOT = Path(__file__).resolve().parent
+# scripts/ 子目录下的脚本：
+REPO_ROOT = Path(__file__).resolve().parent.parent
+```
+
+- `__file__` 是当前脚本自身的路径；`resolve()` 解析符号链接并转为绝对路径；`parent` 往上层数：根目录脚本上 1 层即到仓库根，`scripts/` 下的脚本上 2 层到仓库根。两种写法最终都指向同一个仓库根，不要「统一」成同一种，否则层级会错。
+- 用法：所有产物路径都用 `REPO_ROOT / "相对子路径"` 拼接，**不要再写任何以 `C:/`、`E:/`、`/Users/`、`/home/` 开头的绝对路径**。
+
+```python
+OUT = REPO_ROOT / "output" / "run-1792845435" / "frames"   # ✅ 相对仓库根，可移植、无个人路径
+# OUT = "E:/mayuh/AI/shuohao-studio-next/output/..."         # ❌ 旧写法，已弃用
+```
+
+注意：
+- `REPO_ROOT` 是**代码常量，不是环境变量**，不需要在 shell 里设置。
+- 个别脚本里 `output/run-1792845435` 的 `run-1792845435` 是本项目某次运行的 **run 目录名（产物 ID）**，不是个人路径；它属于「运行产物」范畴，与 `REPO_ROOT` 的「仓库根」是两回事，不影响可移植性。
+
 ## 完整管线
 
 ```
