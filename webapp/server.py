@@ -1895,14 +1895,17 @@ class Handler(BaseHTTPRequestHandler):
             fo["enabled"] = bool(data["enabled"])
         profiles = cfg.get("profiles") or {}
         valid = set(profiles.keys())
-        for t in ("llm", "image", "video"):
+        # vision 复用 llm 能力段（profile 里没有独立的 `vision` 键）
+        cap_key = {"vision": "llm"}
+        for t in ("llm", "image", "video", "vision"):
             key = "%s_order" % t
             if key in data:
                 raw = data[key]
                 if not isinstance(raw, list):
                     raw = []
+                cap = cap_key.get(t, t)
                 sup = set(n for n, p in profiles.items()
-                          if isinstance(p, dict) and p.get(t))
+                          if isinstance(p, dict) and p.get(cap))
                 fo[key] = [n for n in raw if n in valid and n in sup]
         save_models(cfg)
         self._send_json({"ok": True, "failover": fo})

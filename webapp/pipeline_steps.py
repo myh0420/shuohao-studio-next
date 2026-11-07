@@ -28,7 +28,7 @@ from app_state import (
     CAST_INTAKES_DIR, PROJECT_ROOT, SCRIPTS_DIR, SKILLS_DIR,
 )
 from text_utils import _normalize_outline, _strip_cjk_from_en
-from llm import _diagnose_img_failure, _vision_chat_base, _vision_spec
+from llm import _diagnose_img_failure, _vision_chat_base, _vision_spec, _vision_specs
 from job_runtime import (
     _PipelineCancelled, _check_cancelled, _current_job_id, run_checked,
 )
@@ -883,7 +883,10 @@ def _S15_qc(ctx):
         # 本函数内没有现成的 frames 变量，
         # 之前误用 frames_dir（那是 generate_videos_for_board 的入参名）→ 走到这里必 NameError。
         frames = output_path / "frames"
-        vision_spec = _vision_spec()
+        # ⑩ 走整条视觉后端链（配置页「故障转移 → 漂移检测」的顺序）；
+        # vision_spec 仍是链首，用于兼容原有的 CQ_API_* 与单任务覆盖逻辑。
+        vision_specs = _vision_specs()
+        vision_spec = vision_specs[0] if vision_specs else _vision_spec()
         if vision_spec and not cfg.get("skip_drift_qc", False) and (frames / "seedance-manifest.json").exists():
             # 帧→角色真映射在 frames/E*/manifest.json（{key:{file,characters}}）；
             # seedance-manifest.json 是段级附件清单（列表），传给 scan 永远查不到
@@ -924,13 +927,27 @@ def _S15_qc(ctx):
             per_check = max(10, int(cfg.get("drift_qc_per_check_timeout", 60)))
             drift_timeout = int(cfg.get("drift_qc_timeout") or max(900, (total_checks or 40) * per_check // drift_conc + 300))
             qc_args += ["--concurrency", str(drift_conc)]
-            # 接通 vision 后端：走 vision_profile（默认 agnes-2.5-flash，可在配置中心改）。
-            # backends.mjs 只认 CQ_* 环境变量；drift_qc_api_base/model 仍可作单任务覆盖。
-            env["CQ_API_BASE"] = str(cfg.get("drift_qc_api_base") or _vision_chat_base(vision_spec))
-            env["CQ_API_MODEL"] = str(cfg.get("drift_qc_model") or vision_spec["model_id"])
+            # 接通 vision 后端：按配置页「故障转移 → 漂移检测」的顺序把整条链注入，
+            # backends.mjs 会在主模型失败时自动切下一个（旧版只写死单个 CQ_API_*）。
+            # backends.mjs 只认 CQ_* 环境变量；drift_qc_api_base/model 仍可作单任务覆盖，
+            # 一旦显式覆盖就不启用链，避免用户指定的后端被悄悄换掉。
+            override_base = cfg.get("drift_qc_api_base")
+            override_model = cfg.get("drift_qc_model")
+            env["CQ_API_BASE"] = str(override_base or _vision_chat_base(vision_spec))
+            env["CQ_API_MODEL"] = str(override_model or vision_spec["model_id"])
             env["CQ_API_KEY"] = vision_spec["pool"].pick()
+            if not (override_base or override_model) and len(vision_specs) > 1:
+                env["CQ_BACKENDS"] = json.dumps([
+                    {"label": sp["name"], "baseUrl": _vision_chat_base(sp),
+                     "model": sp["model_id"], "key": sp["pool"].pick()}
+                    for sp in vision_specs
+                ], ensure_ascii=False)
+                chain_txt = " → ".join(sp["name"] for sp in vision_specs)
+            else:
+                env.pop("CQ_BACKENDS", None)
+                chain_txt = vision_spec["name"]
             run("⑩漂移检测", qc_args, timeout=drift_timeout)
-            steps[-1]["stdout"] = (steps[-1].get("stdout") or "") + f"\n（后端 {vision_spec['name']} / 超时预算 {drift_timeout}s：{total_checks or '?'} 组比对 ÷ 并发 {drift_conc} × {per_check}s/组 + 冗余）"
+            steps[-1]["stdout"] = (steps[-1].get("stdout") or "") + f"\n（后端 {chain_txt} / 超时预算 {drift_timeout}s：{total_checks or '?'} 组比对 ÷ 并发 {drift_conc} × {per_check}s/组 + 冗余）"
             run("⑩QC报告", [NODE, str(SKILLS_DIR / "character-qc" / "scripts" / "character-qc.mjs"), "report", str(output_path / "qc-results.json"), "--out", str(output_path / "qc-report.html")])
 
     else:

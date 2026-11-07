@@ -146,6 +146,30 @@ def _vision_chat_base(spec):
     return (spec.get("api_base", "").rstrip("/") + ep).rstrip("/")
 
 
+def _vision_specs(cfg=None):
+    """⑩ 漂移检测的视觉后端链：按 config/models.json 的 failover.vision_order。
+
+    与 _llm_specs() 同构：始终以 load_models() 为准，不受任务配置污染
+    （任务 config.json 里没有 profiles，误传会让链退化成只剩默认模型）。
+    vision chat 复用 profile 的 `llm` 段，因此每个 spec 与 _vision_spec()
+    结构完全一致，可直接交给 _vision_chat_base()。链为空时回退单个 spec。
+    """
+    models_cfg = (cfg if isinstance(cfg, dict) and cfg.get("profiles") else None) or load_models()
+    specs = []
+    for n in get_fallback_chain("vision", models_cfg):
+        try:
+            sp = _llm_spec_for(n)
+            if sp:
+                specs.append(sp)
+        except Exception:
+            pass
+    if not specs:
+        fallback = _vision_spec()
+        if fallback:
+            specs.append(fallback)
+    return specs
+
+
 def _diagnose_img_failure(err_text):
     """把 ③b 子进程的原始错误翻译成「该做什么」的可操作提示。
 

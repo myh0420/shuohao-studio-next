@@ -14,6 +14,7 @@
 | `CQ_API_KEY` / `CQ_API_BASE` / `CQ_API_MODEL`       | character-qc 漂移检测「远端视觉后端」——默认由配置中心 `vision_profile` 注入（不再硬绑 agnes） | 跑漂移检测时（或想手工覆盖 vision_profile 时） | `INTEGRATION.md` 有详述；`vision_profile` 可在「模型选择」卡片单独设           |
 | `CQ_LOCAL_BASE` / `CQ_LOCAL_MODEL` / `CQ_LOCAL_KEY` | 漂移检测「本地视觉网关」（如 OmniStudio 8787）                        | 可选，不设走远端            | 例：`http://localhost:8787/v1`                                               |
 | `CQ_HTTP_TIMEOUT` / `CQ_HTTP_RETRIES`               | 漂移检测单次超时(秒) / 每后端重试                                    | 可选，默认 `120` / `2`   | —                                                                          |
+| `CQ_BACKENDS`                                       | 漂移检测「视觉后端故障转移链」：JSON 数组，由流水线按配置页「故障转移 → 漂移检测」顺序注入 | 可选，流水线自动注入 | 每项 `{label,baseUrl,model,key}`；未设 / 空 / 坏 JSON 均退回 `api → local` 旧行为；CLI 显式 `--backend api\|local` 优先于链 |
 | `OPENAI_API_KEY`                                    | character-refs 的 `openai` 引擎 / character-qc 兜底         | 可选                  | —                                                                          |
 | `COMFY_URL` / `COMFY_USER` / `COMFY_PASS`           | ComfyUI 本地出图引擎                                         | 用 `comfyui_local` 时 | `skills/character-refs/references/models.md`                               |
 | `SHUOHAO_MASTER_KEY`                                | 凭据加密主密钥：加密 `webapp/credentials.json` 里的 API key（绝不存明文） | 启用凭据加密时             | 可用 `webapp/master_key.json`（gitignored）替代；见 `server.py` / `encrypt_key.py` |
@@ -694,13 +695,20 @@ python webapp/model-config.py test video
 
 主模型异常时自动切到下一个可用模型，这套能力现在**可在配置页直接开关与排序，无需改代码**：
 
-- 配置页「模型选择」卡片下方有「🔀 故障转移」卡片：**总开关**（默认开）+ 对话 / 图片 / 视频 三类各一条**可拖拽 ▲▼ 的优先级列表** + 「恢复自动」+「💾 保存故障转移设置」。
+- 配置页「模型选择」卡片下方有「🔀 故障转移」卡片：**总开关**（默认开）+ 对话 / 图片 / 视频 / **漂移检测视觉（⑩）** 四类各一条**可拖拽 ▲▼ 的优先级列表** + 「恢复自动」+「💾 保存故障转移设置」。
 - 保存即写入 `config/models.json` 的 `failover` 块（`enabled` / `<type>_order`，例 `image_order`）；后端接口 `POST /api/models/failover` 负责写回，读取经 `GET /api/models` 返回当前配置。
 - 调用引擎 `server.py::get_fallback_chain()` 已原生支持该排序：
   - **未配置 `failover.<type>_order`（自动模式）**：`[默认 profile] + 其余「支持该类型且有可用 key / 环境变量」的 profile`；
   - **已显式排序**：按你拖出来的顺序调用，**不做 key 校验**——因此 `comfyui_local` 这类「真·无 key」引擎也能被排进链（运行时由 `provider_gen.py` 直接调本地/内网服务，详见下文 `scripts/README.md`）；
   - `failover.enabled=false` 时只走默认 profile，不做转移。
 - LLM 链另有总预算上限 `llm_total_budget`（默认 900s）：所有模型都超时则提前停止并报「已尝试 N 个模型」，防假死。
+- **⑩ 漂移检测走同一套链**：`vision_order` 的默认项来自「模型选择」里的 `vision_profile`。
+  profile 里没有独立的 `vision` 能力段（vision chat 复用 `llm` 段），所以
+  `get_fallback_chain("vision")` 与 `POST /api/models/failover` 都按 `llm` 能力筛选，
+  纯图片 / 视频 profile 不会混进这一列。流水线 ⑩ 把整条链序列化成 `CQ_BACKENDS`
+  交给 `character-qc`，主后端报错时由 `backends.mjs` 自动切下一个，步骤日志会写出
+  「后端 A → B → …」。单任务若显式设了 `drift_qc_api_base` / `drift_qc_model`，
+  则不启用链，避免用户指定的端点被悄悄换掉。
 
 ---
 
@@ -1073,7 +1081,7 @@ docker compose exec studio python scripts/runtime_deps.py check   # 进容器先
 | `llm_total_budget`      | 900 | 整条故障转移链的**总预算**秒数；耗尽即放弃剩余模型（防「N 模型 × M 重试 × 单次超时」把步骤拖成几十分钟假死） |
 | `fallback_max_restarts` | 100 | 兜底守护单任务自动续跑次数上限（上游持续故障时防无限重启循环）                               |
 
-> 故障转移链按 `config/models.json` 的 `failover.<type>_order`（对话=`llm_order` / 图片=`image_order` / 视频=`video_order`）排序；**未配置该 order 时**退化为「默认 profile → 其余有可用 key/环境变量的 profile」。
+> 故障转移链按 `config/models.json` 的 `failover.<type>_order`（对话=`llm_order` / 图片=`image_order` / 视频=`video_order` / 漂移检测=`vision_order`）排序；**未配置该 order 时**退化为「默认 profile → 其余有可用 key/环境变量的 profile」。
 > 显式 `order` 会覆盖自动派生，且**不校验 key**——因此 `comfyui_local` 等免 key 引擎也能排入顺序（运行时若被设为主模型或排进 fallback，由 `provider_gen.py` 用占位池放行并直接调用本地/内网服务）。
 > 主模型超时/失败会自动切下一个；每个模型内部还会轮换 key 池。
 

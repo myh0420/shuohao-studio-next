@@ -83,6 +83,13 @@ key 不写进文件——用环境变量覆盖最稳：`CQ_API_KEY`（或 `OPENA
 > 注意：这里的 `api` 后端是**质检用的 VLM**，与出图侧的 `image_profile` 是两套独立配置，
 > 切换出图引擎不会影响 QC 打分所用的模型。
 
+**流水线注入的多后端链**：webapp 的 ⑩ 步骤会按配置页「故障转移 → 漂移检测」的顺序设置
+`CQ_BACKENDS`（JSON 数组，每项 `{"label","baseUrl","model","key"}`，key 走 env 不落盘）。
+`backends.mjs` 读到后生成 `chain0` / `chain1` / … 后端并按顺序尝试，主后端失败自动切下一个，
+结果里的 `backend` 字段显示 `label`（即 profile 名）。未设置、数组为空或 JSON 非法时
+**完全退回原来的 `api → local` 行为**；命令行显式 `--backend api` / `--backend local`
+始终优先于注入链，单独跑 CLI 不受影响。
+
 ## 文件结构
 
 ```

@@ -264,7 +264,7 @@ async function switchModel(type) {
 }
 
 // ── 故障转移：开关 + 每类型优先级顺序（显式顺序覆盖自动派生） ──────
-let foState = { enabled: true, orders: { llm: [], image: [], video: [] }, manual: { llm: false, image: false, video: false } };
+let foState = { enabled: true, orders: { llm: [], image: [], video: [], vision: [] }, manual: { llm: false, image: false, video: false, vision: false } };
 
 function _foAutoOrder(type, data) {
   const def = (data.defaults || {})[type + '_profile'];
@@ -279,15 +279,15 @@ function _foRender(data) {
   if (!box) return;
   const fo = data.failover || {};
   foState.enabled = fo.enabled !== false;
-  for (const t of ['llm', 'image', 'video']) {
+  for (const t of ['llm', 'image', 'video', 'vision']) {
     const saved = Array.isArray(fo[t + '_order']) ? fo[t + '_order'] : [];
     foState.manual[t] = saved.length > 0;
     foState.orders[t] = saved.length ? saved.slice() : _foAutoOrder(t, data);
   }
   const el = document.getElementById('foEnabled');
   if (el) el.checked = foState.enabled;
-  const titles = { llm: '💬 对话模型', image: '🖼️ 图片模型', video: '🎬 视频模型' };
-  box.innerHTML = ['llm', 'image', 'video'].map(t => {
+  const titles = { llm: '💬 对话模型', image: '🖼️ 图片模型', video: '🎬 视频模型', vision: '🔍 漂移检测视觉模型（⑩）' };
+  box.innerHTML = ['llm', 'image', 'video', 'vision'].map(t => {
     const list = foState.orders[t];
     const items = list.map((n, i) => {
       const p = modelProfiles.find(x => x.name === n);
@@ -316,10 +316,14 @@ function _foRender(data) {
 function renderFailover(data) { _foRender(data); }
 
 function _foSnapshot() {
-  return {
-    failover: { enabled: foState.enabled, llm_order: foState.orders.llm, image_order: foState.orders.image, video_order: foState.orders.video },
-    defaults: lastModelsData.defaults, profiles: modelProfiles,
-  };
+  // 只有「手动顺序」才写进 failover.*_order。自动派生的顺序若回灌进快照，
+  // _foRender 会把它当成手动保存的顺序，点「恢复自动」后立刻又被标回手动，
+  // 下一次保存还会把自动顺序固化成显式 order（四类模型都有这个老毛病）。
+  const f = { enabled: foState.enabled };
+  for (const t of ['llm', 'image', 'video', 'vision']) {
+    f[t + '_order'] = foState.manual[t] ? foState.orders[t] : [];
+  }
+  return { failover: f, defaults: lastModelsData.defaults, profiles: modelProfiles };
 }
 
 function foMove(type, i, dir) {
@@ -344,6 +348,7 @@ async function saveFailover() {
     llm_order: foState.manual.llm ? foState.orders.llm : [],
     image_order: foState.manual.image ? foState.orders.image : [],
     video_order: foState.manual.video ? foState.orders.video : [],
+    vision_order: foState.manual.vision ? foState.orders.vision : [],
   };
   try {
     const res = await fetch(API + '/api/models/failover', {

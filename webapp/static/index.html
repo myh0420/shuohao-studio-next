@@ -288,6 +288,8 @@
         <p style="color:var(--text2);font-size:12px;margin-bottom:12px">
           开启后，主模型（上方「模型选择」设定的默认模型）超时 / 限流 / 报错时，会按下方优先级依次切换到下一个「有 Key 或本地免 Key」的模型继续，直到全部可用模型都失败为止；关闭则只用主模型，不切换。
           拖动 ▲▼ 调整顺序；「恢复自动」即按「默认优先 + 其余可用模型」自动派生。
+          最后一列「🔍 漂移检测视觉模型（⑩）」控制角色一致性比对用的视觉大模型：
+          默认取上方「模型选择」里的漂移检测模型，主模型超时 / 限流 / 报错时按该列顺序自动切换。
         </p>
         <div class="form-row" style="align-items:center;margin-bottom:12px">
           <label style="display:flex;align-items:center;gap:8px;cursor:pointer;font-size:13px;">

@@ -30,6 +30,31 @@ export function loadConfig() {
   cfg.backends.local.baseUrl ||= process.env.CQ_LOCAL_BASE || 'http://localhost:8787/v1';
   cfg.backends.local.model ||= process.env.CQ_LOCAL_MODEL || 'omnistudio-vision';
   cfg.backends.local.key ||= process.env.CQ_LOCAL_KEY || '';
+  // 流水线注入的视觉后端链（配置页「故障转移 → 漂移检测」的优先级顺序）。
+  // 未设置时完全保持旧行为：只有 api + local 两个后端（auto → api 失败回 local）。
+  // chainN 作为键而非直接用 profile 名，避免与 api/local 冲突；label 用于报告展示。
+  cfg.backends = cfg.backends || { api: {}, local: {} };
+  try {
+    const raw = process.env.CQ_BACKENDS;
+    if (raw) {
+      const chain = JSON.parse(raw);
+      if (Array.isArray(chain) && chain.length) {
+        const names = [];
+        chain.forEach((b, i) => {
+          if (!b || !b.baseUrl || !b.model) return;
+          const key = `chain${i}`;
+          cfg.backends[key] = {
+            baseUrl: b.baseUrl,
+            model: b.model,
+            key: b.key || '',
+            label: b.label || key,
+          };
+          names.push(key);
+        });
+        if (names.length) cfg.backendChain = names;
+      }
+    }
+  } catch { /* 坏 JSON 就忽略，退回 api/local 旧行为 */ }
   return cfg;
 }
 
@@ -88,7 +113,12 @@ async function chatVision(endpoint, model, key, messages) {
 export async function runQC(opts) {
   const { mode = 'auto', frame, bible, charName, dryRun = false } = opts;
   const cfg = loadConfig();
-  const backendOrder = selectBackends(mode, cfg.backends);
+  // 显式 --backend api/local 始终优先（CLI 单测 / 强制本地视觉）；
+  // 否则若流水线注入了链就按链顺序，没注入才走旧的 auto（api → local）。
+  const backendOrder = (mode === 'api' || mode === 'local')
+    ? [mode]
+    : ((Array.isArray(cfg.backendChain) && cfg.backendChain.length)
+      ? cfg.backendChain : selectBackends(mode, cfg.backends));
 
   for (const backend of backendOrder) {
     const bc = cfg.backends[backend] || {};
@@ -97,16 +127,16 @@ export async function runQC(opts) {
       { path: frame, role: 'frame' },
     ]);
     if (dryRun) {
-      return { charName, frame, backend, dryRun: true, request: { baseUrl: bc.baseUrl, model: bc.model, messages }, parsed: null, error: null };
+      return { charName, frame, backend: bc.label || backend, dryRun: true, request: { baseUrl: bc.baseUrl, model: bc.model, messages }, parsed: null, error: null };
     }
     try {
       const raw = await chatVision(bc.baseUrl, bc.model, bc.key, messages);
       const parsed = parseVerdict(raw);
-      return { charName, frame, backend, raw, parsed, error: null };
+      return { charName, frame, backend: bc.label || backend, raw, parsed, error: null };
     } catch (e) {
       // 该后端失败，尝试下一个（auto 下回退 local）
       if (backend === backendOrder[backendOrder.length - 1]) {
-        return { charName, frame, backend, raw: null, parsed: null, error: `所有后端不可用：${e.message}` };
+        return { charName, frame, backend: bc.label || backend, raw: null, parsed: null, error: `所有后端不可用：${e.message}` };
       }
       // 继续下一个后端
     }

@@ -232,8 +232,21 @@ def profile_usable(name, model_type, models_cfg=None):
     return bool(ev and ev not in PLACEHOLDER_KEYS)
 
 
+# vision（⑩ 漂移检测）走 OpenAI 兼容 vision chat，profile 里复用 `llm` 段，
+# 并不存在 `vision` 键。故障转移链必须按 llm 能力筛选，否则链会退化成只有默认模型。
+_CAP_KEY = {"vision": "llm"}
+
+
+def _primary_profile(model_type, defaults):
+    name = defaults.get(f"{model_type}_profile")
+    if model_type == "vision" and not name:
+        # 与 llm._vision_spec() 的默认回退链一致：vision → llm → agnes
+        name = defaults.get("llm_profile") or "agnes"
+    return name
+
+
 def get_fallback_chain(model_type, models_cfg=None):
-    """返回该类型（llm/image/video）的模型使用顺序（profile 名列表）。
+    """返回该类型（llm/image/video/vision）的模型使用顺序（profile 名列表）。
 
     顺序 = failover.<type>_order（若配置且非空）
            否则 [默认 profile] + 其他「支持该类型且有可用 key」的 profile。
@@ -242,13 +255,13 @@ def get_fallback_chain(model_type, models_cfg=None):
     models_cfg = models_cfg or load_models()
     defaults = models_cfg.get("defaults", {}) or {}
     fo = models_cfg.get("failover", {}) or {}
+    cap = _CAP_KEY.get(model_type, model_type)
+    primary = _primary_profile(model_type, defaults)
     if not fo.get("enabled", True):
-        primary = defaults.get(f"{model_type}_profile")
         return [primary] if primary else []
     explicit = fo.get(f"{model_type}_order") or []
     if explicit:
         return [p for p in explicit if p]
-    primary = defaults.get(f"{model_type}_profile")
     out = []
     if primary:
         out.append(primary)
@@ -256,14 +269,14 @@ def get_fallback_chain(model_type, models_cfg=None):
     for name, p in profiles.items():
         if name == primary:
             continue
-        if not isinstance(p, dict) or not p.get(model_type):
+        if not isinstance(p, dict) or not p.get(cap):
             continue
         # 需要有可用 key（credentials 或环境变量）
         pool = resolve_profile_keys(name)
         if pool:
             out.append(name)
             continue
-        env_name = (p.get(model_type) or {}).get("env_key")
+        env_name = (p.get(cap) or {}).get("env_key")
         env_val = os.environ.get(env_name, "") if env_name else ""
         if env_val and env_val not in PLACEHOLDER_KEYS:
             out.append(name)
