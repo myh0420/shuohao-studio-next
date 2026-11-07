@@ -6,7 +6,9 @@ import json
 import pathlib
 import shutil
 
-ROOT = pathlib.Path(r"E:/mayuh/AI/shuohao-studio-next")
+# 仓库根目录（本文件位于 <root>/webapp/），避免硬编码本机绝对路径。
+REPO_ROOT = pathlib.Path(__file__).resolve().parent.parent
+ROOT = REPO_ROOT
 P = ROOT / "output/run-1793875924/art/art.json"
 BAK = pathlib.Path(str(P) + ".bak-20261106")
 if not BAK.exists():
