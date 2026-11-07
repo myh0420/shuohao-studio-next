@@ -6242,6 +6242,70 @@ def _make_thumb_dir(out_dir, subdir, made):
     return made
 
 
+# ── 请求上下文 + 路由表（P2）：新增接口 = 表加一行 + 写一个 _h_* 方法 ──────────
+class _Req:
+    """一次请求的显式上下文，取代 handler 方法里的隐式局部变量。"""
+    __slots__ = ("path", "qs", "data", "body", "content_type", "m", "command")
+    def __init__(self, path, qs=None, data=None, body=b"{}", content_type="", m=None, command=""):
+        self.path = path; self.qs = qs or {}; self.data = data if data is not None else {}
+        self.body = body; self.content_type = content_type; self.m = m; self.command = command
+
+# GET 路由（顺序与原 if 链一致，正则路由按顺序匹配）
+_GET_ROUTES = [
+    ('exact', ('/', '/index.html'), '_h_get_root'),
+    ('prefix', '/static/', '_h_get_static'),
+    ('exact', '/api/config', '_h_get_config'),
+    ('exact', '/api/models', '_h_get_models'),
+    ('exact', '/api/models/families', '_h_get_model_families'),
+    ('exact', '/api/skills', '_h_get_skills'),
+    ('regex', '^/api/skills/([A-Za-z0-9_-]+)/snapshots/([A-Za-z0-9._-]+\\.md)$', '_h_get_skill_snapshot'),
+    ('regex', '^/api/skills/([A-Za-z0-9_-]+)/snapshots$', '_h_get_skill_snapshots'),
+    ('regex', '^/api/skills/([A-Za-z0-9_-]+)$', '_h_get_skill_md'),
+    ('exact', '/api/models/credentials', '_h_get_credentials'),
+    ('exact', '/api/models/master-key', '_h_get_master_key'),
+    ('exact', '/api/system/deps', '_h_get_system_deps'),
+    ('exact', '/api/jobs/archived', '_h_get_jobs_archived'),
+    ('exact', '/api/jobs', '_h_get_jobs'),
+    ('exact', '/api/tasks', '_h_get_tasks'),
+    ('regex', '^/api/job/([^/]+)$', '_h_get_job'),
+    ('regex', '^/api/job/([^/]+)/keyframes$', '_h_get_job_keyframes'),
+    ('regex', '^/api/job/([^/]+)/scenes$', '_h_get_job_scenes'),
+    ('regex', '^/api/job/([^/]+)/props$', '_h_get_job_props'),
+    ('regex', '^/api/output/(.+)$', '_h_get_output'),
+]
+
+# POST 路由（顺序与原 if 链一致，正则路由按顺序匹配）
+_POST_ROUTES = [
+    ('multipart', '/api/upload/docx', '_h_post_upload_docx'),
+    ('exact', '/api/regen-episode', '_h_post_regen_episode'),
+    ('exact', '/api/config', '_h_post_config'),
+    ('exact', '/api/models/default', '_h_post_model_default'),
+    ('exact', '/api/models/failover', '_h_post_failover'),
+    ('exact', '/api/models/profile', '_h_post_model_profile'),
+    ('exact', '/api/models/master-key', '_h_post_master_key'),
+    ('exact', '/api/models/credentials', '_h_post_credentials'),
+    ('exact', '/api/models/credentials/batch', '_h_post_credentials_batch'),
+    ('exact', '/api/models/credentials/test', '_h_post_credentials_test'),
+    ('exact', '/api/models/probe', '_h_post_models_probe'),
+    ('regex', '^/api/skills/([A-Za-z0-9_-]+)/save$', '_h_post_skill_save'),
+    ('regex', '^/api/skills/([A-Za-z0-9_-]+)/restore$', '_h_post_skill_restore'),
+    ('exact', '/api/models/test', '_h_post_models_test'),
+    ('regex', '^/api/job/([^/]+)/restart$', '_h_post_job_restart'),
+    ('regex', '^/api/job/([^/]+)/fallback$', '_h_post_job_fallback'),
+    ('regex', '^/api/job/([^/]+)/retry-failed-shots$', '_h_post_retry_failed_shots'),
+    ('regex', '^/api/job/([^/]+)/keyframes$', '_h_post_job_keyframes'),
+    ('regex', '^/api/job/([^/]+)/make-thumbs$', '_h_post_make_thumbs'),
+    ('exact', '/api/run', '_h_post_run'),
+]
+
+# DELETE 路由（顺序与原 if 链一致，正则路由按顺序匹配）
+_DELETE_ROUTES = [
+    ('regex', '^/api/job/([^/]+)$', '_h_delete_job'),
+    ('exact', '/api/regen-episode', '_h_delete_regen_episode'),
+    ('exact', '/api/jobs', '_h_delete_jobs'),
+]
+
+
 # ── HTTP Handler ──────────────────────────────────────
 
 class Handler(BaseHTTPRequestHandler):
@@ -6284,1250 +6348,1284 @@ class Handler(BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(body)
 
+    def _h_get_root(self, ctx):
+        path, qs, data, body, content_type, m = ctx.path, ctx.qs, ctx.data, ctx.body, ctx.content_type, ctx.m
+        self._send_html(_load_html_page())
+        return
+
+    def _h_get_static(self, ctx):
+        path, qs, data, body, content_type, m = ctx.path, ctx.qs, ctx.data, ctx.body, ctx.content_type, ctx.m
+        # 静态资源（i18n.js 等）：只放行 static/ 下的单个文件名，禁止子路径与穿越
+        fname = path[len("/static/"):]
+        if not re.fullmatch(r"[A-Za-z0-9_.-]+", fname or ""):
+            self._send_json({"error": "非法文件名"}, 400)
+            return
+        static_root = (HERE / "static").resolve()
+        full = (static_root / fname).resolve()
+        if not full.is_file() or static_root not in full.parents:
+            self._send_json({"error": "文件不存在"}, 404)
+            return
+        mime = ("application/javascript; charset=utf-8" if full.suffix == ".js"
+                else "text/css; charset=utf-8" if full.suffix == ".css"
+                else "image/png" if full.suffix == ".png"
+                else "image/svg+xml" if full.suffix == ".svg"
+                else "application/octet-stream")
+        self._send_file(full, mime)
+        return
+
+    def _h_get_config(self, ctx):
+        path, qs, data, body, content_type, m = ctx.path, ctx.qs, ctx.data, ctx.body, ctx.content_type, ctx.m
+        self._send_json({
+            **load_config(),
+            "project_root": str(PROJECT_ROOT),
+        })
+        return
+
+    def _h_get_models(self, ctx):
+        path, qs, data, body, content_type, m = ctx.path, ctx.qs, ctx.data, ctx.body, ctx.content_type, ctx.m
+        if self.command == "GET":
+            self._send_json({
+                "profiles": list_profiles(),
+                "defaults": load_models().get("defaults", {}),
+                "failover": load_models().get("failover", {}),
+                "current_image": get_model("image"),
+                "current_video": get_model("video"),
+                "current_llm": get_model("llm"),
+            })
+        else:
+            self._send_json({"error": "Method not allowed"}, 405)
+        return
+
+    def _h_get_model_families(self, ctx):
+        path, qs, data, body, content_type, m = ctx.path, ctx.qs, ctx.data, ctx.body, ctx.content_type, ctx.m
+        try:
+            self._send_json({"families": _mf.list_families()})
+        except Exception as e:
+            self._send_json({"error": str(e)}, 500)
+        return
+
+    def _h_get_skills(self, ctx):
+        path, qs, data, body, content_type, m = ctx.path, ctx.qs, ctx.data, ctx.body, ctx.content_type, ctx.m
+        # ── SKILL.md 在线编辑 ──────────────────────────────
+        items = []
+        if SKILLS_DIR.is_dir():
+            for d in sorted(SKILLS_DIR.iterdir()):
+                if not d.is_dir():
+                    continue
+                md = d / "SKILL.md"
+                items.append({
+                    "name": d.name,
+                    "has_skill_md": md.is_file(),
+                    "size": md.stat().st_size if md.is_file() else 0,
+                    "mtime": int(md.stat().st_mtime) if md.is_file() else 0,
+                    "snapshots": len(list((d / ".snapshots").glob("SKILL-*.md"))) if (d / ".snapshots").is_dir() else 0,
+                })
+        self._send_json({"items": items, "root": str(SKILLS_DIR)})
+        return
+
+    def _h_get_skill_snapshot(self, ctx):
+        path, qs, data, body, content_type, m = ctx.path, ctx.qs, ctx.data, ctx.body, ctx.content_type, ctx.m
+        snap = (SKILLS_DIR / m.group(1) / ".snapshots" / m.group(2)).resolve()
+        snapdir = (SKILLS_DIR / m.group(1) / ".snapshots").resolve()
+        if snapdir not in snap.parents or not snap.is_file():
+            self._send_json({"error": "快照不存在"}, 404)
+            return
+        self._send_json({"name": m.group(2), "content": snap.read_text(encoding="utf-8", errors="replace"),
+                         "mtime": int(snap.stat().st_mtime)})
+        return
+
+    def _h_get_skill_snapshots(self, ctx):
+        path, qs, data, body, content_type, m = ctx.path, ctx.qs, ctx.data, ctx.body, ctx.content_type, ctx.m
+        sd = SKILLS_DIR / m.group(1)
+        snapdir = sd / ".snapshots"
+        snaps = []
+        if snapdir.is_dir():
+            for f in sorted(snapdir.glob("SKILL-*.md"), key=lambda p: p.stat().st_mtime, reverse=True):
+                snaps.append({"name": f.name, "size": f.stat().st_size,
+                              "mtime": int(f.stat().st_mtime), "rel": str(f.relative_to(sd)).replace(os.sep, "/")})
+        self._send_json({"items": snaps[:50]})
+        return
+
+    def _h_get_skill_md(self, ctx):
+        path, qs, data, body, content_type, m = ctx.path, ctx.qs, ctx.data, ctx.body, ctx.content_type, ctx.m
+        md = SKILLS_DIR / m.group(1) / "SKILL.md"
+        if not md.is_file():
+            self._send_json({"error": f"SKILL.md 不存在: {m.group(1)}"}, 404)
+            return
+        self._send_json({"name": m.group(1), "content": md.read_text(encoding="utf-8", errors="replace"),
+                         "mtime": int(md.stat().st_mtime)})
+        return
+
+    def _h_get_credentials(self, ctx):
+        path, qs, data, body, content_type, m = ctx.path, ctx.qs, ctx.data, ctx.body, ctx.content_type, ctx.m
+        if self.command == "GET":
+            creds = load_creds()
+            out = {}
+            for name, raw in creds.items():
+                if isinstance(raw, str):
+                    raw = [raw]
+                if not isinstance(raw, list):
+                    raw = []
+                # 过滤占位符，只展示真实 key
+                real = [r for r in raw if resolve_key(r) not in PLACEHOLDER_KEYS]
+                out[name] = {
+                    "count": len(real),
+                    "masked": [mask_key(resolve_key(r)) for r in real],
+                }
+            self._send_json({
+                "master_key_set": bool(get_master_key()),
+                "profiles": out,
+            })
+            return
+        self._send_json({"error": "Method not allowed"}, 405)
+        return
+
+    def _h_get_master_key(self, ctx):
+        path, qs, data, body, content_type, m = ctx.path, ctx.qs, ctx.data, ctx.body, ctx.content_type, ctx.m
+        mk = get_master_key()
+        src = "none"
+        if MASTER_KEY_FILE.exists():
+            try:
+                d = json.loads(MASTER_KEY_FILE.read_text(encoding="utf-8"))
+                if (d.get("master_key") or "").strip():
+                    src = "file"
+            except Exception:
+                pass
+        if src == "none" and os.environ.get(MASTER_KEY_ENV, ""):
+            src = "env"
+        self._send_json({
+            "set": bool(mk),
+            "masked": (mk[:4] + "***" + mk[-2:]) if len(mk) > 6 else ("***" if mk else ""),
+            "source": src,
+        })
+        return
+
+    def _h_get_system_deps(self, ctx):
+        path, qs, data, body, content_type, m = ctx.path, ctx.qs, ctx.data, ctx.body, ctx.content_type, ctx.m
+        try:
+            rep = _runtime_deps.collect()
+        except Exception as _e:  # noqa: BLE001
+            self._send_json({"ok": False, "missing": ["预检异常"],
+                             "items": [], "error": str(_e)}, status=500)
+            return
+        try:
+            rep["endpoints"] = {"host": self.server.server_address[0],
+                                "port": self.server.server_address[1]}
+        except Exception:  # noqa: BLE001
+            pass
+        self._send_json(rep)
+        return
+
+    def _h_get_jobs_archived(self, ctx):
+        path, qs, data, body, content_type, m = ctx.path, ctx.qs, ctx.data, ctx.body, ctx.content_type, ctx.m
+        rows = JOBDB.list_jobs()
+        self._send_json([
+            {"id": r.get("id"), "status": r.get("status"),
+             "output_rel": r.get("output_rel") or "",
+             "started_at": r.get("started_at") or "",
+             "archived": int(r.get("archived") or 0)}
+            for r in rows if int(r.get("archived") or 0) == 1
+        ])
+        return
+
+    def _h_get_jobs(self, ctx):
+        path, qs, data, body, content_type, m = ctx.path, ctx.qs, ctx.data, ctx.body, ctx.content_type, ctx.m
+        with_steps = (qs.get("with_steps", ["0"])[0] or "0") not in ("0", "", "false")
+        with jobs_lock:
+            child_count = {}
+            for j in jobs.values():
+                pid = j.get("parent_id") or ""
+                if pid:
+                    child_count[pid] = child_count.get(pid, 0) + 1
+            result = []
+            for jid, j in jobs.items():
+                rel = j.get("output_rel", "")
+                item = {
+                    "id": jid,
+                    "status": j["status"],
+                    "output": rel,
+                    "started_at": j.get("started_at", ""),
+                    "finished_at": j.get("finished_at", ""),
+                    "child_count": child_count.get(jid, 0),
+                }
+                item.update(_job_tree_meta(j))
+                if with_steps:
+                    item["steps"] = [{"name": s.get("name", ""), "status": s.get("status", "")}
+                                     for s in (j.get("steps") or [])]
+                result.append(item)
+        # 磁盘 stat 移到锁外：任务多/磁盘慢时，_job_output_flags 会占住全局锁，
+        # 阻塞所有 worker 的进度落库，还会拖慢 Electron 的健康检查。
+        for item in result:
+            item.update(_job_output_flags(item.get("output", "")))
+        result.sort(key=lambda x: x["started_at"], reverse=True)
+        self._send_json(result)
+        return
+
+    def _h_get_tasks(self, ctx):
+        path, qs, data, body, content_type, m = ctx.path, ctx.qs, ctx.data, ctx.body, ctx.content_type, ctx.m
+        jid = (qs.get("job") or [None])[0]
+        failed_only = (qs.get("failed") or ["0"])[0] in ("1", "true", "yes")
+        with jobs_lock:
+            out = {}
+            if jid:
+                out["tasks"] = (JOBDB.get_failed_tasks(jid) if failed_only
+                                else JOBDB.get_tasks(jid))
+                out["stats"] = JOBDB.task_stats(jid)
+            else:
+                out["stats_by_job"] = {
+                    j["id"]: JOBDB.task_stats(j["id"]) for j in JOBDB.list_jobs()}
+        self._send_json(out)
+        return
+
+    def _h_get_job(self, ctx):
+        path, qs, data, body, content_type, m = ctx.path, ctx.qs, ctx.data, ctx.body, ctx.content_type, ctx.m
+        jid = m.group(1)
+        with jobs_lock:
+            job = jobs.get(jid)
+            if not job:
+                parent = None
+                children = []
+                sibling_count = 0
+            else:
+                pid = job.get("parent_id") or ""
+                p = jobs.get(pid)
+                parent = ({"id": pid, "status": p.get("status", ""),
+                           "started_at": p.get("started_at", ""),
+                           "run_kind": _job_tree_meta(p)["run_kind"]} if p else None)
+                # 详情要能看到「整棵子树」，不是只看直接一层：分步/续跑任务可能又挂了新的
+                # 分步/续跑。BFS 保证父在子前、按开始时间升序；seen 防脏数据成环，depth 供前端缩进。
+                children = []
+                seen = {jid}
+                queue = [(jid, 0)]
+                all_items = sorted(jobs.items(),
+                                   key=lambda it: str(it[1].get("started_at") or ""))
+                while queue:
+                    cur_pid, depth = queue.pop(0)
+                    if depth >= 8:      # 防御性上限，异常深链不拖慢接口
+                        continue
+                    for cid, c in all_items:
+                        if c.get("parent_id") != cur_pid or cid in seen:
+                            continue
+                        seen.add(cid)
+                        meta = _job_tree_meta(c)
+                        children.append({
+                            "id": cid, "status": c.get("status", ""),
+                            "started_at": c.get("started_at", ""),
+                            "run_kind": meta["run_kind"],
+                            "stage_plan": meta["stage_plan"],
+                            "parent_id": cur_pid, "depth": depth + 1,
+                        })
+                        queue.append((cid, depth + 1))
+                sibling_count = sum(1 for cid, c in jobs.items()
+                                    if cid != jid and (c.get("parent_id") or "") == pid)
+        if not job:
+            self._send_json({"error": "任务不存在"}, 404)
+            return
+        # 剔除运行时内部字段：_thread 是 Thread 对象（看门狗判断线程存活用），
+        # _cancel 是停止标记，均不落盘也不能序列化给前端，否则 GET /api/job 直接 500。
+        pub = {k: v for k, v in job.items() if not k.startswith("_")}
+        # 前端详情弹窗/向导统一读 job.output，而磁盘只存 output_rel；
+        # 以前没补这个别名，详情里的「产出目录」显示 —、报告/合集按钮整块不渲染。
+        pub["output"] = pub.get("output") or pub.get("output_rel") or ""
+        pub.update(_job_output_flags(pub["output"]))
+        pub.update(_job_tree_meta(job))
+        pub["parent"] = parent
+        pub["children"] = children
+        pub["sibling_count"] = sibling_count
+        self._send_json(pub)
+        return
+
+    def _h_get_job_keyframes(self, ctx):
+        path, qs, data, body, content_type, m = ctx.path, ctx.qs, ctx.data, ctx.body, ctx.content_type, ctx.m
+        # ── 关键帧相册（GET）：扫描 frames 目录返回缩略图/原图路径（供前端快速画廊）──
+        jid = m.group(1)
+        with jobs_lock:
+            job = jobs.get(jid)
+        if not job:
+            self._send_json({"error": "任务不存在"}, 404)
+            return
+        out_dir = job.get("output_dir") or (
+            str(PROJECT_ROOT / job["output_rel"]) if job.get("output_rel") else "")
+        frames = os.path.join(out_dir, "frames")
+        items = []
+        if os.path.isdir(frames):
+            from urllib.parse import quote
+            for ep_dir in sorted(os.listdir(frames)):
+                ed = os.path.join(frames, ep_dir)
+                if not os.path.isdir(ed):
+                    continue
+                for fn in sorted(os.listdir(ed)):
+                    if fn.endswith("_thumb.webp"):
+                        base = fn[:-len("_thumb.webp")]
+                        full = os.path.join(ed, base + ".png")
+                        if not os.path.exists(full):
+                            continue
+                        rel_thumb = os.path.relpath(os.path.join(ed, fn), PROJECT_ROOT).replace("\\", "/")
+                        rel_full = os.path.relpath(full, PROJECT_ROOT).replace("\\", "/")
+                        items.append({
+                            "ep": ep_dir, "name": base,
+                            "thumb": "/api/output/" + quote(rel_thumb),
+                            "full": "/api/output/" + quote(rel_full),
+                        })
+        self._send_json({"items": items, "has_frames": os.path.isdir(frames)})
+        return
+
+    def _h_get_job_scenes(self, ctx):
+        path, qs, data, body, content_type, m = ctx.path, ctx.qs, ctx.data, ctx.body, ctx.content_type, ctx.m
+        # ── 场景相册（GET）：frames/scenes 下缩略图 ──
+        jid = m.group(1)
+        with jobs_lock:
+            job = jobs.get(jid)
+        if not job:
+            self._send_json({"error": "任务不存在"}, 404)
+            return
+        out_dir = job.get("output_dir") or (
+            str(PROJECT_ROOT / job["output_rel"]) if job.get("output_rel") else "")
+        items = _scan_thumb_items(out_dir, "frames/scenes", "scene")
+        self._send_json({"items": items, "has_scenes": os.path.isdir(os.path.join(out_dir, "frames/scenes"))})
+        return
+
+    def _h_get_job_props(self, ctx):
+        path, qs, data, body, content_type, m = ctx.path, ctx.qs, ctx.data, ctx.body, ctx.content_type, ctx.m
+        # ── 道具相册（GET）：scene-props 下缩略图 ──
+        jid = m.group(1)
+        with jobs_lock:
+            job = jobs.get(jid)
+        if not job:
+            self._send_json({"error": "任务不存在"}, 404)
+            return
+        out_dir = job.get("output_dir") or (
+            str(PROJECT_ROOT / job["output_rel"]) if job.get("output_rel") else "")
+        items = _scan_thumb_items(out_dir, "scene-props", "prop")
+        self._send_json({"items": items, "has_props": os.path.isdir(os.path.join(out_dir, "scene-props"))})
+        return
+
+    def _h_get_output(self, ctx):
+        path, qs, data, body, content_type, m = ctx.path, ctx.qs, ctx.data, ctx.body, ctx.content_type, ctx.m
+        from urllib.parse import unquote
+        rel = unquote(m.group(1))
+        # 安全：只允许 ../../ 之外的路径
+        if ".." in rel or rel.startswith("/"):
+            self._send_json({"error": "非法路径"}, 400)
+            return
+        full = (Path(PROJECT_ROOT) / rel).resolve()
+        # 目录归属判断必须用「路径语义」而非字符串前缀：
+        # PROJECT_ROOT=.../shuohao-studio-next 时，字符串 startswith 会把
+        # 同级的 .../shuohao-studio-next-evil/x 误判为「在根目录内」。
+        if not full.is_file() or not _is_within(full, PROJECT_ROOT):
+            self._send_json({"error": "越权访问"}, 403)
+            return
+        mime = "text/html" if rel.endswith(".html") else "application/json" if rel.endswith(".json") else "video/mp4" if rel.endswith(".mp4") else "application/octet-stream"
+        self._send_file(full, mime)
+        return
+
+    def _dispatch(self, routes, ctx):
+        """按路由表顺序分发；命中即调用对应 _h_* 方法并返回 True。"""
+        for kind, pattern, name in routes:
+            m = None
+            if kind == "exact":
+                hit = (ctx.path in pattern) if isinstance(pattern, tuple) else (ctx.path == pattern)
+            elif kind == "prefix":
+                hit = ctx.path.startswith(pattern)
+            elif kind == "multipart":
+                hit = ctx.content_type.startswith("multipart/form-data") and ctx.path == pattern
+            elif kind == "regex":
+                m = re.match(pattern, ctx.path)
+                hit = bool(m)
+            else:
+                hit = False
+            if hit:
+                ctx.m = m
+                getattr(self, name)(ctx)
+                return True
+        return False
+
     def do_GET(self):
         parsed = urlparse(self.path)
         path = parsed.path.rstrip("/") or "/"
         qs = parse_qs(parsed.query)
-
-        if path == "/" or path == "/index.html":
-            self._send_html(_load_html_page())
+        ctx = _Req(path=path, qs=qs, command=self.command)
+        if self._dispatch(_GET_ROUTES, ctx):
             return
-
-        # 静态资源（i18n.js 等）：只放行 static/ 下的单个文件名，禁止子路径与穿越
-        if path.startswith("/static/"):
-            fname = path[len("/static/"):]
-            if not re.fullmatch(r"[A-Za-z0-9_.-]+", fname or ""):
-                self._send_json({"error": "非法文件名"}, 400)
-                return
-            static_root = (HERE / "static").resolve()
-            full = (static_root / fname).resolve()
-            if not full.is_file() or static_root not in full.parents:
-                self._send_json({"error": "文件不存在"}, 404)
-                return
-            mime = ("application/javascript; charset=utf-8" if full.suffix == ".js"
-                    else "text/css; charset=utf-8" if full.suffix == ".css"
-                    else "image/png" if full.suffix == ".png"
-                    else "image/svg+xml" if full.suffix == ".svg"
-                    else "application/octet-stream")
-            self._send_file(full, mime)
-            return
-
-        if path == "/api/config":
-            self._send_json({
-                **load_config(),
-                "project_root": str(PROJECT_ROOT),
-            })
-            return
-
-        if path == "/api/models":
-            if self.command == "GET":
-                self._send_json({
-                    "profiles": list_profiles(),
-                    "defaults": load_models().get("defaults", {}),
-                    "failover": load_models().get("failover", {}),
-                    "current_image": get_model("image"),
-                    "current_video": get_model("video"),
-                    "current_llm": get_model("llm"),
-                })
-            else:
-                self._send_json({"error": "Method not allowed"}, 405)
-            return
-
-        if path == "/api/models/families":
-            # 模型「协议族」注册表：新增模型时按族自动填默认端点 + 提示词模版格式
-            try:
-                self._send_json({"families": _mf.list_families()})
-            except Exception as e:
-                self._send_json({"error": str(e)}, 500)
-            return
-
-        # ── SKILL.md 在线编辑 ──────────────────────────────
-        if path == "/api/skills":
-            items = []
-            if SKILLS_DIR.is_dir():
-                for d in sorted(SKILLS_DIR.iterdir()):
-                    if not d.is_dir():
-                        continue
-                    md = d / "SKILL.md"
-                    items.append({
-                        "name": d.name,
-                        "has_skill_md": md.is_file(),
-                        "size": md.stat().st_size if md.is_file() else 0,
-                        "mtime": int(md.stat().st_mtime) if md.is_file() else 0,
-                        "snapshots": len(list((d / ".snapshots").glob("SKILL-*.md"))) if (d / ".snapshots").is_dir() else 0,
-                    })
-            self._send_json({"items": items, "root": str(SKILLS_DIR)})
-            return
-
-        m = re.match(r"^/api/skills/([A-Za-z0-9_-]+)/snapshots/([A-Za-z0-9._-]+\.md)$", path)
-        if m:
-            snap = (SKILLS_DIR / m.group(1) / ".snapshots" / m.group(2)).resolve()
-            snapdir = (SKILLS_DIR / m.group(1) / ".snapshots").resolve()
-            if snapdir not in snap.parents or not snap.is_file():
-                self._send_json({"error": "快照不存在"}, 404)
-                return
-            self._send_json({"name": m.group(2), "content": snap.read_text(encoding="utf-8", errors="replace"),
-                             "mtime": int(snap.stat().st_mtime)})
-            return
-
-        m = re.match(r"^/api/skills/([A-Za-z0-9_-]+)/snapshots$", path)
-        if m:
-            sd = SKILLS_DIR / m.group(1)
-            snapdir = sd / ".snapshots"
-            snaps = []
-            if snapdir.is_dir():
-                for f in sorted(snapdir.glob("SKILL-*.md"), key=lambda p: p.stat().st_mtime, reverse=True):
-                    snaps.append({"name": f.name, "size": f.stat().st_size,
-                                  "mtime": int(f.stat().st_mtime), "rel": str(f.relative_to(sd)).replace(os.sep, "/")})
-            self._send_json({"items": snaps[:50]})
-            return
-
-        m = re.match(r"^/api/skills/([A-Za-z0-9_-]+)$", path)
-        if m:
-            md = SKILLS_DIR / m.group(1) / "SKILL.md"
-            if not md.is_file():
-                self._send_json({"error": f"SKILL.md 不存在: {m.group(1)}"}, 404)
-                return
-            self._send_json({"name": m.group(1), "content": md.read_text(encoding="utf-8", errors="replace"),
-                             "mtime": int(md.stat().st_mtime)})
-            return
-
-        if path == "/api/models/credentials":
-            if self.command == "GET":
-                creds = load_creds()
-                out = {}
-                for name, raw in creds.items():
-                    if isinstance(raw, str):
-                        raw = [raw]
-                    if not isinstance(raw, list):
-                        raw = []
-                    # 过滤占位符，只展示真实 key
-                    real = [r for r in raw if resolve_key(r) not in PLACEHOLDER_KEYS]
-                    out[name] = {
-                        "count": len(real),
-                        "masked": [mask_key(resolve_key(r)) for r in real],
-                    }
-                self._send_json({
-                    "master_key_set": bool(get_master_key()),
-                    "profiles": out,
-                })
-                return
-            self._send_json({"error": "Method not allowed"}, 405)
-            return
-
-        if path == "/api/models/master-key":
-            mk = get_master_key()
-            src = "none"
-            if MASTER_KEY_FILE.exists():
-                try:
-                    d = json.loads(MASTER_KEY_FILE.read_text(encoding="utf-8"))
-                    if (d.get("master_key") or "").strip():
-                        src = "file"
-                except Exception:
-                    pass
-            if src == "none" and os.environ.get(MASTER_KEY_ENV, ""):
-                src = "env"
-            self._send_json({
-                "set": bool(mk),
-                "masked": (mk[:4] + "***" + mk[-2:]) if len(mk) > 6 else ("***" if mk else ""),
-                "source": src,
-            })
-            return
-
-        if path == "/api/system/deps":
-            # 运行环境预检：ffmpeg / ffprobe / node / Pillow / 输出目录可写。
-            # 裸机与容器（Docker）走同一套解析逻辑，前端「🧩 运行环境」卡片直接消费本结构。
-            try:
-                rep = _runtime_deps.collect()
-            except Exception as _e:  # noqa: BLE001
-                self._send_json({"ok": False, "missing": ["预检异常"],
-                                 "items": [], "error": str(_e)}, status=500)
-                return
-            try:
-                rep["endpoints"] = {"host": self.server.server_address[0],
-                                    "port": self.server.server_address[1]}
-            except Exception:  # noqa: BLE001
-                pass
-            self._send_json(rep)
-            return
-
-        if path == "/api/jobs/archived":
-            # 单源切换时软归档的历史镜像：数据保留在库，主列表默认不显示。
-            # 只读 DB、不进 JobStore 缓存，避免把 26 条老任务又灌回任务列表。
-            rows = JOBDB.list_jobs()
-            self._send_json([
-                {"id": r.get("id"), "status": r.get("status"),
-                 "output_rel": r.get("output_rel") or "",
-                 "started_at": r.get("started_at") or "",
-                 "archived": int(r.get("archived") or 0)}
-                for r in rows if int(r.get("archived") or 0) == 1
-            ])
-            return
-
-        if path == "/api/jobs":
-            # with_steps=1：附带每步 name/status（六步向导用它把「同一 run 目录的多次阶段运行」合并成完成度）
-            with_steps = (qs.get("with_steps", ["0"])[0] or "0") not in ("0", "", "false")
-            with jobs_lock:
-                child_count = {}
-                for j in jobs.values():
-                    pid = j.get("parent_id") or ""
-                    if pid:
-                        child_count[pid] = child_count.get(pid, 0) + 1
-                result = []
-                for jid, j in jobs.items():
-                    rel = j.get("output_rel", "")
-                    item = {
-                        "id": jid,
-                        "status": j["status"],
-                        "output": rel,
-                        "started_at": j.get("started_at", ""),
-                        "finished_at": j.get("finished_at", ""),
-                        "child_count": child_count.get(jid, 0),
-                    }
-                    item.update(_job_tree_meta(j))
-                    if with_steps:
-                        item["steps"] = [{"name": s.get("name", ""), "status": s.get("status", "")}
-                                         for s in (j.get("steps") or [])]
-                    result.append(item)
-            # 磁盘 stat 移到锁外：任务多/磁盘慢时，_job_output_flags 会占住全局锁，
-            # 阻塞所有 worker 的进度落库，还会拖慢 Electron 的健康检查。
-            for item in result:
-                item.update(_job_output_flags(item.get("output", "")))
-            result.sort(key=lambda x: x["started_at"], reverse=True)
-            self._send_json(result)
-            return
-
-        if path == "/api/tasks":
-            jid = (qs.get("job") or [None])[0]
-            failed_only = (qs.get("failed") or ["0"])[0] in ("1", "true", "yes")
-            with jobs_lock:
-                out = {}
-                if jid:
-                    out["tasks"] = (JOBDB.get_failed_tasks(jid) if failed_only
-                                    else JOBDB.get_tasks(jid))
-                    out["stats"] = JOBDB.task_stats(jid)
-                else:
-                    out["stats_by_job"] = {
-                        j["id"]: JOBDB.task_stats(j["id"]) for j in JOBDB.list_jobs()}
-            self._send_json(out)
-            return
-
-        m = re.match(r"^/api/job/([^/]+)$", path)
-        if m:
-            jid = m.group(1)
-            with jobs_lock:
-                job = jobs.get(jid)
-                if not job:
-                    parent = None
-                    children = []
-                    sibling_count = 0
-                else:
-                    pid = job.get("parent_id") or ""
-                    p = jobs.get(pid)
-                    parent = ({"id": pid, "status": p.get("status", ""),
-                               "started_at": p.get("started_at", ""),
-                               "run_kind": _job_tree_meta(p)["run_kind"]} if p else None)
-                    # 详情要能看到「整棵子树」，不是只看直接一层：分步/续跑任务可能又挂了新的
-                    # 分步/续跑。BFS 保证父在子前、按开始时间升序；seen 防脏数据成环，depth 供前端缩进。
-                    children = []
-                    seen = {jid}
-                    queue = [(jid, 0)]
-                    all_items = sorted(jobs.items(),
-                                       key=lambda it: str(it[1].get("started_at") or ""))
-                    while queue:
-                        cur_pid, depth = queue.pop(0)
-                        if depth >= 8:      # 防御性上限，异常深链不拖慢接口
-                            continue
-                        for cid, c in all_items:
-                            if c.get("parent_id") != cur_pid or cid in seen:
-                                continue
-                            seen.add(cid)
-                            meta = _job_tree_meta(c)
-                            children.append({
-                                "id": cid, "status": c.get("status", ""),
-                                "started_at": c.get("started_at", ""),
-                                "run_kind": meta["run_kind"],
-                                "stage_plan": meta["stage_plan"],
-                                "parent_id": cur_pid, "depth": depth + 1,
-                            })
-                            queue.append((cid, depth + 1))
-                    sibling_count = sum(1 for cid, c in jobs.items()
-                                        if cid != jid and (c.get("parent_id") or "") == pid)
-            if not job:
-                self._send_json({"error": "任务不存在"}, 404)
-                return
-            # 剔除运行时内部字段：_thread 是 Thread 对象（看门狗判断线程存活用），
-            # _cancel 是停止标记，均不落盘也不能序列化给前端，否则 GET /api/job 直接 500。
-            pub = {k: v for k, v in job.items() if not k.startswith("_")}
-            # 前端详情弹窗/向导统一读 job.output，而磁盘只存 output_rel；
-            # 以前没补这个别名，详情里的「产出目录」显示 —、报告/合集按钮整块不渲染。
-            pub["output"] = pub.get("output") or pub.get("output_rel") or ""
-            pub.update(_job_output_flags(pub["output"]))
-            pub.update(_job_tree_meta(job))
-            pub["parent"] = parent
-            pub["children"] = children
-            pub["sibling_count"] = sibling_count
-            self._send_json(pub)
-            return
-
-        # ── 关键帧相册（GET）：扫描 frames 目录返回缩略图/原图路径（供前端快速画廊）──
-        m = re.match(r"^/api/job/([^/]+)/keyframes$", path)
-        if m:
-            jid = m.group(1)
-            with jobs_lock:
-                job = jobs.get(jid)
-            if not job:
-                self._send_json({"error": "任务不存在"}, 404)
-                return
-            out_dir = job.get("output_dir") or (
-                str(PROJECT_ROOT / job["output_rel"]) if job.get("output_rel") else "")
-            frames = os.path.join(out_dir, "frames")
-            items = []
-            if os.path.isdir(frames):
-                from urllib.parse import quote
-                for ep_dir in sorted(os.listdir(frames)):
-                    ed = os.path.join(frames, ep_dir)
-                    if not os.path.isdir(ed):
-                        continue
-                    for fn in sorted(os.listdir(ed)):
-                        if fn.endswith("_thumb.webp"):
-                            base = fn[:-len("_thumb.webp")]
-                            full = os.path.join(ed, base + ".png")
-                            if not os.path.exists(full):
-                                continue
-                            rel_thumb = os.path.relpath(os.path.join(ed, fn), PROJECT_ROOT).replace("\\", "/")
-                            rel_full = os.path.relpath(full, PROJECT_ROOT).replace("\\", "/")
-                            items.append({
-                                "ep": ep_dir, "name": base,
-                                "thumb": "/api/output/" + quote(rel_thumb),
-                                "full": "/api/output/" + quote(rel_full),
-                            })
-            self._send_json({"items": items, "has_frames": os.path.isdir(frames)})
-            return
-
-        # ── 场景相册（GET）：frames/scenes 下缩略图 ──
-        m = re.match(r"^/api/job/([^/]+)/scenes$", path)
-        if m:
-            jid = m.group(1)
-            with jobs_lock:
-                job = jobs.get(jid)
-            if not job:
-                self._send_json({"error": "任务不存在"}, 404)
-                return
-            out_dir = job.get("output_dir") or (
-                str(PROJECT_ROOT / job["output_rel"]) if job.get("output_rel") else "")
-            items = _scan_thumb_items(out_dir, "frames/scenes", "scene")
-            self._send_json({"items": items, "has_scenes": os.path.isdir(os.path.join(out_dir, "frames/scenes"))})
-            return
-
-        # ── 道具相册（GET）：scene-props 下缩略图 ──
-        m = re.match(r"^/api/job/([^/]+)/props$", path)
-        if m:
-            jid = m.group(1)
-            with jobs_lock:
-                job = jobs.get(jid)
-            if not job:
-                self._send_json({"error": "任务不存在"}, 404)
-                return
-            out_dir = job.get("output_dir") or (
-                str(PROJECT_ROOT / job["output_rel"]) if job.get("output_rel") else "")
-            items = _scan_thumb_items(out_dir, "scene-props", "prop")
-            self._send_json({"items": items, "has_props": os.path.isdir(os.path.join(out_dir, "scene-props"))})
-            return
-
-        m = re.match(r"^/api/output/(.+)$", path)
-        if m:
-            from urllib.parse import unquote
-            rel = unquote(m.group(1))
-            # 安全：只允许 ../../ 之外的路径
-            if ".." in rel or rel.startswith("/"):
-                self._send_json({"error": "非法路径"}, 400)
-                return
-            full = (Path(PROJECT_ROOT) / rel).resolve()
-            # 目录归属判断必须用「路径语义」而非字符串前缀：
-            # PROJECT_ROOT=.../shuohao-studio-next 时，字符串 startswith 会把
-            # 同级的 .../shuohao-studio-next-evil/x 误判为「在根目录内」。
-            if not full.is_file() or not _is_within(full, PROJECT_ROOT):
-                self._send_json({"error": "越权访问"}, 403)
-                return
-            mime = "text/html" if rel.endswith(".html") else "application/json" if rel.endswith(".json") else "video/mp4" if rel.endswith(".mp4") else "application/octet-stream"
-            self._send_file(full, mime)
-            return
-
         self._send_json({"error": "Not found"}, 404)
 
-    def do_POST(self):
-        parsed = urlparse(self.path)
-        path = parsed.path.rstrip("/")
-
-        length = int(self.headers.get("Content-Length", 0))
-        body = self.rfile.read(length) if length > 0 else b"{}"
-
-        # 检测 multipart 上传（.docx 文件）
-        content_type = self.headers.get("Content-Type", "")
-        if content_type.startswith("multipart/form-data") and path == "/api/upload/docx":
-            boundary = None
-            if "boundary=" in content_type:
-                boundary = content_type.split("boundary=", 1)[1].strip('"')
-            if not boundary:
-                self._send_json({"error": "缺少 boundary"}, 400)
-                return
-            # 解析 multipart
-            parts = body.split(b"--" + boundary.encode())
-            file_data = None
-            filename = "upload.docx"
-            for part in parts:
-                if b"\r\n\r\n" in part:
-                    headers, data = part.split(b"\r\n\r\n", 1)
-                    # 提取文件名
-                    for h in headers.decode("latin-1").split("\n"):
-                        if "filename=" in h:
-                            filename = h.split("filename=", 1)[1].strip().strip('"\'')
-                    # 去除尾部边界标记
-                    if data.endswith(b"\r\n"):
-                        data = data[:-2]
-                    if len(data) > 100:
-                        file_data = data
-                        break
-            if not file_data:
-                self._send_json({"error": "未找到文件数据"}, 400)
-                return
-            if not filename.lower().endswith(".docx"):
-                self._send_json({"error": "仅支持 .docx 文件"}, 400)
-                return
-            result = parse_docx(file_data)
-            if result["ok"]:
-                self._send_json({"ok": True, "content": result["content"], "filename": filename})
-            else:
-                self._send_json(result, 500)
+    def _h_post_upload_docx(self, ctx):
+        path, qs, data, body, content_type, m = ctx.path, ctx.qs, ctx.data, ctx.body, ctx.content_type, ctx.m
+        boundary = None
+        if "boundary=" in content_type:
+            boundary = content_type.split("boundary=", 1)[1].strip('"')
+        if not boundary:
+            self._send_json({"error": "缺少 boundary"}, 400)
             return
-
-        # JSON body（其他 POST 请求）
-        try:
-            data = json.loads(body.decode("utf-8"))
-        except Exception:
-            data = {}
-
-        if path == "/api/regen-episode":
-            # 前端单集重切走 POST；DELETE 语义由 do_DELETE 兼容保留
-            return self._handle_regen_episode(data)
-
-        if path == "/api/config":
-            try:
-                cfg = load_config()
-                cfg.update(data)
-                save_config(cfg)
-                # 代理可达性随保存一并回报：填了「不在运行的代理」立刻能看见，
-                # 不用等下一次出图才以「模型超时」的形式暴露问题。
-                _p = (cfg.get("https_proxy") or "").strip()
-                _alive = _proxy_alive(_p) if _p else True
-                self._send_json({"ok": True, "proxy": _p, "proxy_alive": _alive})
-            except Exception as e:
-                self._send_json({"ok": False, "error": str(e)[:200]}, 500)
-            return
-
-        if path == "/api/models/default":
-            model_type = data.get("type")
-            profile_name = data.get("profile")
-            if model_type in ("image", "video", "llm", "vision") and profile_name:
-                cfg = load_models()
-                cfg.setdefault("defaults", {})
-                cfg["defaults"][f"{model_type}_profile"] = profile_name
-                save_models(cfg)
-                self._send_json({"ok": True, "type": model_type, "profile": profile_name})
-            else:
-                self._send_json({"error": "Invalid parameters"}, 400)
-            return
-
-        if path == "/api/models/failover":
-            # 故障转移配置：总开关 + 每类型（llm/image/video）优先级顺序。
-            # order 为非空列表时「显式覆盖」自动派生（get_fallback_chain 直接采用）；
-            # order 为空列表 / 不传 = 恢复自动派生（默认 profile 在前 + 其余有 Key/免 Key 的模型）。
-            # 注意：显式顺序不做 key 校验，允许把「本地免 Key 引擎（如 comfyui）」排进链。
-            cfg = load_models()
-            fo = cfg.setdefault("failover", {})
-            if "enabled" in data:
-                fo["enabled"] = bool(data["enabled"])
-            profiles = cfg.get("profiles") or {}
-            valid = set(profiles.keys())
-            for t in ("llm", "image", "video"):
-                key = "%s_order" % t
-                if key in data:
-                    raw = data[key]
-                    if not isinstance(raw, list):
-                        raw = []
-                    sup = set(n for n, p in profiles.items()
-                              if isinstance(p, dict) and p.get(t))
-                    fo[key] = [n for n in raw if n in valid and n in sup]
-            save_models(cfg)
-            self._send_json({"ok": True, "failover": fo})
-            return
-
-        if path == "/api/models/profile":
-            # 新增 / 更新一个模型 profile（按协议族自动生成端点 + provider）
-            name = (data.get("name") or "").strip()
-            family = (data.get("family") or "").strip()
-            label = (data.get("label") or "").strip()
-            if not name or not family:
-                self._send_json({"error": "name 与 family 必填"}, 400)
-                return
-            if not _mf.get_family(family):
-                self._send_json({"error": "未知的协议族: %s" % family}, 400)
-                return
-            overrides = {
-                "api_base": (data.get("api_base") or "").strip(),
-                "env_key": (data.get("env_key") or "").strip() or None,
-            }
-            for cap in ("llm", "image", "video"):
-                cv = data.get(cap) or {}
-                if isinstance(cv, dict) and (cv.get("endpoint") or cv.get("model_id")):
-                    overrides[cap] = {
-                        "endpoint": (cv.get("endpoint") or "").strip(),
-                        "model_id": (cv.get("model_id") or "").strip(),
-                    }
-            try:
-                prof = _mf.build_profile_from_family(family, name, label, overrides)
-            except Exception as e:
-                self._send_json({"error": "构建 profile 失败: %s" % e}, 400)
-                return
-            cfg = load_models()
-            cfg.setdefault("profiles", {})
-            cfg["profiles"][name] = prof
-            # 同步写入 credentials 空位（若该 profile 已有 key 则保留）
-            creds = load_creds()
-            if name not in creds:
-                creds[name] = ""
-                save_creds(creds)
-            save_models(cfg)
-            self._send_json({"ok": True, "name": name, "profile": prof})
-            return
-
-        if path == "/api/models/master-key":
-            new_key = (data.get("master_key") or "").strip()
-            if not new_key:
-                self._send_json({"error": "Missing master_key"}, 400)
-                return
-            # 检查是否已有加密凭据——更换主密钥会让旧密文无法解密
-            creds = load_creds()
-            has_encrypted = False
-            for name, raw in creds.items():
-                if isinstance(raw, str):
-                    raw = [raw]
-                if isinstance(raw, list):
-                    for r in raw:
-                        if isinstance(r, str) and r.startswith("enc:"):
-                            has_encrypted = True
-                            break
-                if has_encrypted:
+        # 解析 multipart
+        parts = body.split(b"--" + boundary.encode())
+        file_data = None
+        filename = "upload.docx"
+        for part in parts:
+            if b"\r\n\r\n" in part:
+                headers, data = part.split(b"\r\n\r\n", 1)
+                # 提取文件名
+                for h in headers.decode("latin-1").split("\n"):
+                    if "filename=" in h:
+                        filename = h.split("filename=", 1)[1].strip().strip('"\'')
+                # 去除尾部边界标记
+                if data.endswith(b"\r\n"):
+                    data = data[:-2]
+                if len(data) > 100:
+                    file_data = data
                     break
-            if has_encrypted and not data.get("confirm"):
-                self._send_json({
-                    "error": "检测到已有加密凭据，更换主密钥会导致旧密文无法解密",
-                    "need_confirm": True,
-                }, 409)
-                return
-            # 写入文件
-            with _config_lock:
-                atomic_write_json(MASTER_KEY_FILE, {"master_key": new_key})
-            # 限制权限（Windows 上 chmod 无效，仅作参考）
-            try:
-                os.chmod(MASTER_KEY_FILE, 0o600)
-            except Exception:
-                pass
-            self._send_json({"ok": True, "masked": new_key[:4] + "***" + new_key[-2:] if len(new_key) > 6 else "***"})
+        if not file_data:
+            self._send_json({"error": "未找到文件数据"}, 400)
             return
+        if not filename.lower().endswith(".docx"):
+            self._send_json({"error": "仅支持 .docx 文件"}, 400)
+            return
+        result = parse_docx(file_data)
+        if result["ok"]:
+            self._send_json({"ok": True, "content": result["content"], "filename": filename})
+        else:
+            self._send_json(result, 500)
+        return
 
-        if path == "/api/models/credentials":
-            profile_name = data.get("profile")
-            if not profile_name:
-                self._send_json({"error": "Missing profile name"}, 400)
-                return
-            action = data.get("action", "")
-            index = data.get("index")
-            api_key = (data.get("key") or "").strip()
-            creds = load_creds()
-            raw = creds.get(profile_name)
+    def _h_post_regen_episode(self, ctx):
+        path, qs, data, body, content_type, m = ctx.path, ctx.qs, ctx.data, ctx.body, ctx.content_type, ctx.m
+        return self._handle_regen_episode(data)
+
+    def _h_post_config(self, ctx):
+        path, qs, data, body, content_type, m = ctx.path, ctx.qs, ctx.data, ctx.body, ctx.content_type, ctx.m
+        try:
+            cfg = load_config()
+            cfg.update(data)
+            save_config(cfg)
+            # 代理可达性随保存一并回报：填了「不在运行的代理」立刻能看见，
+            # 不用等下一次出图才以「模型超时」的形式暴露问题。
+            _p = (cfg.get("https_proxy") or "").strip()
+            _alive = _proxy_alive(_p) if _p else True
+            self._send_json({"ok": True, "proxy": _p, "proxy_alive": _alive})
+        except Exception as e:
+            self._send_json({"ok": False, "error": str(e)[:200]}, 500)
+        return
+
+    def _h_post_model_default(self, ctx):
+        path, qs, data, body, content_type, m = ctx.path, ctx.qs, ctx.data, ctx.body, ctx.content_type, ctx.m
+        model_type = data.get("type")
+        profile_name = data.get("profile")
+        if model_type in ("image", "video", "llm", "vision") and profile_name:
+            cfg = load_models()
+            cfg.setdefault("defaults", {})
+            cfg["defaults"][f"{model_type}_profile"] = profile_name
+            save_models(cfg)
+            self._send_json({"ok": True, "type": model_type, "profile": profile_name})
+        else:
+            self._send_json({"error": "Invalid parameters"}, 400)
+        return
+
+    def _h_post_failover(self, ctx):
+        path, qs, data, body, content_type, m = ctx.path, ctx.qs, ctx.data, ctx.body, ctx.content_type, ctx.m
+        cfg = load_models()
+        fo = cfg.setdefault("failover", {})
+        if "enabled" in data:
+            fo["enabled"] = bool(data["enabled"])
+        profiles = cfg.get("profiles") or {}
+        valid = set(profiles.keys())
+        for t in ("llm", "image", "video"):
+            key = "%s_order" % t
+            if key in data:
+                raw = data[key]
+                if not isinstance(raw, list):
+                    raw = []
+                sup = set(n for n, p in profiles.items()
+                          if isinstance(p, dict) and p.get(t))
+                fo[key] = [n for n in raw if n in valid and n in sup]
+        save_models(cfg)
+        self._send_json({"ok": True, "failover": fo})
+        return
+
+    def _h_post_model_profile(self, ctx):
+        path, qs, data, body, content_type, m = ctx.path, ctx.qs, ctx.data, ctx.body, ctx.content_type, ctx.m
+        name = (data.get("name") or "").strip()
+        family = (data.get("family") or "").strip()
+        label = (data.get("label") or "").strip()
+        if not name or not family:
+            self._send_json({"error": "name 与 family 必填"}, 400)
+            return
+        if not _mf.get_family(family):
+            self._send_json({"error": "未知的协议族: %s" % family}, 400)
+            return
+        overrides = {
+            "api_base": (data.get("api_base") or "").strip(),
+            "env_key": (data.get("env_key") or "").strip() or None,
+        }
+        for cap in ("llm", "image", "video"):
+            cv = data.get(cap) or {}
+            if isinstance(cv, dict) and (cv.get("endpoint") or cv.get("model_id")):
+                overrides[cap] = {
+                    "endpoint": (cv.get("endpoint") or "").strip(),
+                    "model_id": (cv.get("model_id") or "").strip(),
+                }
+        try:
+            prof = _mf.build_profile_from_family(family, name, label, overrides)
+        except Exception as e:
+            self._send_json({"error": "构建 profile 失败: %s" % e}, 400)
+            return
+        cfg = load_models()
+        cfg.setdefault("profiles", {})
+        cfg["profiles"][name] = prof
+        # 同步写入 credentials 空位（若该 profile 已有 key 则保留）
+        creds = load_creds()
+        if name not in creds:
+            creds[name] = ""
+            save_creds(creds)
+        save_models(cfg)
+        self._send_json({"ok": True, "name": name, "profile": prof})
+        return
+
+    def _h_post_master_key(self, ctx):
+        path, qs, data, body, content_type, m = ctx.path, ctx.qs, ctx.data, ctx.body, ctx.content_type, ctx.m
+        new_key = (data.get("master_key") or "").strip()
+        if not new_key:
+            self._send_json({"error": "Missing master_key"}, 400)
+            return
+        # 检查是否已有加密凭据——更换主密钥会让旧密文无法解密
+        creds = load_creds()
+        has_encrypted = False
+        for name, raw in creds.items():
             if isinstance(raw, str):
                 raw = [raw]
-            if not isinstance(raw, list):
-                raw = []
-            master = get_master_key() or ""
-            if action == "clear":
-                raw = []
-            elif action == "delete" and isinstance(index, int):
-                if 0 <= index < len(raw):
-                    raw = raw[:index] + raw[index + 1:]
-                else:
-                    self._send_json({"error": "index 越界"}, 400)
-                    return
-            elif api_key:
-                if not master:
-                    self._send_json({"error": "未配置主密钥 SHUOHAO_MASTER_KEY，无法加密保存（密钥将以明文形式被拒绝）"}, 400)
-                    return
-                enc = encrypt_secret(api_key, master)
-                if isinstance(index, int) and 0 <= index < len(raw):
-                    raw[index] = enc
-                else:
-                    raw.append(enc)
+            if isinstance(raw, list):
+                for r in raw:
+                    if isinstance(r, str) and r.startswith("enc:"):
+                        has_encrypted = True
+                        break
+            if has_encrypted:
+                break
+        if has_encrypted and not data.get("confirm"):
+            self._send_json({
+                "error": "检测到已有加密凭据，更换主密钥会导致旧密文无法解密",
+                "need_confirm": True,
+            }, 409)
+            return
+        # 写入文件
+        with _config_lock:
+            atomic_write_json(MASTER_KEY_FILE, {"master_key": new_key})
+        # 限制权限（Windows 上 chmod 无效，仅作参考）
+        try:
+            os.chmod(MASTER_KEY_FILE, 0o600)
+        except Exception:
+            pass
+        self._send_json({"ok": True, "masked": new_key[:4] + "***" + new_key[-2:] if len(new_key) > 6 else "***"})
+        return
+
+    def _h_post_credentials(self, ctx):
+        path, qs, data, body, content_type, m = ctx.path, ctx.qs, ctx.data, ctx.body, ctx.content_type, ctx.m
+        profile_name = data.get("profile")
+        if not profile_name:
+            self._send_json({"error": "Missing profile name"}, 400)
+            return
+        action = data.get("action", "")
+        index = data.get("index")
+        api_key = (data.get("key") or "").strip()
+        creds = load_creds()
+        raw = creds.get(profile_name)
+        if isinstance(raw, str):
+            raw = [raw]
+        if not isinstance(raw, list):
+            raw = []
+        master = get_master_key() or ""
+        if action == "clear":
+            raw = []
+        elif action == "delete" and isinstance(index, int):
+            if 0 <= index < len(raw):
+                raw = raw[:index] + raw[index + 1:]
             else:
-                self._send_json({"error": "Missing key or valid action"}, 400)
+                self._send_json({"error": "index 越界"}, 400)
                 return
-            creds[profile_name] = raw
-            save_creds(creds)
-            self._send_json({"ok": True, "count": len(raw), "masked": [mask_key(resolve_key(r)) for r in raw]})
-            return
-
-        if path == "/api/models/credentials/batch":
-            profile_name = data.get("profile")
-            keys_raw = data.get("keys")
-            if not profile_name:
-                self._send_json({"error": "Missing profile name"}, 400)
-                return
-            if not isinstance(keys_raw, list) or not keys_raw:
-                self._send_json({"error": "Missing keys list"}, 400)
-                return
-            master = get_master_key() or ""
+        elif api_key:
             if not master:
-                self._send_json({"error": "未配置主密钥 SHUOHAO_MASTER_KEY，无法加密保存"}, 400)
+                self._send_json({"error": "未配置主密钥 SHUOHAO_MASTER_KEY，无法加密保存（密钥将以明文形式被拒绝）"}, 400)
                 return
-            creds = load_creds()
-            raw = creds.get(profile_name)
-            if isinstance(raw, str):
-                raw = [raw]
-            if not isinstance(raw, list):
-                raw = []
-            added = 0
-            for k in keys_raw:
-                k = (str(k) or "").strip()
-                if not k or k in PLACEHOLDER_KEYS:
-                    continue
-                enc = encrypt_secret(k, master)
+            enc = encrypt_secret(api_key, master)
+            if isinstance(index, int) and 0 <= index < len(raw):
+                raw[index] = enc
+            else:
                 raw.append(enc)
-                added += 1
-            creds[profile_name] = raw
-            save_creds(creds)
-            self._send_json({
-                "ok": True,
-                "added": added,
-                "count": len(raw),
-                "masked": [mask_key(resolve_key(r)) for r in raw],
-            })
+        else:
+            self._send_json({"error": "Missing key or valid action"}, 400)
             return
+        creds[profile_name] = raw
+        save_creds(creds)
+        self._send_json({"ok": True, "count": len(raw), "masked": [mask_key(resolve_key(r)) for r in raw]})
+        return
 
-        if path == "/api/models/credentials/test":
-            profile_name = data.get("profile")
-            key_val = (data.get("key") or "").strip()
-            if not profile_name or not key_val:
-                self._send_json({"error": "Missing profile or key"}, 400)
-                return
-            cfg = load_models()
-            profiles = cfg.get("profiles", {})
-            if profile_name not in profiles:
-                self._send_json({"error": "Profile not found"}, 404)
-                return
-            profile = profiles[profile_name]
-            # 优先用请求里指定的类型；没指定就按 image → video → llm 的顺序找该 profile 支持的第一个
-            model_type = (data.get("type") or "").strip()
-            if model_type not in ("image", "video", "llm") or not profile.get(model_type):
-                model_type = ("image" if profile.get("image")
-                              else "video" if profile.get("video")
-                              else "llm" if profile.get("llm") else None)
-            if not model_type:
-                self._send_json({"error": "Profile has no image/video/llm config"}, 400)
-                return
-            model_cfg = profile.get(model_type) or {}
-            base = (profile.get("api_base") or "").rstrip("/")
-            endpoint = (model_cfg.get("endpoint") or "").lstrip("/")
-            model_id = model_cfg.get("model_id", "")
-            url = f"{base}/{endpoint}" if base and endpoint else ""
-            if not url:
-                self._send_json({"error": "Profile missing api_base or endpoint"}, 400)
-                return
-            try:
-                import urllib.request
-                import urllib.error
-                if model_type == "image":
-                    payload = json.dumps({
-                        "model": model_id,
-                        "prompt": "test",
-                        "size": "1024x1024",
-                        "n": 1,
-                    }).encode()
-                    req = urllib.request.Request(
-                        url, data=payload,
-                        headers={"Authorization": f"Bearer {key_val}", "Content-Type": "application/json"},
-                        method="POST",
-                    )
-                    with urllib.request.urlopen(req, timeout=15) as resp:
-                        result = json.loads(resp.read())
-                        self._send_json({"ok": True, "profile": profile_name, "type": model_type,
-                                         "status": resp.status, "result": str(result)[:200]})
-                elif model_type == "video":
-                    payload = json.dumps({
-                        "model": model_id,
-                        "prompt": "test",
-                        "duration": 3,
-                    }).encode()
-                    req = urllib.request.Request(
-                        url, data=payload,
-                        headers={"Authorization": f"Bearer {key_val}", "Content-Type": "application/json"},
-                        method="POST",
-                    )
-                    with urllib.request.urlopen(req, timeout=20) as resp:
-                        body_text = resp.read().decode("utf-8", errors="replace")[:300]
-                        self._send_json({"ok": True, "profile": profile_name, "type": model_type,
-                                         "status": resp.status, "result": body_text})
-                else:
-                    # 对话模型用极短的一次提问测连通性，成本远低于出图/出视频
-                    payload = json.dumps({
-                        "model": model_id,
-                        "messages": [{"role": "user", "content": "say OK"}],
-                        "max_tokens": 8,
-                    }).encode()
-                    req = urllib.request.Request(
-                        url, data=payload,
-                        headers={"Authorization": f"Bearer {key_val}", "Content-Type": "application/json"},
-                        method="POST",
-                    )
-                    with urllib.request.urlopen(req, timeout=20) as resp:
-                        body_text = resp.read().decode("utf-8", errors="replace")[:300]
-                        self._send_json({"ok": True, "profile": profile_name, "type": model_type,
-                                         "status": resp.status, "result": body_text})
-            except urllib.error.HTTPError as e:
-                err_body = e.read().decode("utf-8", errors="replace")[:300]
-                self._send_json({"ok": False, "profile": profile_name, "type": model_type,
-                                 "status": e.code, "error": err_body})
-            except Exception as e:
-                self._send_json({"ok": False, "profile": profile_name, "type": model_type,
-                                 "error": str(e)[:300]})
+    def _h_post_credentials_batch(self, ctx):
+        path, qs, data, body, content_type, m = ctx.path, ctx.qs, ctx.data, ctx.body, ctx.content_type, ctx.m
+        profile_name = data.get("profile")
+        keys_raw = data.get("keys")
+        if not profile_name:
+            self._send_json({"error": "Missing profile name"}, 400)
             return
-            creds[profile_name] = raw
-            save_creds(creds)
-            self._send_json({"ok": True, "count": len(raw), "masked": [mask_key(resolve_key(r)) for r in raw]})
+        if not isinstance(keys_raw, list) or not keys_raw:
+            self._send_json({"error": "Missing keys list"}, 400)
             return
+        master = get_master_key() or ""
+        if not master:
+            self._send_json({"error": "未配置主密钥 SHUOHAO_MASTER_KEY，无法加密保存"}, 400)
+            return
+        creds = load_creds()
+        raw = creds.get(profile_name)
+        if isinstance(raw, str):
+            raw = [raw]
+        if not isinstance(raw, list):
+            raw = []
+        added = 0
+        for k in keys_raw:
+            k = (str(k) or "").strip()
+            if not k or k in PLACEHOLDER_KEYS:
+                continue
+            enc = encrypt_secret(k, master)
+            raw.append(enc)
+            added += 1
+        creds[profile_name] = raw
+        save_creds(creds)
+        self._send_json({
+            "ok": True,
+            "added": added,
+            "count": len(raw),
+            "masked": [mask_key(resolve_key(r)) for r in raw],
+        })
+        return
 
-        # 轻量连通探测：只 GET api_base（3s 超时），不真发生成请求——
-        # 能力表里逐行点「探测」用；真出图的连通测试走 /api/models/test。
-        if path == "/api/models/probe":
-            profile_name = (data.get("profile") or "").strip()
-            cfg = load_models()
-            profiles = cfg.get("profiles", {})
-            if not profile_name or profile_name not in profiles:
-                self._send_json({"error": "Profile not found"}, 404)
-                return
-            p = profiles[profile_name]
-            base = (p.get("api_base") or "").rstrip("/")
-            if not base:
-                self._send_json({"error": "Profile missing api_base"}, 400)
-                return
-            import time as _t
-            import urllib.request as _ur
-            t0 = _t.time()
-            ok = False
-            detail = ""
-            try:
-                req = _ur.Request(base, method="GET")
-                with _ur.urlopen(req, timeout=3) as _r:
-                    ok = True
-                    detail = "HTTP %d" % _r.status
-            except Exception as e:
-                detail = str(e)[:120]
-            self._send_json({
-                "ok": ok, "profile": profile_name, "api_base": base,
-                "latency_ms": int((_t.time() - t0) * 1000), "detail": detail,
-            })
+    def _h_post_credentials_test(self, ctx):
+        path, qs, data, body, content_type, m = ctx.path, ctx.qs, ctx.data, ctx.body, ctx.content_type, ctx.m
+        profile_name = data.get("profile")
+        key_val = (data.get("key") or "").strip()
+        if not profile_name or not key_val:
+            self._send_json({"error": "Missing profile or key"}, 400)
             return
-
-        # ── SKILL.md 保存 / 快照恢复 ──────────────────────
-        m = re.match(r"^/api/skills/([A-Za-z0-9_-]+)/save$", path)
-        if m:
-            name = m.group(1)
-            md = SKILLS_DIR / name / "SKILL.md"
-            content = data.get("content")
-            if not md.is_file():
-                self._send_json({"error": f"SKILL.md 不存在: {name}"}, 404)
-                return
-            if not isinstance(content, str):
-                self._send_json({"error": "缺少 content 字段"}, 400)
-                return
-            # 写入前自动快照（保留最近 20 份）
-            snapdir = md.parent / ".snapshots"
-            snapdir.mkdir(exist_ok=True)
-            ts = time.strftime("%Y%m%d-%H%M%S")
-            snap = snapdir / f"SKILL-{ts}.md"
-            n = 1
-            while snap.exists():
-                snap = snapdir / f"SKILL-{ts}-{n}.md"
-                n += 1
-            shutil.copy2(md, snap)
-            olds = sorted(snapdir.glob("SKILL-*.md"), key=lambda p: p.stat().st_mtime)
-            for f in olds[:-20]:
-                try:
-                    f.unlink()
-                except OSError:
-                    pass
-            md.write_text(content, encoding="utf-8", newline="\n")
-            self._send_json({"ok": True, "saved": str(md.relative_to(PROJECT_ROOT)),
-                             "snapshot": snap.name})
+        cfg = load_models()
+        profiles = cfg.get("profiles", {})
+        if profile_name not in profiles:
+            self._send_json({"error": "Profile not found"}, 404)
             return
-
-        m = re.match(r"^/api/skills/([A-Za-z0-9_-]+)/restore$", path)
-        if m:
-            name = m.group(1)
-            md = SKILLS_DIR / name / "SKILL.md"
-            rel = data.get("snapshot") or ""
-            snap = (SKILLS_DIR / name / rel).resolve()
-            # 防路径穿越：必须在 .snapshots 目录内且是 .md
-            if (md.parent / ".snapshots") not in snap.parents or snap.suffix != ".md" or not snap.is_file():
-                self._send_json({"error": "无效的快照路径"}, 400)
-                return
-            # 恢复前也快照当前版本，防误恢复
-            snapdir = md.parent / ".snapshots"
-            ts = time.strftime("%Y%m%d-%H%M%S")
-            cur_snap = snapdir / f"SKILL-{ts}-pre-restore.md"
-            shutil.copy2(md, cur_snap)
-            shutil.copy2(snap, md)
-            self._send_json({"ok": True, "restored": snap.name, "backup": cur_snap.name})
+        profile = profiles[profile_name]
+        # 优先用请求里指定的类型；没指定就按 image → video → llm 的顺序找该 profile 支持的第一个
+        model_type = (data.get("type") or "").strip()
+        if model_type not in ("image", "video", "llm") or not profile.get(model_type):
+            model_type = ("image" if profile.get("image")
+                          else "video" if profile.get("video")
+                          else "llm" if profile.get("llm") else None)
+        if not model_type:
+            self._send_json({"error": "Profile has no image/video/llm config"}, 400)
             return
-
-        if path == "/api/models/test":
-            model_type = data.get("type", "image")
-            profile_name = data.get("profile")
-            model = None
-            if profile_name:
-                model = get_model_by_profile(profile_name, model_type)
-            if model is None:
-                model = get_model(model_type)
-            if not model:
-                self._send_json({"error": "Model not configured"}, 404)
-                return
-            if not model["api_key_set"]:
-                self._send_json({"error": "API Key not set", "model": model})
-                return
-            try:
-                import urllib.request
-                base = model["api_base"].rstrip("/")
-                endpoint = model["endpoint"].lstrip("/")
-                url = f"{base}/{endpoint}"
-                if model_type == "image":
-                    payload = json.dumps({
-                        "model": model["model_id"],
-                        "prompt": "test",
-                        "size": "1024x1024",
-                        "n": 1,
-                    }).encode()
-                elif model_type == "llm":
-                    # 对话模型用极短的一次提问做连通性测试（比图片便宜得多）
-                    payload = json.dumps({
-                        "model": model["model_id"],
-                        "messages": [{"role": "user", "content": "say OK"}],
-                        "max_tokens": 8,
-                    }).encode()
-                else:
-                    payload = None
-                if payload is None:
-                    self._send_json({"ok": True, "model": model, "note": "视频模型暂无轻量测试端点，跳过实际请求"})
-                    return
+        model_cfg = profile.get(model_type) or {}
+        base = (profile.get("api_base") or "").rstrip("/")
+        endpoint = (model_cfg.get("endpoint") or "").lstrip("/")
+        model_id = model_cfg.get("model_id", "")
+        url = f"{base}/{endpoint}" if base and endpoint else ""
+        if not url:
+            self._send_json({"error": "Profile missing api_base or endpoint"}, 400)
+            return
+        try:
+            import urllib.request
+            import urllib.error
+            if model_type == "image":
+                payload = json.dumps({
+                    "model": model_id,
+                    "prompt": "test",
+                    "size": "1024x1024",
+                    "n": 1,
+                }).encode()
                 req = urllib.request.Request(
                     url, data=payload,
-                    headers={"Authorization": f"Bearer {model['api_key']}", "Content-Type": "application/json"},
+                    headers={"Authorization": f"Bearer {key_val}", "Content-Type": "application/json"},
                     method="POST",
                 )
-                with urllib.request.urlopen(req, timeout=30) as resp:
+                with urllib.request.urlopen(req, timeout=15) as resp:
                     result = json.loads(resp.read())
-                    # 回包里不要带明文 key：get_model 会返回真实密钥，这里脱敏后再返回
-                    safe_model = dict(model)
-                    safe_model["api_key"] = mask_key(model.get("api_key", ""))
-                    self._send_json({"ok": True, "model": safe_model, "status": resp.status,
-                                     "result": str(result)[:200]})
-            except Exception as e:
-                self._send_json({"ok": False, "model": model, "error": str(e)[:300]})
-            return
+                    self._send_json({"ok": True, "profile": profile_name, "type": model_type,
+                                     "status": resp.status, "result": str(result)[:200]})
+            elif model_type == "video":
+                payload = json.dumps({
+                    "model": model_id,
+                    "prompt": "test",
+                    "duration": 3,
+                }).encode()
+                req = urllib.request.Request(
+                    url, data=payload,
+                    headers={"Authorization": f"Bearer {key_val}", "Content-Type": "application/json"},
+                    method="POST",
+                )
+                with urllib.request.urlopen(req, timeout=20) as resp:
+                    body_text = resp.read().decode("utf-8", errors="replace")[:300]
+                    self._send_json({"ok": True, "profile": profile_name, "type": model_type,
+                                     "status": resp.status, "result": body_text})
+            else:
+                # 对话模型用极短的一次提问测连通性，成本远低于出图/出视频
+                payload = json.dumps({
+                    "model": model_id,
+                    "messages": [{"role": "user", "content": "say OK"}],
+                    "max_tokens": 8,
+                }).encode()
+                req = urllib.request.Request(
+                    url, data=payload,
+                    headers={"Authorization": f"Bearer {key_val}", "Content-Type": "application/json"},
+                    method="POST",
+                )
+                with urllib.request.urlopen(req, timeout=20) as resp:
+                    body_text = resp.read().decode("utf-8", errors="replace")[:300]
+                    self._send_json({"ok": True, "profile": profile_name, "type": model_type,
+                                     "status": resp.status, "result": body_text})
+        except urllib.error.HTTPError as e:
+            err_body = e.read().decode("utf-8", errors="replace")[:300]
+            self._send_json({"ok": False, "profile": profile_name, "type": model_type,
+                             "status": e.code, "error": err_body})
+        except Exception as e:
+            self._send_json({"ok": False, "profile": profile_name, "type": model_type,
+                             "error": str(e)[:300]})
+        return
+        creds[profile_name] = raw
+        save_creds(creds)
+        self._send_json({"ok": True, "count": len(raw), "masked": [mask_key(resolve_key(r)) for r in raw]})
+        return
 
+    def _h_post_models_probe(self, ctx):
+        path, qs, data, body, content_type, m = ctx.path, ctx.qs, ctx.data, ctx.body, ctx.content_type, ctx.m
+        # 轻量连通探测：只 GET api_base（3s 超时），不真发生成请求——
+        # 能力表里逐行点「探测」用；真出图的连通测试走 /api/models/test。
+        profile_name = (data.get("profile") or "").strip()
+        cfg = load_models()
+        profiles = cfg.get("profiles", {})
+        if not profile_name or profile_name not in profiles:
+            self._send_json({"error": "Profile not found"}, 404)
+            return
+        p = profiles[profile_name]
+        base = (p.get("api_base") or "").rstrip("/")
+        if not base:
+            self._send_json({"error": "Profile missing api_base"}, 400)
+            return
+        import time as _t
+        import urllib.request as _ur
+        t0 = _t.time()
+        ok = False
+        detail = ""
+        try:
+            req = _ur.Request(base, method="GET")
+            with _ur.urlopen(req, timeout=3) as _r:
+                ok = True
+                detail = "HTTP %d" % _r.status
+        except Exception as e:
+            detail = str(e)[:120]
+        self._send_json({
+            "ok": ok, "profile": profile_name, "api_base": base,
+            "latency_ms": int((_t.time() - t0) * 1000), "detail": detail,
+        })
+        return
+
+    def _h_post_skill_save(self, ctx):
+        path, qs, data, body, content_type, m = ctx.path, ctx.qs, ctx.data, ctx.body, ctx.content_type, ctx.m
+        # ── SKILL.md 保存 / 快照恢复 ──────────────────────
+        name = m.group(1)
+        md = SKILLS_DIR / name / "SKILL.md"
+        content = data.get("content")
+        if not md.is_file():
+            self._send_json({"error": f"SKILL.md 不存在: {name}"}, 404)
+            return
+        if not isinstance(content, str):
+            self._send_json({"error": "缺少 content 字段"}, 400)
+            return
+        # 写入前自动快照（保留最近 20 份）
+        snapdir = md.parent / ".snapshots"
+        snapdir.mkdir(exist_ok=True)
+        ts = time.strftime("%Y%m%d-%H%M%S")
+        snap = snapdir / f"SKILL-{ts}.md"
+        n = 1
+        while snap.exists():
+            snap = snapdir / f"SKILL-{ts}-{n}.md"
+            n += 1
+        shutil.copy2(md, snap)
+        olds = sorted(snapdir.glob("SKILL-*.md"), key=lambda p: p.stat().st_mtime)
+        for f in olds[:-20]:
+            try:
+                f.unlink()
+            except OSError:
+                pass
+        md.write_text(content, encoding="utf-8", newline="\n")
+        self._send_json({"ok": True, "saved": str(md.relative_to(PROJECT_ROOT)),
+                         "snapshot": snap.name})
+        return
+
+    def _h_post_skill_restore(self, ctx):
+        path, qs, data, body, content_type, m = ctx.path, ctx.qs, ctx.data, ctx.body, ctx.content_type, ctx.m
+        name = m.group(1)
+        md = SKILLS_DIR / name / "SKILL.md"
+        rel = data.get("snapshot") or ""
+        snap = (SKILLS_DIR / name / rel).resolve()
+        # 防路径穿越：必须在 .snapshots 目录内且是 .md
+        if (md.parent / ".snapshots") not in snap.parents or snap.suffix != ".md" or not snap.is_file():
+            self._send_json({"error": "无效的快照路径"}, 400)
+            return
+        # 恢复前也快照当前版本，防误恢复
+        snapdir = md.parent / ".snapshots"
+        ts = time.strftime("%Y%m%d-%H%M%S")
+        cur_snap = snapdir / f"SKILL-{ts}-pre-restore.md"
+        shutil.copy2(md, cur_snap)
+        shutil.copy2(snap, md)
+        self._send_json({"ok": True, "restored": snap.name, "backup": cur_snap.name})
+        return
+
+    def _h_post_models_test(self, ctx):
+        path, qs, data, body, content_type, m = ctx.path, ctx.qs, ctx.data, ctx.body, ctx.content_type, ctx.m
+        model_type = data.get("type", "image")
+        profile_name = data.get("profile")
+        model = None
+        if profile_name:
+            model = get_model_by_profile(profile_name, model_type)
+        if model is None:
+            model = get_model(model_type)
+        if not model:
+            self._send_json({"error": "Model not configured"}, 404)
+            return
+        if not model["api_key_set"]:
+            self._send_json({"error": "API Key not set", "model": model})
+            return
+        try:
+            import urllib.request
+            base = model["api_base"].rstrip("/")
+            endpoint = model["endpoint"].lstrip("/")
+            url = f"{base}/{endpoint}"
+            if model_type == "image":
+                payload = json.dumps({
+                    "model": model["model_id"],
+                    "prompt": "test",
+                    "size": "1024x1024",
+                    "n": 1,
+                }).encode()
+            elif model_type == "llm":
+                # 对话模型用极短的一次提问做连通性测试（比图片便宜得多）
+                payload = json.dumps({
+                    "model": model["model_id"],
+                    "messages": [{"role": "user", "content": "say OK"}],
+                    "max_tokens": 8,
+                }).encode()
+            else:
+                payload = None
+            if payload is None:
+                self._send_json({"ok": True, "model": model, "note": "视频模型暂无轻量测试端点，跳过实际请求"})
+                return
+            req = urllib.request.Request(
+                url, data=payload,
+                headers={"Authorization": f"Bearer {model['api_key']}", "Content-Type": "application/json"},
+                method="POST",
+            )
+            with urllib.request.urlopen(req, timeout=30) as resp:
+                result = json.loads(resp.read())
+                # 回包里不要带明文 key：get_model 会返回真实密钥，这里脱敏后再返回
+                safe_model = dict(model)
+                safe_model["api_key"] = mask_key(model.get("api_key", ""))
+                self._send_json({"ok": True, "model": safe_model, "status": resp.status,
+                                 "result": str(result)[:200]})
+        except Exception as e:
+            self._send_json({"ok": False, "model": model, "error": str(e)[:300]})
+        return
+
+    def _h_post_job_restart(self, ctx):
+        path, qs, data, body, content_type, m = ctx.path, ctx.qs, ctx.data, ctx.body, ctx.content_type, ctx.m
         # ── 重启续跑 ──────────────────────────────────────────────────────────────
         # 对 error/cancelled 的任务，复用其 output_dir 与 config 重新跑；已完成阶段
         # （⑥tenview/⑦分镜/⑤站位/①大纲 等）按 resume 跳过，从断点继续。
         # 外部 API（如 Agnes 图队列 503 过载）导致中断后，可一键重启接着干。
-        m = re.match(r"^/api/job/([^/]+)/restart$", path)
-        if m:
-            jid = m.group(1)
-            with jobs_lock:
-                _j = jobs.get(jid)
-                plan = list(_j.get("stage_plan") or []) if _j else []
-                kind = (_j.get("run_kind") or "") if _j else ""
-            ok, msg = _do_restart(jid)
-            if not ok:
-                self._send_json({"error": msg}, 400)
-                return
-            # 把本次重启的实际范围回给前端：分步子任务只重跑点名阶段，主任务/续跑是全量从断点续跑。
-            # 极老的分步任务 stage_plan 曾因脱敏白名单丢成 []，无法还原成「只跑某阶段」，
-            # 这时不猜、明确标记 plan_missing，让前端提示改用六步向导 ▶ 而不是误导成"分步重启"。
-            scope = "stage" if (plan and kind == "stage") else "full"
-            plan_missing = bool(kind == "stage" and not plan)
-            self._send_json({"id": jid, "status": "running", "restart": True,
-                             "scope": scope, "stage_plan": plan,
-                             "plan_missing": plan_missing})
+        jid = m.group(1)
+        with jobs_lock:
+            _j = jobs.get(jid)
+            plan = list(_j.get("stage_plan") or []) if _j else []
+            kind = (_j.get("run_kind") or "") if _j else ""
+        ok, msg = _do_restart(jid)
+        if not ok:
+            self._send_json({"error": msg}, 400)
             return
+        # 把本次重启的实际范围回给前端：分步子任务只重跑点名阶段，主任务/续跑是全量从断点续跑。
+        # 极老的分步任务 stage_plan 曾因脱敏白名单丢成 []，无法还原成「只跑某阶段」，
+        # 这时不猜、明确标记 plan_missing，让前端提示改用六步向导 ▶ 而不是误导成"分步重启"。
+        scope = "stage" if (plan and kind == "stage") else "full"
+        plan_missing = bool(kind == "stage" and not plan)
+        self._send_json({"id": jid, "status": "running", "restart": True,
+                         "scope": scope, "stage_plan": plan,
+                         "plan_missing": plan_missing})
+        return
 
+    def _h_post_job_fallback(self, ctx):
+        path, qs, data, body, content_type, m = ctx.path, ctx.qs, ctx.data, ctx.body, ctx.content_type, ctx.m
         # ── 兜底守护开关 ──────────────────────────────────────────────────────────
         # 仅当本任务开启后才会在 error/cancelled 时由看门狗自动重启续跑（不会自动启动全局守护）。
-        m = re.match(r"^/api/job/([^/]+)/fallback$", path)
-        if m:
-            jid = m.group(1)
-            enabled = bool((data or {}).get("enabled", True))
-            with jobs_lock:
-                job = jobs.get(jid)
-                if not job:
-                    self._send_json({"error": "任务不存在"}, 404)
-                    return
-                job["fallback_enabled"] = enabled
-                _save_job(jid, job)
-            self._send_json({"id": jid, "fallback_enabled": enabled})
-            return
+        jid = m.group(1)
+        enabled = bool((data or {}).get("enabled", True))
+        with jobs_lock:
+            job = jobs.get(jid)
+            if not job:
+                self._send_json({"error": "任务不存在"}, 404)
+                return
+            job["fallback_enabled"] = enabled
+            _save_job(jid, job)
+        self._send_json({"id": jid, "fallback_enabled": enabled})
+        return
 
+    def _h_post_retry_failed_shots(self, ctx):
+        path, qs, data, body, content_type, m = ctx.path, ctx.qs, ctx.data, ctx.body, ctx.content_type, ctx.m
         # ── 重试失败的关键帧镜头（按 tasks 表 status='failed' + action='keyframe_gen'）────
         # 只重跑失败的镜头，不重跑整个任务；按集分组后每集一次 agnes_keyframes.py（--cut 多值）。
         # 后台线程执行，HTTP 立即返回。
-        m = re.match(r"^/api/job/([^/]+)/retry-failed-shots$", path)
-        if m:
-            jid = m.group(1)
-            with jobs_lock:
-                job = jobs.get(jid)
-            if not job:
-                self._send_json({"error": "任务不存在"}, 404)
-                return
-            failed = JOBDB.get_failed_tasks(jid, action="keyframe_gen") if JOBDB.ok else []
-            if not failed:
-                self._send_json({"ok": True, "retried": 0, "msg": "没有失败的关键帧镜头"})
-                return
-            out_dir = job.get("output_dir") or (
-                str(PROJECT_ROOT / job["output_rel"]) if job.get("output_rel") else "")
-            board = os.path.join(out_dir, "storyboard", "board.json")
-            cast = os.path.join(out_dir, "cast")
-            scenes = os.path.join(out_dir, "scene-props")
-            if not os.path.exists(board):
-                self._send_json({"error": "找不到 board.json，无法重试"}, 400)
-                return
-            # shot_key 形如 E01-01-c1 → 按集分组，cut 参数 = E01-01:1
-            by_ep = {}
-            for t in failed:
-                sk = t.get("shot_key") or ""
-                seg_part, _, idx_part = sk.rpartition("-c")
-                if not seg_part or not idx_part.isdigit():
-                    continue
-                try:
-                    ep = int(seg_part.split("-")[0].lstrip("E"))
-                except Exception:
-                    continue
-                by_ep.setdefault(ep, []).append("%s:%s" % (seg_part, idx_part))
-            if not by_ep:
-                self._send_json({"ok": True, "retried": 0, "msg": "无有效失败镜头 key"})
-                return
-            n_total = sum(len(v) for v in by_ep.values())
-            # 失败镜头重跑同样要占用产出目录：主任务还在跑时允许（同一 jid 重入），
-            # 别的任务占用时拒绝，避免两路写同一批 frames。
-            _conf = _run_conflicts(out_dir, jid)
-            if _conf:
-                self._send_json({"error": "产出目录正被任务 %s 占用，请稍后重跑失败镜头" % _conf,
-                                 "conflict": True}, 409)
-                return
-            _ok, _msg = acquire_run(out_dir, jid, "失败镜头重跑")
-            if not _ok:
-                self._send_json({"error": _msg, "conflict": True}, 409)
-                return
-            env = os.environ.copy()
-            # 以前这里只 copy 了裸环境，没有主密钥/代理/官方 key，子进程解密
-            # credentials.json 会失败，表现为「重试点了没反应」。与主流水线对齐。
-            _mk = get_master_key()
-            if _mk:
-                env[MASTER_KEY_ENV] = _mk
-            _pr = effective_proxy(job.get("config") or {})
-            if _pr:
-                env["HTTPS_PROXY"] = _pr
-                env["HTTP_PROXY"] = _pr
-            try:
-                _pool = resolve_profile_keys("agnes")
-                if _pool:
-                    env["AGNES_API_KEY"] = _pool.pick()
-            except Exception:
-                pass
-
-            def _run_retry():
-                _TLS.job_id = jid
-                try:
-                    for ep, cuts in sorted(by_ep.items()):
-                        outdir = os.path.join(out_dir, "frames", "E%02d" % ep)
-                        args = [sys.executable,
-                                str(SKILLS_DIR / "character-refs" / "scripts" / "agnes_keyframes.py"),
-                                "--storyboard", board, "--refs", cast, "--scenes", scenes,
-                                "--outdir", outdir, "--ep", str(ep), "--force",
-                                "--cut"] + cuts + [
-                                "--jobdb", str(JOBS_DIR / "jobs.db"), "--job-id", jid]
-                        try:
-                            run_checked(jid, args, timeout=1800,
-                                        cwd=str(PROJECT_ROOT), env=env)
-                        except Exception as e:
-                            sys.stderr.write("retry-failed-shots ep%d error: %s\n" % (ep, e))
-                finally:
-                    _clear_active_procs(jid)
-                    release_run(out_dir, jid)
-
-            threading.Thread(target=_run_retry, daemon=True).start()
-            self._send_json({"ok": True, "retried": n_total,
-                             "msg": "已启动重跑 %d 个失败镜头" % n_total})
+        jid = m.group(1)
+        with jobs_lock:
+            job = jobs.get(jid)
+        if not job:
+            self._send_json({"error": "任务不存在"}, 404)
             return
+        failed = JOBDB.get_failed_tasks(jid, action="keyframe_gen") if JOBDB.ok else []
+        if not failed:
+            self._send_json({"ok": True, "retried": 0, "msg": "没有失败的关键帧镜头"})
+            return
+        out_dir = job.get("output_dir") or (
+            str(PROJECT_ROOT / job["output_rel"]) if job.get("output_rel") else "")
+        board = os.path.join(out_dir, "storyboard", "board.json")
+        cast = os.path.join(out_dir, "cast")
+        scenes = os.path.join(out_dir, "scene-props")
+        if not os.path.exists(board):
+            self._send_json({"error": "找不到 board.json，无法重试"}, 400)
+            return
+        # shot_key 形如 E01-01-c1 → 按集分组，cut 参数 = E01-01:1
+        by_ep = {}
+        for t in failed:
+            sk = t.get("shot_key") or ""
+            seg_part, _, idx_part = sk.rpartition("-c")
+            if not seg_part or not idx_part.isdigit():
+                continue
+            try:
+                ep = int(seg_part.split("-")[0].lstrip("E"))
+            except Exception:
+                continue
+            by_ep.setdefault(ep, []).append("%s:%s" % (seg_part, idx_part))
+        if not by_ep:
+            self._send_json({"ok": True, "retried": 0, "msg": "无有效失败镜头 key"})
+            return
+        n_total = sum(len(v) for v in by_ep.values())
+        # 失败镜头重跑同样要占用产出目录：主任务还在跑时允许（同一 jid 重入），
+        # 别的任务占用时拒绝，避免两路写同一批 frames。
+        _conf = _run_conflicts(out_dir, jid)
+        if _conf:
+            self._send_json({"error": "产出目录正被任务 %s 占用，请稍后重跑失败镜头" % _conf,
+                             "conflict": True}, 409)
+            return
+        _ok, _msg = acquire_run(out_dir, jid, "失败镜头重跑")
+        if not _ok:
+            self._send_json({"error": _msg, "conflict": True}, 409)
+            return
+        env = os.environ.copy()
+        # 以前这里只 copy 了裸环境，没有主密钥/代理/官方 key，子进程解密
+        # credentials.json 会失败，表现为「重试点了没反应」。与主流水线对齐。
+        _mk = get_master_key()
+        if _mk:
+            env[MASTER_KEY_ENV] = _mk
+        _pr = effective_proxy(job.get("config") or {})
+        if _pr:
+            env["HTTPS_PROXY"] = _pr
+            env["HTTP_PROXY"] = _pr
+        try:
+            _pool = resolve_profile_keys("agnes")
+            if _pool:
+                env["AGNES_API_KEY"] = _pool.pick()
+        except Exception:
+            pass
 
+        def _run_retry():
+            _TLS.job_id = jid
+            try:
+                for ep, cuts in sorted(by_ep.items()):
+                    outdir = os.path.join(out_dir, "frames", "E%02d" % ep)
+                    args = [sys.executable,
+                            str(SKILLS_DIR / "character-refs" / "scripts" / "agnes_keyframes.py"),
+                            "--storyboard", board, "--refs", cast, "--scenes", scenes,
+                            "--outdir", outdir, "--ep", str(ep), "--force",
+                            "--cut"] + cuts + [
+                            "--jobdb", str(JOBS_DIR / "jobs.db"), "--job-id", jid]
+                    try:
+                        run_checked(jid, args, timeout=1800,
+                                    cwd=str(PROJECT_ROOT), env=env)
+                    except Exception as e:
+                        sys.stderr.write("retry-failed-shots ep%d error: %s\n" % (ep, e))
+            finally:
+                _clear_active_procs(jid)
+                release_run(out_dir, jid)
+
+        threading.Thread(target=_run_retry, daemon=True).start()
+        self._send_json({"ok": True, "retried": n_total,
+                         "msg": "已启动重跑 %d 个失败镜头" % n_total})
+        return
+
+    def _h_post_job_keyframes(self, ctx):
+        path, qs, data, body, content_type, m = ctx.path, ctx.qs, ctx.data, ctx.body, ctx.content_type, ctx.m
         # ── 关键帧相册：扫描 frames 目录，返回缩略图/原图路径（供前端快速画廊）────
-        m = re.match(r"^/api/job/([^/]+)/keyframes$", path)
-        if m:
-            jid = m.group(1)
-            with jobs_lock:
-                job = jobs.get(jid)
-            if not job:
-                self._send_json({"error": "任务不存在"}, 404)
-                return
-            out_dir = job.get("output_dir") or (
-                str(PROJECT_ROOT / job["output_rel"]) if job.get("output_rel") else "")
-            frames = os.path.join(out_dir, "frames")
-            items = []
-            if os.path.isdir(frames):
-                from urllib.parse import quote
-                for ep_dir in sorted(os.listdir(frames)):
-                    ed = os.path.join(frames, ep_dir)
-                    if not os.path.isdir(ed):
-                        continue
-                    for fn in sorted(os.listdir(ed)):
-                        if fn.endswith("_thumb.webp"):
-                            base = fn[:-len("_thumb.webp")]
-                            full = os.path.join(ed, base + ".png")
-                            if not os.path.exists(full):
-                                continue
-                            rel_thumb = os.path.relpath(os.path.join(ed, fn), PROJECT_ROOT).replace("\\", "/")
-                            rel_full = os.path.relpath(full, PROJECT_ROOT).replace("\\", "/")
-                            items.append({
-                                "ep": ep_dir, "name": base,
-                                "thumb": "/api/output/" + quote(rel_thumb),
-                                "full": "/api/output/" + quote(rel_full),
-                            })
-            self._send_json({"items": items, "has_frames": os.path.isdir(frames)})
+        jid = m.group(1)
+        with jobs_lock:
+            job = jobs.get(jid)
+        if not job:
+            self._send_json({"error": "任务不存在"}, 404)
             return
+        out_dir = job.get("output_dir") or (
+            str(PROJECT_ROOT / job["output_rel"]) if job.get("output_rel") else "")
+        frames = os.path.join(out_dir, "frames")
+        items = []
+        if os.path.isdir(frames):
+            from urllib.parse import quote
+            for ep_dir in sorted(os.listdir(frames)):
+                ed = os.path.join(frames, ep_dir)
+                if not os.path.isdir(ed):
+                    continue
+                for fn in sorted(os.listdir(ed)):
+                    if fn.endswith("_thumb.webp"):
+                        base = fn[:-len("_thumb.webp")]
+                        full = os.path.join(ed, base + ".png")
+                        if not os.path.exists(full):
+                            continue
+                        rel_thumb = os.path.relpath(os.path.join(ed, fn), PROJECT_ROOT).replace("\\", "/")
+                        rel_full = os.path.relpath(full, PROJECT_ROOT).replace("\\", "/")
+                        items.append({
+                            "ep": ep_dir, "name": base,
+                            "thumb": "/api/output/" + quote(rel_thumb),
+                            "full": "/api/output/" + quote(rel_full),
+                        })
+        self._send_json({"items": items, "has_frames": os.path.isdir(frames)})
+        return
 
+    def _h_post_make_thumbs(self, ctx):
+        path, qs, data, body, content_type, m = ctx.path, ctx.qs, ctx.data, ctx.body, ctx.content_type, ctx.m
         # ── 为旧任务补生成关键帧缩略图（*_thumb.webp）──────────────────────────────
-        m = re.match(r"^/api/job/([^/]+)/make-thumbs$", path)
-        if m:
-            jid = m.group(1)
-            with jobs_lock:
-                job = jobs.get(jid)
-            if not job:
-                self._send_json({"error": "任务不存在"}, 404)
-                return
-            out_dir = job.get("output_dir") or (
-                str(PROJECT_ROOT / job["output_rel"]) if job.get("output_rel") else "")
-            made = 0
-            # 关键帧（frames/E01/...）
-            frames = os.path.join(out_dir, "frames")
-            if os.path.isdir(frames):
-                for ep_dir in sorted(os.listdir(frames)):
-                    ed = os.path.join(frames, ep_dir)
-                    if os.path.isdir(ed):
-                        made = _make_thumb_dir(out_dir, os.path.join("frames", ep_dir), made)
-            # 场景图（frames/scenes/...）
-            made = _make_thumb_dir(out_dir, "frames/scenes", made)
-            # 道具图（scene-props/...）
-            made = _make_thumb_dir(out_dir, "scene-props", made)
-            self._send_json({"ok": True, "made": made, "msg": "已生成 %d 张缩略图（关键帧+场景+道具）" % made})
+        jid = m.group(1)
+        with jobs_lock:
+            job = jobs.get(jid)
+        if not job:
+            self._send_json({"error": "任务不存在"}, 404)
+            return
+        out_dir = job.get("output_dir") or (
+            str(PROJECT_ROOT / job["output_rel"]) if job.get("output_rel") else "")
+        made = 0
+        # 关键帧（frames/E01/...）
+        frames = os.path.join(out_dir, "frames")
+        if os.path.isdir(frames):
+            for ep_dir in sorted(os.listdir(frames)):
+                ed = os.path.join(frames, ep_dir)
+                if os.path.isdir(ed):
+                    made = _make_thumb_dir(out_dir, os.path.join("frames", ep_dir), made)
+        # 场景图（frames/scenes/...）
+        made = _make_thumb_dir(out_dir, "frames/scenes", made)
+        # 道具图（scene-props/...）
+        made = _make_thumb_dir(out_dir, "scene-props", made)
+        self._send_json({"ok": True, "made": made, "msg": "已生成 %d 张缩略图（关键帧+场景+道具）" % made})
+        return
+
+    def _h_post_run(self, ctx):
+        path, qs, data, body, content_type, m = ctx.path, ctx.qs, ctx.data, ctx.body, ctx.content_type, ctx.m
+        novel_text = data.get("novel_text", "")
+        outline_data = data.get("outline_data")
+        # 六步向导：stage_plan 指定「只跑这些阶段」（到既有 output_dir 续跑），
+        # 此时不需要再传小说/大纲——目录里已有 outline.json，①大纲走「沿用」分支。
+        stage_plan = data.get("stage_plan")
+        stage_plan = [str(s) for s in stage_plan] if isinstance(stage_plan, list) and stage_plan else None
+        # 运行模式：auto（一键成片）/ step（步进手动）。后端逻辑不依赖它——
+        # 步进由前端逐段 stage_plan 驱动，这里仅作任务元数据记录，供前端区分两种交互。
+        mode = data.get("mode") or "auto"
+        if mode not in ("auto", "step"):
+            mode = "auto"
+
+        # 必须有小说文本或大纲文件（阶段运行除外：产物已在目录里）
+        if not novel_text.strip() and not outline_data and not stage_plan:
+            self._send_json({"error": "请提供小说文本或上传 outline.json"}, 400)
             return
 
-        if path == "/api/run":
-            novel_text = data.get("novel_text", "")
-            outline_data = data.get("outline_data")
-            # 六步向导：stage_plan 指定「只跑这些阶段」（到既有 output_dir 续跑），
-            # 此时不需要再传小说/大纲——目录里已有 outline.json，①大纲走「沿用」分支。
-            stage_plan = data.get("stage_plan")
-            stage_plan = [str(s) for s in stage_plan] if isinstance(stage_plan, list) and stage_plan else None
-            # 运行模式：auto（一键成片）/ step（步进手动）。后端逻辑不依赖它——
-            # 步进由前端逐段 stage_plan 驱动，这里仅作任务元数据记录，供前端区分两种交互。
-            mode = data.get("mode") or "auto"
-            if mode not in ("auto", "step"):
-                mode = "auto"
+        jid = _new_job_id()          # 先取唯一 id，目录名也带上它
+        output_dir = data.get("output_dir", "")
+        if not output_dir:
+            # ★ 秒级时间戳会碰撞：同一秒提交两个任务时，两条 job 指向同一个
+            #   run-<ts> 目录，outline/board/frames/report 会被两路流水线写串。
+            #   加上 jid 后缀后目录天然唯一；显式传入的目录则靠下面的占用锁把关。
+            output_dir = str(PROJECT_ROOT / "output" /
+                             ("run-%d-%s" % (int(time.time()), jid)))
+        else:
+            # ★ 加固：用户手填了「某已完成任务」的目录（里面有别的 jid 的 .jobid），
+            #   且不是续跑/阶段运行（resume 或 stage_plan 都是有意的复用）→ 自动
+            #   加 -<jid> 后缀另起目录，杜绝误覆盖旧任务成果，保证各任务各用各的。
+            _owner = _dir_job_owner(output_dir)
+            _reuse_intended = bool(data.get("reuse")) or bool(data.get("resume")) or bool(stage_plan)
+            if _owner and _owner != jid and not _reuse_intended:
+                output_dir = "%s-%s" % (output_dir.rstrip("/\\"), jid)
+        try:
+            output_dir = str(Path(output_dir).resolve())
+        except Exception:
+            pass
+        # 存相对路径（供前端拼接 URL），绝对路径供内部使用
+        try:
+            output_rel = str(Path(output_dir).relative_to(PROJECT_ROOT))
+        except ValueError:
+            output_rel = output_dir
 
-            # 必须有小说文本或大纲文件（阶段运行除外：产物已在目录里）
-            if not novel_text.strip() and not outline_data and not stage_plan:
-                self._send_json({"error": "请提供小说文本或上传 outline.json"}, 400)
-                return
+        cfg = load_config()
+        # 合并请求参数
+        for k in ["default_episodes", "default_duration", "default_episode_seconds",
+                   "default_genre",
+                   "default_look", "default_resolution", "default_duration_seconds",
+                   "skip_scene_props", "skip_video_generation", "skip_drift_qc",
+                   "force_restage", "video_grade", "episode_grade"]:
+            if k in data:
+                cfg[k] = data[k]
+        if stage_plan:
+            cfg["stage_plan"] = stage_plan
+            # 阶段运行必须续跑模式：沿用 outline/cast/board 等既有产物，只重跑目标阶段
+            resume = True
+        else:
+            cfg.pop("stage_plan", None)  # config.json 里就算有也别影响全量跑
+            resume = bool(data.get("resume"))
 
-            jid = _new_job_id()          # 先取唯一 id，目录名也带上它
-            output_dir = data.get("output_dir", "")
-            if not output_dir:
-                # ★ 秒级时间戳会碰撞：同一秒提交两个任务时，两条 job 指向同一个
-                #   run-<ts> 目录，outline/board/frames/report 会被两路流水线写串。
-                #   加上 jid 后缀后目录天然唯一；显式传入的目录则靠下面的占用锁把关。
-                output_dir = str(PROJECT_ROOT / "output" /
-                                 ("run-%d-%s" % (int(time.time()), jid)))
+        job = {
+            "id": jid,
+            "status": "running",
+            "config": cfg,
+            "output_dir": output_dir,
+            "output_rel": output_rel,
+            "steps": [],
+            "errors": [],      # 致命错误：只有这类才判任务失败
+            "warnings": [],    # 非致命告警：任务算成功，但要让人看见
+            "started_at": time.strftime("%Y-%m-%d %H:%M:%S"),
+            "finished_at": None,
+            "result": None,
+            "last_update": time.time(),   # 看门狗用：最后一次进度更新时间
+            "_cancel": False,  # 运行时标记，前端可触发停止
+            "fallback_enabled": False,    # 兜底守护：默认关闭，需用户在任务上手动开启
+            "fallback_restarts": 0,      # 兜底自动续跑次数（防死循环）
+            "stage_plan": list(stage_plan or []),
+            "mode": mode,
+        }
+        conflict_msg = ""
+        with jobs_lock:
+            # ★ 目录独占：不同 jid 一律拒绝，包括「显式传入一个正在跑的
+            #   output_dir」「六步向导在主任务没结束时又发起单步重跑」。
+            #   占用检查与登记必须在同一把锁内完成，避免检查完被别人抢先。
+            _conf = _run_conflicts(output_dir, jid)
+            if _conf:
+                conflict_msg = ("产出目录正被任务 %s 占用，请等它结束或改用新目录"
+                                % _conf)
             else:
-                # ★ 加固：用户手填了「某已完成任务」的目录（里面有别的 jid 的 .jobid），
-                #   且不是续跑/阶段运行（resume 或 stage_plan 都是有意的复用）→ 自动
-                #   加 -<jid> 后缀另起目录，杜绝误覆盖旧任务成果，保证各任务各用各的。
-                _owner = _dir_job_owner(output_dir)
-                _reuse_intended = bool(data.get("reuse")) or bool(data.get("resume")) or bool(stage_plan)
-                if _owner and _owner != jid and not _reuse_intended:
-                    output_dir = "%s-%s" % (output_dir.rstrip("/\\"), jid)
-            try:
-                output_dir = str(Path(output_dir).resolve())
-            except Exception:
-                pass
-            # 存相对路径（供前端拼接 URL），绝对路径供内部使用
-            try:
-                output_rel = str(Path(output_dir).relative_to(PROJECT_ROOT))
-            except ValueError:
-                output_rel = output_dir
-
-            cfg = load_config()
-            # 合并请求参数
-            for k in ["default_episodes", "default_duration", "default_episode_seconds",
-                       "default_genre",
-                       "default_look", "default_resolution", "default_duration_seconds",
-                       "skip_scene_props", "skip_video_generation", "skip_drift_qc",
-                       "force_restage", "video_grade", "episode_grade"]:
-                if k in data:
-                    cfg[k] = data[k]
-            if stage_plan:
-                cfg["stage_plan"] = stage_plan
-                # 阶段运行必须续跑模式：沿用 outline/cast/board 等既有产物，只重跑目标阶段
-                resume = True
-            else:
-                cfg.pop("stage_plan", None)  # config.json 里就算有也别影响全量跑
-                resume = bool(data.get("resume"))
-
-            job = {
-                "id": jid,
-                "status": "running",
-                "config": cfg,
-                "output_dir": output_dir,
-                "output_rel": output_rel,
-                "steps": [],
-                "errors": [],      # 致命错误：只有这类才判任务失败
-                "warnings": [],    # 非致命告警：任务算成功，但要让人看见
-                "started_at": time.strftime("%Y-%m-%d %H:%M:%S"),
-                "finished_at": None,
-                "result": None,
-                "last_update": time.time(),   # 看门狗用：最后一次进度更新时间
-                "_cancel": False,  # 运行时标记，前端可触发停止
-                "fallback_enabled": False,    # 兜底守护：默认关闭，需用户在任务上手动开启
-                "fallback_restarts": 0,      # 兜底自动续跑次数（防死循环）
-                "stage_plan": list(stage_plan or []),
-                "mode": mode,
-            }
-            conflict_msg = ""
-            with jobs_lock:
-                # ★ 目录独占：不同 jid 一律拒绝，包括「显式传入一个正在跑的
-                #   output_dir」「六步向导在主任务没结束时又发起单步重跑」。
-                #   占用检查与登记必须在同一把锁内完成，避免检查完被别人抢先。
-                _conf = _run_conflicts(output_dir, jid)
-                if _conf:
-                    conflict_msg = ("产出目录正被任务 %s 占用，请等它结束或改用新目录"
-                                    % _conf)
+                _ok, _msg = acquire_run(output_dir, jid,
+                                        "全链路" if not stage_plan else "六步向导单步")
+                if not _ok:
+                    conflict_msg = _msg
                 else:
-                    _ok, _msg = acquire_run(output_dir, jid,
-                                            "全链路" if not stage_plan else "六步向导单步")
-                    if not _ok:
-                        conflict_msg = _msg
+                    # 沿用已有产出目录 = 分步任务/续跑任务，挂到该目录的主任务下；
+                    # 全新目录才是主任务。必须在锁内判定，避免两次启动互相抢主。
+                    parent_id, run_kind = _resolve_parent(output_rel, stage_plan)
+                    job["parent_id"] = parent_id
+                    job["run_kind"] = run_kind if parent_id else "main"
+                    jobs[jid] = job
+                    _save_job(jid, job)
+        if conflict_msg:
+            self._send_json({"error": conflict_msg, "conflict": True}, 409)
+            return
+
+        # 异步执行
+        def run_job():
+            def cb(steps):
+                with jobs_lock:
+                    if jid not in jobs:
+                        return
+                    job["steps"] = steps
+                    job["last_update"] = time.time()
+                    _save_job(jid, job)
+            try:
+                result = run_pipeline(novel_text, output_dir, cfg, outline_data, progress_callback=cb, resume=resume, job_id=jid)
+                with jobs_lock:
+                    if jid not in jobs:
+                        return
+                    if job.get("_stalled"):
+                        # 已被看门狗判定为卡死并强制终止：保持 error，不要被 worker 收尾覆盖成 done/cancelled
+                        job["status"] = "error"
+                        if not job.get("errors"):
+                            job["errors"] = ["任务被看门狗判定为卡死并已强制终止"]
+                        job["finished_at"] = job.get("finished_at") or time.strftime("%Y-%m-%d %H:%M:%S")
+                        job["last_update"] = time.time()
+                        _save_job(jid, job)
+                        return
+                    if job.get("_cancel"):
+                        job["status"] = "cancelled"
+                        job["errors"] = ["用户已取消"]
+                        job["finished_at"] = time.strftime("%Y-%m-%d %H:%M:%S")
+                        _save_job(jid, job)
+                        return
+                    job["steps"] = result.get("steps", [])
+                    job["warnings"] = result.get("warnings", [])
+                    # 只有 errors（致命）非空才算失败；warnings 只做提醒。
+                    # 以前任何一处非致命失败（单个角色卡出图失败、某集视频段超时）都会
+                    # 把整个任务判失败，用户看到「失败」但 90% 产物其实是好的。
+                    if result.get("errors"):
+                        job["status"] = "error"
+                        job["errors"] = result["errors"]
                     else:
-                        # 沿用已有产出目录 = 分步任务/续跑任务，挂到该目录的主任务下；
-                        # 全新目录才是主任务。必须在锁内判定，避免两次启动互相抢主。
-                        parent_id, run_kind = _resolve_parent(output_rel, stage_plan)
-                        job["parent_id"] = parent_id
-                        job["run_kind"] = run_kind if parent_id else "main"
-                        jobs[jid] = job
-                        _save_job(jid, job)
-            if conflict_msg:
-                self._send_json({"error": conflict_msg, "conflict": True}, 409)
-                return
-
-            # 异步执行
-            def run_job():
-                def cb(steps):
-                    with jobs_lock:
-                        if jid not in jobs:
-                            return
-                        job["steps"] = steps
-                        job["last_update"] = time.time()
-                        _save_job(jid, job)
-                try:
-                    result = run_pipeline(novel_text, output_dir, cfg, outline_data, progress_callback=cb, resume=resume, job_id=jid)
-                    with jobs_lock:
-                        if jid not in jobs:
-                            return
-                        if job.get("_stalled"):
-                            # 已被看门狗判定为卡死并强制终止：保持 error，不要被 worker 收尾覆盖成 done/cancelled
-                            job["status"] = "error"
-                            if not job.get("errors"):
-                                job["errors"] = ["任务被看门狗判定为卡死并已强制终止"]
-                            job["finished_at"] = job.get("finished_at") or time.strftime("%Y-%m-%d %H:%M:%S")
-                            job["last_update"] = time.time()
-                            _save_job(jid, job)
-                            return
-                        if job.get("_cancel"):
-                            job["status"] = "cancelled"
-                            job["errors"] = ["用户已取消"]
-                            job["finished_at"] = time.strftime("%Y-%m-%d %H:%M:%S")
-                            _save_job(jid, job)
-                            return
-                        job["steps"] = result.get("steps", [])
-                        job["warnings"] = result.get("warnings", [])
-                        # 只有 errors（致命）非空才算失败；warnings 只做提醒。
-                        # 以前任何一处非致命失败（单个角色卡出图失败、某集视频段超时）都会
-                        # 把整个任务判失败，用户看到「失败」但 90% 产物其实是好的。
-                        if result.get("errors"):
-                            job["status"] = "error"
-                            job["errors"] = result["errors"]
-                        else:
-                            job["status"] = "done"
-                        job["result"] = result
-                        job["finished_at"] = time.strftime("%Y-%m-%d %H:%M:%S")
-                        job["last_update"] = time.time()
-                        _save_job(jid, job)
-                except Exception as e:
-                    import traceback as _tb
-                    _tb_text = "".join(_tb.format_exception(type(e), e, e.__traceback__))
-                    # 堆栈写进本任务自己的目录，全局日志只留一行索引：
-                    # 多任务同时异常时不再把所有堆栈交错混进同一个文件。
-                    _log_pipeline_error(jid, output_dir, _tb_text)
-                    with jobs_lock:
-                        if jid not in jobs:
-                            return
-                        if job.get("_cancel") or isinstance(e, _PipelineCancelled):
-                            # 用户停止（_cancel 标记 / 填充循环抛出的取消异常）→ 落 cancelled，
-                            # 不能进下面的 error 分支把状态又翻成失败。
-                            job["status"] = "cancelled"
-                            job["errors"] = ["用户已取消"]
-                        else:
-                            job["status"] = "error"
-                            job["errors"] = [str(e)]
-                            job["traceback"] = _tb_text[-4000:]
-                        job["finished_at"] = time.strftime("%Y-%m-%d %H:%M:%S")
-                        _save_job(jid, job)
-                finally:
-                    _clear_active_procs(jid)
-                    release_run(output_dir, jid)
-
-            _deleted = False
-            with jobs_lock:
-                if jid in jobs:
-                    _th = threading.Thread(target=run_job, daemon=True)
-                    job["_thread"] = _th   # 看门狗据此判断线程是否还活着（不落盘）
-                else:
-                    _deleted = True
-            if _deleted:
+                        job["status"] = "done"
+                    job["result"] = result
+                    job["finished_at"] = time.strftime("%Y-%m-%d %H:%M:%S")
+                    job["last_update"] = time.time()
+                    _save_job(jid, job)
+            except Exception as e:
+                import traceback as _tb
+                _tb_text = "".join(_tb.format_exception(type(e), e, e.__traceback__))
+                # 堆栈写进本任务自己的目录，全局日志只留一行索引：
+                # 多任务同时异常时不再把所有堆栈交错混进同一个文件。
+                _log_pipeline_error(jid, output_dir, _tb_text)
+                with jobs_lock:
+                    if jid not in jobs:
+                        return
+                    if job.get("_cancel") or isinstance(e, _PipelineCancelled):
+                        # 用户停止（_cancel 标记 / 填充循环抛出的取消异常）→ 落 cancelled，
+                        # 不能进下面的 error 分支把状态又翻成失败。
+                        job["status"] = "cancelled"
+                        job["errors"] = ["用户已取消"]
+                    else:
+                        job["status"] = "error"
+                        job["errors"] = [str(e)]
+                        job["traceback"] = _tb_text[-4000:]
+                    job["finished_at"] = time.strftime("%Y-%m-%d %H:%M:%S")
+                    _save_job(jid, job)
+            finally:
+                _clear_active_procs(jid)
                 release_run(output_dir, jid)
-                self._send_json({"error": "任务记录已被删除"}, 409)
-                return
-            _th.start()
-            # 注意：这里绝不能再来一次 Thread(...).start()——之前多了一行，
-            # 每个任务会被跑两遍（双倍 LLM 调用、两路同时写同一 output 目录、进度互相覆盖）。
-            self._send_json({"id": jid, "status": "running"})
-            return
 
+        _deleted = False
+        with jobs_lock:
+            if jid in jobs:
+                _th = threading.Thread(target=run_job, daemon=True)
+                job["_thread"] = _th   # 看门狗据此判断线程是否还活着（不落盘）
+            else:
+                _deleted = True
+        if _deleted:
+            release_run(output_dir, jid)
+            self._send_json({"error": "任务记录已被删除"}, 409)
+            return
+        _th.start()
+        # 注意：这里绝不能再来一次 Thread(...).start()——之前多了一行，
+        # 每个任务会被跑两遍（双倍 LLM 调用、两路同时写同一 output 目录、进度互相覆盖）。
+        self._send_json({"id": jid, "status": "running"})
+        return
+
+    def do_POST(self):
+        parsed = urlparse(self.path)
+        path = parsed.path.rstrip("/")
+        length = int(self.headers.get("Content-Length", 0))
+        body = self.rfile.read(length) if length > 0 else b"{}"
+        content_type = self.headers.get("Content-Type", "")
+        try:
+            data = json.loads(body.decode("utf-8"))
+        except Exception:
+            data = {}
+        ctx = _Req(path=path, data=data, body=body, content_type=content_type, command=self.command)
+        if self._dispatch(_POST_ROUTES, ctx):
+            return
         self._send_json({"error": "Not found"}, 404)
 
     def _handle_regen_episode(self, data):
@@ -7719,11 +7817,90 @@ class Handler(BaseHTTPRequestHandler):
                          "msg": "已提交后台重跑，可在任务列表查看进度"})
         return
 
+    def _h_delete_job(self, ctx):
+        path, qs, data, body, content_type, m = ctx.path, ctx.qs, ctx.data, ctx.body, ctx.content_type, ctx.m
+        jid = m.group(1)
+        with jobs_lock:
+            job = jobs.get(jid)
+            if job:
+                # worker 仍活着就必须走取消分支，不能按「已结束」删掉内存记录：
+                # 状态可能已被上一次停止写成 cancelled，但 ⑨ 视频循环仍在跑；
+                # 一旦 pop，worker 的 _is_cancelled() 永远读不到取消标记。
+                if job.get("status") == "running" or _job_worker_alive(job):
+                    job["status"] = "cancelled"
+                    job["finished_at"] = time.strftime("%Y-%m-%d %H:%M:%S")
+                    # 一次性杀掉该 job 所有在册子进程树（⑨视频/关键帧/报告等），
+                    # 不再只 terminate 单个 _proc —— 那正是停止后视频继续生成的原因。
+                    _cancel_job_runtime(jid, job)
+                    _save_job(jid, job)
+                    self._send_json({"ok": True, "id": jid, "action": "cancelled"})
+                    return
+                # 已完成/失败的任务直接删除：JobStore.pop 会从唯一数据源
+                # jobs.db 删行；再清掉历史 .json 备份，避免两份数据重新分叉。
+                jobs.pop(jid, None)
+                _delete_job_record(jid)
+                # 删主任务后，把它的分步/续跑子任务提升，避免出现指向空父的孤儿
+                promoted = _reparent_children(jid)
+                self._send_json({"ok": True, "id": jid, "action": "deleted",
+                                 "promoted": promoted})
+            else:
+                self._send_json({"error": "任务不存在"}, 404)
+        return
+
+    def _h_delete_regen_episode(self, ctx):
+        path, qs, data, body, content_type, m = ctx.path, ctx.qs, ctx.data, ctx.body, ctx.content_type, ctx.m
+        # ── 单集重跑：用当前 staging.json 重切该集分镜 + 只重出该集视频（不碰 ①–⑤）──
+        return self._handle_regen_episode(data)
+
+    def _h_delete_jobs(self, ctx):
+        path, qs, data, body, content_type, m = ctx.path, ctx.qs, ctx.data, ctx.body, ctx.content_type, ctx.m
+        # 批量删除 / 清空
+        body = data if isinstance(data, dict) else {}
+        ids = body.get("ids") or []
+        clear_all = bool(body.get("clear_all", False))
+        deleted, cancelled, skipped_running = 0, 0, 0
+        deleted_ids = set()
+        with jobs_lock:
+            targets = list(jobs.keys()) if clear_all else ids
+            for jid in targets:
+                job = jobs.get(jid)
+                if not job:
+                    continue
+                if job.get("status") == "running" or _job_worker_alive(job):
+                    if clear_all:
+                        # 清空只清理已结束的任务；运行中任务正在产出宝贵的中间产物，
+                        # 绝不允许「清空列表」这种「顺手清理」动作把正在跑的任务整个杀掉
+                        # （这正是此前「我没取消任务，后面却整段被跳过」的根因：点了清空，
+                        # 后端对运行中任务执行了 _cancel，导致剩余步骤全部 skipped）。
+                        # 运行中任务保留在列表里继续跑；用户若真要停，用明确的「⏹ 停止」按钮。
+                        skipped_running += 1
+                        continue
+                    # 显式按 id 删除一个运行中任务 = 用户明确的停止意图 → 标记取消。
+                    # 【不要 pop】worker 的 _is_cancelled() 靠 jobs[jid]["_cancel"] 感知取消；
+                    # 旧版 pop 掉之后取消信号失效，后台会把剩余步骤全部跑完（状态却是已取消）。
+                    job["status"] = "cancelled"
+                    job["finished_at"] = time.strftime("%Y-%m-%d %H:%M:%S")
+                    _cancel_job_runtime(jid, job)
+                    _save_job(jid, job)
+                    cancelled += 1
+                    continue
+                else:
+                    jobs.pop(jid, None)       # 从 jobs.db 删除
+                    _delete_job_record(jid)   # 清历史 .json 备份
+                    deleted_ids.add(jid)
+                    deleted += 1
+            # 循环结束后统一整理父子：只针对「父已删、子仍在」的关系。
+            # 放在循环里会导致父子同时被删时把已删记录提升成幽灵主任务。
+            promoted = 0
+            for jid in deleted_ids:
+                promoted += _reparent_children(jid, exclude=deleted_ids)
+        self._send_json({"ok": True, "deleted": deleted, "cancelled": cancelled,
+                         "skipped_running": skipped_running, "promoted": promoted})
+        return
+
     def do_DELETE(self):
         parsed = urlparse(self.path)
         path = parsed.path.rstrip("/")
-        # 这里也承载 POST 语义的 /api/regen-episode（前端走 DELETE 方法发 JSON body）。
-        # 之前没读 body，`data.get(...)` 直接 NameError → 单集重跑必然 500。
         _len = int(self.headers.get("Content-Length", 0) or 0)
         try:
             data = json.loads(self.rfile.read(_len).decode("utf-8")) if _len > 0 else {}
@@ -7731,85 +7908,8 @@ class Handler(BaseHTTPRequestHandler):
             data = {}
         if not isinstance(data, dict):
             data = {}
-        m = re.match(r"^/api/job/([^/]+)$", path)
-        if m:
-            jid = m.group(1)
-            with jobs_lock:
-                job = jobs.get(jid)
-                if job:
-                    # worker 仍活着就必须走取消分支，不能按「已结束」删掉内存记录：
-                    # 状态可能已被上一次停止写成 cancelled，但 ⑨ 视频循环仍在跑；
-                    # 一旦 pop，worker 的 _is_cancelled() 永远读不到取消标记。
-                    if job.get("status") == "running" or _job_worker_alive(job):
-                        job["status"] = "cancelled"
-                        job["finished_at"] = time.strftime("%Y-%m-%d %H:%M:%S")
-                        # 一次性杀掉该 job 所有在册子进程树（⑨视频/关键帧/报告等），
-                        # 不再只 terminate 单个 _proc —— 那正是停止后视频继续生成的原因。
-                        _cancel_job_runtime(jid, job)
-                        _save_job(jid, job)
-                        self._send_json({"ok": True, "id": jid, "action": "cancelled"})
-                        return
-                    # 已完成/失败的任务直接删除：JobStore.pop 会从唯一数据源
-                    # jobs.db 删行；再清掉历史 .json 备份，避免两份数据重新分叉。
-                    jobs.pop(jid, None)
-                    _delete_job_record(jid)
-                    # 删主任务后，把它的分步/续跑子任务提升，避免出现指向空父的孤儿
-                    promoted = _reparent_children(jid)
-                    self._send_json({"ok": True, "id": jid, "action": "deleted",
-                                     "promoted": promoted})
-                else:
-                    self._send_json({"error": "任务不存在"}, 404)
-            return
-        # ── 单集重跑：用当前 staging.json 重切该集分镜 + 只重出该集视频（不碰 ①–⑤）──
-        if path == "/api/regen-episode":
-            return self._handle_regen_episode(data)
-        # 批量删除 / 清空
-        if path == "/api/jobs":
-            # 【重要】请求体只能读一次：本方法开头已经读进 data 了。
-            # 这里再 self.rfile.read(length) 会阻塞等一个永远不会来的 EOF
-            # （keep-alive 连接没关），直到浏览器超时断开 → ConnectionAbortedError，
-            # 且读回来是空 body → ids 为空 → 点了删除却什么都没删。
-            body = data if isinstance(data, dict) else {}
-            ids = body.get("ids") or []
-            clear_all = bool(body.get("clear_all", False))
-            deleted, cancelled, skipped_running = 0, 0, 0
-            deleted_ids = set()
-            with jobs_lock:
-                targets = list(jobs.keys()) if clear_all else ids
-                for jid in targets:
-                    job = jobs.get(jid)
-                    if not job:
-                        continue
-                    if job.get("status") == "running" or _job_worker_alive(job):
-                        if clear_all:
-                            # 清空只清理已结束的任务；运行中任务正在产出宝贵的中间产物，
-                            # 绝不允许「清空列表」这种「顺手清理」动作把正在跑的任务整个杀掉
-                            # （这正是此前「我没取消任务，后面却整段被跳过」的根因：点了清空，
-                            # 后端对运行中任务执行了 _cancel，导致剩余步骤全部 skipped）。
-                            # 运行中任务保留在列表里继续跑；用户若真要停，用明确的「⏹ 停止」按钮。
-                            skipped_running += 1
-                            continue
-                        # 显式按 id 删除一个运行中任务 = 用户明确的停止意图 → 标记取消。
-                        # 【不要 pop】worker 的 _is_cancelled() 靠 jobs[jid]["_cancel"] 感知取消；
-                        # 旧版 pop 掉之后取消信号失效，后台会把剩余步骤全部跑完（状态却是已取消）。
-                        job["status"] = "cancelled"
-                        job["finished_at"] = time.strftime("%Y-%m-%d %H:%M:%S")
-                        _cancel_job_runtime(jid, job)
-                        _save_job(jid, job)
-                        cancelled += 1
-                        continue
-                    else:
-                        jobs.pop(jid, None)       # 从 jobs.db 删除
-                        _delete_job_record(jid)   # 清历史 .json 备份
-                        deleted_ids.add(jid)
-                        deleted += 1
-                # 循环结束后统一整理父子：只针对「父已删、子仍在」的关系。
-                # 放在循环里会导致父子同时被删时把已删记录提升成幽灵主任务。
-                promoted = 0
-                for jid in deleted_ids:
-                    promoted += _reparent_children(jid, exclude=deleted_ids)
-            self._send_json({"ok": True, "deleted": deleted, "cancelled": cancelled,
-                             "skipped_running": skipped_running, "promoted": promoted})
+        ctx = _Req(path=path, data=data, command=self.command)
+        if self._dispatch(_DELETE_ROUTES, ctx):
             return
         self._send_json({"error": "Not found"}, 404)
 
