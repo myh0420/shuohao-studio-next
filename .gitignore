@@ -70,3 +70,6 @@ webapp/electron/local-config.json
 # 旧版脚本归档（已被现行 gen_frames_v3.py / tenview_spec.py 取代，仅本地留底不入库）
 scripts/历史脚本/
 *.bak-*
+
+# 根目录一次性便利脚本（写死了本机 run 目录 output\run-1792845435\，因机/因次而异，绝不入库）
+/启动视频生成.bat

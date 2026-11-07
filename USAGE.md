@@ -1,5 +1,41 @@
 # shuohao-studio-next 使用说明
 
+## 环境变量参考（速查）
+
+多数变量在对应技能章节也有提到，这里集中列出全部**实际生效**的环境变量，方便排查「某功能找不到 key / 找不到解释器」之类的问题。
+规则：**API 密钥一律走环境变量或 `webapp/credentials.json`（加密），绝不写进代码、镜像或 git**；本机专属路径用变量/本地配置（gitignored）注入，不写死绝对路径。
+
+### 一、API / 凭据类
+
+| 变量 | 用途 | 何时必填 | 说明 |
+|------|------|----------|------|
+| `AGNES_API_KEY` | Agnes 图片 / 视频 / LLM 引擎密钥 | 用 `agnes` profile 时 | 见 Step 3b / Step 9 及各技能 README |
+| `ARK_API_KEY` | 火山 Ark（豆包 Seedream / Seedance）密钥 | 用 `ark` profile 时 | 见「多模型配置中心 / 故障转移」 |
+| `CQ_API_KEY` / `CQ_API_BASE` / `CQ_API_MODEL` | character-qc 漂移检测「远端视觉后端」 | 跑漂移检测时 | `INTEGRATION.md` 有详述 |
+| `CQ_LOCAL_BASE` / `CQ_LOCAL_MODEL` / `CQ_LOCAL_KEY` | 漂移检测「本地视觉网关」（如 OmniStudio 8787） | 可选，不设走远端 | 例：`http://localhost:8787/v1` |
+| `CQ_HTTP_TIMEOUT` / `CQ_HTTP_RETRIES` | 漂移检测单次超时(秒) / 每后端重试 | 可选，默认 `120` / `2` | — |
+| `OPENAI_API_KEY` | character-refs 的 `openai` 引擎 / character-qc 兜底 | 可选 | — |
+| `COMFY_URL` / `COMFY_USER` / `COMFY_PASS` | ComfyUI 本地出图引擎 | 用 `comfyui_local` 时 | `skills/character-refs/references/models.md` |
+| `SHUOHAO_MASTER_KEY` | 凭据加密主密钥：加密 `webapp/credentials.json` 里的 API key（绝不存明文） | 启用凭据加密时 | 可用 `webapp/master_key.json`（gitignored）替代；见 `server.py` / `encrypt_key.py` |
+
+### 二、路径 / 运行时类
+
+| 变量 | 用途 | 何时必填 | 说明 |
+|------|------|----------|------|
+| `SHUOHAO_PYTHON` | 桌面端 Electron 拉起 server 时使用的 **Python 解释器绝对路径** | 可选；不设则回退 `python`/`python3` | 路径匿名化引入：避免写死本机路径，并可锁定 3.13 绕过 PATH 上 3.14 起不来的坑。等价兜底：`webapp/electron/local-config.json`（gitignored）的 `python` 字段 |
+| `SHUOHAO_SKILLS_DIR` | 指向项目 `skills/` 目录；report 脚本与 server 注入子进程时使用 | 通常自动推导，无需手动设 | `server.py` 按仓库结构自动注入 |
+| `SHUOHAO_GATE_LOG_DIR` | 质检门日志 `.gates.jsonl` 的归属 run 目录，避免多任务日志串台 | 自动按 run 注入 | — |
+| `FFMPEG_BIN` / `FFMPEG_PATH`（及 `FFPROBE_BIN` / `FFPROBE_PATH`） | ffmpeg / ffprobe 可执行路径 | 可选 | 不设则按 `vendor/ffmpeg/` → `ffmpeg-static` → 系统 PATH 查找 |
+| `FONT_PATH` | 中文字体路径（合成字幕 / 水印用） | 可选 | 不设则按系统（Win msyh/simhei、mac PingFang、Linux Noto CJK / 文泉驿） |
+| `TEN_VIEW_REFS` | 角色十视图「参考图模式」开关（`both`/`expr`/`mid`/`back`） | 可选，覆盖 config | `skills/character-refs/references/ten-view-prompt.md` |
+| `TTS_GATEWAY` | `finalize.py` 合成有声成片时的 TTS 网关基址 | 可选，默认 `http://127.0.0.1:8787` | `scripts/finalize.py` |
+| `CHAR_REFS_DIR` | `fix_char_face_consistency.py` 的角色参考图目录 | 可选，默认 `character-refs` | — |
+| `CHARACTER_REFS_CONFIG` | character-refs 配置文件路径 | 自测用，默认 `config.local.json` | — |
+| `HTTPS_PROXY` | 出网代理（部分网络需要） | 可选 | 失效端口会拖死全流程，见 `scripts/README.md` |
+
+> 设置示例（PowerShell）：`$env:AGNES_API_KEY = "你的密钥"`；bash：`export AGNES_API_KEY="你的密钥"`。
+> 桌面端本机 Python 若不在 PATH，推荐在 `webapp/electron/local-config.json` 写 `{"python":"C:/.../python.exe"}`，或在启动前 `set SHUOHAO_PYTHON=...`，二者等效。
+
 ## 完整管线
 
 ```
