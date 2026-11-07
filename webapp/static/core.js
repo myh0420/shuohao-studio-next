@@ -1,0 +1,501 @@
+// 由 index.html 拆出：导航 / Toast / 预览 / 版本同步 / 产出目录 URL / 全局状态声明
+// 顶层函数保持全局，供 HTML 内联 onclick/onchange 调用
+
+const API = '';
+let currentJobId = null;
+let pollTimer = null;
+let jobsTimer = null;     // 任务列表页轮询（实时刷新列表 + 详情弹窗步骤）
+let _detailJid = null;    // 当前打开详情弹窗的任务 id（用于实时刷新步骤）
+
+// ── 导航 ───────────────────────────────────────────
+document.querySelectorAll('.nav-item').forEach(el => {
+  el.addEventListener('click', () => switchPage(el.dataset.page));
+});
+
+function switchPage(page) {
+  document.querySelectorAll('.nav-item').forEach(el => el.classList.remove('active'));
+  document.querySelector(`.nav-item[data-page="${page}"]`)?.classList.add('active');
+  document.querySelectorAll('.panel').forEach(el => el.classList.remove('active'));
+  document.getElementById('page-' + page)?.classList.add('active');
+  // 任务页切成「操作行固定 + 列表独立滚动」布局；离开时还原成整页滚动
+  document.querySelector('.content')?.classList.toggle('jobs-mode', page === 'jobs');
+
+  const titles = {
+    dashboard: ['概览', '短剧制作全流程自动化'],
+    newjob: ['新建任务', '输入小说原文，一键生成视频'],
+    jobs: ['任务列表', '查看所有运行历史'],
+    config: ['配置', 'API Key 与项目设置'],
+    skills: ['Skill 编辑', '在线编辑各技能 SKILL.md，保存自动快照'],
+  };
+  const [t, s] = titles[page] || ['', ''];
+  document.getElementById('pageTitle').textContent = t;
+  document.getElementById('pageSub').textContent = s;
+
+  if (page === 'dashboard') { loadDashboard(); startDashboardPolling(); }
+  else stopDashboardPolling();
+  if (page === 'jobs') { refreshJobs(); startJobsPolling(); }
+  else { stopJobsPolling(); }
+  if (page === 'config') { loadConfig(); loadMasterKeyStatus(); }
+  if (page === 'skills') loadSkillList();
+}
+
+// ── Toast ──────────────────────────────────────────
+function toast(msg, type = 'success') {
+  const el = document.getElementById('toast');
+  el.textContent = msg;
+  el.className = 'toast show ' + type;
+  setTimeout(() => el.classList.remove('show'), 3000);
+}
+
+// ── 预览脚本 ──────────────────────────────────────
+function previewScript() {
+  const params = {
+    episodes: document.getElementById('episodes').value,
+    episodeSeconds: document.getElementById('episodeSeconds').value,
+    genre: document.getElementById('genre').value,
+    look: document.getElementById('look').value,
+    resolution: document.getElementById('resolution').value,
+    segDuration: document.getElementById('segDuration').value,
+    skipSceneProps: document.getElementById('skipSceneProps').checked,
+    skipVideo: document.getElementById('skipVideo').checked,
+    skipQC: document.getElementById('skipQC').checked,
+    videoGrade: document.getElementById('videoGrade').checked,
+    episodeGrade: document.getElementById('episodeGrade').checked,
+  };
+  const skipFlags = [
+    params.skipSceneProps ? '-SkipSceneProps' : null,
+    params.skipVideo ? '-SkipVideoGeneration' : null,
+    params.skipQC ? '-SkipDriftQC' : null,
+  ].filter(Boolean);
+  const preview = `run-full-pipeline.ps1` +
+    ` -Novel "input.txt"` +
+    ` -Output "output"` +
+    ` -Episodes ${params.episodes}` +
+    ` -EpisodeSeconds ${params.episodeSeconds}` +
+    ` -Genre "${params.genre}"` +
+    ` -Look ${params.look}` +
+    ` -Resolution ${params.resolution}` +
+    ` -SegDuration ${params.segDuration}` +
+    ` -VideoGrade:$${params.videoGrade}` +
+    ` -EpisodeGrade:$${params.episodeGrade}` +
+    (skipFlags.length ? ' ' + skipFlags.join(' ') : '');
+  navigator.clipboard.writeText(preview).then(() => toast('脚本已复制到剪贴板'));
+}
+
+// ── 前端代码版本静默同步 ────────────────────────────────────────
+// 改了 index.html 后，已打开的页面不必手动 Ctrl+F5：轮询里定期比对 app-build.json，
+// 版本不一致且页面空闲时自动静默重载一次并恢复当前页签。这只在「代码升级」时发生，
+// 与进度更新无关 —— 进度永远是增量 patch，不刷新页面。
+const APP_BUILD = '20261107-1';
+let _lastBuildCheck = 0;
+async function checkAppBuild() {
+  if (Date.now() - _lastBuildCheck < 30000) return;   // 30s 节流，不给轮询加负担
+  _lastBuildCheck = Date.now();
+  try {
+    const r = await fetch(API + '/static/app-build.json?_t=' + Date.now(), { cache: 'no-store' });
+    const d = await r.json();
+    if (!d.build || d.build === APP_BUILD) return;
+    if (sessionStorage.getItem('appSyncedBuild') === d.build) return;   // 防重复 / 防循环
+    const ae = document.activeElement;
+    // ★ 有任务在跑时绝不静默重载：reload 会丢掉 currentJobId / pollJob / 停止按钮，
+    //   用户看到空白进度容易误判「任务没跑」再点一次开始 → 同一目录双跑。
+    //   等所有任务结束、页面空闲后再同步新版前端。
+    const anyRunning = (Array.isArray(_lastJobsData)
+      && _lastJobsData.some(j => j && j.status === 'running'))
+      || (typeof currentJobId !== 'undefined' && !!currentJobId);
+    const busy = anyRunning
+      || (typeof _detailModal !== 'undefined' && !!_detailModal)
+      || (typeof _selectedJobIds !== 'undefined' && _selectedJobIds && _selectedJobIds.size)
+      || (typeof _jobsInteractUntil !== 'undefined' && Date.now() < _jobsInteractUntil)
+      || /^(INPUT|TEXTAREA|SELECT)$/.test((ae && ae.tagName) || '');
+    if (busy) return;   // 用户正在操作或有任务在跑 → 推迟到下一轮，绝不打断
+    const active = (document.querySelector('.panel.active')?.id || '').replace(/^page-/, '') || 'dashboard';
+    sessionStorage.setItem('appSyncedBuild', d.build);
+    sessionStorage.setItem('appResumePage', active);
+    location.reload();
+  } catch (_) { /* 版本文件取不到就当没有升级，不影响任何功能 */ }
+}
+
+async function refreshJobs() {
+  try {
+    const res = await fetch(API + '/api/jobs?with_steps=1');
+    const jobs = await res.json();
+    _jobsFetchFails = 0;
+    renderJobs(jobs, true);   // 手动刷新 / 增删改后强制重绘
+    updateJobsHint(jobs);
+    renderRecentJobs(jobs, true);   // 概览与列表用同一份数据，操作后立刻同步（不必等 5s 轮询）
+    patchJobProgress(jobs);         // 幂等：文本一致就一个 DOM 操作都不做
+  } catch (e) { _jobsFetchFails += 1; updateJobsHint(null); console.error(e); }
+}
+
+// 任务列表页轮询：每 2s 刷新列表；若详情弹窗开着，同步刷新其步骤（与新建页一致，实时可见）
+function startJobsPolling() {
+  if (jobsTimer) return;
+  jobsTimer = setInterval(pollJobsPage, 2000);
+}
+function stopJobsPolling() {
+  if (jobsTimer) { clearInterval(jobsTimer); jobsTimer = null; }
+}
+function pollJobsPage() {
+  fetch(API + '/api/jobs?with_steps=1').then(r => r.json()).then(jobs => {
+    _jobsFetchFails = 0;
+    patchJobProgress(jobs);   // 先静默增量更新进度文字，不碰卡片结构
+    checkAppBuild();          // 前端代码版本自检（30s 节流），有新版才在空闲时静默同步
+    renderJobs(jobs);   // 只有卡片结构变化才重绘：既不冲掉勾选，也不打断正在进行的点击
+    updateJobsHint(jobs);
+    if (_detailJid) {
+      fetch(API + '/api/job/' + _detailJid).then(r => r.json()).then(job => {
+        if (!job.error) refreshDetail(job);
+      }).catch(() => {});
+    }
+  }).catch(() => { _jobsFetchFails += 1; updateJobsHint(null); });
+}
+
+// 单条步骤渲染（新建页 / 详情弹窗 / 增量 patch 共用同一份 HTML，保证缓存比对可靠）
+function renderStepHtml(s) {
+  // 「阶段跳过」不是失败：旧版 skip 落到最后的 ✗，让「只跑素材阶段」看起来像剧本/分镜挂了。
+  const icon = s.status === 'ok' ? '✓' : s.status === 'running' ? '⟳'
+    : (s.status === 'warn' || s.status === 'timeout') ? '△'
+    : s.status === 'skip' ? '⊘' : s.status === 'cancelled' ? '⏹' : '✗';
+  const full = (s.stderr || '').trim();
+  const err = full.split('\n')[0].slice(0, 60);
+  // 完整错误挂 title：以前只看得到 60 字残句（如「HTTP 40」），真实 401 响应体被吞掉。
+  const tip = full ? esc(full.slice(0, 1500)).replace(/"/g, '&quot;') : '';
+  return `<div class="step-row" style="padding:4px 8px;border-radius:4px;margin-bottom:4px;background:var(--surface2);">${icon} <b>${esc(s.name)}</b> ${err ? '<span style="color:var(--text2);margin-left:8px;cursor:help;" title="' + tip + '">' + esc(err) + '</span>' : ''}</div>`;
+}
+function renderStepsHtml(steps) {
+  if (!steps || !steps.length) return '<div class="step-empty" style="color:var(--text2);">暂无步骤记录</div>';
+  return steps.map(renderStepHtml).join('');
+}
+
+// ── 产出目录 URL 统一构造 ──────────────────────────────
+// output_rel 在 Windows 上是 "output\run-xxx"（反斜杠）。以前整串 encodeURIComponent
+// 变成 output%5Crun-xxx，浏览器/代理对 %5C 的处理并不一致，中文文件名也没逐段编码。
+// 统一改成「正斜杠 + 逐段编码」，列表 / 详情 / 向导 / 概览全部走这里。
+function outRelClean(v) {
+  return String(v || '').replace(/\\/g, '/').replace(/^\/+|\/+$/g, '');
+}
+function outputHref(v, suffix) {
+  const p = outRelClean(v);
+  return p ? '/api/output/' + p.split('/').map(encodeURIComponent).join('/') + (suffix || '') : '';
+}
+function outputLink(out, suffix, label, cls, ready) {
+  const href = outputHref(out, suffix);
+  if (!href) return '';
+  // 只有明确 false 才禁用；老服务没下发该字段时保持原来的可点行为
+  if (ready === false) {
+    return `<span class="${cls}" style="opacity:.5;cursor:not-allowed;" title="对应文件还没生成，先跑完 ⑧报告 / ⑦分镜 / ⑪合集 步骤">${label}（未生成）</span>`;
+  }
+  return `<a href="${href}" target="_blank" class="${cls}">${label}</a>`;
+}
+// 列表顶部提示：①服务掉线（此时链接必然打不开）②多个任务共用同一产出目录
+function updateJobsHint(jobs) {
+  const el = document.getElementById('jobsHint');
+  if (!el) return;
+  const parts = [];
+  if (_jobsFetchFails >= 2) {
+    parts.push('<div style="color:var(--danger,#ff7675);">⚠ 本地服务 127.0.0.1:8765 没有响应：当前列表是上次加载的缓存，报告/合集链接现在打不开。请重新双击 <b>start-desktop.bat</b>（或 <b>start-webapp.bat</b>）启动服务。</div>');
+  }
+  if (jobs && jobs.length) {
+    const kids = jobs.filter(j => j.parent_id).length;
+    if (kids) {
+      parts.push(`<div>ℹ️ 列表按「主任务 → 子任务」分组：其中 ${kids} 条是六步向导单步重跑或重启续跑产生的子任务，共用主任务的产出目录，不新建 run 文件夹；报告/合集是同一份共享文件。点主任务上的「收起 / 展开」可折叠子任务。</div>`);
+    }
+  }
+  el.innerHTML = parts.join('');
+  el.style.display = parts.length ? 'block' : 'none';
+}
+
+// 「卡片结构」签名：只在状态 / 按钮 / 层级 / 产物标记等结构变化时整块重绘。
+// 轮询每 2s 调一次，若无条件 innerHTML 重建，会把所有 checkbox 换成未选中的新节点。
+// ★ 刻意不把 steps 放进签名：步骤推进属于「进度」，由 patchJobProgress 定点改文本，
+//   不该触发卡片重建。这样任务跑一整晚，卡片 DOM 也不会因为步骤增长被反复推倒重来。
+function jobsListSignature(jobs) {
+  return jobs.map(j => {
+    return [j.id, j.status, j.started_at, j.output || '', j.fallback_enabled ? 1 : 0,
+            j.report_ready ? 1 : 0, j.episodes_ready ? 1 : 0,
+            j.parent_id || '', j.run_kind || '', (j.stage_plan || []).join(','),
+            j.child_count || 0].join('|');
+  }).join('\n');
+}
+// 六步向导 stage key → 中文短名（列表/详情里标明子任务这次只跑了哪一步）
+const STAGE_LABEL = {
+  project: '① 项目', script: '④ 剧本', assets: '②③⑥ 素材',
+  storyboard: '⑤⑦ 分镜', generate: '⑧⑨ 生成', assembly: '⑩⑪ 拼接'
+};
+function runKindLabel(j) {
+  if (j.parent_id || j.run_kind === 'restart' || j.run_kind === 'stage')
+    return j.run_kind === 'stage' ? '分步任务' : '续跑任务';
+  return '主任务';
+}
+function stagePlanLabel(j) {
+  const plan = j.stage_plan || [];
+  if (!plan.length) return '';
+  return plan.map(s => STAGE_LABEL[s] || String(s)).join('、');
+}
+// 列表卡片上的实时进度行。
+// 旧版 /api/jobs 不带 steps，下面这段判断永远为假 → 重启后卡片只剩「运行中...」三个字，
+// 用户会误以为任务没在跑。现在列表/概览请求统一带 with_steps=1，这里就能显示当前步骤。
+function _jobProgressParts(j) {
+  const steps = j.steps || [];
+  if (!steps.length) {
+    return j.status === 'running'
+      ? { label: '⟳', name: '已重启，等待首个步骤回传…', icon: '', count: '', hot: true }
+      : null;
+  }
+  const running = steps.slice().reverse().find(s => s.status === 'running');
+  const cur = running || steps[steps.length - 1];
+  const icon = cur.status === 'running' ? '⟳' : cur.status === 'ok' ? '✓'
+    : (cur.status === 'warn' || cur.status === 'timeout') ? '△'
+    : cur.status === 'skip' ? '⊘' : cur.status === 'cancelled' ? '⏹' : '✗';
+  return {
+    label: running ? '正在执行' : '最新',
+    name: cur.name || '', icon,
+    count: ' · 共 ' + steps.length + ' 步',
+    hot: !!running,
+  };
+}
+function _jobProgressStyle(p) {
+  return 'margin-top:4px;' + (p.hot ? 'color:var(--primary,#4a7dff);' : '');
+}
+function _jobProgressLine(j) {
+  const p = _jobProgressParts(j);
+  if (!p) return '';
+  // 结构固定 + 稳定 data 属性：轮询时只改下面几个 span 的 textContent，不重建任何节点
+  return `<div class="job-meta jp" data-progress-for="${esc(j.id || '')}" style="${_jobProgressStyle(p)}">`
+       + `<span class="jp-label">${esc(p.label)}</span>: <span class="jp-name">${esc(p.name)}</span> `
+       + `<span class="jp-icon">${esc(p.icon)}</span><span class="jp-count">${esc(p.count)}</span></div>`;
+}
+// 增量静默更新：任务卡片（列表页 + 概览页共用同一个选择器）的进度行按 jid 定点 patch。
+// 数据没变时一个 DOM 操作都不做，因此不会出现整块 innerHTML 重建导致的闪烁 /
+// 勾选框被替换 / 滚动位置跳动；卡片结构变化（状态、按钮、新增任务）才交给 renderJobs 重绘。
+function patchJobProgress(jobs) {
+  const byId = {};
+  (jobs || []).forEach(j => { byId[j.id] = j; });
+  document.querySelectorAll('[data-progress-for]').forEach(node => {
+    const j = byId[node.dataset.progressFor];
+    if (!j) return;
+    const p = _jobProgressParts(j);
+    if (!p) return;   // 非 running 且无步骤：留着旧文案，结构重绘时自然会处理
+    const set = (cls, val) => {
+      const el = node.querySelector('.' + cls);
+      if (el && el.textContent !== val) el.textContent = val;
+    };
+    set('jp-label', p.label); set('jp-name', p.name);
+    set('jp-icon', p.icon); set('jp-count', p.count);
+    const want = _jobProgressStyle(p);
+    if (node.getAttribute('style') !== want) node.setAttribute('style', want);
+  });
+}
+// 单张任务卡片。isChild=true 时缩进，并说明它共用主任务的产出目录。
+// opts: { check: 是否显示批量勾选框（概览不显示）, toggleFn: 折叠按钮调用的函数名 }
+// 任务列表页 / 概览「最近任务」共用本函数，保证两处的分组、徽标、目录、步骤与操作按钮完全一致。
+function jobCardHtml(j, isChild, childCount, collapsed, opts = {}) {
+  const outName = outRelClean(j.output).split('/').pop();
+  const plan = stagePlanLabel(j);
+  const badge = isChild
+    ? `<span class="job-badge sub" title="沿用主任务的产出目录，不新建 run 文件夹">↳ ${runKindLabel(j)}${plan ? ' · ' + esc(plan) : ''}</span>`
+    : `<span class="job-badge main" title="该产出目录的主记录">主任务</span>`;
+  const toggle = (!isChild && childCount)
+    ? `<button class="job-toggle" onclick="${opts.toggleFn || 'toggleJobChildren'}('${j.id}')" title="折叠/展开该主任务下的分步与续跑任务">${collapsed ? '▸ 展开' : '▾ 收起'} ${childCount} 个子任务</button>`
+    : '';
+  const checkbox = (opts.check !== false && j.status !== 'running')
+    ? `<input type="checkbox" class="job-check" data-id="${j.id}" ${_selectedJobIds.has(j.id) ? 'checked' : ''} onchange="onJobCheckChange(this)" style="width:16px;height:16px;cursor:pointer;flex-shrink:0;">`
+    : '';
+  return `
+    <div class="job-card${isChild ? ' child' : ''}">
+      ${checkbox}
+      <div class="job-status ${j.status}">${j.status === 'running' ? '⟳' : j.status === 'done' ? '✓' : '✗'}</div>
+      <div class="job-info">
+        <div class="job-title">${badge}${j.id}</div>
+        <div class="job-meta">${j.started_at} · ${j.status === 'done' ? '完成' : j.status === 'running' ? '运行中...' : j.status === 'cancelled' ? '已取消' : '失败'}</div>
+        ${outName ? `<div class="job-meta" style="margin-top:3px;">📁 ${esc(outName)}${isChild ? ' · <span title="报告/合集是产出目录级共享文件，主任务与所有子任务打开的是同一份">与主任务共用同一目录</span>' : (childCount ? ` · <span title="含分步/续跑子任务">含 ${childCount} 个子任务</span>` : '')}</div>` : ''}
+        ${_jobProgressLine(j)}
+      </div>
+      ${toggle}
+      ${j.output ? outputLink(j.output, '/report.html', '📄 报告', 'btn btn-secondary btn-sm', j.report_ready) : ''}
+      ${j.output && j.episodes_ready !== false ? outputLink(j.output, '/frames/episodes.html', '🎬 合集', 'btn btn-secondary btn-sm', j.episodes_ready) : ''}
+      <button class="btn btn-${j.fallback_enabled ? 'success' : 'secondary'} btn-sm" title="失败/取消后自动重启续跑（仅本任务）" onclick="toggleFallback('${j.id}', ${j.fallback_enabled ? 'false' : 'true'})">${j.fallback_enabled ? '🛡️ 兜底开' : '🛡️ 兜底'}</button>
+      ${(j.status === 'error' || j.status === 'cancelled') ? `<button class="btn btn-primary btn-sm" onclick="restartJob('${j.id}', this)">🔄 重启</button>` : ''}
+      ${j.status === 'running' ? `<button class="btn btn-danger btn-sm" onclick="stopJob('${j.id}')">⏹ 停止</button>` : ''}
+      <button class="btn btn-secondary btn-sm" onclick="showJobDetail('${j.id}')">👁 详情</button>
+      ${j.status !== 'running' ? `<button class="btn btn-secondary btn-sm" onclick="deleteJob('${j.id}')">🗑</button>` : ''}
+    </div>`;
+}
+function _toggleJobCollapse(jid) {
+  if (_collapsedJobIds.has(jid)) _collapsedJobIds.delete(jid);
+  else _collapsedJobIds.add(jid);
+}
+function toggleJobChildren(jid) {
+  _toggleJobCollapse(jid);
+  _jobsInteractUntil = Date.now() + 1500;   // 冻结轮询重绘，避免刚点完就被覆盖
+  renderJobs(_lastJobsData, true);
+}
+function toggleRecentChildren(jid) {
+  _toggleJobCollapse(jid);
+  renderRecentJobs(_lastDashboardJobs, true);
+}
+
+// 通用分组：主任务为组头，子任务按开始时间升序挂在下面。
+// 任务列表页与概览「最近任务」共用，保证两处的层级、徽标、目录、步骤、按钮完全一致。
+// opts.sortBy = 'activity' 时按「组内最近活动」排序（概览用）；默认按主任务开始时间倒序（列表页用）。
+// opts.limit > 0 时只保留前 N 组。
+function buildJobGroups(jobs, opts = {}) {
+  const byId = new Map(jobs.map(j => [j.id, j]));
+  // 沿 parent_id 追溯到根主任务：父记录已删（孤儿）就自成一组；
+  // 父记录本身又是子任务（异常链）时也一并挂到根下，不会被拆成独立顶层或凭空消失。
+  // seen 防脏数据成环。
+  const rootOf = (j) => {
+    const seen = new Set([j.id]);
+    let cur = j;
+    while (cur.parent_id && byId.has(cur.parent_id) && !seen.has(cur.parent_id)) {
+      seen.add(cur.parent_id);
+      cur = byId.get(cur.parent_id);
+    }
+    return cur;
+  };
+  const buckets = new Map();
+  jobs.forEach(j => {
+    const root = rootOf(j);
+    if (!buckets.has(root.id)) buckets.set(root.id, { main: root, kids: [] });
+    if (j.id !== root.id) buckets.get(root.id).kids.push(j);
+  });
+  const groups = Array.from(buckets.values()).map(g => {
+    g.kids.sort((a, b) => String(a.started_at || '').localeCompare(String(b.started_at || '')));
+    const latest = g.kids.reduce((m, k) => {
+      const t = String(k.started_at || '');
+      return t > m ? t : m;
+    }, String(g.main.started_at || ''));
+    return { main: g.main, kids: g.kids, latest };
+  });
+  // 列表页按主任务开始时间倒序；概览可按组内最近活动改排
+  groups.sort((a, b) => String(b.main.started_at || '').localeCompare(String(a.main.started_at || '')));
+  if (opts.sortBy === 'activity') groups.sort((a, b) => b.latest.localeCompare(a.latest));
+  if (opts.limit > 0) groups.length = Math.min(groups.length, opts.limit);
+  return groups;
+}
+function renderJobGroupedHtml(groups, opts = {}) {
+  return groups.map(({ main, kids }) => {
+    const collapsed = _collapsedJobIds.has(main.id);
+    // 折叠只切 display，子任务 DOM 仍在：全选/勾选状态不会被折叠动作清掉
+    const childHtml = kids.length
+      ? `<div class="job-children" data-parent="${main.id}" style="${collapsed ? 'display:none;' : ''}">${kids.map(k => jobCardHtml(k, true, 0, false, opts)).join('')}</div>`
+      : '';
+    return jobCardHtml(main, false, kids.length, collapsed, opts) + childHtml;
+  }).join('');
+}
+function renderJobs(jobs, force = false) {
+  const sig = jobsListSignature(jobs);
+  // 数据未变、或用户正在列表内交互 → 本轮跳过重绘（签名不落盘，下一轮仍会补上）
+  if (!force && (sig === _lastJobsSig || Date.now() < _jobsInteractUntil)) return;
+  _lastJobsSig = sig;
+  _lastJobsData = jobs || [];
+  const el = document.getElementById('jobsList');
+  if (!el) return;
+  const prevScroll = el.scrollTop;   // 重绘后恢复，否则每次刷新都被弹回列表顶部
+  if (!jobs.length) {
+    el.innerHTML = '<div class="empty"><div class="empty-icon">📭</div><div>还没有任务</div></div>';
+    el.scrollTop = 0;
+    updateJobsHint(jobs);
+    syncJobSelection();
+    return;
+  }
+  updateJobsHint(jobs);
+  el.innerHTML = renderJobGroupedHtml(buildJobGroups(jobs), { check: true, toggleFn: 'toggleJobChildren' });
+  el.scrollTop = prevScroll;
+  syncJobSelection();
+}
+// 折叠的子任务 DOM 仍在（为了保留勾选状态），但不应参与全选 / 批量删除，
+// 否则「全选」会顺手删掉用户当前看不见的子任务。
+function _jobCheckHidden(c) {
+  const box = c.closest ? c.closest('.job-children') : null;
+  return !!(box && box.style.display === 'none');
+}
+function visibleJobChecks() {
+  return Array.from(document.querySelectorAll('#jobsList .job-check')).filter(c => !_jobCheckHidden(c));
+}
+// 同步全选框与「删除选中」按钮状态
+function syncJobSelection() {
+  const all = Array.from(document.querySelectorAll('#jobsList .job-check'));
+  const checks = all.filter(c => !_jobCheckHidden(c));
+  const selAll = document.getElementById('selectAll');
+  const btn = document.getElementById('deleteSelectedBtn');
+  // 已被删除、或状态变成 running（不再可勾选）的任务从记忆里清掉。
+  // 这里按全部 DOM（含折叠隐藏项）判断存在性，避免折叠一次就丢掉已勾选记录。
+  const visible = new Set(all.map(c => c.dataset.id));
+  for (const id of Array.from(_selectedJobIds)) if (!visible.has(id)) _selectedJobIds.delete(id);
+  const n = checks.filter(c => c.checked).length;
+  if (selAll) {
+    selAll.checked = checks.length > 0 && n === checks.length;
+    selAll.indeterminate = n > 0 && n < checks.length;
+  }
+  if (btn) {
+    btn.disabled = n === 0;
+    btn.textContent = n > 0 ? `🗑 删除选中(${n})` : '🗑 删除选中';
+  }
+}
+// 单个任务的勾选变化 → 写回持久状态（重绘后由 _selectedJobIds 恢复）
+function onJobCheckChange(box) {
+  if (box.checked) _selectedJobIds.add(box.dataset.id);
+  else _selectedJobIds.delete(box.dataset.id);
+  syncJobSelection();
+}
+// 全选 / 取消全选（只针对非运行任务）
+function toggleSelectAll(box) {
+  if (!box.checked) {
+    // 取消全选要连折叠隐藏的一起清干净，避免留下看不见却仍会被删的选中项
+    document.querySelectorAll('#jobsList .job-check').forEach(c => { c.checked = false; });
+    _selectedJobIds.clear();
+  } else {
+    visibleJobChecks().forEach(c => {
+      c.checked = true;
+      _selectedJobIds.add(c.dataset.id);
+    });
+  }
+  syncJobSelection();
+}
+// 删除选中的任务（运行中任务会被停止而非删除）
+async function deleteSelectedJobs() {
+  const ids = visibleJobChecks().filter(c => c.checked).map(c => c.dataset.id);
+  if (!ids.length) return;
+  if (!confirm(`确定删除选中的 ${ids.length} 个任务吗？`)) return;
+  try {
+    const res = await fetch(API + '/api/jobs', {
+      method: 'DELETE',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ ids })
+    });
+    const d = await res.json();
+    if (!res.ok) throw new Error(d.error || '删除失败');
+    const parts = [];
+    if (d.deleted) parts.push(`删除 ${d.deleted} 个`);
+    if (d.cancelled) parts.push(`停止 ${d.cancelled} 个运行中`);
+    ids.forEach(id => _selectedJobIds.delete(id));
+    toast(parts.length ? parts.join('，') : '操作成功');
+    refreshJobs();
+  } catch (e) {
+    toast('删除失败: ' + e.message, 'error');
+  }
+}
+// 清空全部任务（运行中先停止，其余删除）
+async function clearAllJobs() {
+  if (!confirm('确定清空全部任务吗？\n仅删除「已完成/失败/已取消」的任务；运行中任务会保留并继续跑（不会因清空而被中断）。')) return;
+  try {
+    const res = await fetch(API + '/api/jobs', {
+      method: 'DELETE',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ clear_all: true })
+    });
+    const d = await res.json();
+    if (!res.ok) throw new Error(d.error || '清空失败');
+    const parts = [];
+    if (d.deleted) parts.push(`删除 ${d.deleted} 个`);
+    if (d.skipped_running) parts.push(`${d.skipped_running} 个运行中任务保留`);
+    _selectedJobIds.clear();
+    toast(parts.length ? '已清空：' + parts.join('，') : '已清空');
+    refreshJobs();
+  } catch (e) {
+    toast('清空失败: ' + e.message, 'error');
+  }
+}
+

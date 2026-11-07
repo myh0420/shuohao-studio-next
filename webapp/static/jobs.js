@@ -1,0 +1,572 @@
+// 由 index.html 拆出：任务提交 / 轮询 / 列表 / 停止 / 重启 / 详情 / 重试关键帧
+// 顶层函数保持全局，供 HTML 内联 onclick/onchange 调用
+
+// ── 提交任务 ───────────────────────────────────────
+async function submitJob() {
+  if (getMode() === 'step') return submitStepJob();
+  const text = document.getElementById('novelText').value.trim();
+  // 检查是否上传了 outline.json
+  const outlineData = window._outlineData;
+  // 单集时长唯一真相源（秒）。default_duration（分钟）只作遗留兼容，不参与任何计算。
+  const epSec = parseInt(document.getElementById('episodeSeconds').value, 10) || 120;
+
+  const btn = document.getElementById('runBtn');
+  btn.disabled = true;
+  btn.textContent = '⏳ 运行中...';
+
+  document.getElementById('progressCard').style.display = 'block';
+  document.getElementById('progressLog').textContent = '正在提交任务...\n';
+
+  try {
+    const res = await fetch(API + '/api/run', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        novel_text: text,
+        outline_data: outlineData,
+        default_episodes: parseInt(document.getElementById('episodes').value) || 5,
+        default_episode_seconds: epSec,
+        default_duration: Math.round(epSec / 60 * 100) / 100,
+        default_genre: document.getElementById('genre').value || '仙侠古风',
+        default_look: document.getElementById('look').value || 'xianxia-cinematic',
+        default_resolution: document.getElementById('resolution').value || '720P',
+        default_duration_seconds: parseInt(document.getElementById('segDuration').value) || 10,
+        skip_scene_props: document.getElementById('skipSceneProps').checked,
+        skip_video_generation: document.getElementById('skipVideo').checked,
+        skip_drift_qc: document.getElementById('skipQC').checked,
+        video_grade: document.getElementById('videoGrade').checked,
+        episode_grade: document.getElementById('episodeGrade').checked,
+      }),
+    });
+    const data = await res.json();
+    if (data.error) throw new Error(data.error);
+
+currentJobId = data.id;
+      const _stopBtn = document.getElementById('stopRunBtn');
+      if (_stopBtn) { _stopBtn.style.display = ''; _stopBtn.disabled = false; _stopBtn.textContent = '⏹ 停止任务'; }
+      toast('任务已提交: ' + data.id);
+      document.getElementById('progressLog').textContent = '流水线启动中，等待步骤回传...\n';
+      pollJob(data.id);
+  } catch (e) {
+      toast('提交失败: ' + e.message, 'error');
+    btn.disabled = false;
+    btn.textContent = '🚀 开始制作';
+  }
+}
+
+// ── 轮询任务状态 ───────────────────────────────────
+function pollJob(jid) {
+  if (pollTimer) clearInterval(pollTimer);
+  pollTimer = setInterval(async () => {
+    try {
+      const res = await fetch(API + '/api/job/' + jid);
+      const job = await res.json();
+      updateProgress(job);
+      // 后端已标 cancelled 但 steps 里仍有 running 步骤 = 还有子进程没退干净。
+      // 旧版在这里立刻停轮询并隐藏「停止」，用户以为停了，后台却继续一段段出视频。
+      const _stillRunning = (job.steps || []).some(s => s.status === 'running');
+      if (job.status === 'cancelled' && _stillRunning) {
+        const _stopBtnNow = document.getElementById('stopRunBtn');
+        if (_stopBtnNow) { _stopBtnNow.style.display = ''; _stopBtnNow.disabled = false; _stopBtnNow.textContent = '⏹ 强制停止'; }
+        return;   // 继续轮询，直到后端真正收尾
+      }
+      if (job.status === 'done' || job.status === 'error' || job.status === 'cancelled') {
+        clearInterval(pollTimer);
+        const _stopBtn = document.getElementById('stopRunBtn');
+        if (_stopBtn) _stopBtn.style.display = 'none';
+        const btn = document.getElementById('runBtn');
+        btn.disabled = false;
+        btn.textContent = job.status === 'done' ? '✅ 完成' : job.status === 'cancelled' ? '⏹ 已取消' : '❌ 失败';
+        if (job.status === 'cancelled') {
+          toast('任务已停止；已完成的产物保留，可在任务列表「🔄 重启」续跑');
+        }
+        if (job.status === 'done') {
+          const w = job.warnings || [];
+          toast(w.length ? `制作完成，但有 ${w.length} 条告警（见任务详情）` : '制作完成！');
+          if (w.length) {
+            const card0 = document.getElementById('progressCard');
+            const box = document.createElement('div');
+            box.style.cssText = 'margin-top:12px;padding:10px;border-radius:6px;background:rgba(255,196,0,.1);font-size:12px;line-height:1.7;';
+            box.innerHTML = '<b>⚠ 告警</b><br>' + w.slice(0, 8).map(esc).join('<br>')
+              + (w.length > 8 ? `<br>…另有 ${w.length - 8} 条，见任务详情` : '');
+            card0.appendChild(box);
+          }
+          // 显示报告链接
+          if (job.output_rel) {
+            const card = document.getElementById('progressCard');
+            const link = document.createElement('a');
+            link.href = outputHref(job.output_rel, '/report.html');
+            link.target = '_blank';
+            link.className = 'btn btn-primary';
+            link.style.marginTop = '12px';
+            link.textContent = '📄 查看报告';
+            card.appendChild(link);
+            const sblink = document.createElement('a');
+            sblink.href = outputHref(job.output_rel, '/storyboard/storyboard-report.html');
+            sblink.target = '_blank';
+            sblink.className = 'btn btn-secondary';
+            sblink.style.marginTop = '12px';
+            sblink.style.marginLeft = '8px';
+            sblink.textContent = '🎬 分镜报告';
+            card.appendChild(sblink);
+            const elink = document.createElement('a');
+            elink.href = outputHref(job.output_rel, '/frames/episodes.html');
+            elink.target = '_blank';
+            elink.className = 'btn btn-secondary';
+            elink.style.marginTop = '12px';
+            elink.style.marginLeft = '8px';
+            elink.textContent = '🎬 合集视频';
+            card.appendChild(elink);
+          }
+        } else {
+          toast('制作失败，请查看日志', 'error');
+        }
+      }
+    } catch (e) { /* 忽略轮询错误 */ }
+  }, 1500);
+}
+
+function updateProgress(job) {
+  const log = document.getElementById('progressLog');
+  const indicator = document.getElementById('stepIndicator');
+
+  // 更新步骤指示器：按 ①~⑪ 十一个阶段聚合（子步骤如 ⑨视频-E01 / ⑪合集-E01 归入对应阶段）
+  if (job.steps) {
+    const STAGES = [
+      ['①', '① 大纲'], ['②', '② 角色'], ['③', '③ 美术'], ['④', '④ 剧本'],
+      ['⑤', '⑤ 站位'], ['⑥', '⑥ 圣经卡'], ['⑦', '⑦ 分镜'], ['⑧', '⑧ 报告'],
+      ['⑨', '⑨ 视频'], ['⑩', '⑩ 漂移检测'],       ['⑪', '⑪ 合集视频'],
+      ['⑫', '⑫ 成片']
+    ];
+    const html = STAGES.map(([k, label]) => {
+      const sub = job.steps.filter(s => (s.name || '').trim().startsWith(k));
+      let status = 'pending';
+      if (sub.length) {
+        if (sub.some(s => s.status === 'running')) status = 'running';
+        else if (sub.some(s => s.status === 'fail' || s.status === 'timeout' || s.status === 'error')) status = 'fail';
+        else if (sub.some(s => s.status === 'ok')) status = 'ok';
+        else if (sub.every(s => s.status === 'skip')) status = 'skip';
+      }
+      const cls = status === 'ok' ? 'done' : status === 'fail' ? 'fail' : status === 'running' ? 'running' : status === 'skip' ? 'skip' : 'pending';
+      const icon = status === 'ok' ? '✓' : status === 'running' ? '⟳' : status === 'fail' ? '✗' : status === 'skip' ? '⊘' : '○';
+      return `<div class="step ${cls}"><span class="step-num">${icon}</span>${label}</div>`;
+    }).join('');
+    indicator.innerHTML = html;
+  }
+
+    // 更新日志：每步显示其自身的开始/结束时间（不再用 new Date() 的实时时间，
+    // 否则所有环节会显示同一时刻、且随时间跳动）
+    if (job.steps) {
+      const lines = job.steps.map(s => {
+        const hh = (t) => (t || '').split(' ')[1] || '';
+        const st = hh(s.started_at || s.ts);
+        const et = hh(s.finished_at || s.ts);
+        const tstr = (s.status === 'running') ? `${st || '--:--:--'} ⟳ 进行中` : `[${st}~${et || st}]`;
+        if (s.status === 'ok') return `${tstr} ✓ ${s.name}`;
+        if (s.status === 'running') return `${tstr} ${s.name} 运行中...`;
+        if (s.status === 'fail' || s.status === 'timeout' || s.status === 'error') {
+          const err = (s.stderr || '').split('\n')[0].slice(0, 80);
+          return `${tstr} ✗ ${s.name} ${err}`;
+        }
+        return `${tstr} ⊘ ${s.name} (跳过)`;
+      }).join('\n');
+    if (job.errors && job.errors.length) {
+      log.textContent = lines + '\n\n错误:\n' + job.errors.join('\n');
+    } else {
+      log.textContent = lines;
+    }
+    log.scrollTop = log.scrollHeight;
+  }
+}
+
+// ── 任务列表 ───────────────────────────────────────
+// 勾选状态单独持久保存：renderJobs 会整体重建 #jobsList 的 DOM，
+// 若只依赖 checkbox 自身的 checked，2s 轮询一到就被重置成「未选中」。
+const _selectedJobIds = new Set();
+let _lastJobsSig = null;
+let _lastJobsData = [];              // 折叠/展开时用最近一次接口数据强制重绘
+// 任务列表页与概览「最近任务」共用同一套折叠状态：在任一处收起，另一处也保持收起
+const _collapsedJobIds = new Set();  // 被折叠的主任务 id（子任务 DOM 保留，只切 display）
+let _jobsFetchFails = 0;   // 连续轮询失败次数：≥2 时列表顶部提示「服务掉线，报告链接打不开」
+let _lastDashboardJobs = [];         // 概览折叠时用最近一次接口数据重绘
+let _lastRecentSig = '';
+let dashboardTimer = null;           // 概览页轮询（状态/步骤实时刷新，5s）
+// 列表内正在按下/勾选时，短暂冻结自动重绘：mousedown→mouseup 之间若 DOM 被换掉，
+// click 事件不会触发，表现为「刚勾上就变回去」。事件委托，动态重建的节点也生效。
+let _jobsInteractUntil = 0;
+const _inJobsList = (e) => !!(e.target && e.target.closest &&
+  (e.target.closest('#jobsList') || e.target.closest('#recentJobs')));
+document.addEventListener('pointerdown', (e) => {
+  if (_inJobsList(e)) _jobsInteractUntil = Date.now() + 1200;
+}, true);
+document.addEventListener('change', (e) => {
+  if (_inJobsList(e)) _jobsInteractUntil = Date.now() + 600;
+}, true);
+
+// ── 详情弹窗步骤流：增量静默更新 ──────────────────────────────
+// 旧版每 2s 把 #detailStepsBox 整块 innerHTML 重建，步骤一多就闪、滚动位置和 hover 的
+// 错误 title 全丢。现在按「步骤序号」逐条比对 HTML：未变的节点完全不碰，只替换变化的
+// 那一条（running→ok / 补上 stderr），新步骤只在末尾 append；只有首次渲染、重启清空
+// （条数变少）或换了弹窗 DOM 才整块重置一次。
+let _detailStepHtmls = null;
+let _detailStepsBoxRef = null;
+function patchDetailSteps(steps) {
+  const box = document.getElementById('detailStepsBox');
+  if (!box) return;
+  if (box !== _detailStepsBoxRef) { _detailStepsBoxRef = box; _detailStepHtmls = null; }
+  steps = steps || [];
+  const htmls = steps.map(renderStepHtml);
+  const full = htmls.length ? htmls.join('') : '<div class="step-empty" style="color:var(--text2);">暂无步骤记录</div>';
+  if (_detailStepHtmls === null
+      || htmls.length < _detailStepHtmls.length
+      || (_detailStepHtmls.length === 0) !== (htmls.length === 0)) {
+    box.innerHTML = full;
+    _detailStepHtmls = htmls.slice();
+    return;
+  }
+  for (let i = 0; i < htmls.length; i++) {
+    if (i < _detailStepHtmls.length) {
+      if (_detailStepHtmls[i] !== htmls[i] && box.children[i]) {
+        box.children[i].outerHTML = htmls[i];   // 只动这一个节点，其余 DOM 原封不动
+      }
+    } else {
+      box.insertAdjacentHTML('beforeend', htmls[i]);  // 新步骤追加，不重建旧节点
+    }
+  }
+  _detailStepHtmls = htmls.slice();
+}
+
+// 实时刷新详情弹窗：全程静默增量。内容没变就一个 DOM 节点都不碰，
+// 不闪、不丢滚动位置 / hover 的 title / 文本选中，也不打断弹窗里的按钮点击。
+let _detailStatusHtml = null, _detailTreeHtml = null, _detailCountCache = null;
+function refreshDetail(job) {
+  const box = document.getElementById('detailStepsBox');
+  if (box && box !== _detailStepsBoxRef) { _detailStatusHtml = null; _detailTreeHtml = null; _detailCountCache = null; }
+  patchDetailSteps(job.steps);
+  const cnt = document.getElementById('detailStepsCount');
+  const n = (job.steps?.length || 0);
+  if (cnt && _detailCountCache !== n) { cnt.textContent = n; _detailCountCache = n; }
+  const st = document.getElementById('detailStatusBox');
+  const statusHtml = `
+      <div><span style="color:var(--text2)">状态：</span>${job.status === 'done' ? '✓ 完成' : job.status === 'running' ? '⟳ 运行中' : job.status === 'cancelled' ? '⏹ 已取消' : '✗ 失败'}</div>
+      <div><span style="color:var(--text2)">开始时间：</span>${job.started_at}</div>
+      <div><span style="color:var(--text2)">结束时间：</span>${job.finished_at || '—'}</div>
+      <div><span style="color:var(--text2)">产出目录：</span>${job.output || '—'}</div>`;
+  if (st && statusHtml !== _detailStatusHtml) { st.innerHTML = statusHtml; _detailStatusHtml = statusHtml; }
+  const tree = document.getElementById('detailTreeBox');
+  const treeHtml = jobTreeBlock(job);
+  if (tree && treeHtml !== _detailTreeHtml) { tree.innerHTML = treeHtml; _detailTreeHtml = treeHtml; }
+}
+
+// 详情弹窗里的「主任务 / 子任务」层级说明。
+// 两条任务详情看起来一模一样，是因为报告/合集是产出目录级共享文件；
+// 这里显式画出父子关系，并说明共享语义，避免被误认为重复脏数据。
+function jobTreeBlock(job) {
+  if (!job) return '';
+  const isMain = !job.parent_id && job.run_kind !== 'stage' && job.run_kind !== 'restart';
+  const shared = `<div style="margin-top:8px;color:var(--text2);font-size:11px;line-height:1.7;">📄 报告 / 🎬 合集是「产出目录」级别的共享产物：主任务与它下面所有子任务打开的是同一份文件，所以不同任务的详情里产出目录、报告链接和内容一致是正常的。<br>详情里的「步骤」只记录<b>当前这一条任务本次执行</b>（重启会清空重写）；下方六步向导圆点才是同一 run 目录下所有任务合并后的完成度。</div>`;
+  const box = inner => `<div style="margin-bottom:16px;padding:10px 12px;border:1px solid var(--border);border-radius:6px;background:var(--surface2);font-size:12px;line-height:1.8;">${inner}${shared}</div>`;
+  const jump = (id, text) => `<span onclick="showJobDetail('${id}')" style="color:var(--accent2);cursor:pointer;text-decoration:underline;">${text}</span>`;
+  // children 是后端递归收集的整棵子树，depth 从 1 起；按层级缩进，多个子任务/孙任务都能看见
+  const kidLine = (c) => {
+    const depth = Math.min(Number(c.depth) || 1, 6);
+    const plan = stagePlanLabel(c);
+    return `<div style="margin-left:${(depth - 1) * 16}px;white-space:nowrap;">${depth > 1 ? '└ ' : '· '}${jump(c.id, c.id)} · ${c.run_kind === 'stage' ? '分步' : '续跑'}${plan ? ' · ' + esc(plan) : ''} · <span style="color:var(--text2);">${esc(c.status || '')}</span></div>`;
+  };
+  const kids = job.children || [];
+  const treeList = kids.length
+    ? `<div style="margin-top:6px;">子任务（${kids.length} 条，共用本目录，按层级缩进）：${kids.map(kidLine).join('')}</div>`
+    : `<div style="margin-top:6px;color:var(--text2);">暂无分步 / 续跑子任务。</div>`;
+  if (isMain) {
+    return box(`<span class="job-badge main">主任务</span>该产出目录的主记录（完整流水线 ①~⑪）。${treeList}`);
+  }
+  const p = job.parent;
+  const parentLine = p
+    ? `<div style="margin-top:6px;">父任务：${jump(p.id, p.id)} · ${p.started_at || '—'}</div>`
+    : `<div style="margin-top:6px;color:var(--warn,#e6a700);">父任务记录已删除，本任务暂按独立任务显示。</div>`;
+  const sib = job.sibling_count
+    ? `<div style="margin-top:6px;color:var(--text2);">同层还有 ${job.sibling_count} 条子任务挂在同一父任务下，点父任务详情可看整棵子树。</div>`
+    : '';
+  const ownLine = kids.length
+    ? `<div style="margin-top:6px;">本任务下挂的后续任务（${kids.length} 条）：${kids.map(kidLine).join('')}</div>`
+    : '';
+  const plan = stagePlanLabel(job);
+  return box(`<span class="job-badge sub">↳ ${runKindLabel(job)}</span>${plan ? '本次只跑：' + esc(plan) : '沿用既有产出目录从断点续跑'}。${parentLine}${sib}${ownLine}`);
+}
+
+// 兜底守护开关：开启后任务失败/取消会由 webapp 看门狗自动重启续跑（不开启则不会自动动任务）
+async function toggleFallback(jid, enabled) {
+  try {
+    const res = await fetch(API + '/api/job/' + jid + '/fallback', {
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ enabled }),
+    });
+    const d = await res.json();
+    if (!res.ok) throw new Error(d.error || '失败');
+    toast(enabled ? '已开启兜底守护：该任务失败后将自动续跑' : '已关闭兜底守护');
+    refreshJobs();
+    if (_detailJid === jid) showJobDetail(jid);
+  } catch (e) { toast('操作失败: ' + e.message, 'error'); }
+}
+
+// ── 停止运行中的任务 ───────────────────────────────────
+async function stopJob(jid) {
+  if (!confirm('确定要停止任务 ' + jid + ' 吗？')) return;
+  try {
+    const res = await fetch(API + '/api/job/' + jid, { method: 'DELETE' });
+    const d = await res.json();
+    if (!res.ok) throw new Error(d.error || '停止失败');
+    toast(d.action === 'cancelled' ? '任务已停止' : '操作成功');
+    refreshJobs();
+  } catch (e) {
+    toast('停止失败: ' + e.message, 'error');
+  }
+}
+
+// ── 停止「🚀 开始制作」主流程任务（进度卡上的 ⏹ 按钮）─────────────
+async function stopMainJob(btn) {
+  if (!currentJobId) return;
+  if (!confirm('确定要停止当前制作任务吗？\n已完成的产物会保留，之后可在任务列表「🔄 重启」从断点续跑。')) return;
+  if (btn) { btn.disabled = true; btn.textContent = '⏹ 停止中...'; }
+  try {
+    // 先查状态：DELETE 对「已结束」的任务语义是删除记录；任务若恰好刚跑完，别误删。
+    // 但「status=cancelled 且仍有 running 步骤」是假停止（后台子进程没退干净），
+    // 允许再发一次 DELETE 强制停止；后端对 worker 仍活着的任务也一律走取消而非删除。
+    const r = await fetch(API + '/api/job/' + currentJobId);
+    const j = await r.json();
+    const _stillRunning = (j.steps || []).some(s => s.status === 'running');
+    if (j.status !== 'running' && !_stillRunning) {
+      toast('任务已结束，无需停止');
+      if (btn) btn.style.display = 'none';
+      return;
+    }
+    const res = await fetch(API + '/api/job/' + currentJobId, { method: 'DELETE' });
+    const d = await res.json();
+    if (!res.ok) throw new Error(d.error || '停止失败');
+    toast('已请求停止：正在终止当前步骤，稍候状态会变为「已取消」');
+    // 轮询（pollJob）会在状态翻成 cancelled 后自动收尾按钮与提示
+  } catch (e) {
+    toast('停止失败: ' + e.message, 'error');
+    if (btn) { btn.disabled = false; btn.textContent = '⏹ 停止任务'; }
+  }
+}
+
+// ── 重启续跑（error/cancelled 任务）─────────────────────────
+// 重启的是「这一条任务记录本身」：不新建子任务、不改父子关系、steps 清空重写，
+// 复用该任务的 output_dir 与 config（含 stage_plan）；已完成阶段按 resume 跳过。
+// 范围按 run_kind 区分：分步子任务只重跑它点名的阶段，主任务 / 续跑是全量 ①~⑪ 断点续跑。
+async function restartJob(jid, btn, opts = {}) {
+  const _origBtn = btn ? btn.textContent : '';
+  let info = {};
+  try {
+    const r = await fetch(API + '/api/job/' + jid);
+    info = await r.json();
+  } catch (_) { /* 详情拿不到就退回通用文案，不阻断重启 */ }
+  const plan = info.stage_plan || [];
+  const isStage = info.run_kind === 'stage' && plan.length > 0;
+  const planMissing = info.run_kind === 'stage' && !plan.length;
+  const planText = plan.map(s => STAGE_LABEL[s] || s).join('、');
+  const scopeText = isStage
+    ? `分步子任务：只重跑「${planText}」，其余阶段沿用目录已有产物。`
+    : planMissing
+      ? '分步子任务（旧版本把阶段计划弄丢了）：只能按全流水线 ①~⑪ 从断点续跑；想只跑某阶段请用六步向导 ▶。'
+      : '主任务 / 续跑任务：全流水线 ①~⑪ 从断点续跑，已完成阶段自动跳过。';
+  if (!confirm(`确定要重启任务 ${jid} 吗？\n${scopeText}\n注意：重启的是这条任务记录本身（不新建子任务），与同目录其它任务共用同一份产出文件。`)) return;
+  if (btn) { btn.disabled = true; const o = btn.textContent; btn.textContent = '⟳ 重启中...'; }
+  try {
+    const res = await fetch(API + '/api/job/' + jid + '/restart', { method: 'POST' });
+    const d = await res.json();
+    if (!res.ok) throw new Error(d.error || '重启失败');
+    if (d.plan_missing) {
+      toast('⚠ 这条旧分步任务的阶段计划已丢失，本次按全量 ①~⑪ 续跑；想只跑某阶段请用六步向导 ▶', 'error');
+    } else {
+      toast(d.scope === 'stage' ? `已重启分步任务：只重跑「${planText}」` : '已重启：全流水线 ①~⑪ 从断点续跑', 'ok');
+    }
+    if (btn) { btn.disabled = false; btn.textContent = _origBtn || '🔄 重启'; }
+    refreshJobs();
+    // 重启成功后默认立刻打开详情弹窗：steps 会被清空重写，只有详情里能看到实时步骤流，
+    // 光看列表卡片（只有「运行中...」）会误以为没在跑。六步向导有自己的进度面板，
+    // 传 autoDetail:false 让弹窗别盖住向导。
+    if (opts.autoDetail !== false) {
+      showJobDetail(jid);
+      toast('已打开任务详情，可实时查看每一步的执行进度', 'ok');
+    } else if (_detailModal && !_detailModal.hasAttribute('data-closed')) {
+      showJobDetail(jid);
+    }
+  } catch (e) {
+    toast('重启失败: ' + e.message, 'error');
+    if (btn) { btn.disabled = false; btn.textContent = _origBtn || '🔄 重启'; }
+  }
+}
+
+// ── 查看任务详情（模态框）──────────────────────────────
+let _detailModal = null;
+function closeJobDetail() {
+  if (_detailModal) { _detailModal.remove(); _detailModal = null; }
+  _detailJid = null;
+  // 阶段进度轮询随弹窗一起停（阶段任务本身在后台继续跑，任务列表仍能看到）
+  if (typeof _wizTimer !== 'undefined' && _wizTimer) { clearInterval(_wizTimer); _wizTimer = null; }
+  if (typeof _wizStageJob !== 'undefined') _wizStageJob = null;
+}
+// 把任务里的 config 渲染成「制作参数」区块，展示新建任务页所填/所选的内容
+function jobConfigBlock(cfg) {
+  const LOOK_LABELS = {
+    'xianxia-cinematic': '仙侠电影感', 'realistic-studio': '写实工作室', 'anime': '动漫',
+    '3d-pixar': '3D皮克斯', 'pixel-art': '像素风', 'ink3d-guofeng': '水墨3D国风',
+  };
+  const RES_LABELS = { '720P': '720P', '1080P': '1080P', '1K': '1K' };
+  const rows = [
+    ['集数', cfg.default_episodes],
+    ['单集时长（秒）', cfg.default_episode_seconds != null
+      ? cfg.default_episode_seconds
+      : (cfg.default_duration != null ? Math.round(cfg.default_duration * 60) : null)],
+    ['题材', cfg.default_genre],
+    ['画风预设', LOOK_LABELS[cfg.default_look] || cfg.default_look],
+    ['视频分辨率', RES_LABELS[cfg.default_resolution] || cfg.default_resolution],
+    ['每段时长（秒）', cfg.default_duration_seconds],
+    ['跳过场景/道具出图', cfg.skip_scene_props ? '是' : '否'],
+    ['跳过视频生成', cfg.skip_video_generation ? '是' : '否'],
+    ['跳过漂移检测', cfg.skip_drift_qc ? '是' : '否'],
+    ['⑨ 单段视频加电影质感', cfg.video_grade ? '是' : '否'],
+    ['⑪ 合集视频加电影质感', cfg.episode_grade ? '是' : '否'],
+  ].filter(([, v]) => v !== undefined && v !== null && v !== '');
+  if (!rows.length) return '';
+  const items = rows.map(([k, v]) =>
+    `<div style="padding:6px 10px;background:var(--surface2);border-radius:6px;"><span style="color:var(--text2)">${esc(k)}：</span><b>${esc(v)}</b></div>`
+  ).join('');
+  return `<div style="margin-bottom:16px;">
+    <div style="font-size:13px;color:var(--text2);margin-bottom:8px;">制作参数：</div>
+    <div style="display:grid;grid-template-columns:1fr 1fr;gap:8px;font-size:13px;">${items}</div>
+  </div>`;
+}
+async function showJobDetail(jid) {
+  // 如果已有详情弹窗，关闭它
+  closeJobDetail();
+  _detailJid = jid;
+  try {
+    const res = await fetch(API + '/api/job/' + jid);
+    const job = await res.json();
+    if (job.error) throw new Error(job.error);
+    // 重启范围按本任务类型写明：分步子任务只重跑点名阶段，主任务/续跑是全量断点续跑
+    const _plan = job.stage_plan || [];
+    const restartScope = (job.run_kind === 'stage' && _plan.length)
+      ? `这是分步子任务：重启只重跑「${_plan.map(s => STAGE_LABEL[s] || s).join('、')}」，其余阶段沿用目录已有产物。`
+      : '任务失败/已取消，可从断点重启续跑：全流水线 ①~⑪，已完成阶段会自动跳过。';
+
+    const overlay = document.createElement('div');
+    overlay.id = 'jobDetailModal';
+    overlay.style.cssText = 'position:fixed;inset:0;background:rgba(0,0,0,.6);z-index:1000;display:flex;align-items:center;justify-content:center;padding:20px;';
+    overlay.innerHTML = `
+      <div style="background:var(--surface);border:1px solid var(--border);border-radius:var(--radius);max-width:700px;width:100%;max-height:80vh;overflow-y:auto;padding:24px;position:relative;">
+        <button onclick="closeJobDetail()" style="position:absolute;top:12px;right:12px;background:none;border:none;color:var(--text2);font-size:20px;cursor:pointer;">✕</button>
+        <h3 style="margin:0 0 16px;font-size:16px;color:var(--text1);">任务详情 · ${job.id}</h3>
+        <div id="detailStatusBox" style="display:grid;grid-template-columns:1fr 1fr;gap:8px;margin-bottom:16px;font-size:13px;">
+          <div><span style="color:var(--text2)">状态：</span>${job.status === 'done' ? '✓ 完成' : job.status === 'running' ? '⟳ 运行中' : job.status === 'cancelled' ? '⏹ 已取消' : '✗ 失败'}</div>
+          <div><span style="color:var(--text2)">开始时间：</span>${job.started_at}</div>
+          <div><span style="color:var(--text2)">结束时间：</span>${job.finished_at || '—'}</div>
+          <div><span style="color:var(--text2)">产出目录：</span>${job.output || '—'}</div>
+        </div>
+        <div id="detailTreeBox">${jobTreeBlock(job)}</div>
+        ${job.config ? jobConfigBlock(job.config) : ''}
+        ${job.errors && job.errors.length ? `<div style="margin-bottom:16px;padding:10px;background:rgba(255,118,117,.1);border-radius:6px;font-size:13px;color:var(--danger);"><b>错误（致命，任务已失败）：</b>${job.errors.join('<br>')}</div>` : ''}
+        ${job.warnings && job.warnings.length ? `<div style="margin-bottom:16px;padding:10px;background:rgba(255,196,0,.1);border-radius:6px;font-size:13px;color:var(--warn,#e6a700);"><b>告警（${job.warnings.length} 条，不影响任务完成）：</b><br>${job.warnings.map(esc).join('<br>')}</div>` : ''}
+        <div style="font-size:13px;color:var(--text2);margin-bottom:8px;">步骤 (<span id="detailStepsCount">${job.steps?.length || 0}</span>) · <b style="color:var(--text1);">仅本任务本次执行</b>
+          <div style="font-size:11px;margin-top:2px;">重启会清空并重写这里的步骤；下方六步向导圆点是同一 run 目录下所有任务合并后的完成度。</div>
+        </div>
+        <div id="detailStepsBox" style="font-size:12px;line-height:1.8;">${renderStepsHtml(job.steps)}</div>
+        <div style="margin-top:12px;font-size:13px;">
+          🛡️ 兜底守护：<b>${job.fallback_enabled ? '已开启' : '未开启'}</b>
+          <button class="btn btn-secondary btn-sm" onclick="toggleFallback('${job.id}', ${job.fallback_enabled ? 'false' : 'true'})">${job.fallback_enabled ? '关闭' : '开启'}</button>
+          <span style="color:var(--text2);font-size:11px;">（开启后任务失败会自动续跑）</span>
+        </div>
+        ${(job.status === 'error' || job.status === 'cancelled') ? `<div style="margin-top:12px;padding:12px;background:rgba(80,170,255,.1);border-radius:6px;"><div style="font-size:13px;color:var(--text2);margin-bottom:8px;">${esc(restartScope)}</div><button class="btn btn-primary btn-sm" onclick="restartJob('${job.id}', this)">🔄 重启续跑</button></div>` : ''}
+        <div id="epRegenBox" style="margin-top:16px;padding-top:16px;border-top:1px solid var(--border);"></div>
+        <div style="margin-top:16px;padding-top:16px;border-top:1px solid var(--border);">
+          <div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap;margin-bottom:10px;">
+            <button class="btn btn-warning btn-sm" onclick="retryFailedShots('${job.id}', this)">✂ 重试失败镜头</button>
+            <button class="btn btn-secondary btn-sm" onclick="loadKeyframeGallery('${job.id}', this)">🖼 关键帧画廊</button>
+            <button class="btn btn-secondary btn-sm" onclick="loadSceneGallery('${job.id}', this)">🏞 场景画廊</button>
+            <button class="btn btn-secondary btn-sm" onclick="loadPropGallery('${job.id}', this)">🎬 道具画廊</button>
+            <span id="retryMsg" style="font-size:12px;color:var(--text2);"></span>
+          </div>
+          <div id="kfGallery" style="display:none;"></div>
+          <div id="sceneGallery" style="display:none;margin-top:12px;"></div>
+          <div id="propGallery" style="display:none;margin-top:12px;"></div>
+        </div>
+
+        <div style="margin-top:16px;padding-top:16px;border-top:1px solid var(--border);">
+          <div style="font-size:13px;color:var(--text2);margin-bottom:6px;">
+            🧭 六步向导：点 ▶ 只运行该步，不连带后续（其余阶段在步骤列表里记为「(阶段跳过)」）。
+            各步产物落同一 run 目录，可任意回退重跑。
+          </div>
+          <div style="font-size:11px;color:var(--text2);margin-bottom:10px;">
+            依赖顺序：①大纲 → ④剧本 → ②③⑥素材 → ⑤⑦分镜 → ⑧⑨生成 → ⑩⑪拼接。
+            后一步吃前一步的产物，前置缺失时该步会报错。● 完成 ◉ 运行中 ✕ 失败 ◐ 跳过 ○ 未跑（合并同一 run 目录下所有任务的步骤）。
+          </div>
+          <div id="wizBar" style="display:flex;gap:6px;flex-wrap:wrap;"></div>
+          <div id="wizMsg" style="font-size:12px;color:var(--text2);margin-top:8px;"></div>
+          <div id="wizProgress" style="display:none;margin-top:10px;border:1px solid var(--border);border-radius:8px;padding:10px;background:var(--surface2);">
+            <div id="wizProgressHead" style="font-size:12px;"></div>
+            <div id="wizSteps" style="margin-top:8px;max-height:220px;overflow:auto;font-size:12px;line-height:1.7;"></div>
+            <div id="wizProgressFoot"></div>
+          </div>
+        </div>
+        ${job.output ? `<div style="margin-top:16px;display:flex;gap:8px;">${outputLink(job.output, '/report.html', '📄 打开报告', 'btn btn-primary btn-sm', job.report_ready)}${outputLink(job.output, '/storyboard/storyboard-report.html', '🎬 分镜报告', 'btn btn-secondary btn-sm', job.storyboard_report_ready)}</div>` : ''}
+        ${job.output && job.episodes_ready !== false ? `<div style="margin-top:8px;">${outputLink(job.output, '/frames/episodes.html', '🎬 打开合集视频', 'btn btn-secondary btn-sm', job.episodes_ready)}</div>` : ''}
+      </div>
+    `;
+    document.body.appendChild(overlay);
+    await loadEpRegen(job);
+    renderWizard(job);
+    _detailModal = overlay;
+    overlay.addEventListener('click', (e) => { if (e.target === overlay) closeJobDetail(); });
+  } catch (e) {
+    toast('获取详情失败: ' + e.message, 'error');
+  }
+}
+async function loadEpRegen(job) {
+  const box = document.getElementById('epRegenBox');
+  if (!box || !job || job.status === 'running' || !job.output) {
+    if (box) box.innerHTML = '';
+    return;
+  }
+  let board = null;
+  try {
+    const br = await fetch(API + outputHref(job.output, '/storyboard/board.json'));
+    if (br.ok) board = await br.json();
+  } catch (_) {}
+  const eps = (board && board.episodes && board.episodes.length) ? board.episodes : [];
+  if (!eps.length) {
+    box.innerHTML = '<div style="color:var(--text2);font-size:13px;">board.json 未提供 episode 列表，无法显示本集重跑按钮。</div>';
+    return;
+  }
+  box.innerHTML = '<div style="font-size:13px;color:var(--text2);margin-bottom:8px;">单集重跑视频（改完占位后重切 + 重出该集，不碰其他集）：</div>'
+    + '<div style="display:flex;flex-wrap:wrap;gap:6px;">'
+    + eps.map(e => {
+        const ep = e.ep;
+        return `<button class="btn btn-secondary btn-sm" onclick="regenEp('${outRelClean(job.output)}', ${ep}, this, '${job.id}')" style="min-width:90px;">▶ 第${ep}集</button>`;
+      }).join('')
+    + '</div>';
+}
+
+// ── 重试失败的关键帧镜头（只重跑 tasks 表中 failed + keyframe_gen 的镜头）────
+async function retryFailedShots(jid, btn) {
+  if (btn) btn.disabled = true;
+  const msg = document.getElementById('retryMsg');
+  try {
+    const res = await fetch(API + '/api/job/' + jid + '/retry-failed-shots', { method: 'POST' });
+    const d = await res.json();
+    if (!res.ok) throw new Error(d.error || '重试失败');
+    if (msg) msg.textContent = d.msg || '已启动';
+    toast(d.msg || '已启动重跑失败镜头', 'ok');
+    if (d.retried > 0 && msg) {
+      msg.textContent += '（后台重跑中，完成后可刷新画廊）';
+    }
+  } catch (e) {
+    if (msg) msg.textContent = '失败: ' + e.message;
+    toast('重试失败: ' + e.message, 'error');
+  } finally {
+    if (btn) btn.disabled = false;
+  }
+}
+

@@ -1,0 +1,434 @@
+// 由 index.html 拆出：六步向导 / 步进模式 / 向导状态常量
+// 顶层函数保持全局，供 HTML 内联 onclick/onchange 调用
+
+// ── 步进模式：细粒度逐节点提交（每节点一次 /api/run + resume，前端门控审阅）──
+function getMode() {
+  const el = document.querySelector('input[name="runMode"]:checked');
+  return el ? el.value : 'auto';
+}
+
+async function submitStepJob() {
+  const text = document.getElementById('novelText').value.trim();
+  const outlineData = window._outlineData;
+  const epSec = parseInt(document.getElementById('episodeSeconds').value, 10) || 120;
+  const btn = document.getElementById('runBtn');
+  if (btn) { btn.disabled = true; btn.textContent = '⏳ 初始化...'; }
+  document.getElementById('progressCard').style.display = 'block';
+  document.getElementById('progressLog').textContent = '正在以步进模式提交（先建目录 + ①大纲）...\n';
+  try {
+    const res = await fetch(API + '/api/run', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        novel_text: text,
+        outline_data: outlineData,
+        default_episodes: parseInt(document.getElementById('episodes').value) || 5,
+        default_episode_seconds: epSec,
+        default_duration: Math.round(epSec / 60 * 100) / 100,
+        default_genre: document.getElementById('genre').value || '仙侠古风',
+        default_look: document.getElementById('look').value || 'xianxia-cinematic',
+        default_resolution: document.getElementById('resolution').value || '720P',
+        default_duration_seconds: parseInt(document.getElementById('segDuration').value) || 10,
+        skip_scene_props: document.getElementById('skipSceneProps').checked,
+        skip_video_generation: document.getElementById('skipVideo').checked,
+        skip_drift_qc: document.getElementById('skipQC').checked,
+        video_grade: document.getElementById('videoGrade').checked,
+        episode_grade: document.getElementById('episodeGrade').checked,
+        mode: 'step',
+        stage_plan: ['project'],
+      }),
+    });
+    const data = await res.json();
+    if (data.error) throw new Error(data.error);
+    _stepMode = true;
+    toast('已进入步进模式：先生成①大纲，之后每步确认后继续', 'ok');
+    document.getElementById('progressLog').textContent = '步进模式：①大纲生成中，完成后点「继续下一步」逐节点推进。\n';
+    const jr = await fetch(API + '/api/job/' + data.id);
+    const job = await jr.json();
+    renderStepStepper(job);
+    _wizWatch(data.id, 'project');
+  } catch (e) {
+    toast('步进启动失败: ' + e.message, 'error');
+  } finally {
+    if (btn) { btn.disabled = false; btn.textContent = '🚀 开始制作'; }
+  }
+}
+
+// ── 六步向导：每步独立运行（stage_plan 门控），产物落同一 run 目录 ─────
+// 语义：点某一步的 ▶ 只会跑「这一步」，不会连带后续；其余阶段在步骤列表里记为「(阶段跳过)」。
+// 依赖：后一步要吃前一步的产物，前置产物缺失时该步会报错（提示见每步 title）。
+const WIZ_STAGES = [
+  { key: 'project',    label: '① 项目',  hint: '只跑该阶段，不连带后续', dep: '① 读取大纲 + 制作参数（无产物依赖）', match: s => /^①/.test(s.name) },
+  { key: 'script',     label: '④ 剧本',  hint: '只跑该阶段，不连带后续', dep: '④ 需要 ① 的 outline.json', match: s => /^④/.test(s.name) },
+  { key: 'assets',     label: '②③⑥ 素材', hint: '只跑该阶段，不连带后续', dep: '②③⑥ 需要 ④ 剧本/角色产物', match: s => /^[②③⑥]/.test(s.name) },
+  { key: 'storyboard', label: '⑤⑦ 分镜', hint: '只跑该阶段，不连带后续', dep: '⑤⑦ 需要素材与场景图', match: s => /^[⑤⑦]/.test(s.name) },
+  { key: 'generate',   label: '⑧⑨ 生成', hint: '只跑该阶段，不连带后续', dep: '⑧⑨ 需要 board.json 与角色圣经卡', match: s => /^(⑧关键帧|⑨)/.test(s.name) },
+  { key: 'assembly',   label: '⑩⑪ 拼接', hint: '只跑该阶段，不连带后续', dep: '⑩⑪ 需要关键帧/视频与 manifest', match: s => /^[⑩⑪]/.test(s.name) },
+];
+
+// 步进模式：细粒度节点（每个节点一个可单独审阅/重跑的闸门，对应后端 stage_plan 细粒度 key）
+const STEP_NODES = [
+  { key: 'project',        label: '① 大纲',   match: s => /^①/.test(s.name) },
+  { key: 'characters',     label: '② 角色',   match: s => /^②/.test(s.name) },
+  { key: 'art',            label: '③ 美术',   match: s => /^③/.test(s.name) },
+  { key: 'assets_chars',   label: '⑥ 圣经卡', match: s => /^⑥/.test(s.name) },
+  { key: 'script',         label: '④ 剧本',   match: s => /^④/.test(s.name) },
+  { key: 'storyboard_pre', label: '⑤ 站位',   match: s => /^⑤/.test(s.name) },
+  { key: 'storyboard',     label: '⑦ 分镜',   match: s => /^⑦/.test(s.name) },
+  { key: 'keyframes',      label: '⑨ 关键帧', match: s => /^(⑧关键帧|⑨关键帧)/.test(s.name) },
+  { key: 'videos',         label: '⑨ 视频',   match: s => /^⑨/.test(s.name) },
+  { key: 'qc',             label: '⑩ 漂移',   match: s => /^⑩/.test(s.name) },
+  { key: 'concat',         label: '⑪ 合集',   match: s => /^⑪/.test(s.name) },
+  { key: 'finalize',       label: '⑫ 成片',   match: s => /⑫/.test(s.name) },
+];
+let _stepMode = false;
+
+function stepOutputLinks(key, outputRel) {
+  if (!outputRel) return '';
+  const map = {
+    project:       [['/outline/outline.json', '大纲']],
+    characters:    [['/characters/cast.json', '角色卡'], ['/report.html', '报告']],
+    art:           [['/art/art.json', '美术设定']],
+    assets_chars:  [['/report.html', '角色圣经卡报告']],
+    script:        [['/script/script.json', '剧本']],
+    storyboard_pre:[['/staging/staging.json', '站位']],
+    storyboard:    [['/storyboard/board.json', '分镜板'], ['/storyboard/storyboard-report.html', '分镜报告']],
+    keyframes:     [['/report.html', '关键帧报告']],
+    videos:        [['/frames/episodes.html', '合集视频']],
+    qc:            [['/qc-report.html', '漂移报告']],
+    concat:        [['/frames/episodes.html', '合集视频']],
+    finalize:      [['/final/episodes.html', '成片播放']],
+  };
+  const m = map[key] || [];
+  return m.map(([p, t]) => outputLink(outputRel, p, t, 'btn btn-secondary btn-sm', true)).join(' ');
+}
+
+function renderStepStepper(job) {
+  const bar = document.getElementById('wizBar');
+  if (!bar || !job) return;
+  _wizCtx = { jid: job.id, outputRel: job.output || '' };
+  bar.innerHTML = STEP_NODES.map((st, i) => `
+    <div id="wizCard-${st.key}" title="点 ▶ 只跑该步，不连带后续"
+         style="display:flex;align-items:center;gap:6px;border:1px solid var(--border);border-radius:6px;padding:6px 10px;background:var(--surface2);">
+      <span id="wizDot-${st.key}">${_wizDotHtml('pending')}</span>
+      <span style="font-size:12px;">${i + 1}. ${st.label}</span>
+      <button class="btn btn-secondary btn-sm" style="font-size:11px;padding:2px 8px;"
+              onclick="runWizardStage('${job.id}','${st.key}',this)">▶</button>
+    </div>`).join('');
+  const msg = document.getElementById('wizMsg');
+  if (msg) msg.textContent = '步进模式：每步跑完会停下来，确认成果后点「继续下一步」（或任意节点 ▶ 单跑）。';
+  _wizRefreshStepDots();
+}
+
+async function _wizRefreshStepDots() {
+  if (!_wizCtx || !_wizCtx.outputRel) return;
+  let merged = [];
+  const norm = p => String(p || '').replace(/\\/g, '/').replace(/\/+$/, '');
+  const want = norm(_wizCtx.outputRel);
+  try {
+    const res = await fetch(API + '/api/jobs?with_steps=1');
+    const jobs = await res.json();
+    (jobs || []).filter(j => norm(j.output) === want).forEach(j => {
+      const live = j.status === 'running';
+      (j.steps || []).forEach(s => merged.push((!live && s.status === 'running') ? { name: s.name, status: 'cancelled' } : s));
+    });
+  } catch (_) {}
+  if (!merged.length) {
+    try { const r = await fetch(API + '/api/job/' + _wizCtx.jid); const j = await r.json(); merged = j.steps || []; } catch (_) {}
+  }
+  STEP_NODES.forEach(st => {
+    const el = document.getElementById('wizDot-' + st.key);
+    if (el) el.innerHTML = _wizDotHtml(_wizStatusOf(merged, st));
+  });
+}
+
+function nextStep(currentKey) {
+  const i = STEP_NODES.findIndex(s => s.key === currentKey);
+  if (i < 0 || i + 1 >= STEP_NODES.length) {
+    toast('已是最后一步（⑫成片），全部完成 🎉', 'ok');
+    return;
+  }
+  runWizardStage(_wizCtx ? _wizCtx.jid : '', STEP_NODES[i + 1].key, null);
+}
+
+async function runStepFullFromHere(outputDir) {
+  // 步进 → 全自动：从当前目录 resume 跑完剩余所有阶段（含 ⑫成片）
+  try {
+    const res = await fetch(API + '/api/run', {
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ output_dir: outputDir, resume: true }),
+    });
+    const d = await res.json();
+    if (!res.ok && !d.id) throw new Error(d.error || '启动失败');
+    toast('已从本步起转全自动跑完剩余阶段（任务 ' + d.id + '）', 'ok');
+    if (d.id) { _wizWatch(d.id, 'assembly'); refreshJobs(); }
+  } catch (e) { toast('转全自动失败: ' + e.message, 'error'); }
+}
+
+let _wizCtx = null;      // { jid, outputRel }
+let _wizTimer = null;    // 阶段任务轮询定时器
+let _wizStageJob = null; // 当前正在盯的阶段任务 id
+
+function _wizStatusOf(steps, stage) {
+  const hits = (steps || []).filter(stage.match);
+  if (!hits.length) return 'pending';
+  if (hits.some(s => s.status === 'running')) return 'running';
+  if (hits.some(s => s.status === 'fail' || s.status === 'error' || s.status === 'timeout')) return 'fail';
+  if (hits.some(s => s.status === 'ok' || s.status === 'warn')) return 'done';
+  if (hits.every(s => s.status === 'skip')) return 'skip';
+  return 'pending';
+}
+
+function _wizDotHtml(status) {
+  const map = {
+    done:    ['●', 'var(--ok,#3d8b4f)', '已完成'],
+    running: ['◉', 'var(--primary,#4a7dff)', '运行中'],
+    fail:    ['✕', 'var(--danger,#ff7675)', '有失败步骤'],
+    skip:    ['◐', 'var(--text2)', '已跳过'],
+    pending: ['○', 'var(--warning,#c9a227)', '未运行'],
+  };
+  const [ch, color, tip] = map[status] || map.pending;
+  return `<span title="${tip}" style="color:${color};font-weight:700;">${ch}</span>`;
+}
+
+function _wizRenderCards() {
+  const bar = document.getElementById('wizBar');
+  if (!bar) return;
+  bar.innerHTML = WIZ_STAGES.map(st => `
+    <div id="wizCard-${st.key}" title="${st.dep}"
+         style="display:flex;align-items:center;gap:6px;border:1px solid var(--border);border-radius:6px;padding:6px 10px;background:var(--surface2);">
+      <span id="wizDot-${st.key}">${_wizDotHtml('pending')}</span>
+      <span style="font-size:12px;">${st.label}</span>
+      <button class="btn btn-secondary btn-sm" style="font-size:11px;padding:2px 8px;"
+              onclick="runWizardStage('${(_wizCtx && _wizCtx.jid) || ''}','${st.key}',this)">▶</button>
+    </div>`).join('');
+}
+
+// 完成度不只看当前任务：向导每次阶段运行都会建新任务（同 output 目录），
+// 所以把「同一 run 目录的所有任务」的步骤合并起来判断，才能反映真实进度。
+async function _wizRefreshDots() {
+  if (!_wizCtx || !_wizCtx.outputRel) return;
+  let merged = [];
+  const norm = p => String(p || '').replace(/\\/g, '/').replace(/\/+$/, '');
+  const want = norm(_wizCtx.outputRel);
+  try {
+    const res = await fetch(API + '/api/jobs?with_steps=1');
+    const jobs = await res.json();
+    (jobs || []).filter(j => norm(j.output) === want)
+      .forEach(j => {
+        // 已结束的任务里可能残留 running 步骤（取消/崩溃时没来得及收尾）→ 降级为 cancelled，
+        // 否则完成度会永远停在「运行中」。
+        const live = j.status === 'running';
+        (j.steps || []).forEach(s => merged.push(
+          (!live && s.status === 'running') ? { name: s.name, status: 'cancelled' } : s));
+      });
+  } catch (_) { /* 网络抖动就保留旧点 */ }
+  if (!merged.length) {
+    // 老任务没 steps 时退回当前任务自身的步骤
+    try {
+      const r = await fetch(API + '/api/job/' + _wizCtx.jid);
+      const j = await r.json();
+      merged = j.steps || [];
+    } catch (_) {}
+  }
+  WIZ_STAGES.forEach(st => {
+    const el = document.getElementById('wizDot-' + st.key);
+    if (el) el.innerHTML = _wizDotHtml(_wizStatusOf(merged, st));
+  });
+}
+
+function renderWizard(job) {
+  const bar = document.getElementById('wizBar');
+  const msg = document.getElementById('wizMsg');
+  if (!bar || !job) return;
+  // 从任务自身 mode 推导（兼容刷新/轮询后重新渲染，不依赖内存里的标记）
+  if (job.mode === 'step') _stepMode = true;
+  if (_stepMode) { renderStepStepper(job); return; }
+  _wizCtx = { jid: job.id, outputRel: job.output || '' };
+  _wizRenderCards();
+  if (msg) msg.textContent = '';
+  _wizRefreshDots();
+}
+
+async function runWizardStage(jid, stage, btn) {
+  const msg = document.getElementById('wizMsg');
+  const st = WIZ_STAGES.find(s => s.key === stage);
+  if (_wizStageJob) {
+    toast('上一个阶段任务 ' + _wizStageJob + ' 还在运行，等它结束再启动下一个', 'error');
+    return;
+  }
+  if (btn) btn.disabled = true;
+  try {
+    // 先取该 job 的 output_dir（阶段运行必须落同一 run 目录）
+    const jr = await fetch(API + '/api/job/' + jid);
+    const job = await jr.json();
+    if (!job.output_dir) throw new Error('任务缺少 output_dir');
+    if (!_wizCtx) _wizCtx = { jid, outputRel: job.output || '' };
+    const res = await fetch(API + '/api/run', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ output_dir: job.output_dir, stage_plan: [stage] }),
+    });
+    const d = await res.json();
+    if (!res.ok && !d.id) throw new Error(d.error || '启动失败');
+    toast(`已启动阶段「${st ? st.label : stage}」，新任务 ${d.id} 运行中`, 'ok');
+    if (msg) msg.textContent = `阶段「${st ? st.label : stage}」已作为新任务 ${d.id} 启动；下方实时显示它的每一步。`;
+    _wizStageJob = d.id;
+    _wizWatch(d.id, stage);
+    refreshJobs();
+  } catch (e) {
+    toast('阶段启动失败: ' + e.message, 'error');
+    if (msg) msg.textContent = '失败: ' + e.message;
+  } finally {
+    if (btn) btn.disabled = false;
+  }
+}
+
+// 阶段任务的实时进度（内嵌在同一个弹窗里，不用关弹窗去任务列表找）
+function _wizWatch(jobId, stage) {
+  if (_wizTimer) clearInterval(_wizTimer);
+  const panel = document.getElementById('wizProgress');
+  if (panel) panel.style.display = 'block';
+  const tick = async () => {
+    let job = null;
+    try {
+      const r = await fetch(API + '/api/job/' + jobId);
+      job = await r.json();
+    } catch (_) { return; }
+    if (!job || job.error) return;
+    _wizRenderProgress(job, stage);
+    if (job.status !== 'running') {
+      clearInterval(_wizTimer);
+      _wizTimer = null;
+      _wizStageJob = null;
+      _wizRefreshDots();
+      refreshJobs();
+      _wizRenderProgress(job, stage, true);
+    }
+  };
+  tick();
+  _wizTimer = setInterval(tick, 2000);
+}
+
+// 向导面板里的「重启续跑」：重启沿用同一任务 id，重启后接着盯进度（面板回到实时视图）
+function _wizRestartStage(jid, stage, btn) {
+  Promise.resolve(restartJob(jid, btn, { autoDetail: false })).then(() => {
+    if (jid && stage) _wizWatch(jid, stage);
+  });
+}
+
+function _wizStepIcon(s) {
+  if (s.status === 'ok') return '<span style="color:var(--ok,#3d8b4f);">✓</span>';
+  if (s.status === 'running') return '<span style="color:var(--primary,#4a7dff);">⟳</span>';
+  if (s.status === 'warn') return '<span style="color:var(--warning,#c9a227);">△</span>';
+  if (s.status === 'timeout') return '<span style="color:var(--danger,#ff7675);">⏱</span>';
+  if (s.status === 'skip') return '<span style="color:var(--text2);opacity:.6;">⊘</span>';
+  return '<span style="color:var(--danger,#ff7675);">✗</span>';
+}
+
+function _wizRenderProgress(job, stage, finished) {
+  const head = document.getElementById('wizProgressHead');
+  const box = document.getElementById('wizSteps');
+  const foot = document.getElementById('wizProgressFoot');
+  if (!head || !box) return;
+  const st = WIZ_STAGES.find(s => s.key === stage);
+  const steps = job.steps || [];
+  const running = steps.find(s => s.status === 'running');
+  const okN = steps.filter(s => s.status === 'ok').length;
+  const skipN = steps.filter(s => s.status === 'skip').length;
+  const badN = steps.filter(s => ['fail', 'error', 'timeout'].includes(s.status)).length;
+  const stateTxt = finished
+    ? (job.status === 'done' ? (badN ? `结束，但有 ${badN} 步失败` : '全部完成') :
+       job.status === 'cancelled' ? '已取消' : '失败')
+    : (running ? `正在执行：${running.name}` : '启动中…');
+  const color = finished ? (job.status === 'done' && !badN ? 'var(--ok,#3d8b4f)' : 'var(--danger,#ff7675)') : 'var(--primary,#4a7dff)';
+  head.innerHTML = `<div style="display:flex;justify-content:space-between;gap:10px;flex-wrap:wrap;font-size:12px;">
+      <span><b>${st ? st.label : stage}</b> · 任务 <code>${esc(job.id)}</code></span>
+      <span style="color:${color};font-weight:600;">${finished ? '' : '⟳ '}${esc(stateTxt)}</span>
+    </div>
+    <div style="font-size:11px;color:var(--text2);margin-top:4px;">✓ ${okN} 完成 · ⊘ ${skipN} 阶段跳过 · ✗ ${badN} 失败（本阶段只跑该步，其余阶段记为跳过）</div>`;
+  box.innerHTML = steps.length
+    ? steps.map(s => {
+        const err = (s.stderr || '').split('\n')[0].slice(0, 90);
+        const bg = s.status === 'running' ? 'rgba(74,125,255,.12)' : 'transparent';
+        return `<div style="display:flex;gap:8px;padding:3px 6px;border-radius:4px;background:${bg};">
+            ${_wizStepIcon(s)}<span style="flex:1;${s.status === 'skip' ? 'opacity:.6;' : ''}">${esc(s.name)}</span>
+            ${err ? `<span style="color:var(--text2);max-width:45%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;" title="${esc(err)}">${esc(err)}</span>` : ''}
+          </div>`;
+      }).join('')
+    : '<div style="color:var(--text2);">等待步骤回传…</div>';
+  box.scrollTop = box.scrollHeight;
+  if (foot) {
+    const warns = job.warnings || [];
+    const errs = job.errors || [];
+    foot.innerHTML = finished
+      ? `${errs.length ? `<div style="margin-top:6px;color:var(--danger,#ff7675);font-size:11px;">错误：${errs.slice(0, 3).map(esc).join('；')}</div>` : ''}
+         ${warns.length ? `<div style="margin-top:4px;color:var(--warning,#c9a227);font-size:11px;">告警 ${warns.length} 条：${warns.slice(0, 3).map(esc).join('；')}</div>` : ''}
+         <div style="margin-top:8px;display:flex;gap:8px;flex-wrap:wrap;">
+           ${(job.status === 'error' || job.status === 'cancelled') ? `<button class="btn btn-primary btn-sm" onclick="_wizRestartStage('${job.id}', '${stage}', this)">🔄 重启续跑</button>` : ''}
+           <button class="btn btn-secondary btn-sm" onclick="showJobDetail('${job.id}')">👁 打开该阶段任务</button>
+           ${job.output_rel ? outputLink(job.output_rel, '/report.html', '📄 报告', 'btn btn-secondary btn-sm', job.report_ready) : ''}
+         </div>${_stepMode ? `<div style="margin-top:8px;display:flex;gap:8px;flex-wrap:wrap;">
+           <button class="btn btn-primary btn-sm" onclick="nextStep('${stage}')">✅ 确认，继续下一步 ▶</button>
+           <button class="btn btn-secondary btn-sm" onclick="runWizardStage('${job.id}','${stage}',null)">✏️ 重跑本步</button>
+           <button class="btn btn-secondary btn-sm" onclick="runStepFullFromHere('${job.output_dir}')">⏩ 从此步起转全自动</button>
+           ${stepOutputLinks(stage, job.output_rel)}
+         </div>` : ''}`
+      : `<div style="margin-top:8px;display:flex;gap:8px;flex-wrap:wrap;align-items:center;">
+           <button class="btn btn-danger btn-sm" onclick="stopJob('${job.id}')">⏹ 停止本阶段</button>
+           <span style="font-size:11px;color:var(--text2);">中途不想跑了就点停止：当前步骤会被立即终止，已完成产物保留，之后可「重启续跑」接着跑</span>
+         </div>`;
+  }
+}
+
+function openLightbox(url) {
+  const ov = document.createElement('div');
+  ov.style.cssText = 'position:fixed;inset:0;background:rgba(0,0,0,.85);z-index:2000;display:flex;align-items:center;justify-content:center;padding:20px;cursor:zoom-out;';
+  ov.innerHTML = '<img src="' + url + '" style="max-width:95vw;max-height:95vh;box-shadow:0 8px 40px rgba(0,0,0,.6);" onclick="this.parentElement.remove()">';
+  ov.onclick = () => ov.remove();
+  document.body.appendChild(ov);
+}
+
+async function regenEp(output, episode, btn, parentJid) {
+  btn.disabled = true;
+  const orig = btn.textContent;
+  try {
+    const res = await fetch(API + '/api/regen-episode', {
+      method: 'POST',
+      headers: {'Content-Type': 'application/json'},
+      body: JSON.stringify({output_dir: output, episode: episode, parent_jid: parentJid || '',
+                            video_grade: document.getElementById('videoGrade')?.checked ?? true,
+                            episode_grade: document.getElementById('episodeGrade')?.checked ?? true})
+    });
+    const d = await res.json();
+    if (!res.ok) throw new Error(d.error || '请求失败');
+    if (d.error) throw new Error(d.error);
+    // 后台任务已提交：按钮复位，进度去任务列表看（轮询会把它挂到父任务下并实时刷步骤）
+    btn.disabled = false;
+    btn.textContent = orig;
+    toast('第' + episode + '集已提交后台重跑（任务 ' + (d.id || '') + '），进度见任务列表', 'ok');
+    if (typeof refreshJobs === 'function') refreshJobs();
+  } catch (e) {
+    toast('重跑失败: ' + e.message, 'error');
+    btn.disabled = false;
+    btn.textContent = orig;
+  }
+}
+
+function esc(s) { return String(s ?? '').replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;'); }
+document.addEventListener('keydown', (e) => { if (e.key === 'Escape') closeJobDetail(); });
+
+async function deleteJob(jid) {
+  if (!confirm('删除任务 ' + jid + '?')) return;
+  try {
+    const res = await fetch(API + '/api/job/' + jid, { method: 'DELETE' });
+    const d = await res.json();
+    if (!res.ok) throw new Error(d.error || '删除失败');
+    _selectedJobIds.delete(jid);
+    refreshJobs();
+    toast('已删除');
+  } catch (e) {
+    toast('删除失败: ' + e.message, 'error');
+  }
+}
+
