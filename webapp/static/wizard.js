@@ -10,7 +10,6 @@ function getMode() {
 async function submitStepJob() {
   const text = document.getElementById('novelText').value.trim();
   const outlineData = window._outlineData;
-  const epSec = parseInt(document.getElementById('episodeSeconds').value, 10) || 120;
   const btn = document.getElementById('runBtn');
   if (btn) { btn.disabled = true; btn.textContent = '⏳ 初始化...'; }
   document.getElementById('progressCard').style.display = 'block';
@@ -19,24 +18,12 @@ async function submitStepJob() {
     const res = await fetch(API + '/api/run', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
+      body: JSON.stringify(Object.assign({}, collectRunParams(), {
         novel_text: text,
         outline_data: outlineData,
-        default_episodes: parseInt(document.getElementById('episodes').value) || 5,
-        default_episode_seconds: epSec,
-        default_duration: Math.round(epSec / 60 * 100) / 100,
-        default_genre: document.getElementById('genre').value || '仙侠古风',
-        default_look: document.getElementById('look').value || 'xianxia-cinematic',
-        default_resolution: document.getElementById('resolution').value || '720P',
-        default_duration_seconds: parseInt(document.getElementById('segDuration').value) || 10,
-        skip_scene_props: document.getElementById('skipSceneProps').checked,
-        skip_video_generation: document.getElementById('skipVideo').checked,
-        skip_drift_qc: document.getElementById('skipQC').checked,
-        video_grade: document.getElementById('videoGrade').checked,
-        episode_grade: document.getElementById('episodeGrade').checked,
         mode: 'step',
         stage_plan: ['project'],
-      }),
+      })),
     });
     const data = await res.json();
     if (data.error) throw new Error(data.error);
@@ -182,17 +169,34 @@ function _renderRunStepActions(job) {
   // Windows 绝对路径的反斜杠会破坏 onclick 里的 JS 字符串，统一成正斜杠
   const outDir = String(job.output_dir || '').replace(/\\/g, '/').replace(/'/g, "\\'");
   const ok = job.status === 'done';
+  // 表单与本步任务落库配置的差异：以前改了单集时长却看不见任何反馈，
+  // 这里把「改了什么 / 两种重跑分别会做什么」直接写在进度卡上。
+  const _formSec = parseInt(document.getElementById('episodeSeconds')?.value, 10) || 120;
+  const _formEps = parseInt(document.getElementById('episodes')?.value, 10) || 5;
+  const _jobCfg = job.config || {};
+  const _jobSec = Number(_jobCfg.default_episode_seconds || 0);
+  const _jobEps = Number(_jobCfg.default_episodes || 0);
+  const _diff = [];
+  if (_jobSec && _jobSec !== _formSec) _diff.push(`单集时长 ${_jobSec}s → ${_formSec}s`);
+  if (_jobEps && _jobEps !== _formEps) _diff.push(`集数 ${_jobEps} → ${_formEps}`);
+  const paramHint = _diff.length
+    ? `<div style="font-size:12px;line-height:1.7;color:var(--warn,#e6a700);margin-bottom:8px;">⚠️ 表单参数已变（${esc(_diff.join('、'))}）。点「重跑本步」${key === 'project' ? '会把新参数写回大纲、下游按新时长重算；要连剧情一起重做，点「按新参数重生成大纲」' : '会按新参数重跑本阶段（下游产物按新参数计算）'}。</div>`
+    : (key === 'project'
+        ? `<div style="font-size:12px;line-height:1.7;color:var(--text2);margin-bottom:8px;">「重跑本步」沿用剧情、按当前表单参数刷新大纲口径并自动补登生成难点；「按新参数重生成大纲」会重新调用对话模型改写剧情，后续步骤需重跑。</div>`
+        : '');
   const head = ok
     ? `本步「${st.label}」已完成，等待你确认。上方进度只记录本次实际跑过的步骤；网关监控里的调用到此为止是正常的，点「继续下一步」才会发起下一批调用。`
     : `本步「${st.label}」${job.status === 'cancelled' ? '已取消' : '未完成'}，可重跑本步或打开任务详情查看错误。`;
   box.innerHTML = `
     <div style="border:1px solid var(--border);border-radius:8px;padding:10px;background:var(--surface2);">
       <div style="font-size:12px;line-height:1.7;color:var(--text2);margin-bottom:8px;">${esc(head)}</div>
+      ${paramHint}
       <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;">
         ${ok ? (isLast
           ? `<span style="font-size:12px;color:var(--ok,#3d8b4f);">🎉 已到最后一步（⑫成片），全部完成</span>`
           : `<button class="btn btn-primary btn-sm" onclick="nextStep('${key}')">✅ 确认，继续下一步 ▶</button>`) : ''}
         <button class="btn btn-secondary btn-sm" onclick="runWizardStage('${job.id}','${key}',null)">✏️ 重跑本步</button>
+        ${key === 'project' ? `<button class="btn btn-secondary btn-sm" onclick="rerunStepRegen('${job.id}','${key}')">🔄 按新参数重生成大纲</button>` : ''}
         ${outDir ? `<button class="btn btn-secondary btn-sm" onclick="runStepFullFromHere('${outDir}')">⏩ 从此步起转全自动</button>` : ''}
         <button class="btn btn-secondary btn-sm" onclick="showJobDetail('${job.id}')">👁 本步任务详情</button>
         ${stepOutputLinks(key, out)}
@@ -333,7 +337,14 @@ function renderWizard(job) {
   _wizRefreshDots();
 }
 
-async function runWizardStage(jid, stage, btn) {
+// 按当前表单参数真正重做①大纲（区别于「重跑本步」的沿用剧情 + 同步口径）。
+// 会重新调用对话模型、剧情可能变化，所以先确认；旧大纲由后端备份到 outline/。
+async function rerunStepRegen(jid, key) {
+  if (!confirm('将按当前表单的集数与单集时长重新生成大纲：会重新调用对话模型、剧情可能变化，后续步骤需要重跑。旧大纲会备份到 outline/ 目录。继续？')) return;
+  await runWizardStage(jid, key, null, true);
+}
+
+async function runWizardStage(jid, stage, btn, regen) {
   const msg = document.getElementById('wizMsg');
   const st = WIZ_STAGES.find(s => s.key === stage) || STEP_NODES.find(s => s.key === stage);
   if (_wizStageJob) {
@@ -352,15 +363,16 @@ async function runWizardStage(jid, stage, btn) {
       headers: { 'Content-Type': 'application/json' },
       // 步进模式下每个后续阶段任务都要带上 mode=step：否则后端按 auto 记录，
       // 刷新页面后 job.mode 变成 auto，「继续下一步」入口和尾部跳过抑制都会丢。
-      body: JSON.stringify({
+      body: JSON.stringify(Object.assign({}, collectRunParams(), {
         output_dir: job.output_dir,
         stage_plan: [stage],
         mode: _isStepJob({}) ? 'step' : 'auto',
-      }),
+        ...(regen ? { regen_outline: true } : {}),
+      })),
     });
     const d = await res.json();
     if (!res.ok && !d.id) throw new Error(d.error || '启动失败');
-    toast(`已启动阶段「${st ? st.label : stage}」，新任务 ${d.id} 运行中`, 'ok');
+    toast(`已启动阶段「${st ? st.label : stage}」${regen ? '（按当前表单参数重生成大纲）' : ''}，新任务 ${d.id} 运行中`, 'ok');
     if (msg) msg.textContent = `阶段「${st ? st.label : stage}」已作为新任务 ${d.id} 启动；下方实时显示它的每一步。`;
     _wizStageJob = d.id;
     // 新建任务页进度卡继续盯这个阶段任务（实时步骤 / 圆点 / 结束后的下一步入口）

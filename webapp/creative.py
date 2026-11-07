@@ -123,6 +123,7 @@ def _generate_outline_agnes(novel_text, cfg, outline_file, spec=None):
 - beats 的 episode 字段必须在 1-{episodes_n} 范围内
 - 所有 id 必须唯一且符合格式（C01/S01/B01/P01 等）
 - props 列出本剧关键叙事道具（≤8 件），每件含 id(P01)、name、function（戏剧功能，必填）、beatIds（关联节拍）、firstEp（首现集）；episodes 里的 propIds 必须引用这里定义的 id
+- episodes 每集的 warnings 必须按该集梗概/钩子/悬念里实际写到的生成难点填写：雨或雨夜标「雨戏」，人群/围观/众人/满堂/集市标「人群」，手部/指尖/十指标「手部特写」，吻/拥抱/牵手/扭打标「肢体接触」；没有就给空数组。宁可多报不可漏报，漏报会让质量门不通过
 - 严格输出 JSON，不要任何前缀后缀
 
 小说原文：

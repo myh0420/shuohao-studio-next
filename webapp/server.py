@@ -2506,6 +2506,9 @@ class Handler(BaseHTTPRequestHandler):
         mode = data.get("mode") or "auto"
         if mode not in ("auto", "step"):
             mode = "auto"
+        # 「按新参数重生成大纲」只对 project 节点有意义；运行期私有键用 cfg 副本注入，
+        # 不落 job.config（避免被 /api/job 序列化、或写进产物目录的配置快照）。
+        regen_outline = bool(data.get("regen_outline")) and bool(stage_plan) and "project" in stage_plan
 
         # 必须有小说文本或大纲文件（阶段运行除外：产物已在目录里）
         if not novel_text.strip() and not outline_data and not stage_plan:
@@ -2607,6 +2610,8 @@ class Handler(BaseHTTPRequestHandler):
             _run_cfg = dict(cfg)
             if mode == "step":
                 _run_cfg["_step_mode"] = True
+            if regen_outline:
+                _run_cfg["_regen_outline"] = True
 
             def cb(steps):
                 with jobs_lock:

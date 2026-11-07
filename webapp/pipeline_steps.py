@@ -62,6 +62,10 @@ def _S1_outline(ctx):
     warnings = ctx.warnings
     # ① outline：必须由调用方提供（AI 技能产出 / 前端上传）
     outline_file = output_path / "outline" / "outline.json"
+    _mjs = SKILLS_DIR / "novel-outline" / "scripts" / "novel-outline.mjs"
+    # 「按新参数重生成大纲」由前端显式请求。阶段运行不传小说正文，原文从
+    # input.txt 恢复；旧大纲先备份，生成失败就原样恢复，不把任务判死。
+    _regen = bool(cfg.get("_regen_outline")) and not outline_data and outline_file.exists()
     if outline_data:
         try:
             parsed = json.loads(outline_data) if isinstance(outline_data, str) else outline_data
@@ -79,7 +83,6 @@ def _S1_outline(ctx):
             outline_file.write_text(json.dumps(parsed, ensure_ascii=False, indent=2), encoding="utf-8")
             steps.append({"name": "①大纲(上传)", "status": "running"})
             _notify()
-            run("①大纲校验", [NODE, str(SKILLS_DIR / "novel-outline" / "scripts" / "novel-outline.mjs"), "checkup", str(outline_file)], strict=False)
             steps[-1]["status"] = "ok"
             _notify()
             ep = (parsed.get("params") or {}).get("episodes")
@@ -91,15 +94,75 @@ def _S1_outline(ctx):
             errors.append("①大纲: outline.json 解析失败 - " + str(e)[:300])
             return {"steps": steps, "errors": errors, "warnings": warnings,
                     "output_dir": str(output_path)}
-    elif outline_file.exists():
-        steps.append({"name": "①大纲(沿用)", "status": "ok"})
+    elif _regen:
+        _bak = output_path / "outline" / ("outline.prev-%s.json" % time.strftime("%Y%m%d-%H%M%S"))
+        try:
+            _old_raw = outline_file.read_text(encoding="utf-8")
+            _bak.write_text(_old_raw, encoding="utf-8")
+        except Exception:
+            _old_raw = ""
+            _bak = None
+        _src = novel_text or (novel_file.read_text(encoding="utf-8") if novel_file.exists() else "")
+        _ok, _why = False, ""
+        if has_agnes and _src.strip():
+            try:
+                _ok, _err = _generate_outline_agnes(_src, cfg, outline_file, llm_spec)
+                _why = _err or ""
+            except Exception as e:
+                _why = str(e)
+        else:
+            _why = "目录里没有小说原文或未配置对话模型"
+        if not _ok and _old_raw:
+            try:
+                outline_file.write_text(_old_raw, encoding="utf-8")
+            except Exception:
+                pass
+        steps.append({
+            "name": "①大纲(按新参数重生成)",
+            "status": "ok" if _ok else "warn",
+            "stdout": (f"单集 {_episode_seconds(cfg)}s × {cfg.get('default_episodes') or '?'} 集；旧稿 {_bak.name}"
+                       if _ok and _bak else ""),
+            "stderr": ("" if _ok else f"重生成未成功，已沿用原大纲：{_why[:200]}"),
+        })
         _notify()
+        if not _ok:
+            warnings.append("①大纲: 按新参数重生成未成功，已沿用原大纲（见步骤输出）")
         try:
             ep = (json.loads(outline_file.read_text(encoding="utf-8")).get("params") or {}).get("episodes")
             if isinstance(ep, int) and ep > 0:
                 episodes_n = ep
         except Exception:
             pass
+    elif outline_file.exists():
+        # 沿用剧情，但把当前任务的单集时长写回 params：④seed / ④LLM / ⑤站位 /
+        # ⑦分镜 各自读 secondsPerEpisode 或 minutesPerEpisode，不回写就继续按旧秒数算。
+        _changed = None
+        try:
+            _ol = json.loads(outline_file.read_text(encoding="utf-8"))
+            if isinstance(_ol, dict):
+                _p = _ol.get("params")
+                if not isinstance(_p, dict):
+                    _p = {}
+                    _ol["params"] = _p
+                _new_sec = _episode_seconds(cfg, _ol)
+                _old_sec = _p.get("secondsPerEpisode")
+                if _new_sec != _old_sec:
+                    _p["secondsPerEpisode"] = _new_sec
+                    _p["minutesPerEpisode"] = round(_new_sec / 60, 6)
+                    outline_file.write_text(json.dumps(_ol, ensure_ascii=False, indent=2), encoding="utf-8")
+                    _changed = (_old_sec, _new_sec)
+                ep = _p.get("episodes")
+                if isinstance(ep, int) and ep > 0:
+                    episodes_n = ep
+        except Exception:
+            pass
+        steps.append({
+            "name": ("①大纲(沿用)" if not _changed
+                     else "①大纲(沿用·单集时长 %s→%ss 已同步)" % (_changed[0], _changed[1])),
+            "status": "ok",
+            "stdout": (f"已写回 outline.params，下游剧本/分镜按 {_changed[1]}s 计算" if _changed else ""),
+        })
+        _notify()
     else:
         if novel_text.strip():
             run("①切分章节", [NODE, str(SKILLS_DIR / "novel-outline" / "scripts" / "novel-outline.mjs"), "chunk", str(novel_file), str(output_path / "volumes")], strict=False)
@@ -119,6 +182,13 @@ def _S1_outline(ctx):
         if errors:
             return {"steps": steps, "errors": errors, "warnings": warnings,
                     "output_dir": str(output_path)}
+
+    # ── 统一收尾：三条分支都做「自动补登生成难点 → 体检」。
+    #    关键词规则由 novel-outline.mjs 的 RISK_PATTERNS 单一维护，Python 不复刻；
+    #    checkup 有未过项时 run(strict=False) 记 warn，任务详情的告警里能看见。
+    if outline_file.exists():
+        run("①生成难点预警", [NODE, str(_mjs), "fix-warnings", str(outline_file)], strict=False)
+        run("①大纲校验", [NODE, str(_mjs), "checkup", str(outline_file)], strict=False)
 
     ctx.episodes_n = episodes_n
     ctx.outline_file = outline_file

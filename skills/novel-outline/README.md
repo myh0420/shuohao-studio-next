@@ -76,6 +76,15 @@ node scripts/novel-outline.mjs render outline.json --html > outline-report.html
 
 质量门面板就是诊断书，未过的门不阻止渲染——要的就是把病灶摆出来。
 
+`risk-flag`（生成难点已进预警清单）是唯一能**确定性自动修**的门：
+
+```bash
+node scripts/novel-outline.mjs fix-warnings outline.json       # 扫描三栏文本，补登缺失标签并写回
+node scripts/novel-outline.mjs checkup outline.json            # 再体检，✗ 应变 ✓
+```
+
+它复用 G9 的 `RISK_PATTERNS`，保留模型已写的标注、去重、幂等，只改 `episodes[].warnings`，不碰剧情文本。webapp 的 ①大纲 三条分支（上传 / 沿用 / 生成）之后都会自动先跑它、再跑 `checkup`，所以报告里的「第 N 集缺「人群」」会被自动补齐，⑦分镜 也会按这些标签注入切镜约束。
+
 ## 长文本
 
 80 万字塞不进上下文。`chunk` 按章节标题分卷（默认每卷 15 章），每卷并发出中间摘要再汇总；识别不出章节就按字数切。上限 60 卷，超了明确报 `truncated`，**不静默截断**。
@@ -88,6 +97,7 @@ node scripts/novel-outline.mjs render outline.json --html > outline-report.html
 node scripts/novel-outline.mjs chunk book.txt /tmp/wk           # 按章分卷
 node scripts/novel-outline.mjs validate outline.json            # 校验（--stage skeleton|beats|full）
 node scripts/novel-outline.mjs checkup outline.json             # 只跑质量门
+node scripts/novel-outline.mjs fix-warnings outline.json       # 自动补登生成难点（写回文件）
 node scripts/novel-outline.mjs render outline.json --html       # 出报告（界面默认中文）
 node scripts/novel-outline.mjs render outline.json --html --lang en > outline-report.html   # 英文界面报告
 node scripts/novel-outline.mjs assets outline.json              # 资产清单 JSON

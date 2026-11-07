@@ -18,9 +18,6 @@ async function submitJob() {
   const text = document.getElementById('novelText').value.trim();
   // 检查是否上传了 outline.json
   const outlineData = window._outlineData;
-  // 单集时长唯一真相源（秒）。default_duration（分钟）只作遗留兼容，不参与任何计算。
-  const epSec = parseInt(document.getElementById('episodeSeconds').value, 10) || 120;
-
   const btn = document.getElementById('runBtn');
   btn.disabled = true;
   btn.textContent = '⏳ 运行中...';
@@ -32,22 +29,10 @@ async function submitJob() {
     const res = await fetch(API + '/api/run', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
+      body: JSON.stringify(Object.assign({}, collectRunParams(), {
         novel_text: text,
         outline_data: outlineData,
-        default_episodes: parseInt(document.getElementById('episodes').value) || 5,
-        default_episode_seconds: epSec,
-        default_duration: Math.round(epSec / 60 * 100) / 100,
-        default_genre: document.getElementById('genre').value || '仙侠古风',
-        default_look: document.getElementById('look').value || 'xianxia-cinematic',
-        default_resolution: document.getElementById('resolution').value || '720P',
-        default_duration_seconds: parseInt(document.getElementById('segDuration').value) || 10,
-        skip_scene_props: document.getElementById('skipSceneProps').checked,
-        skip_video_generation: document.getElementById('skipVideo').checked,
-        skip_drift_qc: document.getElementById('skipQC').checked,
-        video_grade: document.getElementById('videoGrade').checked,
-        episode_grade: document.getElementById('episodeGrade').checked,
-      }),
+      })),
     });
     const data = await res.json();
     if (data.error) throw new Error(data.error);

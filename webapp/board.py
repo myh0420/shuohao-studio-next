@@ -445,7 +445,7 @@ def _ep_cut_count(sbep, avg_sec=5):
     return N
 
 
-def _creative_prompt(epno, scenes_ctx, N, cast_info, art_info):
+def _creative_prompt(epno, scenes_ctx, N, cast_info, art_info, ep_warnings=None):
     p = []
     p.append(
         f'你是一名 AI 短剧分镜师。第 {epno} 集需要切成约 {N} 个分镜（cut）。请只输出一个 JSON 数组，'
@@ -466,6 +466,19 @@ def _creative_prompt(epno, scenes_ctx, N, cast_info, art_info):
         '- stability: 稳定性枚举，从 [stable, slight-shake, handheld] 选一\n'
         '- note: 拆解说明（仅当 characters 超过 3 人时必填，其余留空字符串）：用一句话说明同框人物的前后景分组与出场顺序，例如「前排玄衡叟与执法长老对峙，后排死士首领隐于柱后，分组出镜」；≤3 人直接给空字符串 ""\n')
     p.append(f'\n本集共 {N} 个分镜，请严格输出 {N} 个。\n')
+    # 生成难点来自 outline.json 的 episodes[].warnings（由 novel-outline fix-warnings
+    # 自动登记）。以前预警清单只出现在报告里、从不参与生成；这里把它变成切镜约束，
+    # 让「已进预警清单」这件事真的对出图产生影响。
+    if ep_warnings:
+        _advice = {
+            '人群': '群体场面必须多人分组出镜（前后景分层 / 错峰入场），不要写成单人英雄式特写；characters 超过 3 人时 note 必须给出拆解方案',
+            '雨戏': '雨丝方向、湿度、发衣贴附与地面反光跨镜头保持一致，避免连续多个雨中特写',
+            '手部特写': '手部/指尖动作单独给一个稳定特写镜头，frame 写清手型、持物与光线，不要和面部特写挤在同一镜',
+            '肢体接触': '保持人物相对位置、遮挡关系与接触点跨镜头连贯，避免左右手与前后关系跳变',
+        }
+        p.append('【本集生成难点（预警清单已登记，切镜时逐条针对性规避）】')
+        for w in ep_warnings:
+            p.append(f'- {w}：{_advice.get(w, "按难点拆解镜头，避免高崩坏率的连续特写")}')
     p.append('【角色资料】')
     for cid, c in cast_info.items():
         p.append(f'- {cid} = {c["name"]}：{c["look"]}')
@@ -653,6 +666,7 @@ def _generate_storyboard_agnes(script_file, outline_file, cast_file, art_file, b
         pass
 
     banned = set()
+    ep_warnings = {}
     try:
         od = json.loads(Path(outline_file).read_text(encoding="utf-8"))
         for c in od.get("characters", []):
@@ -660,6 +674,14 @@ def _generate_storyboard_agnes(script_file, outline_file, cast_file, art_file, b
                 banned.add(c["name"])
             for a in c.get("aliases", []):
                 banned.add(a)
+        # 按集取出预警清单，供 _creative_prompt 注入切镜约束
+        for e in od.get("episodes", []):
+            if not isinstance(e, dict) or not isinstance(e.get("warnings"), list):
+                continue
+            try:
+                ep_warnings[int(e.get("ep"))] = [str(w) for w in e["warnings"] if w]
+            except (TypeError, ValueError):
+                pass
     except Exception:
         pass
     for c in cast_info.values():
@@ -679,9 +701,15 @@ def _generate_storyboard_agnes(script_file, outline_file, cast_file, art_file, b
         steps.append({"name": "⑦分镜(切镜)", "status": "warn", "stderr": "board 没有 episodes（seed 失败）"})
         _notify(); return
 
+    def _warn_of(epno):
+        try:
+            return ep_warnings.get(int(epno)) or []
+        except (TypeError, ValueError):
+            return ep_warnings.get(epno) or []
+
     def _cut_episode(epno, sbep):
         N = _ep_cut_count(sbep, avg_sec=seg_duration)
-        prompt = _creative_prompt(epno, sbep["scenes"], N, cast_info, art_info)
+        prompt = _creative_prompt(epno, sbep["scenes"], N, cast_info, art_info, _warn_of(epno))
         try:
             content = _llm_chat(prompt, cfg, llm_spec, max_tokens=12000, temperature=0.7, tries=3)
         except Exception as e:

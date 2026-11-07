@@ -493,6 +493,14 @@ python scripts/check_parity.py --json     # 机器可读
 
 质量门：14 道（角色上限、爽点间隔≤3集、主场景上限随集数动态计算……）
 
+> **生成难点预警清单（G9）自动登记（2026-11-08 修）**：质量门 `risk-flag` 要求梗概里扫到「雨戏 / 肢体接触 / 人群 / 手部特写」时，该集 `episodes[].warnings` 必须列出对应标签。旧版大纲生成 prompt 只给了 `"warnings": []` 的空示例、没有任何规则，`checkup` 又只打印 ✓/✗ 不改文件，且只在「上传大纲」分支跑，于是报告里长期出现「✗ 生成难点已进预警清单 — 第 1 集缺「人群」…」。现在：
+> - `novel-outline.mjs fix-warnings <outline.json>` 复用 G9 的 `RISK_PATTERNS` 扫描三栏文本、自动补登缺失标签（幂等、保留模型已写的标注），关键词只维护一份，Python 侧不复刻；
+> - 流水线 ①大纲 的上传 / 沿用 / 生成三条分支之后**统一**先 `fix-warnings`、再 `checkup`，报告面板自动从 ✗ 变 ✓，进度里也能看到「①生成难点预警」登记了哪几条；
+> - 大纲生成 prompt 同步写明登记规则（模型侧配合）；
+> - ⑦分镜 `_creative_prompt()` 按集把 `warnings` 变成切镜约束（人群分组出镜 / 雨戏一致性 / 手部特写单独稳定镜 / 肢体接触遮挡连贯），预警清单不再只是报告里的标签。
+>
+> 注意：这条门说的是「难点有没有被登记」，不是「剧情里的雨戏/人群要不要删」。自动补登是修正数据，难点本身仍保留，由下游生成按约束拆解。
+
 ### ② novel-characters（角色设定）
 
 输入：outline.json（seed）+ 小说原文
@@ -891,6 +899,11 @@ assert server.init_runtime(jobs_dir=<临时目录>) is True
   - ⑧报告 是无条件步骤（每次运行都刷新报告便于审阅），所以即使点名的是 ①大纲，它也会出现在本次记录里。
 - **网关监控**：步进模式跑完一步就暂停，网关「正在处理的任务」变空、不再产生新调用是预期行为；点「继续下一步」才会发起下一批模型调用。
 - 后续每个阶段子任务都会带 `mode: "step"` 落库（旧版只有首个任务带），刷新页面后仍能正确显示步进操作入口；重启续跑也从 `job.mode` 继承该语义。
+- **改了表单参数要能生效（2026-11-08 修）**：旧版「✏️ 重跑本步」的 `/api/run` 只发 `output_dir / stage_plan / mode`，表单里改的单集时长、集数根本没提交；后端 `cfg = load_config()` 退回 `config.json`，而 ①大纲「沿用」分支又只读取 `params.episodes`、从不回写 `secondsPerEpisode`，所以把 90 改成 120 后看起来毫无变化。现在：
+  - `core.js::collectRunParams()` 是表单参数的唯一收集点，`submitJob` / `submitStepJob` / `runWizardStage` 三处共用，改了表单就一定带得过去；
+  - ①大纲沿用分支按当前任务 `_episode_seconds(cfg, outline)` 回写 `params.secondsPerEpisode` / `minutesPerEpisode`，步骤名显示「①大纲(沿用·单集时长 90→120s 已同步)」，下游剧本 / 分镜按新秒数重算；
+  - 进度卡比对 `job.config` 与当前表单，不一致时列出差异（非 `project` 节点只提示按新参数重跑本阶段，不会指向不存在的按钮）；
+  - `project` 节点额外提供「🔄 按新参数重生成大纲」：从 `input.txt` 恢复原文、备份旧 `outline.json`、重新调用对话模型改写剧情（后续步骤需重跑）；失败则恢复原稿、只记 `warn` 不判死。`regen_outline` 只在 `stage_plan` 含 `project` 时生效，并用运行期 cfg 副本注入，不落 `job.config`。
 
 **⑫ 成片（finalize，两种模式共用）**：⑪ 合集只做无声 ffmpeg 拼接，⑫ 在其后补"配音 + 字幕"产出真正可发布的成片（`<run>/final/E0x_final.mp4` + 播放页 `final/episodes.html`）。TTS 引擎可插拔、可配置：
 

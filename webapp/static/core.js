@@ -48,6 +48,28 @@ function toast(msg, type = 'success') {
 }
 
 // ── 预览脚本 ──────────────────────────────────────
+// ── 运行参数（新建任务 / 步进首任务 / 六步向导重跑共用）──────────────
+// 「重跑本步」以前只发 output_dir + stage_plan，表单上改的单集时长根本没提交，
+// 后端退回 config.json 的旧值；而大纲沿用分支又不回写 params，于是 90→120 毫无反应。
+// 三处提交统一走这里，改表单就一定带得过去。
+function collectRunParams() {
+  const epSec = parseInt(document.getElementById('episodeSeconds').value, 10) || 120;
+  return {
+    default_episodes: parseInt(document.getElementById('episodes').value, 10) || 5,
+    default_episode_seconds: epSec,
+    default_duration: Math.round(epSec / 60 * 100) / 100,
+    default_genre: document.getElementById('genre').value || '仙侠古风',
+    default_look: document.getElementById('look').value || 'xianxia-cinematic',
+    default_resolution: document.getElementById('resolution').value || '720P',
+    default_duration_seconds: parseInt(document.getElementById('segDuration').value, 10) || 10,
+    skip_scene_props: document.getElementById('skipSceneProps').checked,
+    skip_video_generation: document.getElementById('skipVideo').checked,
+    skip_drift_qc: document.getElementById('skipQC').checked,
+    video_grade: document.getElementById('videoGrade').checked,
+    episode_grade: document.getElementById('episodeGrade').checked,
+  };
+}
+
 function previewScript() {
   const params = {
     episodes: document.getElementById('episodes').value,

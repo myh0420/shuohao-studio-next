@@ -175,6 +175,33 @@ function thresholdsOf(outline) {
 /** 每集的正文字段，关键词扫描和对白检查都扫这三栏。 */
 const EP_TEXT_FIELDS = ['synopsis', 'hook', 'suspense'];
 
+/**
+ * G9「生成难点已进预警清单」的确定性修复：把扫到的风险补进该集 warnings。
+ *
+ * 与 gateReport 的 G9 共用 RISK_PATTERNS / EP_TEXT_FIELDS，关键词只在这里定义一份，
+ * 避免 Python 侧另抄一份正则、日后两边漂移。保留模型已写的标注、按声明顺序追加、
+ * 去重；幂等，重复执行不会重复登记。只改 warnings，不碰剧情文本。
+ */
+export function fixWarnings(outline) {
+  const added = [];
+  const eps = Array.isArray(outline?.episodes) ? outline.episodes : [];
+  for (const e of eps) {
+    if (!e || typeof e !== 'object') continue;
+    const text = EP_TEXT_FIELDS.map((f) => (typeof e[f] === 'string' ? e[f] : '')).join(' ');
+    const list = Array.isArray(e.warnings)
+      ? e.warnings.filter((w) => typeof w === 'string')
+      : [];
+    for (const [risk, re] of Object.entries(RISK_PATTERNS)) {
+      if (re.test(text) && !list.includes(risk)) {
+        list.push(risk);
+        added.push({ ep: e.ep, risk });
+      }
+    }
+    e.warnings = list;
+  }
+  return { outline, added };
+}
+
 export function gateReport(outline) {
   const th = thresholdsOf(outline);
   const gates = [];
@@ -1562,6 +1589,7 @@ const USAGE = `novel-outline.mjs — novel-outline skill 的确定性工具
   validate <outline.json> [--stage s] 校验；有违规逐条打印并 exit 1
                                       stage: skeleton / beats / full（默认 full）
   checkup <outline.json>              体检模式：只打印质量门 ✓/✗，有未过项 exit 1
+  fix-warnings <outline.json>         自动把扫到的生成难点补登进该集 warnings（写回文件）
   render <outline.json> [--html|--md] 渲染大纲报告到 stdout（默认 --md）
          [--lang zh|en]               报告界面语言：--lang 优先，其次 outline.json 的
                                       lang 字段，默认 zh；数据内容不翻译
@@ -1628,6 +1656,20 @@ function main(argv) {
     const failed = gates.filter((g) => !g.ok).length;
     console.log(failed ? `\n✗ ${failed} 项未过` : '\n✓ 全部通过');
     if (failed) process.exit(1);
+    return;
+  }
+
+  if (cmd === 'fix-warnings') {
+    const [path] = rest;
+    if (!path) throw new Error('用法：fix-warnings <outline.json>');
+    const outline = readJson(path);
+    const { added } = fixWarnings(outline);
+    if (added.length) {
+      writeFileSync(resolve(path), `${JSON.stringify(outline, null, 2)}\n`, 'utf8');
+      console.log(`已自动登记 ${added.length} 条生成难点：${added.map((a) => `第 ${a.ep} 集「${a.risk}」`).join('；')}`);
+    } else {
+      console.log('生成难点预警清单已完整，无需补登');
+    }
     return;
   }
 
