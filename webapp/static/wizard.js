@@ -45,8 +45,17 @@ async function submitStepJob() {
     document.getElementById('progressLog').textContent = '步进模式：①大纲生成中，完成后点「继续下一步」逐节点推进。\n';
     const jr = await fetch(API + '/api/job/' + data.id);
     const job = await jr.json();
+    // 步进模式的进度主视图放在「新建任务」页：progressLog 刷实时步骤、
+    // runStepBar 刷 12 个节点圆点、本步结束后 runStepActions 给出下一步入口。
+    // 以前只调 _wizWatch()，它渲染的 DOM 只存在于任务详情弹窗里，
+    // 导致新建任务页永远停在一句静态提示，既看不到进度也没有「继续下一步」。
+    currentJobId = data.id;
+    const _sb = document.getElementById('stopRunBtn');
+    if (_sb) { _sb.style.display = ''; _sb.disabled = false; _sb.textContent = '⏹ 停止任务'; }
     renderStepStepper(job);
-    _wizWatch(data.id, 'project');
+    pollJob(data.id);
+    // 详情弹窗若正打开，仍用原有内联面板同步显示
+    if (document.getElementById('wizProgressHead')) _wizWatch(data.id, 'project');
   } catch (e) {
     toast('步进启动失败: ' + e.message, 'error');
   } finally {
@@ -86,7 +95,9 @@ let _stepMode = false;
 function stepOutputLinks(key, outputRel) {
   if (!outputRel) return '';
   const map = {
-    project:       [['/outline/outline.json', '大纲']],
+    // ⑧报告 是无条件步骤，第一步跑完 report.html 就已存在：把报告链接一并给出，
+    // 免得步进首步只能看到大纲、想看整体进度还得切到任务列表。
+    project:       [['/outline/outline.json', '大纲'], ['/report.html', '报告']],
     characters:    [['/characters/cast.json', '角色卡'], ['/report.html', '报告']],
     art:           [['/art/art.json', '美术设定']],
     assets_chars:  [['/report.html', '角色圣经卡报告']],
@@ -103,21 +114,90 @@ function stepOutputLinks(key, outputRel) {
   return m.map(([p, t]) => outputLink(outputRel, p, t, 'btn btn-secondary btn-sm', true)).join(' ');
 }
 
+// 新建任务页进度卡里的 12 节点圆点（id 前缀 runDot-，与详情弹窗的 wizDot- 不冲突）
+function _runStepBarHtml() {
+  return STEP_NODES.map((st, i) => `
+    <span title="${st.label}" style="display:flex;align-items:center;gap:4px;border:1px solid var(--border);border-radius:6px;padding:4px 8px;background:var(--surface2);">
+      <span id="runDot-${st.key}">${_wizDotHtml('pending')}</span>
+      <span style="font-size:11px;">${i + 1}. ${st.label}</span>
+    </span>`).join('');
+}
+
 function renderStepStepper(job) {
   const bar = document.getElementById('wizBar');
-  if (!bar || !job) return;
-  _wizCtx = { jid: job.id, outputRel: job.output || '' };
-  bar.innerHTML = STEP_NODES.map((st, i) => `
-    <div id="wizCard-${st.key}" title="点 ▶ 只跑该步，不连带后续"
-         style="display:flex;align-items:center;gap:6px;border:1px solid var(--border);border-radius:6px;padding:6px 10px;background:var(--surface2);">
-      <span id="wizDot-${st.key}">${_wizDotHtml('pending')}</span>
-      <span style="font-size:12px;">${i + 1}. ${st.label}</span>
-      <button class="btn btn-secondary btn-sm" style="font-size:11px;padding:2px 8px;"
-              onclick="runWizardStage('${job.id}','${st.key}',this)">▶</button>
-    </div>`).join('');
+  const runBar = document.getElementById('runStepBar');
+  if ((!bar && !runBar) || !job) return;
+  _wizCtx = { jid: job.id, outputRel: job.output || job.output_rel || '' };
+  if (bar) {
+    bar.innerHTML = STEP_NODES.map((st, i) => `
+      <div id="wizCard-${st.key}" title="点 ▶ 只跑该步，不连带后续"
+           style="display:flex;align-items:center;gap:6px;border:1px solid var(--border);border-radius:6px;padding:6px 10px;background:var(--surface2);">
+        <span id="wizDot-${st.key}">${_wizDotHtml('pending')}</span>
+        <span style="font-size:12px;">${i + 1}. ${st.label}</span>
+        <button class="btn btn-secondary btn-sm" style="font-size:11px;padding:2px 8px;"
+                onclick="runWizardStage('${job.id}','${st.key}',this)">▶</button>
+      </div>`).join('');
+  }
   const msg = document.getElementById('wizMsg');
   if (msg) msg.textContent = '步进模式：每步跑完会停下来，确认成果后点「继续下一步」（或任意节点 ▶ 单跑）。';
+  if (runBar) {
+    runBar.style.display = 'flex';
+    runBar.innerHTML = _runStepBarHtml();
+    runBar.dataset.built = 'run';
+  }
   _wizRefreshStepDots();
+}
+
+let _runBarLast = 0;
+function _renderRunStepBar(job, force) {
+  const bar = document.getElementById('runStepBar');
+  if (!bar) return;
+  if (!_isStepJob(job)) { bar.style.display = 'none'; return; }
+  if (bar.style.display === 'none' || !bar.dataset.built) {
+    bar.style.display = 'flex';
+    bar.innerHTML = _runStepBarHtml();
+    bar.dataset.built = 'run';
+  }
+  // 圆点取自同一 run 目录下所有任务的合并步骤；2.5s 节流，避免 1.5s 轮询重复拉列表
+  const now = Date.now();
+  if (!force && now - _runBarLast < 2500) return;
+  _runBarLast = now;
+  _wizRefreshStepDots();
+}
+
+// 本步结束后，在「新建任务」页进度卡里直接给出下一步操作入口
+function _renderRunStepActions(job) {
+  const box = document.getElementById('runStepActions');
+  if (!box) return;
+  if (!_isStepJob(job)) { box.innerHTML = ''; return; }
+  const plan = job.stage_plan || [];
+  // 当前节点 = stage_plan 里点名的最后一个细粒度节点（倒序找，兼容粗粒度别名）
+  let key = 'project';
+  for (let i = STEP_NODES.length - 1; i >= 0; i--) {
+    if (plan.includes(STEP_NODES[i].key)) { key = STEP_NODES[i].key; break; }
+  }
+  const st = STEP_NODES.find(s => s.key === key) || STEP_NODES[0];
+  const isLast = key === STEP_NODES[STEP_NODES.length - 1].key;
+  const out = job.output_rel || job.output || '';
+  // Windows 绝对路径的反斜杠会破坏 onclick 里的 JS 字符串，统一成正斜杠
+  const outDir = String(job.output_dir || '').replace(/\\/g, '/').replace(/'/g, "\\'");
+  const ok = job.status === 'done';
+  const head = ok
+    ? `本步「${st.label}」已完成，等待你确认。上方进度只记录本次实际跑过的步骤；网关监控里的调用到此为止是正常的，点「继续下一步」才会发起下一批调用。`
+    : `本步「${st.label}」${job.status === 'cancelled' ? '已取消' : '未完成'}，可重跑本步或打开任务详情查看错误。`;
+  box.innerHTML = `
+    <div style="border:1px solid var(--border);border-radius:8px;padding:10px;background:var(--surface2);">
+      <div style="font-size:12px;line-height:1.7;color:var(--text2);margin-bottom:8px;">${esc(head)}</div>
+      <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;">
+        ${ok ? (isLast
+          ? `<span style="font-size:12px;color:var(--ok,#3d8b4f);">🎉 已到最后一步（⑫成片），全部完成</span>`
+          : `<button class="btn btn-primary btn-sm" onclick="nextStep('${key}')">✅ 确认，继续下一步 ▶</button>`) : ''}
+        <button class="btn btn-secondary btn-sm" onclick="runWizardStage('${job.id}','${key}',null)">✏️ 重跑本步</button>
+        ${outDir ? `<button class="btn btn-secondary btn-sm" onclick="runStepFullFromHere('${outDir}')">⏩ 从此步起转全自动</button>` : ''}
+        <button class="btn btn-secondary btn-sm" onclick="showJobDetail('${job.id}')">👁 本步任务详情</button>
+        ${stepOutputLinks(key, out)}
+      </div>
+    </div>`;
 }
 
 async function _wizRefreshStepDots() {
@@ -137,8 +217,11 @@ async function _wizRefreshStepDots() {
     try { const r = await fetch(API + '/api/job/' + _wizCtx.jid); const j = await r.json(); merged = j.steps || []; } catch (_) {}
   }
   STEP_NODES.forEach(st => {
+    const html = _wizDotHtml(_wizStatusOf(merged, st));
     const el = document.getElementById('wizDot-' + st.key);
-    if (el) el.innerHTML = _wizDotHtml(_wizStatusOf(merged, st));
+    if (el) el.innerHTML = html;
+    const el2 = document.getElementById('runDot-' + st.key);
+    if (el2) el2.innerHTML = html;
   });
 }
 
@@ -252,7 +335,7 @@ function renderWizard(job) {
 
 async function runWizardStage(jid, stage, btn) {
   const msg = document.getElementById('wizMsg');
-  const st = WIZ_STAGES.find(s => s.key === stage);
+  const st = WIZ_STAGES.find(s => s.key === stage) || STEP_NODES.find(s => s.key === stage);
   if (_wizStageJob) {
     toast('上一个阶段任务 ' + _wizStageJob + ' 还在运行，等它结束再启动下一个', 'error');
     return;
@@ -267,14 +350,29 @@ async function runWizardStage(jid, stage, btn) {
     const res = await fetch(API + '/api/run', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ output_dir: job.output_dir, stage_plan: [stage] }),
+      // 步进模式下每个后续阶段任务都要带上 mode=step：否则后端按 auto 记录，
+      // 刷新页面后 job.mode 变成 auto，「继续下一步」入口和尾部跳过抑制都会丢。
+      body: JSON.stringify({
+        output_dir: job.output_dir,
+        stage_plan: [stage],
+        mode: _isStepJob({}) ? 'step' : 'auto',
+      }),
     });
     const d = await res.json();
     if (!res.ok && !d.id) throw new Error(d.error || '启动失败');
     toast(`已启动阶段「${st ? st.label : stage}」，新任务 ${d.id} 运行中`, 'ok');
     if (msg) msg.textContent = `阶段「${st ? st.label : stage}」已作为新任务 ${d.id} 启动；下方实时显示它的每一步。`;
     _wizStageJob = d.id;
-    _wizWatch(d.id, stage);
+    // 新建任务页进度卡继续盯这个阶段任务（实时步骤 / 圆点 / 结束后的下一步入口）
+    currentJobId = d.id;
+    const _pc = document.getElementById('progressCard');
+    if (_pc) _pc.style.display = 'block';
+    const _sb = document.getElementById('stopRunBtn');
+    if (_sb) { _sb.style.display = ''; _sb.disabled = false; _sb.textContent = '⏹ 停止任务'; }
+    _wizCtx = { jid: d.id, outputRel: job.output || job.output_rel || '' };
+    pollJob(d.id);
+    // 详情弹窗打开时才额外跑内联面板，避免新建任务页出现两个轮询定时器
+    if (document.getElementById('wizProgressHead')) _wizWatch(d.id, stage);
     refreshJobs();
   } catch (e) {
     toast('阶段启动失败: ' + e.message, 'error');
@@ -301,7 +399,7 @@ function _wizWatch(jobId, stage) {
       clearInterval(_wizTimer);
       _wizTimer = null;
       _wizStageJob = null;
-      _wizRefreshDots();
+      (_isStepJob(job) ? _wizRefreshStepDots : _wizRefreshDots)();
       refreshJobs();
       _wizRenderProgress(job, stage, true);
     }
@@ -331,7 +429,7 @@ function _wizRenderProgress(job, stage, finished) {
   const box = document.getElementById('wizSteps');
   const foot = document.getElementById('wizProgressFoot');
   if (!head || !box) return;
-  const st = WIZ_STAGES.find(s => s.key === stage);
+  const st = WIZ_STAGES.find(s => s.key === stage) || STEP_NODES.find(s => s.key === stage);
   const steps = job.steps || [];
   const running = steps.find(s => s.status === 'running');
   const okN = steps.filter(s => s.status === 'ok').length;
@@ -368,7 +466,7 @@ function _wizRenderProgress(job, stage, finished) {
            ${(job.status === 'error' || job.status === 'cancelled') ? `<button class="btn btn-primary btn-sm" onclick="_wizRestartStage('${job.id}', '${stage}', this)">🔄 重启续跑</button>` : ''}
            <button class="btn btn-secondary btn-sm" onclick="showJobDetail('${job.id}')">👁 打开该阶段任务</button>
            ${job.output_rel ? outputLink(job.output_rel, '/report.html', '📄 报告', 'btn btn-secondary btn-sm', job.report_ready) : ''}
-         </div>${_stepMode ? `<div style="margin-top:8px;display:flex;gap:8px;flex-wrap:wrap;">
+         </div>${_isStepJob(job) ? `<div style="margin-top:8px;display:flex;gap:8px;flex-wrap:wrap;">
            <button class="btn btn-primary btn-sm" onclick="nextStep('${stage}')">✅ 确认，继续下一步 ▶</button>
            <button class="btn btn-secondary btn-sm" onclick="runWizardStage('${job.id}','${stage}',null)">✏️ 重跑本步</button>
            <button class="btn btn-secondary btn-sm" onclick="runStepFullFromHere('${job.output_dir}')">⏩ 从此步起转全自动</button>

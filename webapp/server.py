@@ -923,6 +923,7 @@ def _do_restart_locked(jid):
         else:
             # 全量主任务 / 续跑任务：清掉 config.json 里可能残留的 stage_plan，避免误限门控
             cfg.pop("stage_plan", None)
+        # 重启沿用原任务的 mode；私有标志在 _restart_run() 里用 cfg 副本注入。
         if not output_dir or not Path(output_dir).exists():
             return False, "产出目录不存在，无法重启"
         # 占用目录直到新 worker 收尾（release 在 _restart_run 的 finally 里）。
@@ -954,6 +955,10 @@ def _do_restart_locked(jid):
         _save_job(jid, job)
 
     def _restart_run():
+        _run_cfg = dict(cfg)
+        if job.get("mode") == "step":
+            _run_cfg["_step_mode"] = True
+
         def cb(steps):
             with jobs_lock:
                 if jid not in jobs:
@@ -962,7 +967,7 @@ def _do_restart_locked(jid):
                 job["last_update"] = time.time()
                 _save_job(jid, job)
         try:
-            result = run_pipeline(novel_text, output_dir, cfg, None, progress_callback=cb, resume=True, job_id=jid)
+            result = run_pipeline(novel_text, output_dir, _run_cfg, None, progress_callback=cb, resume=True, job_id=jid)
             with jobs_lock:
                 if jid not in jobs:
                     return
@@ -2549,7 +2554,8 @@ class Handler(BaseHTTPRequestHandler):
         else:
             cfg.pop("stage_plan", None)  # config.json 里就算有也别影响全量跑
             resume = bool(data.get("resume"))
-
+        # 步进模式的「尾部跳过抑制」标志在 run_job() 里用 cfg 副本注入，
+        # 不写进 job.config（否则会被 /api/job 序列化、也可能落进 run 目录的 config.json）。
         job = {
             "id": jid,
             "status": "running",
@@ -2597,6 +2603,11 @@ class Handler(BaseHTTPRequestHandler):
 
         # 异步执行
         def run_job():
+            # 运行期参数用副本：_step_mode 只给 Runner 看，不进 job.config / 产物目录。
+            _run_cfg = dict(cfg)
+            if mode == "step":
+                _run_cfg["_step_mode"] = True
+
             def cb(steps):
                 with jobs_lock:
                     if jid not in jobs:
@@ -2605,7 +2616,7 @@ class Handler(BaseHTTPRequestHandler):
                     job["last_update"] = time.time()
                     _save_job(jid, job)
             try:
-                result = run_pipeline(novel_text, output_dir, cfg, outline_data, progress_callback=cb, resume=resume, job_id=jid)
+                result = run_pipeline(novel_text, output_dir, _run_cfg, outline_data, progress_callback=cb, resume=resume, job_id=jid)
                 with jobs_lock:
                     if jid not in jobs:
                         return

@@ -52,7 +52,8 @@
     // 详情弹窗：范围与层级说明
     '仅本任务本次执行': 'this job run only',
     '暂无分步 / 续跑子任务。': 'No stage / restart child jobs yet.',
-    '重启会清空并重写这里的步骤；下方六步向导圆点是同一 run 目录下所有任务合并后的完成度。': 'A restart clears and rewrites these steps; the wizard dots below show merged progress across all jobs in the same run folder.',
+    '重启会清空并重写这里的步骤；下方节点圆点是同一 run 目录下所有任务合并后的完成度。': 'A restart clears and rewrites these steps; the node dots below show merged progress across all jobs in the same run folder.',
+    '步进模式：这里只列本次实际走到（含）之前的阶段，后续节点等点「继续下一步」再逐条出现。': 'Step mode: only stages reached in this run are listed; later nodes appear after you click "Continue to next step".',
     '任务失败/已取消，可从断点重启续跑：全流水线 ①~⑪，已完成阶段会自动跳过。': 'Failed/cancelled job: resume the full ①~⑪ pipeline from the breakpoint; finished stages are skipped.',
     '🚀 快速开始': '🚀 Quick start',
     '🚀 新建任务': '🚀 New job',
@@ -237,7 +238,20 @@
     '开启': 'on',
     '失败/取消后自动重启续跑（仅本任务）': 'Auto-resume after failure/cancel (this job only)',
 
-    // ── 六步向导 ─────────────────────────────────────
+    // ── 六步向导 / 步进模式 ───────────────────────────
+    '🪜 步进模式：每跑完一步停下来确认，点「继续下一步」或任意节点 ▶ 单跑；后续阶段不会预先写进步骤列表。': '🪜 Step mode: each run stops for review — click "Continue to next step" or ▶ on any node; later stages are not pre-listed.',
+    '各步产物落同一 run 目录，可任意回退重跑。': 'All steps write to the same run dir; re-run any of them freely.',
+    '✅ 确认，继续下一步 ▶': '✅ Confirm, continue to next step ▶',
+    '✏️ 重跑本步': '✏️ Re-run this step',
+    '⏩ 从此步起转全自动': '⏩ Switch to full auto from here',
+    '👁 本步任务详情': '👁 Details of this step',
+    '✅ 本步完成': '✅ Step done',
+    '步进模式：①大纲生成中，完成后点「继续下一步」逐节点推进。': 'Step mode: generating ① outline; click "Continue to next step" to advance node by node.',
+    '正在以步进模式提交（先建目录 + ①大纲）...': 'Submitting in step mode (create run dir + ① outline)...',
+    '已进入步进模式：先生成①大纲，之后每步确认后继续': 'Step mode on: ① outline first, then confirm each step',
+    '本步完成，确认成果后点「继续下一步」': 'Step done — review it, then click "Continue to next step"',
+    '步进模式：每步跑完会停下来，确认成果后点「继续下一步」（或任意节点 ▶ 单跑）。': 'Step mode: each run stops for review; click "Continue to next step" (or ▶ on any node to run it alone).',
+    '🎉 已到最后一步（⑫成片），全部完成': '🎉 Already at the last step (⑫ final cut), all done',
     '🧭 六步向导（每步独立运行，产物落同一 run 目录；依赖上一步产物，可任意回退重跑）：': '🧭 Six-step wizard (each step runs alone into the same run dir; depends on previous artifacts; re-run any step):',
     '🧭 六步向导：点 ▶ 只运行该步，不连带后续（其余阶段在步骤列表里记为「(阶段跳过)」）。 各步产物落同一 run 目录，可任意回退重跑。': '🧭 Six-step wizard: ▶ runs only that step — no cascade (other stages are logged as "(stage skipped)"). All steps write to the same run dir; re-run any of them freely.',
     '依赖顺序：①大纲 → ④剧本 → ②③⑥素材 → ⑤⑦分镜 → ⑧⑨生成 → ⑩⑪拼接。 后一步吃前一步的产物，前置缺失时该步会报错。● 完成 ◉ 运行中 ✕ 失败 ◐ 跳过 ○ 未跑（合并同一 run 目录下所有任务的步骤）。': 'Dependency order: ① Outline → ④ Script → ②③⑥ Assets → ⑤⑦ Storyboard → ⑧⑨ Generate → ⑩⑪ Assemble. Each step consumes the previous step\'s artifacts; missing prerequisites make it fail. ● done ◉ running ✕ failed ◐ skipped ○ not run (merged across all jobs on this run dir).',
@@ -396,6 +410,11 @@
     [/^第(\d+)集$/, 'Ep $1'],
     [/^▶ 第(\d+)集$/, '▶ Ep $1'],
     [/^任务详情 · (.+)$/, 'Job details · $1'],
+    // 步进模式：本步结束后的操作区提示（含节点标签插值）
+    [/^本步「(.+?)」已完成，等待你确认。上方进度只记录本次实际跑过的步骤；网关监控里的调用到此为止是正常的，点「继续下一步」才会发起下一批调用。$/,
+      function (m) { return 'Step "' + (EN[m[1]] || m[1]) + '" finished — review it above. Progress lists only what this run actually executed; no new gateway calls until you click "Continue to next step".'; }],
+    [/^本步「(.+?)」(.+?)，可重跑本步或打开任务详情查看错误。$/,
+      function (m) { return 'Step "' + (EN[m[1]] || m[1]) + '" ' + (m[2] === '已取消' ? 'was cancelled' : 'did not finish') + ' — re-run it or open the job details for the error.'; }],
     // 主/子任务分组卡片（列表页 + 概览共用一套渲染）
     [/^[▾▸] (收起|展开) (\d+) 个子任务$/, function (m) { return (m[1] === '收起' ? '▾ Collapse ' : '▸ Expand ') + m[2] + ' child jobs'; }],
     [/^↳ 分步任务(?: · (.+))?$/, function (m) { return '↳ Stage run' + (m[1] ? ' · ' + m[1] : ''); }],

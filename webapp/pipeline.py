@@ -38,6 +38,18 @@ from job_runtime import (
     _PipelineCancelled, _set_current_job, run_checked,
 )
 
+# 六步向导粗粒度阶段 → 细粒度 gate 的别名表。原为 build_context 内的局部字典，
+# 提到模块级供 Runner 判断「本次 stage_plan 点名了哪些门控阶段」时复用，
+# 内容一字未改（build_context 里仍以 _WIZARD_ALIASES 局部名引用）。
+WIZARD_ALIASES = {
+    "project":    [],
+    "script":     ["script"],
+    "assets":     ["characters", "art", "assets_chars"],
+    "storyboard": ["storyboard_pre", "storyboard"],
+    "generate":   ["keyframes", "videos"],
+    "assembly":   ["qc", "concat", "finalize"],
+}
+
 
 class PipelineContext:
     """一次运行的显式上下文：属性即原 run_pipeline 的局部状态。"""
@@ -69,10 +81,35 @@ class Runner:
     def __init__(self, steps):
         self.steps = list(steps)
 
+    @staticmethod
+    def _plan_keys(ctx):
+        """展开 stage_plan 点名的门控 key（粗粒度六步别名 → 细粒度 gate）。"""
+        keys = set()
+        for _s in (ctx.cfg.get("stage_plan") or []):
+            keys.add(_s)
+            keys.update(WIZARD_ALIASES.get(_s, []))
+        return keys
+
+    @staticmethod
+    def _skip_reachable(steps, idx, plan_keys):
+        """步进模式：这个被跳过的阶段之后，还有本次要点名的门控阶段吗？
+
+        没有 → 它属于「当前步骤之后、用户还没走到」的阶段，不该预先写成
+        「(阶段跳过)」。否则一次只跑 project 的运行会把后面 11 个阶段全铺进
+        steps，详情里看着像整条流水线都跑过、圆点也全变「已跳过」。
+        非 step 模式（六步向导 / 全量）恒返回 True，保持原语义。
+        """
+        if plan_keys is None:
+            return True
+        return any(s.gate and s.gate in plan_keys for s in steps[idx:])
+
     def run(self, ctx):
-        for step in self.steps:
+        # _step_mode 由 server 按 job.mode 注入 cfg；只在步进模式启用尾部跳过抑制。
+        plan_keys = self._plan_keys(ctx) if ctx.cfg.get("_step_mode") else None
+        for idx, step in enumerate(self.steps):
             if not step.should_run(ctx):
-                ctx.stage_skip(step.label, step.gate)
+                if self._skip_reachable(self.steps, idx, plan_keys):
+                    ctx.stage_skip(step.label, step.gate)
                 continue
             result = step.run(ctx)
             # 步骤主动早退（如 ①大纲 缺失）：原函数在这里直接 return 结果字典，
@@ -301,14 +338,7 @@ def build_context(novel_text, output_dir, cfg, outline_data=None,
     # 六步向导：project(①)→script(④)→assets(②③⑥)→storyboard(⑤⑦)→generate(⑧⑨)→assembly(⑩⑪)。
     # stage_plan 未提供时所有门全开 = 原全量流水线（100% 向后兼容）。
     # 提供时只跑列表内阶段；各阶段产物落同一 output_dir，配合 resume 断点续跑/回退重跑。
-    _WIZARD_ALIASES = {
-        "project":    [],
-        "script":     ["script"],
-        "assets":     ["characters", "art", "assets_chars"],
-        "storyboard": ["storyboard_pre", "storyboard"],
-        "generate":   ["keyframes", "videos"],
-        "assembly":   ["qc", "concat", "finalize"],
-    }
+    _WIZARD_ALIASES = WIZARD_ALIASES
 
     def _stage_on(key):
         plan = cfg.get("stage_plan")

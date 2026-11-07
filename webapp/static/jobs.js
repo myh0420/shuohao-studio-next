@@ -1,9 +1,20 @@
 // 由 index.html 拆出：任务提交 / 轮询 / 列表 / 停止 / 重启 / 详情 / 重试关键帧
 // 顶层函数保持全局，供 HTML 内联 onclick/onchange 调用
 
+// 任务是否属于「步进手动」模式：优先信 job.mode（刷新页面后仍可靠），
+// 内存标记与单选按钮只作兜底。三个来源任一为真就按步进交互渲染。
+function _isStepJob(job) {
+  // job 自带 mode 时以它为准：六步向导的 auto 子任务不该被全局 _stepMode 污染。
+  if (job && job.mode) return job.mode === 'step';
+  return !!((typeof _stepMode !== 'undefined' && _stepMode)
+    || (typeof getMode === 'function' && getMode() === 'step'));
+}
+
 // ── 提交任务 ───────────────────────────────────────
 async function submitJob() {
   if (getMode() === 'step') return submitStepJob();
+  // 切回全自动时清掉步进内存标记，避免后面打开的任务详情被误判成步进
+  _stepMode = false;
   const text = document.getElementById('novelText').value.trim();
   // 检查是否上传了 outline.json
   const outlineData = window._outlineData;
@@ -57,6 +68,12 @@ currentJobId = data.id;
 // ── 轮询任务状态 ───────────────────────────────────
 function pollJob(jid) {
   if (pollTimer) clearInterval(pollTimer);
+  // 步进模式每跑完一步都会生成告警 / 报告链接：写进固定容器并覆盖，
+  // 否则逐节点推进时旧链接一层层 append 到进度卡里。
+  const _dyn0 = document.getElementById('runDynamic');
+  if (_dyn0) _dyn0.innerHTML = '';
+  const _act0 = document.getElementById('runStepActions');
+  if (_act0) _act0.innerHTML = '';
   pollTimer = setInterval(async () => {
     try {
       const res = await fetch(API + '/api/job/' + jid);
@@ -72,19 +89,23 @@ function pollJob(jid) {
       }
       if (job.status === 'done' || job.status === 'error' || job.status === 'cancelled') {
         clearInterval(pollTimer);
+        pollTimer = null;
+        const _isStep = _isStepJob(job);
         const _stopBtn = document.getElementById('stopRunBtn');
         if (_stopBtn) _stopBtn.style.display = 'none';
         const btn = document.getElementById('runBtn');
         btn.disabled = false;
-        btn.textContent = job.status === 'done' ? '✅ 完成' : job.status === 'cancelled' ? '⏹ 已取消' : '❌ 失败';
+        btn.textContent = job.status === 'done' ? (_isStep ? '✅ 本步完成' : '✅ 完成')
+          : job.status === 'cancelled' ? '⏹ 已取消' : '❌ 失败';
         if (job.status === 'cancelled') {
           toast('任务已停止；已完成的产物保留，可在任务列表「🔄 重启」续跑');
         }
         if (job.status === 'done') {
           const w = job.warnings || [];
-          toast(w.length ? `制作完成，但有 ${w.length} 条告警（见任务详情）` : '制作完成！');
+          toast(w.length ? `制作完成，但有 ${w.length} 条告警（见任务详情）`
+                         : (_isStep ? '本步完成，确认成果后点「继续下一步」' : '制作完成！'));
           if (w.length) {
-            const card0 = document.getElementById('progressCard');
+            const card0 = _dyn0 || document.getElementById('progressCard');
             const box = document.createElement('div');
             box.style.cssText = 'margin-top:12px;padding:10px;border-radius:6px;background:rgba(255,196,0,.1);font-size:12px;line-height:1.7;';
             box.innerHTML = '<b>⚠ 告警</b><br>' + w.slice(0, 8).map(esc).join('<br>')
@@ -93,7 +114,7 @@ function pollJob(jid) {
           }
           // 显示报告链接
           if (job.output_rel) {
-            const card = document.getElementById('progressCard');
+            const card = _dyn0 || document.getElementById('progressCard');
             const link = document.createElement('a');
             link.href = outputHref(job.output_rel, '/report.html');
             link.target = '_blank';
@@ -121,6 +142,12 @@ function pollJob(jid) {
         } else {
           toast('制作失败，请查看日志', 'error');
         }
+        // 步进模式：把「继续下一步 / 重跑本步 / 转全自动 / 报告」直接渲染在
+        // 新建任务页的进度卡里，不再只能去任务列表详情弹窗找入口。
+        if (typeof _renderRunStepActions === 'function') _renderRunStepActions(job);
+        if (typeof _renderRunStepBar === 'function') _renderRunStepBar(job, true);
+        // 详情弹窗没打开时没有 _wizWatch 收尾，这里兜底清掉阶段并发保护标记
+        if (typeof _wizStageJob !== 'undefined' && _wizStageJob === jid) _wizStageJob = null;
       }
     } catch (e) { /* 忽略轮询错误 */ }
   }, 1500);
@@ -177,6 +204,8 @@ function updateProgress(job) {
     }
     log.scrollTop = log.scrollHeight;
   }
+  // 步进模式：同步刷新进度卡里的 12 个节点圆点（内部有节流）
+  if (typeof _renderRunStepBar === 'function') _renderRunStepBar(job);
 }
 
 // ── 任务列表 ───────────────────────────────────────
@@ -471,7 +500,8 @@ async function showJobDetail(jid) {
         ${job.errors && job.errors.length ? `<div style="margin-bottom:16px;padding:10px;background:rgba(255,118,117,.1);border-radius:6px;font-size:13px;color:var(--danger);"><b>错误（致命，任务已失败）：</b>${job.errors.join('<br>')}</div>` : ''}
         ${job.warnings && job.warnings.length ? `<div style="margin-bottom:16px;padding:10px;background:rgba(255,196,0,.1);border-radius:6px;font-size:13px;color:var(--warn,#e6a700);"><b>告警（${job.warnings.length} 条，不影响任务完成）：</b><br>${job.warnings.map(esc).join('<br>')}</div>` : ''}
         <div style="font-size:13px;color:var(--text2);margin-bottom:8px;">步骤 (<span id="detailStepsCount">${job.steps?.length || 0}</span>) · <b style="color:var(--text1);">仅本任务本次执行</b>
-          <div style="font-size:11px;margin-top:2px;">重启会清空并重写这里的步骤；下方六步向导圆点是同一 run 目录下所有任务合并后的完成度。</div>
+          <div style="font-size:11px;margin-top:2px;">重启会清空并重写这里的步骤；下方节点圆点是同一 run 目录下所有任务合并后的完成度。</div>
+          ${_isStepJob(job) ? `<div style="font-size:11px;margin-top:2px;color:var(--accent2);">步进模式：这里只列本次实际走到（含）之前的阶段，后续节点等点「继续下一步」再逐条出现。</div>` : ''}
         </div>
         <div id="detailStepsBox" style="font-size:12px;line-height:1.8;">${renderStepsHtml(job.steps)}</div>
         <div style="margin-top:12px;font-size:13px;">
@@ -496,7 +526,9 @@ async function showJobDetail(jid) {
 
         <div style="margin-top:16px;padding-top:16px;border-top:1px solid var(--border);">
           <div style="font-size:13px;color:var(--text2);margin-bottom:6px;">
-            🧭 六步向导：点 ▶ 只运行该步，不连带后续（其余阶段在步骤列表里记为「(阶段跳过)」）。
+            ${_isStepJob(job)
+              ? '🪜 步进模式：每跑完一步停下来确认，点「继续下一步」或任意节点 ▶ 单跑；后续阶段不会预先写进步骤列表。'
+              : '🧭 六步向导：点 ▶ 只运行该步，不连带后续（其余阶段在步骤列表里记为「(阶段跳过)」）。'}
             各步产物落同一 run 目录，可任意回退重跑。
           </div>
           <div style="font-size:11px;color:var(--text2);margin-bottom:10px;">
