@@ -1,0 +1,305 @@
+#!/usr/bin/env python3
+# -*- coding: utf-8 -*-
+"""LLM 调用链路（P3b 从 server.py 抽出）。
+
+包含：spec 解析 / vision_spec / 故障转移链 / _llm_chat / 图片失败诊断。
+依赖方向：app_state + creds + text_utils → 本模块 → server。
+"""
+import json
+import os
+import sys
+import time
+
+from app_state import KeyPool, PLACEHOLDER_KEYS
+from creds import (
+    load_models, resolve_profile_keys, get_fallback_chain, _proxy_alive,
+)
+from text_utils import _extract_llm_content
+
+
+def effective_proxy(cfg):
+    """从任务配置里取可用代理：配置了但探不通 → 返回空串（直连）。"""
+    p = (cfg or {}).get("https_proxy", "") if isinstance(cfg, dict) else ""
+    if not p:
+        return ""
+    return p if _proxy_alive(p) else ""
+
+
+def _llm_spec():
+    """取当前「对话/工具调用」用的 LLM 模型配置（config/models.json 的 llm_profile）。
+
+    与 image / video 完全同一套 profile + 多 key 池机制，只是类型换成 llm。
+    返回 None 表示没有可用的 LLM（没有配 profile 或没有可用 key）。
+    """
+    cfg = load_models()
+    defaults = cfg.get("defaults", {}) or {}
+    profiles = cfg.get("profiles", {}) or {}
+    name = defaults.get("llm_profile") or defaults.get("llm_model") or "agnes"
+    profile = profiles.get(name)
+    if not profile or not profile.get("llm"):
+        # 配置里的 llm_profile 不可用（改过 profile / 不支持 llm）时，找任意带 llm 且配好了的
+        for pn, p in profiles.items():
+            if isinstance(p, dict) and p.get("llm") and resolve_profile_keys(pn):
+                name, profile = pn, p
+                break
+        else:
+            profile = None
+    if not profile or not profile.get("llm"):
+        return None
+    m = profile.get("llm") or {}
+    pool = resolve_profile_keys(name)
+    if not pool:
+        env_name = m.get("env_key") or ""
+        env_val = os.environ.get(env_name, "") if env_name else ""
+        if env_val and env_val not in PLACEHOLDER_KEYS:
+            pool = KeyPool([env_val])
+    if not pool:
+        return None
+    return {
+        "name": name,
+        "label": profile.get("label", name),
+        "api_base": (profile.get("api_base") or "").rstrip("/"),
+        "endpoint": "/" + (m.get("endpoint") or "chat/completions").lstrip("/"),
+        "model_id": m.get("model_id") or "",
+        "pool": pool,
+    }
+
+
+def _llm_spec_for(profile_name):
+    """取指定 profile 的 LLM spec（带多 key 池）。配不上返回 None。"""
+    cfg = load_models()
+    profiles = cfg.get("profiles", {}) or {}
+    profile = profiles.get(profile_name)
+    if not profile or not profile.get("llm"):
+        return None
+    m = profile.get("llm") or {}
+    pool = resolve_profile_keys(profile_name)
+    if not pool:
+        env_name = m.get("env_key") or ""
+        env_val = os.environ.get(env_name, "") if env_name else ""
+        if env_val and env_val not in PLACEHOLDER_KEYS:
+            pool = KeyPool([env_val])
+    if not pool:
+        return None
+    return {
+        "name": profile_name,
+        "label": profile.get("label", profile_name),
+        "api_base": (profile.get("api_base") or "").rstrip("/"),
+        "endpoint": "/" + (m.get("endpoint") or "chat/completions").lstrip("/"),
+        "model_id": m.get("model_id") or "",
+        "pool": pool,
+    }
+
+
+def _vision_spec():
+    """取⑩漂移检测用的视觉大模型配置（config/models.json 的 vision_profile）。
+
+    漂移检测 = OpenAI 兼容的 vision chat completions，复用「带 llm 能力、模型支持看图」的 profile。
+    默认回退链：vision_profile → llm_profile → agnes（旧配置只有 agnes 时仍可用，向后兼容）。
+    返回 None 表示该后端不可用（无 profile 或无可用 key）。
+    """
+    cfg = load_models()
+    defaults = cfg.get("defaults", {}) or {}
+    profiles = cfg.get("profiles", {}) or {}
+    name = defaults.get("vision_profile") or defaults.get("llm_profile") or "agnes"
+    profile = profiles.get(name)
+    if not profile or not profile.get("llm"):
+        # 配置里的 vision/llm_profile 不可用（改过 profile / 不支持 llm）时，找任意带 llm 且配好 key 的
+        for pn, p in profiles.items():
+            if isinstance(p, dict) and p.get("llm") and resolve_profile_keys(pn):
+                name, profile = pn, p
+                break
+        else:
+            profile = None
+    if not profile or not profile.get("llm"):
+        return None
+    m = profile.get("llm") or {}
+    pool = resolve_profile_keys(name)
+    if not pool:
+        env_name = m.get("env_key") or ""
+        env_val = os.environ.get(env_name, "") if env_name else ""
+        if env_val and env_val not in PLACEHOLDER_KEYS:
+            pool = KeyPool([env_val])
+    if not pool:
+        return None
+    return {
+        "name": name,
+        "label": profile.get("label", name),
+        "api_base": (profile.get("api_base") or "").rstrip("/"),
+        "endpoint": "/" + (m.get("endpoint") or "chat/completions").lstrip("/"),
+        "model_id": m.get("model_id") or "",
+        "pool": pool,
+    }
+
+
+def _vision_chat_base(spec):
+    """把 profile 的 api_base + llm.endpoint 拼成 backends.mjs 期望的 OpenAI 兼容 base。
+
+    backends.mjs 会自己追加 '/chat/completions'，所以这里要把 endpoint 末尾的
+    '/chat/completions' 剥掉（agnes: …/v1；openai: …/v1；本地网关: …/v1）。
+    """
+    if not spec:
+        return ""
+    ep = (spec.get("endpoint") or "/chat/completions")
+    if ep.endswith("/chat/completions"):
+        ep = ep[: -len("/chat/completions")]
+    return (spec.get("api_base", "").rstrip("/") + ep).rstrip("/")
+
+
+def _diagnose_img_failure(err_text):
+    """把 ③b 子进程的原始错误翻译成「该做什么」的可操作提示。
+
+    通用根因（不针对某本小说）：出图链是「本地网关 → 云端 agnes → 本地 ComfyUI」
+    三层故障转移，任何一层挂了都表现为「0 张图」。以前告警只说「接口失败或提示词为空」，
+    用户无法区分是 key 过期、网关上游空了、还是 ComfyUI 没加载模型。
+    """
+    t = err_text or ""
+    low = t.lower()
+    hints = []
+    if "401" in t or "unauthorized" in low:
+        hints.append("云端凭据 401：在 webapp/credentials.json（或配置中心）更新 agnes 的 API key；"
+                     "本机 8787/8788 网关的免 Key 链路不受影响")
+    if "429" in t or "配额" in t or "配额耗尽" in t or "insufficient_quota" in low or "所有图片上游均不可用" in t:
+        hints.append("本地媒体网关 429 上游配额耗尽：8788 当前没有可用图片上游（常见是只剩一个已挂的 "
+                     "local-comfyui 成员），需配上游 key 或修复 local-comfyui 后重启网关；"
+                     "注意网关 /v1/models 列出的模型名只是路由表，不代表真有可用上游")
+    if "400" in t or "bad request" in low or "checkpoint" in low:
+        hints.append("ComfyUI 400：确认 8188 已启动且在界面加载过 checkpoint；"
+                     "provider_gen 现在会运行时探测真实 ckpt 名，不再用占位符")
+    if "comfyui 未启动" in low or "connection refused" in low or "无法读取 checkpoint" in t:
+        hints.append("本地 ComfyUI 不可达：启动 8188 并在界面加载模型，可作为前两层全挂时的兜底")
+    if "无提示词" in t or "跳过" in t and "prompt" in low:
+        hints.append("存在空提示词：重跑 ③美术设定补 image.prompt（大纲→③→③b 链路）")
+    if not hints:
+        hints.append("检查 ③b 步骤的完整 stderr；若三层出图模型全挂，优先修 agnes key 与 8788 网关上游")
+    hints.append("修好后可用「单步重跑 ③b」补图，无需整本重跑（沿用同一 run 目录）")
+    return "；".join(hints)
+
+
+def _llm_spec_chain(cfg=None):
+    """LLM 故障转移用：按优先级排序的 LLM spec 列表（默认在前，其余有 key 的在后）。
+
+    注意：cfg 参数是**任务配置**（webapp/config.json 快照，含 https_proxy 等），
+    不是模型配置。故障转移链必须基于 config/models.json 的 profiles/defaults 计算，
+    历史上误传任务配置 → get_fallback_chain 读到空 profiles → 链退化成只剩默认模型，
+    「模型挂了自动切下一个」形同虚设（实测报错「已尝试 1 个模型」）。
+    因此这里**始终**以 load_models() 为准；传入的 cfg 若含 'profiles' 才予采纳。
+    """
+    models_cfg = (cfg if isinstance(cfg, dict) and cfg.get("profiles") else None) or load_models()
+    names = get_fallback_chain("llm", models_cfg)
+    specs = []
+    for n in names:
+        try:
+            sp = _llm_spec_for(n)
+            if sp:
+                specs.append(sp)
+        except Exception:
+            pass
+    if not specs:
+        d = _llm_spec()
+        if d:
+            specs.append(d)
+    return specs
+
+
+def _llm_chat(prompt, cfg, spec, max_tokens=8192, temperature=0.7, tries=3):
+    """统一的 LLM 对话调用：大纲 / 剧本 / 角色设定 / 补拍裁剪全部走这里。
+
+    支持故障转移：若传入的 spec（或默认 LLM）失败，会按 config/models.json 的
+    failover 顺序自动切换到下一个「支持 LLM 且有可用 key」的模型继续，不干等死模型。
+
+    超时/预算可配置（webapp/config.json）：
+      llm_timeout        单次请求超时秒数（默认 180）
+      llm_tries          每个模型的重试次数（默认 3）
+      llm_total_budget   整条故障转移链的总预算秒数（默认 900）。
+                         预算耗尽即放弃剩余模型并报错，避免「N 个模型 × 3 次 × 180s」
+                         把一个步骤拖成几十分钟的假死（实测上游超时会触发这条）。
+    """
+    import urllib.request
+    import urllib.error
+
+    _t = (cfg or {}) if isinstance(cfg, dict) else {}
+    try:
+        timeout = max(10, int(_t.get("llm_timeout") or 180))
+    except Exception:
+        timeout = 180
+    try:
+        tries = max(1, min(10, int(_t.get("llm_tries") or tries)))
+    except Exception:
+        tries = tries or 3
+    try:
+        total_budget = max(timeout, int(_t.get("llm_total_budget") or 900))
+    except Exception:
+        total_budget = 900
+    deadline = time.time() + total_budget
+
+    # 构造故障转移链：优先用调用方指定的 spec，再追加其余可用 LLM
+    if spec:
+        chain = [spec]
+        for s in _llm_spec_chain(cfg):
+            if s.get("name") != spec.get("name"):
+                chain.append(s)
+    else:
+        chain = _llm_spec_chain(cfg)
+    if not chain:
+        raise RuntimeError("未配置可用的 LLM 模型（模型配置页的「对话模型」）")
+
+    overall_err = "未知错误"
+    for sp in chain:
+        # 预算耗尽：不再试后续模型（避免整链把步骤拖死）
+        if time.time() > deadline:
+            overall_err += " | 总预算 %ds 已耗尽，跳过后续模型" % total_budget
+            sys.stderr.write("[llm] %s\n" % overall_err)
+            break
+        try:
+            _url = sp["api_base"] + sp["endpoint"]
+            _payload = json.dumps({
+                "model": sp["model_id"],
+                "messages": [{"role": "user", "content": prompt}],
+                "max_tokens": max_tokens,
+                "temperature": temperature,
+            }).encode("utf-8")
+            last_err = "未知错误"
+            for attempt in range(tries):
+                if time.time() > deadline:
+                    last_err = "总预算 %ds 已耗尽" % total_budget
+                    break
+                api_key = sp["pool"].pick()
+                req = urllib.request.Request(
+                    _url, data=_payload,
+                    headers={"Authorization": "Bearer " + api_key, "Content-Type": "application/json"},
+                    method="POST",
+                )
+                try:
+                    proxy = effective_proxy(cfg)
+                    if proxy:
+                        opener = urllib.request.build_opener(
+                            urllib.request.ProxyHandler({"http": proxy, "https": proxy}))
+                        with opener.open(req, timeout=timeout) as resp:
+                            body = resp.read().decode("utf-8")
+                    else:
+                        with urllib.request.urlopen(req, timeout=timeout) as resp:
+                            body = resp.read().decode("utf-8")
+                    return _extract_llm_content(body)
+                except urllib.error.HTTPError as e:
+                    last_err = "HTTP %s: %s" % (e.code, e.read().decode("utf-8", "replace")[:200])
+                except Exception as e:
+                    last_err = str(e)[:200]
+                if attempt < tries - 1:
+                    sys.stderr.write("[llm:%s] 第 %d 次调用失败（%s），重试中\n" % (sp.get("name"), attempt + 1, last_err))
+                    _sleep = 5 * (attempt + 1)
+                    if time.time() + _sleep > deadline:
+                        # 退避也会超出总预算 → 不再等，直接进入下一个模型
+                        last_err += "（预算不足，未再重试）"
+                        break
+                    time.sleep(_sleep)
+            overall_err = "模型 %s: %s" % (sp.get("name"), last_err)
+            sys.stderr.write("[llm] 模型 %s 连续失败，尝试故障转移下一个模型\n" % sp.get("name"))
+        except Exception as e:
+            overall_err = "模型 %s: %s" % (sp.get("name"), str(e)[:200])
+    raise RuntimeError("LLM 调用失败（已尝试 %d 个模型）: %s" % (len(chain), overall_err))
+
+
+def _call_agnes_text(prompt, cfg, spec, max_tokens=16384):
+    """调对话模型的 chat completions，返回正文文本（统一走模型配置里的 llm_profile）。"""
+    return _llm_chat(prompt, cfg, spec, max_tokens=max_tokens)

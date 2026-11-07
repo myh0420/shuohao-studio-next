@@ -58,12 +58,30 @@ for _stream in (sys.stdout, sys.stderr):
         # 极端情况下连 reconfigure 都不可用，退而求其次：后续打印改走 ascii 安全的兜底
         pass
 
-# ── 路径 ──────────────────────────────────────────────
-HERE = Path(__file__).parent.resolve()
-PROJECT_ROOT = HERE.parent
-SKILLS_DIR = PROJECT_ROOT / "skills"
-NODE = "node"
-SCRIPTS_DIR = PROJECT_ROOT / "scripts"
+# ── 路径与共享状态：统一定义在 app_state.py（P3a，单一归属避免锁/缓存分裂）──
+# 先确保同目录模块可导入（Electron 可能以其它 cwd 拉起 server.py）
+if str(Path(__file__).parent.resolve()) not in sys.path:
+    sys.path.insert(0, str(Path(__file__).parent.resolve()))
+from app_state import (  # noqa: E402
+    HERE, PROJECT_ROOT, SKILLS_DIR, SCRIPTS_DIR, NODE,
+    CONFIG_FILE, MODELS_FILE, CAST_INTAKES_DIR, CREDENTIALS_FILE, MASTER_KEY_FILE,
+    MASTER_KEY_ENV, PLACEHOLDER_KEYS, _config_lock, _proxy_probe_cache,
+    _PROXY_PROBE_TTL, KeyPool,
+)
+# P3b 抽出的无状态模块：可独立 import 单测，不触发 server.lock / JobDB 初始化
+from text_utils import (  # noqa: E402
+    parse_docx, _repair_json, _loads_llm, _rescue_truncated_json, _close_brackets,
+    _normalize_outline, _sanitize_en, _strip_cjk_from_en, _extract_llm_content,
+)
+from creds import (  # noqa: E402
+    get_master_key, _agnes_keymaterial, encrypt_secret, decrypt_secret, resolve_key,
+    mask_key, resolve_profile_keys, load_creds_raw, load_creds, load_models,
+    _proxy_alive, list_profiles, profile_usable, get_fallback_chain,
+)
+from llm import (  # noqa: E402
+    effective_proxy, _llm_spec, _llm_spec_for, _vision_spec, _vision_chat_base,
+    _diagnose_img_failure, _llm_spec_chain, _llm_chat, _call_agnes_text,
+)
 # 电影质感（去 AI 图感）+ 分集合集 的共享实现：避免 webapp 与 CLI 流水线各写一份
 sys.path.insert(0, str(SCRIPTS_DIR))
 from grade_concat import (  # noqa: E402  (import 依赖 SCRIPTS_DIR 已就位)
@@ -81,14 +99,9 @@ from story_bible import (  # noqa: E402
 from cast_anchor import (  # noqa: E402
     resolve_and_remember as _resolve_cast_spec, looks_group as _looks_group_char,
 )
-CONFIG_FILE = HERE / "config.json"
-MODELS_FILE = HERE.parent / "config" / "models.json"
-# 角色权威造型设定目录：config/cast-intakes/<角色名>.json
+# 角色权威造型设定目录说明见 app_state.py（CAST_INTAKES_DIR）。
 # LLM 会自动编造配饰（实测给沈砚加了「银色项圈」，而设定是无颈坠），
 # 对必须严控一致性的角色，在这里放手写 intake，流水线会优先采用、不再交给 LLM 推断。
-CAST_INTAKES_DIR = HERE.parent / "config" / "cast-intakes"
-CREDENTIALS_FILE = HERE / "credentials.json"
-MASTER_KEY_FILE = HERE / "master_key.json"
 
 # 任务级隔离原语：原子写 / 跨进程独占锁 / 服务单实例锁。
 # server.py 既可能被 `python webapp/server.py` 启动，也可能被 Electron 以
@@ -372,7 +385,6 @@ def _delete_job_record(jid):
 #   * 跨进程：run 目录内 .run.lock 的文件句柄独占锁（进程退出自动释放）
 # 同一个 jid 的内部动作（主任务 + 失败镜头重试）用 ref 计数重入；
 # 不同 jid 一律拒绝，前端拿到 409 与占用者 id，绝不静默串数据。
-_config_lock = threading.RLock()        # config/models/credentials/master_key 的读改写
 _run_guard_lock = threading.Lock()
 _run_owners = {}                        # run_key -> {"jid","ref","lock","label"}
 _restart_inflight = set()               # 手动重启 vs 看门狗 fallback 的互斥
@@ -1009,120 +1021,24 @@ DEFAULT_CONFIG = {
 # ── agnes API Key：密文存储 + 多 key 随机分配 ──────────
 # 密文方案：标准库 SHA-256-CTR 流式异或（无第三方依赖）。
 # 主密钥从环境变量 SHUOHAO_MASTER_KEY 取，绝不落盘；config.json 只存 enc: 密文。
-PLACEHOLDER_KEYS = {"", "test", "sk-test123", "fal-test"}
-MASTER_KEY_ENV = "SHUOHAO_MASTER_KEY"
 
 
-def get_master_key():
-    """获取主密钥：优先读 master_key.json 文件，其次回退环境变量 SHUOHAO_MASTER_KEY。"""
-    if MASTER_KEY_FILE.exists():
-        try:
-            d = json.loads(MASTER_KEY_FILE.read_text(encoding="utf-8"))
-            k = (d.get("master_key") or "").strip()
-            if k:
-                return k
-        except Exception:
-            pass
-    return os.environ.get(MASTER_KEY_ENV, "") or ""
 
 
-def _agnes_keymaterial(master: str, salt: bytes, length: int) -> bytes:
-    """由主密钥派生指定长度的密钥流（SHA-256 计数器模式）。"""
-    out = b""
-    i = 0
-    while len(out) < length:
-        out += hashlib.sha256(master.encode("utf-8") + salt + i.to_bytes(4, "big")).digest()
-        i += 1
-    return out[:length]
 
 
-def encrypt_secret(plaintext: str, master: str) -> str:
-    """把明文 key 加密为 enc:<base64> 形式，可安全写入配置文件。"""
-    salt = os.urandom(16)
-    data = plaintext.encode("utf-8")
-    ks = _agnes_keymaterial(master, salt, len(data))
-    ct = bytes(a ^ b for a, b in zip(data, ks))
-    return "enc:" + base64.b64encode(salt + ct).decode("ascii")
 
 
-def decrypt_secret(token: str, master: str) -> str:
-    blob = base64.b64decode(token[4:])
-    salt, ct = blob[:16], blob[16:]
-    ks = _agnes_keymaterial(master, salt, len(ct))
-    return bytes(a ^ b for a, b in zip(ct, ks)).decode("utf-8")
 
 
-def resolve_key(raw):
-    """解析单个 key：明文原样返回；enc: 密文用 SHUOHAO_MASTER_KEY 解密。
-    主密钥缺失或解密失败返回空串（后续回退到环境变量）。"""
-    if not raw:
-        return ""
-    if isinstance(raw, str) and raw.startswith("enc:"):
-        master = get_master_key() or ""
-        if not master:
-            return ""
-        try:
-            return decrypt_secret(raw, master)
-        except Exception:
-            return ""
-    return raw
 
 
-class KeyPool:
-    """多个 key 时按随机分配；单 key 直接返回；空池返回空串。"""
-
-    def __init__(self, keys):
-        self._keys = [k for k in keys if k]
-
-    def pick(self):
-        if not self._keys:
-            return ""
-        if len(self._keys) == 1:
-            return self._keys[0]
-        return random.choice(self._keys)
-
-    def __bool__(self):
-        return bool(self._keys)
-
-    def __len__(self):
-        return len(self._keys)
 
 
-def mask_key(key):
-    """脱敏显示：sk-aaaaaaaaaa... -> sk-aa***aa"""
-    if not key:
-        return ""
-    if len(key) <= 8:
-        return key[:2] + "***"
-    return key[:6] + "***" + key[-2:]
 
 
-def resolve_profile_keys(profile):
-    """读取某 profile 的密钥池（支持明文或 enc: 密文，自动解密 + 过滤占位符）。
-    返回 KeyPool；多 key 时每次 pick() 随机取一个。"""
-    creds = load_creds()
-    raw = creds.get(profile)
-    if isinstance(raw, str):
-        raw = [raw]
-    if not isinstance(raw, list):
-        return KeyPool([])
-    keys = []
-    for r in raw:
-        k = resolve_key(r)
-        if k and k not in PLACEHOLDER_KEYS:
-            keys.append(k)
-    return KeyPool(keys)
 
 
-def load_creds_raw(profile):
-    """返回某 profile 的原始 key 列表（密文或明文），供脱敏展示。"""
-    creds = load_creds()
-    raw = creds.get(profile)
-    if isinstance(raw, str):
-        return [raw]
-    if isinstance(raw, list):
-        return raw
-    return []
 
 
 # ── 工具函数 ──────────────────────────────────────────
@@ -1150,58 +1066,13 @@ def save_config(cfg):
 # 代理不在线时 urllib 会一直等到超时（实测 127.0.0.1:61613 未监听 →
 # LLM 切镜 / QC 视觉比对全部 timed out，且错误信息误导为「模型挂了」）。
 # 这里在真正走代理前先探一下端口：通就用，不通就直接连并告警，绝不干等。
-_PROXY_PROBE_TTL = 60.0      # 探测结果缓存秒数（避免每个请求都探一次）
-_proxy_probe_cache = {}       # {proxy_url: (alive: bool, checked_at: float)}
 
 
-def _proxy_alive(proxy_url, ttl=_PROXY_PROBE_TTL):
-    """探测代理端口是否在监听。返回 True/False；未配置代理视为 True（直连）。
-
-    失败不会抛异常——探测本身失败时按「不可用」处理（宁可直连也不要卡死）。
-    """
-    if not proxy_url:
-        return True
-    now = time.time()
-    with _config_lock:
-        hit = _proxy_probe_cache.get(proxy_url)
-        if hit and (now - hit[1]) < ttl:
-            return hit[0]
-    alive = False
-    try:
-        from urllib.parse import urlparse as _up
-        _p = _up(proxy_url)
-        _host = _p.hostname or "127.0.0.1"
-        _port = _p.port or (443 if _p.scheme == "https" else 80)
-        import socket as _socket
-        with _socket.create_connection((_host, _port), timeout=1.5):
-            alive = True
-    except Exception:
-        alive = False
-    with _config_lock:
-        _proxy_probe_cache[proxy_url] = (alive, now)
-    if not alive:
-        sys.stderr.write("[proxy] 代理 %s 不可达，本次请求改为直连\n" % proxy_url)
-    return alive
 
 
-def effective_proxy(cfg):
-    """从任务配置里取可用代理：配置了但探不通 → 返回空串（直连）。"""
-    p = (cfg or {}).get("https_proxy", "") if isinstance(cfg, dict) else ""
-    if not p:
-        return ""
-    return p if _proxy_alive(p) else ""
 
 
-# ── 模型配置 ──────────────────────────────────────────
 
-def load_models():
-    with _config_lock:
-        if MODELS_FILE.exists():
-            try:
-                return json.loads(MODELS_FILE.read_text(encoding="utf-8"))
-            except Exception:
-                pass
-        return {"profiles": {}, "defaults": {}, "credentials": {}, "proxy": {}}
 
 
 def save_models(cfg):
@@ -1209,14 +1080,6 @@ def save_models(cfg):
         atomic_write_json(MODELS_FILE, cfg)
 
 
-def load_creds():
-    with _config_lock:
-        if CREDENTIALS_FILE.exists():
-            try:
-                return json.loads(CREDENTIALS_FILE.read_text(encoding="utf-8"))
-            except Exception:
-                pass
-        return {}
 
 
 def save_creds(creds):
@@ -1256,372 +1119,24 @@ def get_model_by_profile(profile_name, model_type):
     }
 
 
-def _llm_spec():
-    """取当前「对话/工具调用」用的 LLM 模型配置（config/models.json 的 llm_profile）。
-
-    与 image / video 完全同一套 profile + 多 key 池机制，只是类型换成 llm。
-    返回 None 表示没有可用的 LLM（没有配 profile 或没有可用 key）。
-    """
-    cfg = load_models()
-    defaults = cfg.get("defaults", {}) or {}
-    profiles = cfg.get("profiles", {}) or {}
-    name = defaults.get("llm_profile") or defaults.get("llm_model") or "agnes"
-    profile = profiles.get(name)
-    if not profile or not profile.get("llm"):
-        # 配置里的 llm_profile 不可用（改过 profile / 不支持 llm）时，找任意带 llm 且配好了的
-        for pn, p in profiles.items():
-            if isinstance(p, dict) and p.get("llm") and resolve_profile_keys(pn):
-                name, profile = pn, p
-                break
-        else:
-            profile = None
-    if not profile or not profile.get("llm"):
-        return None
-    m = profile.get("llm") or {}
-    pool = resolve_profile_keys(name)
-    if not pool:
-        env_name = m.get("env_key") or ""
-        env_val = os.environ.get(env_name, "") if env_name else ""
-        if env_val and env_val not in PLACEHOLDER_KEYS:
-            pool = KeyPool([env_val])
-    if not pool:
-        return None
-    return {
-        "name": name,
-        "label": profile.get("label", name),
-        "api_base": (profile.get("api_base") or "").rstrip("/"),
-        "endpoint": "/" + (m.get("endpoint") or "chat/completions").lstrip("/"),
-        "model_id": m.get("model_id") or "",
-        "pool": pool,
-    }
 
 
-def _llm_spec_for(profile_name):
-    """取指定 profile 的 LLM spec（带多 key 池）。配不上返回 None。"""
-    cfg = load_models()
-    profiles = cfg.get("profiles", {}) or {}
-    profile = profiles.get(profile_name)
-    if not profile or not profile.get("llm"):
-        return None
-    m = profile.get("llm") or {}
-    pool = resolve_profile_keys(profile_name)
-    if not pool:
-        env_name = m.get("env_key") or ""
-        env_val = os.environ.get(env_name, "") if env_name else ""
-        if env_val and env_val not in PLACEHOLDER_KEYS:
-            pool = KeyPool([env_val])
-    if not pool:
-        return None
-    return {
-        "name": profile_name,
-        "label": profile.get("label", profile_name),
-        "api_base": (profile.get("api_base") or "").rstrip("/"),
-        "endpoint": "/" + (m.get("endpoint") or "chat/completions").lstrip("/"),
-        "model_id": m.get("model_id") or "",
-        "pool": pool,
-    }
 
 
-def _vision_spec():
-    """取⑩漂移检测用的视觉大模型配置（config/models.json 的 vision_profile）。
-
-    漂移检测 = OpenAI 兼容的 vision chat completions，复用「带 llm 能力、模型支持看图」的 profile。
-    默认回退链：vision_profile → llm_profile → agnes（旧配置只有 agnes 时仍可用，向后兼容）。
-    返回 None 表示该后端不可用（无 profile 或无可用 key）。
-    """
-    cfg = load_models()
-    defaults = cfg.get("defaults", {}) or {}
-    profiles = cfg.get("profiles", {}) or {}
-    name = defaults.get("vision_profile") or defaults.get("llm_profile") or "agnes"
-    profile = profiles.get(name)
-    if not profile or not profile.get("llm"):
-        # 配置里的 vision/llm_profile 不可用（改过 profile / 不支持 llm）时，找任意带 llm 且配好 key 的
-        for pn, p in profiles.items():
-            if isinstance(p, dict) and p.get("llm") and resolve_profile_keys(pn):
-                name, profile = pn, p
-                break
-        else:
-            profile = None
-    if not profile or not profile.get("llm"):
-        return None
-    m = profile.get("llm") or {}
-    pool = resolve_profile_keys(name)
-    if not pool:
-        env_name = m.get("env_key") or ""
-        env_val = os.environ.get(env_name, "") if env_name else ""
-        if env_val and env_val not in PLACEHOLDER_KEYS:
-            pool = KeyPool([env_val])
-    if not pool:
-        return None
-    return {
-        "name": name,
-        "label": profile.get("label", name),
-        "api_base": (profile.get("api_base") or "").rstrip("/"),
-        "endpoint": "/" + (m.get("endpoint") or "chat/completions").lstrip("/"),
-        "model_id": m.get("model_id") or "",
-        "pool": pool,
-    }
 
 
-def _vision_chat_base(spec):
-    """把 profile 的 api_base + llm.endpoint 拼成 backends.mjs 期望的 OpenAI 兼容 base。
-
-    backends.mjs 会自己追加 '/chat/completions'，所以这里要把 endpoint 末尾的
-    '/chat/completions' 剥掉（agnes: …/v1；openai: …/v1；本地网关: …/v1）。
-    """
-    if not spec:
-        return ""
-    ep = (spec.get("endpoint") or "/chat/completions")
-    if ep.endswith("/chat/completions"):
-        ep = ep[: -len("/chat/completions")]
-    return (spec.get("api_base", "").rstrip("/") + ep).rstrip("/")
 
 
-def profile_usable(name, model_type, models_cfg=None):
-    """判断某个 profile 在该类型上是否真的能被调用（供故障转移链过滤）。
-
-    免 key 引擎（本机 8788/8789 媒体网关、ComfyUI）压根没有外部凭据，
-    不能用「key 池非空」判定 —— 历史上 has_vid = bool(vid_pool) 全靠
-    credentials.json 里的 "local" 占位串恰好没被 PLACEHOLDER_KEYS 收进去
-    才侥幸为 True；一旦把 "local" 当占位符过滤，⑨视频/⑪合集会被整段跳过。
-    """
-    cfg = models_cfg or load_models()
-    p = (cfg.get("profiles") or {}).get(name) or {}
-    spec = p.get(model_type)
-    if not spec:
-        return False
-    prov = p.get("provider") or name
-    if prov in ("media-gateway", "comfyui_local"):
-        return True
-    if bool(resolve_profile_keys(name)):
-        return True
-    ek = spec.get("env_key") or ""
-    ev = os.environ.get(ek, "") if ek else ""
-    return bool(ev and ev not in PLACEHOLDER_KEYS)
 
 
-def _diagnose_img_failure(err_text):
-    """把 ③b 子进程的原始错误翻译成「该做什么」的可操作提示。
-
-    通用根因（不针对某本小说）：出图链是「本地网关 → 云端 agnes → 本地 ComfyUI」
-    三层故障转移，任何一层挂了都表现为「0 张图」。以前告警只说「接口失败或提示词为空」，
-    用户无法区分是 key 过期、网关上游空了、还是 ComfyUI 没加载模型。
-    """
-    t = err_text or ""
-    low = t.lower()
-    hints = []
-    if "401" in t or "unauthorized" in low:
-        hints.append("云端凭据 401：在 webapp/credentials.json（或配置中心）更新 agnes 的 API key；"
-                     "本机 8787/8788 网关的免 Key 链路不受影响")
-    if "429" in t or "配额" in t or "配额耗尽" in t or "insufficient_quota" in low or "所有图片上游均不可用" in t:
-        hints.append("本地媒体网关 429 上游配额耗尽：8788 当前没有可用图片上游（常见是只剩一个已挂的 "
-                     "local-comfyui 成员），需配上游 key 或修复 local-comfyui 后重启网关；"
-                     "注意网关 /v1/models 列出的模型名只是路由表，不代表真有可用上游")
-    if "400" in t or "bad request" in low or "checkpoint" in low:
-        hints.append("ComfyUI 400：确认 8188 已启动且在界面加载过 checkpoint；"
-                     "provider_gen 现在会运行时探测真实 ckpt 名，不再用占位符")
-    if "comfyui 未启动" in low or "connection refused" in low or "无法读取 checkpoint" in t:
-        hints.append("本地 ComfyUI 不可达：启动 8188 并在界面加载模型，可作为前两层全挂时的兜底")
-    if "无提示词" in t or "跳过" in t and "prompt" in low:
-        hints.append("存在空提示词：重跑 ③美术设定补 image.prompt（大纲→③→③b 链路）")
-    if not hints:
-        hints.append("检查 ③b 步骤的完整 stderr；若三层出图模型全挂，优先修 agnes key 与 8788 网关上游")
-    hints.append("修好后可用「单步重跑 ③b」补图，无需整本重跑（沿用同一 run 目录）")
-    return "；".join(hints)
 
 
-def get_fallback_chain(model_type, models_cfg=None):
-    """返回该类型（llm/image/video）的模型使用顺序（profile 名列表）。
-
-    顺序 = failover.<type>_order（若配置且非空）
-           否则 [默认 profile] + 其他「支持该类型且有可用 key」的 profile。
-    若 failover.enabled=false，则只返回默认 profile（不转移）。
-    """
-    models_cfg = models_cfg or load_models()
-    defaults = models_cfg.get("defaults", {}) or {}
-    fo = models_cfg.get("failover", {}) or {}
-    if not fo.get("enabled", True):
-        primary = defaults.get(f"{model_type}_profile")
-        return [primary] if primary else []
-    explicit = fo.get(f"{model_type}_order") or []
-    if explicit:
-        return [p for p in explicit if p]
-    primary = defaults.get(f"{model_type}_profile")
-    out = []
-    if primary:
-        out.append(primary)
-    profiles = models_cfg.get("profiles", {}) or {}
-    for name, p in profiles.items():
-        if name == primary:
-            continue
-        if not isinstance(p, dict) or not p.get(model_type):
-            continue
-        # 需要有可用 key（credentials 或环境变量）
-        pool = resolve_profile_keys(name)
-        if pool:
-            out.append(name)
-            continue
-        env_name = (p.get(model_type) or {}).get("env_key")
-        env_val = os.environ.get(env_name, "") if env_name else ""
-        if env_val and env_val not in PLACEHOLDER_KEYS:
-            out.append(name)
-    return out
 
 
-def _llm_spec_chain(cfg=None):
-    """LLM 故障转移用：按优先级排序的 LLM spec 列表（默认在前，其余有 key 的在后）。
-
-    注意：cfg 参数是**任务配置**（webapp/config.json 快照，含 https_proxy 等），
-    不是模型配置。故障转移链必须基于 config/models.json 的 profiles/defaults 计算，
-    历史上误传任务配置 → get_fallback_chain 读到空 profiles → 链退化成只剩默认模型，
-    「模型挂了自动切下一个」形同虚设（实测报错「已尝试 1 个模型」）。
-    因此这里**始终**以 load_models() 为准；传入的 cfg 若含 'profiles' 才予采纳。
-    """
-    models_cfg = (cfg if isinstance(cfg, dict) and cfg.get("profiles") else None) or load_models()
-    names = get_fallback_chain("llm", models_cfg)
-    specs = []
-    for n in names:
-        try:
-            sp = _llm_spec_for(n)
-            if sp:
-                specs.append(sp)
-        except Exception:
-            pass
-    if not specs:
-        d = _llm_spec()
-        if d:
-            specs.append(d)
-    return specs
 
 
-def _extract_llm_content(body_text):
-    """从 chat completions 响应里取正文，兼容「推理型模型只给 reasoning_content」的情况。
-
-    实测：本机轮询网关（8787）会自行换模型（如 google/gemma-4-31b-it 这类推理模型），
-    当 max_tokens 偏小时全部预算被 reasoning_content 吃掉，message.content 为空 →
-    原来的 `["message"]["content"]` 直接 KeyError，错误信息还误导成「调用失败」。
-    现在按 content → reasoning_content → 报错 的顺序兜底，并在报错里点明真正原因。
-    """
-    try:
-        data = json.loads(body_text)
-    except Exception as e:
-        raise RuntimeError("LLM 响应不是合法 JSON: %s" % str(e)[:120])
-    try:
-        msg = (data.get("choices") or [{}])[0].get("message") or {}
-    except Exception:
-        msg = {}
-    content = msg.get("content")
-    if isinstance(content, list):          # 少数网关返回 content 数组分段
-        content = "".join(str(c.get("text", "")) if isinstance(c, dict) else str(c) for c in content)
-    if content and str(content).strip():
-        return content
-    reasoning = msg.get("reasoning_content") or msg.get("reasoning") or ""
-    if reasoning and str(reasoning).strip():
-        # 推理内容本身也是有效文本（至少不会让流程崩），标注来源便于排查
-        return str(reasoning)
-    finish = ((data.get("choices") or [{}])[0] or {}).get("finish_reason") or "?"
-    raise RuntimeError(
-        "LLM 返回空正文（content 为空，finish_reason=%s，model=%s）"
-        "——多为 max_tokens 偏小被 reasoning 占满，调大 max_tokens 或换非推理模型"
-        % (finish, data.get("model") or "?"))
 
 
-def _llm_chat(prompt, cfg, spec, max_tokens=8192, temperature=0.7, tries=3):
-    """统一的 LLM 对话调用：大纲 / 剧本 / 角色设定 / 补拍裁剪全部走这里。
-
-    支持故障转移：若传入的 spec（或默认 LLM）失败，会按 config/models.json 的
-    failover 顺序自动切换到下一个「支持 LLM 且有可用 key」的模型继续，不干等死模型。
-
-    超时/预算可配置（webapp/config.json）：
-      llm_timeout        单次请求超时秒数（默认 180）
-      llm_tries          每个模型的重试次数（默认 3）
-      llm_total_budget   整条故障转移链的总预算秒数（默认 900）。
-                         预算耗尽即放弃剩余模型并报错，避免「N 个模型 × 3 次 × 180s」
-                         把一个步骤拖成几十分钟的假死（实测上游超时会触发这条）。
-    """
-    import urllib.request
-    import urllib.error
-
-    _t = (cfg or {}) if isinstance(cfg, dict) else {}
-    try:
-        timeout = max(10, int(_t.get("llm_timeout") or 180))
-    except Exception:
-        timeout = 180
-    try:
-        tries = max(1, min(10, int(_t.get("llm_tries") or tries)))
-    except Exception:
-        tries = tries or 3
-    try:
-        total_budget = max(timeout, int(_t.get("llm_total_budget") or 900))
-    except Exception:
-        total_budget = 900
-    deadline = time.time() + total_budget
-
-    # 构造故障转移链：优先用调用方指定的 spec，再追加其余可用 LLM
-    if spec:
-        chain = [spec]
-        for s in _llm_spec_chain(cfg):
-            if s.get("name") != spec.get("name"):
-                chain.append(s)
-    else:
-        chain = _llm_spec_chain(cfg)
-    if not chain:
-        raise RuntimeError("未配置可用的 LLM 模型（模型配置页的「对话模型」）")
-
-    overall_err = "未知错误"
-    for sp in chain:
-        # 预算耗尽：不再试后续模型（避免整链把步骤拖死）
-        if time.time() > deadline:
-            overall_err += " | 总预算 %ds 已耗尽，跳过后续模型" % total_budget
-            sys.stderr.write("[llm] %s\n" % overall_err)
-            break
-        try:
-            _url = sp["api_base"] + sp["endpoint"]
-            _payload = json.dumps({
-                "model": sp["model_id"],
-                "messages": [{"role": "user", "content": prompt}],
-                "max_tokens": max_tokens,
-                "temperature": temperature,
-            }).encode("utf-8")
-            last_err = "未知错误"
-            for attempt in range(tries):
-                if time.time() > deadline:
-                    last_err = "总预算 %ds 已耗尽" % total_budget
-                    break
-                api_key = sp["pool"].pick()
-                req = urllib.request.Request(
-                    _url, data=_payload,
-                    headers={"Authorization": "Bearer " + api_key, "Content-Type": "application/json"},
-                    method="POST",
-                )
-                try:
-                    proxy = effective_proxy(cfg)
-                    if proxy:
-                        opener = urllib.request.build_opener(
-                            urllib.request.ProxyHandler({"http": proxy, "https": proxy}))
-                        with opener.open(req, timeout=timeout) as resp:
-                            body = resp.read().decode("utf-8")
-                    else:
-                        with urllib.request.urlopen(req, timeout=timeout) as resp:
-                            body = resp.read().decode("utf-8")
-                    return _extract_llm_content(body)
-                except urllib.error.HTTPError as e:
-                    last_err = "HTTP %s: %s" % (e.code, e.read().decode("utf-8", "replace")[:200])
-                except Exception as e:
-                    last_err = str(e)[:200]
-                if attempt < tries - 1:
-                    sys.stderr.write("[llm:%s] 第 %d 次调用失败（%s），重试中\n" % (sp.get("name"), attempt + 1, last_err))
-                    _sleep = 5 * (attempt + 1)
-                    if time.time() + _sleep > deadline:
-                        # 退避也会超出总预算 → 不再等，直接进入下一个模型
-                        last_err += "（预算不足，未再重试）"
-                        break
-                    time.sleep(_sleep)
-            overall_err = "模型 %s: %s" % (sp.get("name"), last_err)
-            sys.stderr.write("[llm] 模型 %s 连续失败，尝试故障转移下一个模型\n" % sp.get("name"))
-        except Exception as e:
-            overall_err = "模型 %s: %s" % (sp.get("name"), str(e)[:200])
-    raise RuntimeError("LLM 调用失败（已尝试 %d 个模型）: %s" % (len(chain), overall_err))
 
 
 def get_model(model_type):
@@ -1661,277 +1176,20 @@ def get_model(model_type):
     }
 
 
-def list_profiles():
-    """列出所有可用 profile。"""
-    cfg = load_models()
-    profiles = cfg.get("profiles", {})
-    defaults = cfg.get("defaults", {})
-    creds = load_creds()
-    result = []
-    for name, p in profiles.items():
-        has_img = bool(p.get("image"))
-        has_vid = bool(p.get("video"))
-        has_llm = bool(p.get("llm"))
-        pool_img = resolve_profile_keys(name) if p.get("image") else None
-        pool_vid = resolve_profile_keys(name) if p.get("video") else None
-        pool_llm = resolve_profile_keys(name) if p.get("llm") else None
-        env_img = (p.get("image") or {}).get("env_key")
-        env_vid = (p.get("video") or {}).get("env_key")
-        env_llm = (p.get("llm") or {}).get("env_key")
-        img_key = bool(pool_img) or bool(env_img and os.environ.get(env_img, ""))
-        vid_key = bool(pool_vid) or bool(env_vid and os.environ.get(env_vid, ""))
-        llm_key = bool(pool_llm) or bool(env_llm and os.environ.get(env_llm, ""))
-        # 区分 key 来源：credentials(配置文件) / env(环境变量) / none
-        if img_key or vid_key or llm_key:
-            if (pool_img and len(pool_img) > 0) or (pool_vid and len(pool_vid) > 0) or (pool_llm and len(pool_llm) > 0):
-                key_source = "credentials"
-            else:
-                key_source = "env"
-        else:
-            key_source = "none"
-        result.append({
-            "name": name,
-            "label": p.get("label", name),
-            "tag": p.get("tag", ""),
-            "api_base": p.get("api_base", ""),
-            "supports_image": has_img,
-            "supports_video": has_vid,
-            "supports_llm": has_llm,
-            "supports_vision": has_llm,  # 漂移检测走 vision chat（= llm 能力）
-            "is_default_image": defaults.get("image_profile") == name,
-            "is_default_video": defaults.get("video_profile") == name,
-            "is_default_llm": defaults.get("llm_profile") == name,
-            "is_default_vision": defaults.get("vision_profile") == name,
-            "has_api_key": img_key or vid_key or llm_key,
-            "key_source": key_source,
-        })
-    return result
 
 
-def parse_docx(data):
-    """解析 .docx 文件，返回纯文本内容。"""
-    try:
-        import io
-        from docx import Document
-        doc = Document(io.BytesIO(data))
-        # 提取所有段落文本
-        paragraphs = [p.text for p in doc.paragraphs if p.text.strip()]
-        # 提取表格文本
-        tables = []
-        for table in doc.tables:
-            for row in table.rows:
-                row_text = " | ".join(cell.text.strip() for cell in row.cells if cell.text.strip())
-                if row_text:
-                    tables.append(row_text)
-        # 合并内容
-        content = "\n".join(paragraphs)
-        if tables:
-            content += "\n\n" + "\n".join(tables)
-        return {"ok": True, "content": content}
-    except ImportError:
-        return {"ok": False, "error": "python-docx 未安装，请运行: pip install python-docx"}
-    except Exception as e:
-        return {"ok": False, "error": str(e)[:200]}
 
 
-def parse_docx(data):
-    """解析 .docx 文件，返回纯文本内容。"""
-    try:
-        import io
-        from docx import Document
-        doc = Document(io.BytesIO(data))
-        # 提取所有段落文本
-        paragraphs = [p.text for p in doc.paragraphs if p.text.strip()]
-        # 提取表格文本
-        tables = []
-        for table in doc.tables:
-            for row in table.rows:
-                row_text = " | ".join(cell.text.strip() for cell in row.cells if cell.text.strip())
-                if row_text:
-                    tables.append(row_text)
-        # 合并内容
-        content = "\n".join(paragraphs)
-        if tables:
-            content += "\n\n" + "\n".join(tables)
-        return {"ok": True, "content": content}
-    except ImportError:
-        return {"ok": False, "error": "python-docx 未安装，请运行: pip install python-docx"}
-    except Exception as e:
-        return {"ok": False, "error": str(e)[:200]}
 
 
-def _repair_json(text):
-    """修复 LLM 输出的常见 JSON 错误，并尽力从截断/损坏的输出中恢复。"""
-    if not text or not text.strip():
-        return None
-    text = text.strip()
-    # 去掉 Markdown 围栏
-    text = re.sub(r'^```(?:json)?\s*', '', text)
-    text = re.sub(r'\s*```$', '', text)
-    # 去掉单行注释
-    text = re.sub(r'//[^\n]*', '', text)
-    # 去掉多行注释
-    text = re.sub(r'/\*.*?\*/', '', text, flags=re.DOTALL)
-    # 修复尾逗号（,} 或 ,]）
-    text = re.sub(r',\s*}', '}', text)
-    text = re.sub(r',\s*]', ']', text)
-    # 尝试直接解析
-    try:
-        return json.loads(text)
-    except json.JSONDecodeError:
-        pass
-    # 尝试提取第一个 { 或 [ 开始的 JSON 块
-    for start_char, end_char in [('{', '}'), ('[', ']')]:
-        start = text.find(start_char)
-        if start == -1:
-            continue
-        end = text.rfind(end_char)
-        if end > start:
-            try:
-                return json.loads(text[start:end + 1])
-            except json.JSONDecodeError:
-                continue
-    # 截断/损坏恢复：尽力补闭合引号与括号
-    return _rescue_truncated_json(text)
 
 
-def _loads_llm(content):
-    """把 LLM 输出稳妥地转成 Python 对象。
-
-    `_repair_json` 返回的是「已解析好的对象」，只有极少数兜底路径才返回未解析的文本。
-    所以这里两种形态都要能吃，避免调用方再套一层 json.loads 时撞上
-    "the JSON object must be str, bytes or bytearray, not dict"。
-    """
-    if isinstance(content, (dict, list)):
-        return content
-    if isinstance(content, (bytes, bytearray)):
-        content = content.decode("utf-8", errors="replace")
-    if not isinstance(content, str):
-        return None
-    repaired = _repair_json(content)
-    if isinstance(repaired, (dict, list)):
-        return repaired
-    if isinstance(repaired, str):
-        try:
-            return json.loads(repaired)
-        except Exception:
-            return None
-    return None
 
 
-def _rescue_truncated_json(text):
-    """从可能被截断的 JSON 文本中尽力恢复。返回解析后的对象或 None。"""
-    for open_ch, close_ch in [('{', '}'), ('[', ']')]:
-        start = text.find(open_ch)
-        if start == -1:
-            continue
-        body = _close_brackets(text[start:])
-        if body is not None:
-            try:
-                return json.loads(body)
-            except json.JSONDecodeError:
-                pass
-    return None
 
 
-def _close_brackets(body):
-    """body 以 { 或 [ 开头，可能截断。
-
-    逐字符扫描，跟踪字符串/转义状态与括号深度，在末尾补闭合引号与括号，
-    使被截断（如输出在字符串中途或对象中途被切断）的 JSON 可解析。
-    返回修复后的字符串；若无法修复返回 None。"""
-    stack = []          # 未闭合的开括号 { [
-    in_string = False
-    escape = False
-    i = 0
-    n = len(body)
-    last_meaningful = -1
-    while i < n:
-        ch = body[i]
-        if in_string:
-            if escape:
-                escape = False
-            elif ch == '\\':
-                escape = True
-            elif ch == '"':
-                in_string = False
-            i += 1
-            continue
-        if ch == '"':
-            in_string = True
-        elif ch == '{' or ch == '[':
-            stack.append(ch)
-        elif ch == '}' or ch == ']':
-            if stack:
-                stack.pop()
-        if not ch.isspace():
-            last_meaningful = i
-        i += 1
-    # 若末尾仍处于字符串内，说明该字符串被截断，补一个闭合引号
-    if in_string:
-        body = body + '"'
-    # 若末尾是一个不完整的键名（如 "...\"tex" 后直接截断），直接丢弃该残键
-    # 情形：去掉可能的尾逗号后，最后一个字符是未闭合的引号（已补）之前是键名，
-    # 但无法判断，这里用更稳妥的做法：若补引号后末尾形如 "xxx" 且无后续值，
-    # 尝试再截掉这个残键。
-    body = re.sub(r',\s*$', '', body.rstrip())
-    # 末尾若是单独的 "..." 残键（前一个是 , 或 {），截掉它
-    body = re.sub(r'([,\{]\s*)"[^"]*"$', r'\1', body)
-    body = re.sub(r',\s*$', '', body.rstrip())
-    # 按栈逆序补闭合括号（{ -> }, [ -> ]）
-    close_map = {'{': '}', '[': ']'}
-    while stack:
-        body = body + close_map[stack.pop()]
-    if body and body[0] in '{[':
-        return body
-    return None
 
 
-def _normalize_outline(outline_file):
-    """把 agnes / 上传的大纲里本应是数组却被模型输出成字符串的字段纠正为数组。
-
-    典型问题：characters[].from 被输出成字符串（如 "原著主角"），而 novel-characters
-    的 seed 命令会执行 (c.from ?? []).join('、')，字符串没有 join 方法会直接崩溃。
-    这里在 seed 之前统一纠正，避免整条流水线在 ②角色 步失败。"""
-    p = Path(outline_file)
-    if not p.exists():
-        return
-    try:
-        data = json.loads(p.read_text(encoding="utf-8"))
-    except Exception:
-        return
-
-    def as_list(v):
-        if v is None:
-            return []
-        if isinstance(v, list):
-            return v
-        return [v]
-
-    for k in ("characters", "scenes", "beats", "episodes"):
-        if k in data and not isinstance(data.get(k), list):
-            data[k] = as_list(data[k])
-    for ch in (data.get("characters") or []):
-        if isinstance(ch, dict):
-            ch["from"] = as_list(ch.get("from"))
-            for ak in ("characterIds", "sceneIds", "propIds", "warnings"):
-                if ak in ch and not isinstance(ch.get(ak), list):
-                    ch[ak] = as_list(ch[ak])
-    ad = data.get("adaptation") or {}
-    if isinstance(ad, dict):
-        for ak in ("keep", "cut", "merge", "risks"):
-            if ak in ad and not isinstance(ad.get(ak), list):
-                ad[ak] = as_list(ad[ak])
-    for ep in (data.get("episodes") or []):
-        if isinstance(ep, dict):
-            for ak in ("characterIds", "sceneIds", "propIds", "warnings"):
-                if ak in ep and not isinstance(ep.get(ak), list):
-                    ep[ak] = as_list(ep[ak])
-
-    try:
-        p.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
-    except Exception:
-        pass
 
 
 def _episode_seconds(cfg=None, outline=None):
@@ -2588,33 +1846,6 @@ def _fill_source(f):
         f["source"] = "inferred"
 
 
-def _sanitize_en(x):
-    """清理所有 en 字段：去掉中日韩字符、画风词、推断标记，避免 new 命令校验失败。"""
-    STYLE = re.compile(
-        r'\b(anime|cartoon|manga|realistic|photorealistic|cinematic|3d|render|rendering|cgi|'
-        r'painting|illustration|concept art|octane|unreal|hyperrealistic)\b', re.I)
-    CJK = re.compile(r'[\u3000-\u9fff\uff00-\uffef]')
-
-    def clean(s):
-        if not isinstance(s, str):
-            return s
-        s = CJK.sub('', s)
-        s = s.replace('(inferred)', '').replace('（推断）', '')
-        s = STYLE.sub('', s)
-        s = re.sub(r'\s{2,}', ' ', s).strip().strip(' ,.;')
-        return s
-
-    for path in ("identity", "face", "hair", "backCue"):
-        if isinstance(x.get(path), dict) and 'en' in x[path]:
-            x[path]['en'] = clean(x[path]['en'])
-    o = x.get("outfit")
-    if isinstance(o, dict):
-        for sub in ("top", "bottom"):
-            if isinstance(o.get(sub), dict) and 'en' in o[sub]:
-                o[sub]['en'] = clean(o[sub]['en'])
-        for d in (o.get("details") or []):
-            if isinstance(d, dict) and 'en' in d:
-                d['en'] = clean(d['en'])
 
 
 # ── outfit.details 的合法性修复（对齐 intakeProblems 的规则）──
@@ -3042,25 +2273,6 @@ def _repair_intake_costume(intake, bible, cfg, spec, char_name=""):
     return True, note
 
 
-def _strip_cjk_from_en(obj):
-    """递归清除 intake 中所有 `en` 字段里残留的中日韩字符。
-
-    ⑥圣经卡 `character-refs.mjs new` 会校验英文穿搭字段不能含中文，否则不写 asset.json，
-    导致后续 gen/十视图全步 ENOENT（实测平安/夺念死士/青阳宗众弟子因此没出图）。
-    _repair_intake_costume 的 LLM/兜底改写仍可能漏网，这里做最后一道确定性兜底。
-    """
-    import re as _re
-    _CJK = _re.compile(r"[\u3000-\u303f\u3400-\u4dbf\u4e00-\u9fff\uff00-\uffef]")
-    if isinstance(obj, dict):
-        for k, v in list(obj.items()):
-            if k == "en" and isinstance(v, str):
-                obj[k] = _CJK.sub("", v).strip()
-            else:
-                _strip_cjk_from_en(v)
-    elif isinstance(obj, list):
-        for item in obj:
-            _strip_cjk_from_en(item)
-    return obj
 
 
 def _fit_contain(im, cw, ch):
@@ -3709,9 +2921,6 @@ def _parse_overrun(text):
     return out
 
 
-def _call_agnes_text(prompt, cfg, spec, max_tokens=16384):
-    """调对话模型的 chat completions，返回正文文本（统一走模型配置里的 llm_profile）。"""
-    return _llm_chat(prompt, cfg, spec, max_tokens=max_tokens)
 
 
 def _match_scene_by_idx(scenes, sid, sidx=None):

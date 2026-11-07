@@ -1,0 +1,270 @@
+#!/usr/bin/env python3
+# -*- coding: utf-8 -*-
+"""凭据与模型配置基础设施（P3b 从 server.py 抽出）。
+
+依赖方向：app_state → 本模块 → llm / server。本模块**不 import server**，
+因此不会触发 server.lock / JobDB 初始化副作用，可独立 import 单测。
+"""
+import base64
+import hashlib
+import json
+import os
+import sys
+import time
+
+from app_state import (
+    MODELS_FILE, CREDENTIALS_FILE, MASTER_KEY_FILE, MASTER_KEY_ENV,
+    PLACEHOLDER_KEYS, _config_lock, _proxy_probe_cache, _PROXY_PROBE_TTL, KeyPool,
+)
+from runlock import atomic_write_json
+
+
+def get_master_key():
+    """获取主密钥：优先读 master_key.json 文件，其次回退环境变量 SHUOHAO_MASTER_KEY。"""
+    if MASTER_KEY_FILE.exists():
+        try:
+            d = json.loads(MASTER_KEY_FILE.read_text(encoding="utf-8"))
+            k = (d.get("master_key") or "").strip()
+            if k:
+                return k
+        except Exception:
+            pass
+    return os.environ.get(MASTER_KEY_ENV, "") or ""
+
+
+def _agnes_keymaterial(master: str, salt: bytes, length: int) -> bytes:
+    """由主密钥派生指定长度的密钥流（SHA-256 计数器模式）。"""
+    out = b""
+    i = 0
+    while len(out) < length:
+        out += hashlib.sha256(master.encode("utf-8") + salt + i.to_bytes(4, "big")).digest()
+        i += 1
+    return out[:length]
+
+
+def encrypt_secret(plaintext: str, master: str) -> str:
+    """把明文 key 加密为 enc:<base64> 形式，可安全写入配置文件。"""
+    salt = os.urandom(16)
+    data = plaintext.encode("utf-8")
+    ks = _agnes_keymaterial(master, salt, len(data))
+    ct = bytes(a ^ b for a, b in zip(data, ks))
+    return "enc:" + base64.b64encode(salt + ct).decode("ascii")
+
+
+def decrypt_secret(token: str, master: str) -> str:
+    blob = base64.b64decode(token[4:])
+    salt, ct = blob[:16], blob[16:]
+    ks = _agnes_keymaterial(master, salt, len(ct))
+    return bytes(a ^ b for a, b in zip(ct, ks)).decode("utf-8")
+
+
+def resolve_key(raw):
+    """解析单个 key：明文原样返回；enc: 密文用 SHUOHAO_MASTER_KEY 解密。
+    主密钥缺失或解密失败返回空串（后续回退到环境变量）。"""
+    if not raw:
+        return ""
+    if isinstance(raw, str) and raw.startswith("enc:"):
+        master = get_master_key() or ""
+        if not master:
+            return ""
+        try:
+            return decrypt_secret(raw, master)
+        except Exception:
+            return ""
+    return raw
+
+
+def mask_key(key):
+    """脱敏显示：sk-aaaaaaaaaa... -> sk-aa***aa"""
+    if not key:
+        return ""
+    if len(key) <= 8:
+        return key[:2] + "***"
+    return key[:6] + "***" + key[-2:]
+
+
+def resolve_profile_keys(profile):
+    """读取某 profile 的密钥池（支持明文或 enc: 密文，自动解密 + 过滤占位符）。
+    返回 KeyPool；多 key 时每次 pick() 随机取一个。"""
+    creds = load_creds()
+    raw = creds.get(profile)
+    if isinstance(raw, str):
+        raw = [raw]
+    if not isinstance(raw, list):
+        return KeyPool([])
+    keys = []
+    for r in raw:
+        k = resolve_key(r)
+        if k and k not in PLACEHOLDER_KEYS:
+            keys.append(k)
+    return KeyPool(keys)
+
+
+def load_creds_raw(profile):
+    """返回某 profile 的原始 key 列表（密文或明文），供脱敏展示。"""
+    creds = load_creds()
+    raw = creds.get(profile)
+    if isinstance(raw, str):
+        return [raw]
+    if isinstance(raw, list):
+        return raw
+    return []
+
+
+# ── 模型配置 ──────────────────────────────────────────
+def load_models():
+    with _config_lock:
+        if MODELS_FILE.exists():
+            try:
+                return json.loads(MODELS_FILE.read_text(encoding="utf-8"))
+            except Exception:
+                pass
+        return {"profiles": {}, "defaults": {}, "credentials": {}, "proxy": {}}
+
+
+def load_creds():
+    with _config_lock:
+        if CREDENTIALS_FILE.exists():
+            try:
+                return json.loads(CREDENTIALS_FILE.read_text(encoding="utf-8"))
+            except Exception:
+                pass
+        return {}
+
+
+def _proxy_alive(proxy_url, ttl=_PROXY_PROBE_TTL):
+    """探测代理端口是否在监听。返回 True/False；未配置代理视为 True（直连）。
+
+    失败不会抛异常——探测本身失败时按「不可用」处理（宁可直连也不要卡死）。
+    """
+    if not proxy_url:
+        return True
+    now = time.time()
+    with _config_lock:
+        hit = _proxy_probe_cache.get(proxy_url)
+        if hit and (now - hit[1]) < ttl:
+            return hit[0]
+    alive = False
+    try:
+        from urllib.parse import urlparse as _up
+        _p = _up(proxy_url)
+        _host = _p.hostname or "127.0.0.1"
+        _port = _p.port or (443 if _p.scheme == "https" else 80)
+        import socket as _socket
+        with _socket.create_connection((_host, _port), timeout=1.5):
+            alive = True
+    except Exception:
+        alive = False
+    with _config_lock:
+        _proxy_probe_cache[proxy_url] = (alive, now)
+    if not alive:
+        sys.stderr.write("[proxy] 代理 %s 不可达，本次请求改为直连\n" % proxy_url)
+    return alive
+
+
+def list_profiles():
+    """列出所有可用 profile。"""
+    cfg = load_models()
+    profiles = cfg.get("profiles", {})
+    defaults = cfg.get("defaults", {})
+    creds = load_creds()
+    result = []
+    for name, p in profiles.items():
+        has_img = bool(p.get("image"))
+        has_vid = bool(p.get("video"))
+        has_llm = bool(p.get("llm"))
+        pool_img = resolve_profile_keys(name) if p.get("image") else None
+        pool_vid = resolve_profile_keys(name) if p.get("video") else None
+        pool_llm = resolve_profile_keys(name) if p.get("llm") else None
+        env_img = (p.get("image") or {}).get("env_key")
+        env_vid = (p.get("video") or {}).get("env_key")
+        env_llm = (p.get("llm") or {}).get("env_key")
+        img_key = bool(pool_img) or bool(env_img and os.environ.get(env_img, ""))
+        vid_key = bool(pool_vid) or bool(env_vid and os.environ.get(env_vid, ""))
+        llm_key = bool(pool_llm) or bool(env_llm and os.environ.get(env_llm, ""))
+        # 区分 key 来源：credentials(配置文件) / env(环境变量) / none
+        if img_key or vid_key or llm_key:
+            if (pool_img and len(pool_img) > 0) or (pool_vid and len(pool_vid) > 0) or (pool_llm and len(pool_llm) > 0):
+                key_source = "credentials"
+            else:
+                key_source = "env"
+        else:
+            key_source = "none"
+        result.append({
+            "name": name,
+            "label": p.get("label", name),
+            "tag": p.get("tag", ""),
+            "api_base": p.get("api_base", ""),
+            "supports_image": has_img,
+            "supports_video": has_vid,
+            "supports_llm": has_llm,
+            "supports_vision": has_llm,  # 漂移检测走 vision chat（= llm 能力）
+            "is_default_image": defaults.get("image_profile") == name,
+            "is_default_video": defaults.get("video_profile") == name,
+            "is_default_llm": defaults.get("llm_profile") == name,
+            "is_default_vision": defaults.get("vision_profile") == name,
+            "has_api_key": img_key or vid_key or llm_key,
+            "key_source": key_source,
+        })
+    return result
+
+
+def profile_usable(name, model_type, models_cfg=None):
+    """判断某个 profile 在该类型上是否真的能被调用（供故障转移链过滤）。
+
+    免 key 引擎（本机 8788/8789 媒体网关、ComfyUI）压根没有外部凭据，
+    不能用「key 池非空」判定 —— 历史上 has_vid = bool(vid_pool) 全靠
+    credentials.json 里的 "local" 占位串恰好没被 PLACEHOLDER_KEYS 收进去
+    才侥幸为 True；一旦把 "local" 当占位符过滤，⑨视频/⑪合集会被整段跳过。
+    """
+    cfg = models_cfg or load_models()
+    p = (cfg.get("profiles") or {}).get(name) or {}
+    spec = p.get(model_type)
+    if not spec:
+        return False
+    prov = p.get("provider") or name
+    if prov in ("media-gateway", "comfyui_local"):
+        return True
+    if bool(resolve_profile_keys(name)):
+        return True
+    ek = spec.get("env_key") or ""
+    ev = os.environ.get(ek, "") if ek else ""
+    return bool(ev and ev not in PLACEHOLDER_KEYS)
+
+
+def get_fallback_chain(model_type, models_cfg=None):
+    """返回该类型（llm/image/video）的模型使用顺序（profile 名列表）。
+
+    顺序 = failover.<type>_order（若配置且非空）
+           否则 [默认 profile] + 其他「支持该类型且有可用 key」的 profile。
+    若 failover.enabled=false，则只返回默认 profile（不转移）。
+    """
+    models_cfg = models_cfg or load_models()
+    defaults = models_cfg.get("defaults", {}) or {}
+    fo = models_cfg.get("failover", {}) or {}
+    if not fo.get("enabled", True):
+        primary = defaults.get(f"{model_type}_profile")
+        return [primary] if primary else []
+    explicit = fo.get(f"{model_type}_order") or []
+    if explicit:
+        return [p for p in explicit if p]
+    primary = defaults.get(f"{model_type}_profile")
+    out = []
+    if primary:
+        out.append(primary)
+    profiles = models_cfg.get("profiles", {}) or {}
+    for name, p in profiles.items():
+        if name == primary:
+            continue
+        if not isinstance(p, dict) or not p.get(model_type):
+            continue
+        # 需要有可用 key（credentials 或环境变量）
+        pool = resolve_profile_keys(name)
+        if pool:
+            out.append(name)
+            continue
+        env_name = (p.get(model_type) or {}).get("env_key")
+        env_val = os.environ.get(env_name, "") if env_name else ""
+        if env_val and env_val not in PLACEHOLDER_KEYS:
+            out.append(name)
+    return out
