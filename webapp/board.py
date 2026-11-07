@@ -12,6 +12,7 @@ import os
 import re
 import subprocess
 import sys
+import time
 import uuid
 from pathlib import Path
 
@@ -20,6 +21,11 @@ if str(_WEBAPP_DIR) not in sys.path:
     sys.path.insert(0, str(_WEBAPP_DIR))
 
 from app_state import NODE, PROJECT_ROOT, SCRIPTS_DIR, SKILLS_DIR, JOBS_DIR
+# P5 增强名字解析检查发现：_generate_storyboard_agnes 的嵌套修复闭包会用到
+# _llm_chat / _loads_llm，generate_videos_for_board 用 time.strftime 记步骤时间；
+# P4 搬运时漏了这三个 import（只在特定分支运行时才 NameError）。
+from text_utils import _loads_llm
+from llm import _llm_chat
 
 # grade_concat 在 scripts/ 下；server.py 启动时插过，独立 import 时这里补上。
 if str(SCRIPTS_DIR) not in sys.path:

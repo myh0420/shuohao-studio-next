@@ -750,10 +750,10 @@ python webapp/model-config.py test video
     版号最高的钦定版）；图存在才挂、缺图显示占位；⑨ 出图完成后自动补渲染全部报告，
     「未生成」占位换成真图
 
-## 后端模块划分（2026-11-07，P4）
+## 后端模块划分（2026-11-07，P4/P5）
 
 `webapp/server.py` 仍是唯一启动入口（`python webapp/server.py --port 8765`）与 HTTP 组装点，
-但业务实现已按领域拆开，改某一步不必再动几千行的主文件：
+业务实现已按领域与流水线步骤拆开，改某一步不必再动几千行的主文件：
 
 | 模块 | 约行数 | 职责 | 依赖 |
 | --- | ---: | --- | --- |
@@ -763,18 +763,26 @@ python webapp/model-config.py test video
 | `llm.py` | 305 | spec 解析 / 故障转移链 / `_llm_chat` | `app_state` + `creds` + `text_utils` |
 | `job_runtime.py` | 272 | 取消信号 / 活跃子进程表 / `run_checked` | `app_state` |
 | `creative.py` | 1984 | ①大纲 ②角色 intake ③美术 ④剧本 | 上述 infra + `story_bible` |
-| `board.py` | 1093 | ⑦分镜 ⑨关键帧 / 视频 ⑧报告 | 上述 infra + `story_bible` / `cast_anchor` / `grade_concat` |
-| `server.py` | 3960 | HTTP 路由 / `run_pipeline` 编排 / 看门狗 | 全部（组装根） |
+| `board.py` | 1099 | ⑦分镜 ⑨关键帧 / 视频 ⑧报告 | 上述 infra + `story_bible` / `cast_anchor` / `grade_concat` |
+| `pipeline.py` | 388 | `PipelineContext` / `Step` 策略接口 / `Runner` 模板方法 | 上述 infra |
+| `pipeline_steps.py` | 1002 | 16 个 Step（11 个 stage_plan 门控 + 5 个无条件） | `pipeline` + 上述 infra |
+| `server.py` | 2986 | HTTP 路由 / 看门狗 / Composition Root | 全部 |
 
-**依赖严格单向**：下层不 import 上层，P3/P4 的模块都不 import `server`。
-因此 `import creative` / `import board` 不会触发 `server.lock` / `JobDB` 初始化，可脱离 HTTP 独立单测。
+**流水线编排**：`run_pipeline()` 现在只有 8 行——构造上下文后交给 `Runner(PIPELINE).run(ctx)`。
+`Runner` 只管遍历、`should_run()` 门控、跳过记录、早退与结果汇总；每个 Step 的 `run(ctx)`
+是原 `run_pipeline` 对应源码区间**逐字搬运**的业务代码，首尾只加「从 ctx 解包 / 回写共享状态」两行，
+因此可脱离 HTTP 与 Runner 单独调用、单测或替换。新增一步 = 写一个 `_step_*(ctx)` + 在 `PIPELINE` 注册一行。
+
+**依赖严格单向**：下层不 import 上层，P3/P4/P5 的模块都不 import `server`。
+因此 `import creative` / `import board` / `import pipeline_steps` 不会触发
+`server.lock` / `JobDB` 初始化，可脱离 HTTP 独立单测。
 
 `jobs` / `jobs_lock` 是唯一例外：`server.py` 构造完 `JobStore` 后调用
 `job_runtime.bind_jobs(jobs, jobs_lock)` 显式注入同一个对象引用，取消层与编排层不会分裂成两份状态。
 **新增后台动作若需取消检查，仍走 `run_checked()` / `_check_cancelled()`，不要自己起 `subprocess.run`。**
 
-> `server.py` 里仍偏大的是 `run_pipeline` 与 `Handler`，留待后续阶段继续拆。
-> 本阶段只做领域拆分，`stage_plan` / `resume` / `mode` / `.gates.jsonl` 与所有 HTTP 接口契约均未改动。
+> `server.py` 里仍偏大的是 `Handler`（约 1600 行）与任务存储 / 看门狗，留待后续阶段继续拆。
+> P4/P5 未改任何对外契约：`stage_plan` / `resume` / `mode` / `.gates.jsonl` 与所有 HTTP 接口行为保持一致。
 
 ## Web 控制台功能（http://127.0.0.1:8765）
 

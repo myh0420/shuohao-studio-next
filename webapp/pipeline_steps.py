@@ -1,0 +1,1002 @@
+#!/usr/bin/env python3
+# -*- coding: utf-8 -*-
+"""流水线 Step 实现（P5 从 server.py::run_pipeline 抽出）。
+
+16 个 Step = 11 个 stage_plan 门控阶段 + 5 个无条件步骤。
+每个 ``_step_*(ctx)`` 的函数体与 P5 前对应源码区间**逐字一致**，
+只在首尾加了「从 PipelineContext 解包共享状态 / 回写共享状态」两行。
+
+依赖方向：infra + creative/board → 本模块 → server。不 import server，
+因此每个 Step 都能脱离 HTTP、脱离 Runner 单独调用与单测。
+"""
+import sys
+from pathlib import Path
+
+_WEBAPP_DIR = Path(__file__).parent.resolve()
+if str(_WEBAPP_DIR) not in sys.path:
+    sys.path.insert(0, str(_WEBAPP_DIR))
+from app_state import SCRIPTS_DIR
+if str(SCRIPTS_DIR) not in sys.path:
+    sys.path.insert(0, str(SCRIPTS_DIR))
+
+import json
+import os
+import sys
+import time
+from pathlib import Path
+from app_state import (
+    CAST_INTAKES_DIR, PROJECT_ROOT, SCRIPTS_DIR, SKILLS_DIR,
+)
+from text_utils import _normalize_outline, _strip_cjk_from_en
+from llm import _diagnose_img_failure, _vision_chat_base, _vision_spec
+from job_runtime import (
+    _PipelineCancelled, _check_cancelled, _current_job_id, run_checked,
+)
+from creative import (
+    _ensure_en_text, _episode_seconds, _extend_script_agnes, _fill_art_scenes, _fill_cast_persona, _fix_script_gates, _gen_intake_agnes, _gen_mob_members, _generate_outline_agnes, _generate_script_agnes, _normalize_intake, _parse_overrun, _parse_shortfall, _repair_intake_costume, _script_validate, _trim_script_agnes,
+)
+from grade_concat import concatenate_episode_videos
+from story_bible import build_bible
+from board import (
+    _generate_keyframes, _generate_storyboard_agnes, _render_run_reports, _staging_has_manual_placements, generate_videos_for_board,
+)
+from cast_anchor import looks_group as _looks_group_char, resolve_and_remember as _resolve_cast_spec
+
+from pipeline import Step
+
+def _S1_outline(ctx):
+    NODE = ctx.NODE
+    _notify = ctx.notify
+    cfg = ctx.cfg
+    episodes_n = ctx.episodes_n
+    errors = ctx.errors
+    has_agnes = ctx.has_agnes
+    llm_spec = ctx.llm_spec
+    novel_file = ctx.novel_file
+    novel_text = ctx.novel_text
+    outline_data = ctx.outline_data
+    outline_file = ctx.outline_file
+    output_path = ctx.output_path
+    run = ctx.run
+    steps = ctx.steps
+    warnings = ctx.warnings
+    # ① outline：必须由调用方提供（AI 技能产出 / 前端上传）
+    outline_file = output_path / "outline" / "outline.json"
+    if outline_data:
+        try:
+            parsed = json.loads(outline_data) if isinstance(outline_data, str) else outline_data
+            # 单集时长以新建任务页填的秒数为唯一口径，写回大纲 params。
+            # 否则 ④seed（读 minutesPerEpisode×60）、④LLM（读 secondsPerEpisode）、
+            # ⑤站位 / ⑦分镜（读 targetSeconds）会各算各的，秒数对不上。
+            if isinstance(parsed, dict):
+                _ep_sec = _episode_seconds(cfg, parsed)
+                _p = parsed.get("params")
+                if not isinstance(_p, dict):
+                    _p = {}
+                    parsed["params"] = _p
+                _p["secondsPerEpisode"] = _ep_sec
+                _p["minutesPerEpisode"] = round(_ep_sec / 60, 6)
+            outline_file.write_text(json.dumps(parsed, ensure_ascii=False, indent=2), encoding="utf-8")
+            steps.append({"name": "①大纲(上传)", "status": "running"})
+            _notify()
+            run("①大纲校验", [NODE, str(SKILLS_DIR / "novel-outline" / "scripts" / "novel-outline.mjs"), "checkup", str(outline_file)], strict=False)
+            steps[-1]["status"] = "ok"
+            _notify()
+            ep = (parsed.get("params") or {}).get("episodes")
+            if isinstance(ep, int) and ep > 0:
+                episodes_n = ep
+        except Exception as e:
+            steps.append({"name": "①大纲", "status": "fail", "stderr": str(e)[:300]})
+            _notify()
+            errors.append("①大纲: outline.json 解析失败 - " + str(e)[:300])
+            return {"steps": steps, "errors": errors, "warnings": warnings,
+                    "output_dir": str(output_path)}
+    elif outline_file.exists():
+        steps.append({"name": "①大纲(沿用)", "status": "ok"})
+        _notify()
+        try:
+            ep = (json.loads(outline_file.read_text(encoding="utf-8")).get("params") or {}).get("episodes")
+            if isinstance(ep, int) and ep > 0:
+                episodes_n = ep
+        except Exception:
+            pass
+    else:
+        if novel_text.strip():
+            run("①切分章节", [NODE, str(SKILLS_DIR / "novel-outline" / "scripts" / "novel-outline.mjs"), "chunk", str(novel_file), str(output_path / "volumes")], strict=False)
+            # 尝试用 agnes API 生成大纲
+            if has_agnes:
+                outline_gen, outline_err = _generate_outline_agnes(novel_text, cfg, outline_file, llm_spec)
+                if outline_gen:
+                    steps.append({"name": "①大纲(AGNES生成)", "status": "ok"})
+                    _notify()
+                else:
+                    errors.append(f"①大纲: AGNES 生成大纲失败 — {outline_err or '未知错误'}")
+            else:
+                errors.append("①大纲: 未提供 outline.json，且未配置 AGNES API Key，无法自动生成。"
+                              "请先在「上传 outline.json」处上传由 AI 生成的大纲，或在配置页配置 AGNES Key。")
+        else:
+            errors.append("①大纲: 未提供小说原文或 outline.json，无法开始")
+        if errors:
+            return {"steps": steps, "errors": errors, "warnings": warnings,
+                    "output_dir": str(output_path)}
+
+    ctx.episodes_n = episodes_n
+    ctx.outline_file = outline_file
+
+
+def _S2_bible(ctx):
+    _notify = ctx.notify
+    cfg = ctx.cfg
+    look = ctx.look
+    outline_file = ctx.outline_file
+    steps = ctx.steps
+    # ①b 世界观设定锚（story bible）：从大纲 params.genre + 当前 look 推导一次，
+    # 之后 ②角色档案 / ⑥圣经卡 / ⑦分镜 全部注入同一份，避免各环节各写一套约束。
+    try:
+        _ol_bible = json.loads(outline_file.read_text(encoding="utf-8"))
+    except Exception:
+        _ol_bible = {}
+    _genre_bible = ((_ol_bible.get("params") or {}).get("genre")
+                    or cfg.get("genre") or "仙侠古风")
+    bible = build_bible(genre=_genre_bible, look=cfg.get("look") or look)
+    steps.append({"name": f"①设定锚({bible['genre']}→{bible['profile']})", "status": "ok",
+                  "stdout": f"服制规范 {len(bible['costume_rules'])} 条 / 禁项 {len(bible['forbidden'])} 条"})
+    _notify()
+
+    ctx.bible = bible
+
+
+def _S3_parity(ctx):
+    _notify = ctx.notify
+    steps = ctx.steps
+    warnings = ctx.warnings
+    # ⓪ 三端编排一致性自检：.ps1 / .sh / webapp 的参数与步骤是否漂移。
+    # 之所以放在最前面，是因为历史事故几乎都是「改了一处忘另两处」：
+    # .sh 没有 --resolution 静默丢参数、.sh 没有 ⑪ 合集永不生成、新开关只在 webapp 生效。
+    # 静态比对成本 0.2 秒，比事后从成片倒推便宜得多。
+    try:
+        _cp = run_checked(_current_job_id(),
+                          [sys.executable, str(SCRIPTS_DIR / "check_parity.py"), "--json"],
+                          timeout=60, cwd=str(PROJECT_ROOT))
+        _cprep = json.loads(_cp.stdout or "{}")
+        _cpi = _cprep.get("issues") or []
+        if _cpi:
+            _msg = "；".join(i.get("msg", "") for i in _cpi[:6])
+            steps.append({"name": "⓪编排自检", "status": "warn",
+                          "stderr": f"三端漂移 {len(_cpi)} 处：{_msg}"})
+            warnings.append(f"⓪编排自检: 三端漂移 {len(_cpi)} 处（{_msg}）")
+        else:
+            steps.append({"name": "⓪编排自检", "status": "ok",
+                          "stdout": "三端参数无漂移，①~⑪ 步骤齐全"})
+    except Exception as e:
+        steps.append({"name": "⓪编排自检", "status": "warn",
+                      "stderr": f"自检未执行（{str(e)[:120]}）"})
+    _notify()
+
+
+def _S4_normalize(ctx):
+    outline_file = ctx.outline_file
+    _normalize_outline(outline_file)
+
+
+def _S5_characters(ctx):
+    NODE = ctx.NODE
+    _is_cancelled = ctx.is_cancelled
+    _notify = ctx.notify
+    _stage_on = ctx.stage_on
+    _stage_skip = ctx.stage_skip
+    bible = ctx.bible
+    cast_file = ctx.cast_file
+    cfg = ctx.cfg
+    llm_spec = ctx.llm_spec
+    outline_file = ctx.outline_file
+    output_path = ctx.output_path
+    run = ctx.run
+    steps = ctx.steps
+    if _stage_on("characters"):
+        # ② characters：seed 直接产出 cast.json 骨架（完整填充需 LLM，见 novel-characters 技能）
+        # 先纠正大纲里被模型输出成字符串的数组字段（如 characters[].from），避免 seed 崩溃
+        _normalize_outline(outline_file)
+        cast_file = output_path / "characters" / "cast.json"
+        run("②角色", [NODE, str(SKILLS_DIR / "novel-characters" / "scripts" / "novel-characters.mjs"), "seed", str(outline_file)], out_file=str(cast_file))
+        # ②b 角色档案 LLM 填充：seed 只写 seedNote，persona.identity/appearance 全空。
+        # 不补这一步，⑥intake 只能靠名字瞎猜（死士首领被画成现代刺客），⑦分镜的 look 也是空串。
+        # 先在列表里挂一个 running 步骤，覆盖整个 LLM 填充期，
+        # 否则填充期间没有 step 处于 running，前端会一直显示「启动中…」
+        _fill_step = {"name": "②角色档案(LLM填充)", "status": "running",
+                      "started_at": time.strftime("%Y-%m-%d %H:%M:%S")}
+        steps.append(_fill_step)
+        _notify()
+        try:
+            _n_fill, _fill_note = _fill_cast_persona(cast_file, outline_file, bible, cfg, llm_spec,
+                                                     steps, _notify, should_stop=_is_cancelled)
+            _fill_step["status"] = "ok" if _n_fill else "warn"
+            _fill_step["stdout"] = _fill_note
+        except _PipelineCancelled as _pc:
+            _fill_step["status"] = "cancelled"
+            _fill_step["stderr"] = str(_pc)
+            _fill_step["finished_at"] = time.strftime("%Y-%m-%d %H:%M:%S")
+            _notify()
+            raise
+        except Exception as e:
+            _fill_step["status"] = "warn"
+            _fill_step["stderr"] = str(e)[:200]
+        _fill_step["finished_at"] = time.strftime("%Y-%m-%d %H:%M:%S")
+        _notify()
+    else:
+        _stage_skip("②角色", "characters")
+
+    ctx.cast_file = cast_file
+
+
+def _S6_art(ctx):
+    NODE = ctx.NODE
+    _is_cancelled = ctx.is_cancelled
+    _notify = ctx.notify
+    _stage_on = ctx.stage_on
+    _stage_skip = ctx.stage_skip
+    art_file = ctx.art_file
+    bible = ctx.bible
+    cfg = ctx.cfg
+    has_img = ctx.has_img
+    img_fb = ctx.img_fb
+    img_profile = ctx.img_profile
+    llm_spec = ctx.llm_spec
+    outline_file = ctx.outline_file
+    output_path = ctx.output_path
+    run = ctx.run
+    steps = ctx.steps
+    if _stage_on("art"):
+        # ③ art：seed 直接产出 art.json 骨架
+        art_file = output_path / "art" / "art.json"
+        run("③美术", [NODE, str(SKILLS_DIR / "novel-art" / "scripts" / "novel-art.mjs"), "seed", str(outline_file)], out_file=str(art_file))
+        # ③a 美术设定 LLM 填充：seed 只给场景名，summary/lighting/image.prompt 全空；
+        # 不补这一步，③b 出图会因「无提示词」静默跳过（步骤还显示 ok），场景图 0 张。
+        # 先挂 running 步骤覆盖整个 LLM 填充期（否则期间前端显示「启动中…」）
+        _fill_step = {"name": "③美术设定(LLM填充)", "status": "running",
+                      "started_at": time.strftime("%Y-%m-%d %H:%M:%S")}
+        steps.append(_fill_step)
+        _notify()
+        try:
+            _n_art, _art_note = _fill_art_scenes(art_file, outline_file, bible, cfg, llm_spec,
+                                                steps, _notify, should_stop=_is_cancelled)
+            _fill_step["status"] = "ok" if _n_art else "warn"
+            _fill_step["stdout"] = _art_note
+        except _PipelineCancelled as _pc:
+            _fill_step["status"] = "cancelled"
+            _fill_step["stderr"] = str(_pc)
+            _fill_step["finished_at"] = time.strftime("%Y-%m-%d %H:%M:%S")
+            _notify()
+            raise
+        except Exception as e:
+            _fill_step["status"] = "warn"
+            _fill_step["stderr"] = str(e)[:200]
+        _fill_step["finished_at"] = time.strftime("%Y-%m-%d %H:%M:%S")
+        _notify()
+
+        # ③b 场景/道具出图（按配置的图像 profile 多 key 随机；默认 agnes）
+        if has_img and not cfg.get("skip_scene_props", False):
+            # 每张图 agnes 约 50~60s，排队/SSL 抖动还会重试；旧版沿用 run() 默认 300s，
+            # 4 张场景图必然被打满 → 子进程被 kill、只落盘前 2 张，后面报「(缺图)」。
+            # 按待出图数量动态给超时（每张 150s + 下限 600s），避免无谓中断。
+            _want_pre = 0
+            try:
+                _art_pre = json.loads(art_file.read_text(encoding="utf-8"))
+                for _s in (_art_pre.get("scenes") or []) + (_art_pre.get("props") or []):
+                    if ((_s.get("image") or {}).get("prompt") or "").strip():
+                        _want_pre += 1
+            except Exception:
+                _want_pre = 0
+            _img_timeout = max(600, _want_pre * 150)
+            _b_step_idx = len(steps)
+            run("③b场景道具", [sys.executable, str(SCRIPTS_DIR / "provider_gen.py"), "image",
+                                "--profile", img_profile, "--art", str(art_file),
+                                "--outdir", str(output_path / "scene-props"),
+                                "--fallback-profiles", img_fb],
+                timeout=_img_timeout)
+            # 静默跳过检测：provider_gen 遇到空提示词只写 stderr、退出码仍是 0，
+            # 不检查就会出现「步骤 ok、实际 0 张图」的假成功（实测踩过）。
+            try:
+                _art_now = json.loads(art_file.read_text(encoding="utf-8"))
+                _want = sum(1 for s in (_art_now.get("scenes") or [])
+                            if ((s.get("image") or {}).get("prompt") or "").strip())
+                _want += sum(1 for s in (_art_now.get("props") or [])
+                             if ((s.get("image") or {}).get("prompt") or "").strip())
+                _got = len(list((output_path / "scene-props").glob("*.png"))) \
+                    if (output_path / "scene-props").exists() else 0
+                if _want and _got < _want:
+                    # 把 ③b 子进程里记录的真实失败原因透传出来。以前只写
+                    # 「出图接口失败或提示词为空」，把 429 配额耗尽 / 401 凭据失效 /
+                    # 400 工作流占位符全埋了 —— 用户看到 ✗ 却完全不知道该修哪里。
+                    _b_err = ""
+                    for _s in steps[_b_step_idx:]:
+                        if _s.get("name") == "③b场景道具":
+                            _b_err = ((_s.get("stderr") or "") + "\n" + (_s.get("stdout") or "")).strip()
+                            break
+                    _brief = _b_err.replace("\n", " | ")
+                    if len(_brief) > 900:
+                        _brief = _brief[:900] + "…"
+                    _hint = _diagnose_img_failure(_b_err)
+                    steps.append({"name": "③b场景道具(缺图)", "status": "warn",
+                                  "stderr": (f"应出 {_want} 张，实出 {_got} 张。\n"
+                                             f"【原因】{_brief or '（子进程未输出错误）'}\n"
+                                             f"【怎么处理】{_hint}")})
+                    _notify()
+            except Exception:
+                pass
+
+            # 场景图双写到 frames/scenes/<场景名>.png。
+            # provider_gen 只写 scene-props/（按 id 命名 S01.png），而下游都在找 frames/scenes/：
+            # scripts/gen_frames_v3.py、agnes_keyframes.py（--scenes）与报告页的图引用路径各不相同，
+            # 结果就是「美术出了图，谁也没用上」。这里统一落一份，两条链都能拿到。
+            # 文件名要按 novel-art / novel-storyboard 的 slug() 同规则清洗：实测场景名
+            # 「青阳城上空/失衡虚空」带斜杠，直接当文件名会让 copyfile 抛 FileNotFoundError，
+            # 且整批循环当场中断——第四张及之后的场景图全丢，美术页就少一张图。
+            try:
+                import re as _re
+                import shutil as _sh
+                _art_copy = json.loads(art_file.read_text(encoding="utf-8"))
+                _scenes_out = output_path / "frames" / "scenes"
+                _scenes_out.mkdir(parents=True, exist_ok=True)
+                _copied = 0
+                for _sc in _art_copy.get("scenes") or []:
+                    _id = str(_sc.get("id") or "").strip()
+                    _nm = str(_sc.get("name") or _id).strip()
+                    if not _id or not _nm:
+                        continue
+                    _safe = _re.sub(r'[\s/\\:*?"<>|·]+', '-', _nm).strip('-') or _id
+                    try:
+                        for _src in ((output_path / "scene-props" / f"{_id}.png"),
+                                     (output_path / "scene-props" / f"{_nm}.png"),
+                                     (output_path / "scene-props" / f"{_safe}.png")):
+                            if _src.exists():
+                                _sh.copyfile(_src, _scenes_out / f"{_safe}.png")
+                                _copied += 1
+                                break
+                    except OSError as _e:
+                        # 单张失败不能拖累其余场景
+                        steps.append({"name": "③c场景图归位", "status": "warn",
+                                      "stderr": f"{_nm}: {str(_e)[:120]}"})
+                        _notify()
+                if _copied:
+                    steps.append({"name": "③c场景图归位", "status": "ok",
+                                  "stdout": f"已同步 {_copied} 张场景图到 frames/scenes/（供关键帧与报告引用）"})
+                    _notify()
+            except Exception as e:
+                steps.append({"name": "③c场景图归位", "status": "warn", "stderr": str(e)[:160]})
+                _notify()
+
+    else:
+        _stage_skip("③美术", "art")
+
+    ctx.art_file = art_file
+
+
+def _S7_script(ctx):
+    NODE = ctx.NODE
+    _is_cancelled = ctx.is_cancelled
+    _notify = ctx.notify
+    _stage_on = ctx.stage_on
+    _stage_skip = ctx.stage_skip
+    art_file = ctx.art_file
+    cfg = ctx.cfg
+    episodes_n = ctx.episodes_n
+    errors = ctx.errors
+    has_agnes = ctx.has_agnes
+    llm_spec = ctx.llm_spec
+    outline_file = ctx.outline_file
+    output_path = ctx.output_path
+    run = ctx.run
+    script_file = ctx.script_file
+    steps = ctx.steps
+    if _stage_on("script"):
+        # ④ script：seed 直接产出 script.json 骨架，再用 agnes LLM 填充完整 scenes/beats
+        script_file = output_path / "script" / "script.json"
+        run("④剧本", [NODE, str(SKILLS_DIR / "novel-script" / "scripts" / "novel-script.mjs"), "seed", str(outline_file), "--eps", f"1-{episodes_n}"], out_file=str(script_file))
+        if has_agnes and script_file.exists():
+            # 先挂 running 步骤，覆盖整个逐集 LLM 填充期（否则 10 分钟填充期间
+            # 没有 step 处于 running，前端会一直显示「启动中…」，但实际 LLM 在反复调用）
+            _fill_step = {"name": "④剧本(LLM填充)", "status": "running",
+                          "started_at": time.strftime("%Y-%m-%d %H:%M:%S")}
+            steps.append(_fill_step)
+            _notify()
+            try:
+                script_gen, script_err = _generate_script_agnes(outline_file, script_file, cfg, llm_spec,
+                                                                should_stop=_is_cancelled)
+            except _PipelineCancelled as _pc:
+                _fill_step["status"] = "cancelled"
+                _fill_step["stderr"] = str(_pc)
+                _fill_step["finished_at"] = time.strftime("%Y-%m-%d %H:%M:%S")
+                _notify()
+                raise
+            if script_gen:
+                # 先把「说话人不在本场」「缺 hookBeat 认领」这类可确定性修的质量门本地对齐掉
+                try:
+                    _init_script = json.loads(Path(script_file).read_text(encoding="utf-8"))
+                    if _fix_script_gates(_init_script, outline_file, art_file):
+                        Path(script_file).write_text(
+                            json.dumps(_init_script, ensure_ascii=False, indent=2), encoding="utf-8")
+                except Exception:
+                    pass
+                if script_err:
+                    # 逐集生成下，个别集失败只 warn 不判失败（其余集已正常产出）
+                    steps.append({"name": "④剧本(部分集用骨架)", "status": "warn",
+                                  "stderr": str(script_err)[:300]})
+                _fill_step["status"] = "ok"
+                _notify()
+                # 时长闭环：④的 LLM 产出长度波动很大（实测同一份输入在 75s~157s 之间跳），
+                # 单靠提示词里的节拍下限治不了——把 validate 实测出的差额喂回去定向补拍 / 裁剪。
+                for attempt in range(3):
+                    ok_v, val_txt = _script_validate(script_file, SKILLS_DIR, outline_file, art_file)
+                    if ok_v:
+                        break
+                    under = _parse_shortfall(val_txt)
+                    over = _parse_overrun(val_txt)
+                    if under:
+                        fixed, note = _extend_script_agnes(script_file, under, cfg, llm_spec)
+                        label = "补拍"
+                    elif over:
+                        fixed, note = _trim_script_agnes(script_file, over, cfg, llm_spec)
+                        label = "裁剪"
+                    else:
+                        break  # 不是时长问题，交给下面的正式校验记录
+                    if not fixed:
+                        steps.append({"name": f"④剧本{label}(第{attempt + 1}轮)",
+                                      "status": "warn", "stderr": str(note)[:300]})
+                        _notify()
+                        break
+                    # 增删节拍后，hookBeat 与说话人名单可能失效，再对齐一次
+                    try:
+                        _s1 = json.loads(Path(script_file).read_text(encoding="utf-8"))
+                        if _fix_script_gates(_s1, outline_file, art_file):
+                            Path(script_file).write_text(
+                                json.dumps(_s1, ensure_ascii=False, indent=2), encoding="utf-8")
+                    except Exception:
+                        pass
+                    steps.append({"name": f"④剧本{label}(第{attempt + 1}轮)", "status": "ok",
+                                  "stdout": str(note)[:300]})
+                    _notify()
+                # 重新校验填充（含补拍）后的剧本
+                _validate_cmd = [NODE, str(SKILLS_DIR / "novel-script" / "scripts" / "novel-script.mjs"), "validate", str(script_file)]
+                if Path(outline_file).exists():
+                    _validate_cmd += ["--outline", str(outline_file)]
+                if Path(art_file).exists():
+                    _validate_cmd += ["--art", str(art_file)]
+                run("④剧本校验", _validate_cmd, strict=False)
+            else:
+                _fill_step["status"] = "warn"
+                _fill_step["stderr"] = f"LLM 填充失败 — {script_err or '未知错误'}，使用骨架继续"
+                _notify()
+                errors.append(f"④剧本: LLM 填充失败 — {script_err or '未知错误'}，使用骨架继续")
+
+    else:
+        _stage_skip("④剧本", "script")
+
+    ctx.script_file = script_file
+
+
+def _S8_staging(ctx):
+    NODE = ctx.NODE
+    _notify = ctx.notify
+    _stage_on = ctx.stage_on
+    _stage_requested = ctx.stage_requested
+    _stage_skip = ctx.stage_skip
+    art_file = ctx.art_file
+    cfg = ctx.cfg
+    outline_file = ctx.outline_file
+    output_path = ctx.output_path
+    resume = ctx.resume
+    run = ctx.run
+    script_file = ctx.script_file
+    staging_file = ctx.staging_file
+    steps = ctx.steps
+    if _stage_on("storyboard_pre"):
+        # ⑤ staging：seed 产出 staging.json 骨架。
+        # 若已存在且含用户手动摆位，则跳过重新生成以保留编辑（除非 force_restage 强制重建）。
+        staging_file = output_path / "staging" / "staging.json"
+        if ((resume and not _stage_requested("storyboard_pre") and staging_file.exists())
+                or (staging_file.exists() and _staging_has_manual_placements(staging_file)
+                    and not cfg.get("force_restage"))):
+            steps.append({"name": "⑤站位", "status": "skip",
+                          "stderr": "检测到手动摆位，跳过重新生成以保留编辑（开启 force_restage 可强制重建）"})
+            _notify()
+        else:
+            run("⑤站位", [NODE, str(SKILLS_DIR / "novel-staging" / "scripts" / "novel-staging.mjs"), "seed", str(script_file), "--art", str(art_file), "--outline", str(outline_file)], out_file=str(staging_file))
+
+    else:
+        _stage_skip("⑤站位", "storyboard_pre")
+
+    ctx.staging_file = staging_file
+
+
+def _S9_cast(ctx):
+    NODE = ctx.NODE
+    _notify = ctx.notify
+    _stage_on = ctx.stage_on
+    _stage_requested = ctx.stage_requested
+    _stage_skip = ctx.stage_skip
+    agnes_pool = ctx.agnes_pool
+    bible = ctx.bible
+    cast_dir = ctx.cast_dir
+    cast_file = ctx.cast_file
+    cfg = ctx.cfg
+    env = ctx.env
+    has_agnes = ctx.has_agnes
+    img_profile = ctx.img_profile
+    llm_spec = ctx.llm_spec
+    look = ctx.look
+    output_path = ctx.output_path
+    resume = ctx.resume
+    run = ctx.run
+    steps = ctx.steps
+    warnings = ctx.warnings
+    if _stage_on("assets_chars"):
+        # ⑥ character-refs 十视图圣经卡（需要 agnes key）
+        cast_dir = output_path / "cast"
+        if has_agnes:
+            cast_dir.mkdir(parents=True, exist_ok=True)
+            try:
+                cast_data = json.loads(cast_file.read_text(encoding="utf-8"))
+                for ch in cast_data.get("characters", []):
+                    char_name = ch.get("name") or ch.get("id") or "角色"
+                    # 重启续跑：该角色十视图拼贴已完成（ten-view.v1.png 存在即拼贴成功）则跳过整段，
+                    # 避免重做出图 —— Agnes 常 503，重跑既耗时又易再次中断
+                    # 阶段重跑（六步向导点名 assets）时不跳过：用户明确要重出角色卡
+                    if (resume and not _stage_requested("assets_chars")
+                            and (cast_dir / char_name / "default" / "ten-view.v1.png").exists()):
+                        steps.append({"name": f"⑥ten-view-{char_name}", "status": "skip",
+                                      "stdout": "已完成（重启续跑跳过）"})
+                        _notify()
+                        continue
+                    intake_file = cast_dir / f"{char_name}-intake.json"
+                    # 群体角色（「宗门众弟子」「黑衣人群」）：十视图对一群人没有意义，
+                    # 硬按单人画会得到「一个穿弟子服的年轻人」，与分镜里的「一群弟子」对不上。
+                    # 策略：intake 改写为群体描述 + 只出 front-full 群像，跳过十视图（省 15 张图）。
+                    is_group = bool(ch.get("isGroup")) or _looks_group_char(char_name)
+
+                    # 造型设定优先级：用户权威设定 > 本次已有的 intake > LLM 推断。
+                    # 必须保留这个顺序——LLM 会凭空造配饰，一旦覆盖就再也回不到设定。
+                    #
+                    # 【名字稳定化】LLM 每次跑给同一个角色起的名可能不同（死士统领 / 死士首领 /
+                    # 夺念死士），按文件名精确查会让手写设定静默失效 → 造型漂移。
+                    # 改走 cast_anchor 五级解析（精确名 → 别名表 → 文件内 aliases → characterId →
+                    # 核心词相似），命中非精确级时自动把「本次名 → 权威文件」写进 _aliases.json。
+                    intake = None
+                    try:
+                        _spec_file, _spec, _spec_why = _resolve_cast_spec(
+                            CAST_INTAKES_DIR, char_name, ch.get("id"))
+                    except Exception as e:
+                        _spec_file, _spec, _spec_why = None, None, ""
+                        steps.append({"name": f"⑥设定-{char_name}", "status": "warn",
+                                      "stderr": f"权威设定解析异常（{str(e)[:120]}），回退到 LLM 推断"})
+                        _notify()
+                    if _spec_file is not None:
+                        try:
+                            if isinstance(_spec, dict) and any(
+                                    k in _spec for k in ("identity", "outfit", "outfits", "layers")):
+                                # 手写的设定同样过一遍规范化，避免格式细节导致校验失败
+                                intake = _normalize_intake(_spec)
+                                steps.append({"name": f"⑥设定-{char_name}", "status": "ok",
+                                              "stdout": f"采用 config/cast-intakes/{_spec_file.name}"
+                                                        f"（{_spec_why}）"})
+                                _notify()
+                        except Exception as e:
+                            steps.append({"name": f"⑥设定-{char_name}", "status": "warn",
+                                          "stderr": f"读取权威设定失败（{e}），回退到 LLM 推断"})
+                            _notify()
+                    if intake is None and intake_file.exists():
+                        try:
+                            intake = _normalize_intake(
+                                json.loads(intake_file.read_text(encoding="utf-8")))
+                        except Exception:
+                            intake = None
+                    if intake is None:
+                        # 用 LLM 从角色基本信息生成 intake（identity/face/hair/outfit），
+                        # 注入世界观设定锚：否则模型按"刺客"的现代刻板印象编出露肩皮靴（死士首领事故）
+                        intake = _gen_intake_agnes(ch, char_name, look, cfg, llm_spec, bible=bible)
+                    if not intake:
+                        warnings.append(f"⑥圣经卡-{char_name}: LLM 生成 intake 失败，已跳过该角色的出图")
+                        continue
+                    intake["name"] = char_name
+                    if is_group:
+                        # 群体角色：把单人描述改写成「一群同款装束的人」，并打标供下游识别。
+                        intake["group"] = True
+                        _id_block = intake.get("identity")
+                        if isinstance(_id_block, dict):
+                            _id_en = str(_id_block.get("en") or "").strip()
+                            _id_tx = str(_id_block.get("text") or "").strip()
+                            # 旧文案写的是 "identically dressed ... same hairstyle"，等于主动要求
+                            # 模型把同一张脸复制 7 份（用户实测 front-full.v2.png 一眼假）。
+                            # 现在：服制必须统一，但每个人的脸/年龄/发型/身材必须不同。
+                            _stale = any(k in _id_en.lower() for k in
+                                         ("identically dressed", "same hairstyle", "no single hero"))
+                            if "group of" not in _id_en.lower() or _stale:
+                                _id_block["en"] = (
+                                    f"a disciplined group of 6 to 8 members of the same unit "
+                                    f"({_id_en or char_name}), standing shoulder to shoulder, "
+                                    f"wearing the IDENTICAL sect uniform and color palette, "
+                                    f"but every member is a clearly DIFFERENT individual: distinct "
+                                    f"face shapes and facial features, different ages from early "
+                                    f"twenties to late forties, different hairstyles and hair "
+                                    f"lengths, different heights and builds. Absolutely NO cloned "
+                                    f"or repeated faces, NO copy-pasted identical person, "
+                                    f"NO single hero figure in focus")
+                            if "群" not in _id_tx or _stale:
+                                _id_block["text"] = (
+                                    f"同一支队伍中 6-8 名成员并列而立（{_id_tx or char_name}），"
+                                    f"同款服制、同色系，但每人面貌、年龄、发型、高矮胖瘦各不相同，"
+                                    f"严禁同一张脸复制多份，画面不以某一人为主角")
+                        steps.append({"name": f"⑥群体-{char_name}", "status": "ok",
+                                      "stdout": "识别为群体角色：出群像、跳过十视图（对一群人生成表情九宫格无意义）"})
+                        _notify()
+                    # 服化道闸门：拦现代/西式元素（无袖紧身、系带皮靴、拉链、战术装备…）
+                    try:
+                        _c_ok, _c_note = _repair_intake_costume(intake, bible, cfg, llm_spec, char_name)
+                        if _c_note:
+                            steps.append({"name": f"⑥服化道校验-{char_name}",
+                                          "status": "ok" if _c_ok else "warn", "stdout": _c_note})
+                            _notify()
+                    except Exception as e:
+                        steps.append({"name": f"⑥服化道校验-{char_name}", "status": "warn",
+                                      "stderr": str(e)[:160]})
+                        _notify()
+                    _strip_cjk_from_en(intake)  # 兜底：清掉英文穿搭字段残留的中日韩字符，避免⑥圣经卡 new 校验失败→asset.json 缺失
+                    # 清中文会把「本来就是纯中文的 en」清成空串 → new 报「outfit.bottom 缺英文」
+                    # → 不写 asset.json → 后面 gen / 十视图 / 补跑全部 ENOENT
+                    # （执法长老 7 连 warn 的根因）。清空之后必须立刻补英文兜底，顺序不能反。
+                    _ensure_en_text(intake)
+                    intake_file.write_text(json.dumps(intake, ensure_ascii=False, indent=2), encoding="utf-8")
+                    env["AGNES_API_KEY"] = agnes_pool.pick()
+                    run(f"⑥圣经卡-{char_name}", [NODE, str(SKILLS_DIR / "character-refs" / "scripts" / "character-refs.mjs"), "new", str(intake_file), "--out", str(cast_dir), "--look", look], strict=False)
+                    # 出图：先生成锚点+第二档（front-full/face-front/side-full/back-full），
+                    # 十视图圣经卡依赖锚点，必须在锚点就绪后再出，否则会报“还没有锚点”。
+                    # 出图逐视图分步跑：一次 gen 出 4 张时，任一视图卡住（或 agnes 排队重试）
+                    # 就会把整步拖到超时，且进度完全不可见。拆开后每步一张图、独立超时预算。
+                    mjs = str(SKILLS_DIR / "character-refs" / "scripts" / "character-refs.mjs")
+                    asset_path = str(cast_dir / char_name / "asset.json")
+                    # side-full / back-full 只用于角色卡页面的「转身展示」那一排图，
+                    # 分镜与视频都不消费它们（ten-view 只依赖 front-full + face-front）。
+                    # 默认跳过省 2 次出图；需要时在 config.json 设 character_full_turn_views: true。
+                    # 用本次任务的配置快照（cfg）而不是重新读盘：既省一次 IO，
+                    # 也避免「运行途中改了 config.json → 同批次角色表现不一致」。
+                    turn_views = ("side-full", "back-full") if cfg.get("character_full_turn_views") else ()
+                    for view in ("front-full", "face-front", *turn_views):
+                        env["AGNES_API_KEY"] = agnes_pool.pick()
+                        run(f"⑥gen-{char_name}({view})", [NODE, mjs, "gen", asset_path, view],
+                            strict=False, timeout=900)
+                    env["AGNES_API_KEY"] = agnes_pool.pick()
+                    # 十视图参考图模式透传给 character-refs（TEN_VIEW_REFS 环境变量优先于 skill 自己的配置）
+                    env["TEN_VIEW_REFS"] = str(cfg.get("ten_view_refs") or "both")
+                    # 十视图走「成功逻辑版」gen-studio（分格生成+代码拼贴+锚图驱动；右区六格统一正面只换表情）。
+                    # 出图引擎跟随当前 image_profile（前端选的）：--profile 透传给 studio_tenview.py，
+                    # 它按 profile 走对应 API（agnes / ark 火山 / openai / comfyui_local），成功逻辑引擎无关。
+                    # 旧版为单图一次性生成（gen ten-view）；若 gen-studio 不可用（缺 studio_tenview.py
+                    # 或该 profile 无 key），自动回退旧的 gen ten-view。
+                    _studio_tv = SKILLS_DIR / "character-refs" / "scripts" / "studio_tenview.py"
+                    # 该 image_profile 是否有可用 key（comfyui 无需 key）
+                    _img_ok = bool(agnes_pool) or img_profile == "comfyui_local" or bool(os.environ.get("AGNES_API_KEY"))
+                    if is_group:
+                        # 群体角色：不画十视图（对某一个人的六种表情对群体无意义，还会白烧 15 张图）。
+                        # 改为生成 N 个面貌各异的成员定妆图，再**合成成单张**带编号 contact sheet
+                        # （mob-sheet.v1.png）——参考图有硬上限（Qwen 工作流最多 3 张/镜头），
+                        # 群演只占 1 张额度；差异靠 sheet 编号 + 关键帧按镜头哈希指定「本镜第 k 张脸为主」。
+                        _gen_mob_members(cast_dir, char_name, asset_path, mjs, agnes_pool, env, run, cfg, steps, _notify)
+                        steps.append({"name": f"⑥ten-view-{char_name}", "status": "skip",
+                                      "stdout": "群体角色不需要十视图：改用单张成员表 mob-sheet 作参考图（仅占 1 张额度）"})
+                        _notify()
+                    elif _studio_tv.exists() and _img_ok:
+                        # 仍保留 agnes key 兜底（studio_tenview.py 回退 agnes 时需要）
+                        env["AGNES_API_KEY"] = agnes_pool.pick()
+                        run(f"⑥ten-view-{char_name}", [NODE, mjs, "gen-studio", asset_path,
+                                                        "--profile", img_profile],
+                            strict=False, timeout=2400)
+                    else:
+                        # 回退：直接 gen ten-view（让模型一次生成完整十视图，预算给到 1800s）
+                        run(f"⑥ten-view-{char_name}", [NODE, mjs, "gen", asset_path, "ten-view"],
+                            strict=False, timeout=1800)
+                    env.pop("TEN_VIEW_REFS", None)
+                    # ⑥ 失败补跑：agnes 偶发 503（image queue is full），gen 内部重试耗尽仍可能缺图。
+                    # 检测本角色必需视图是否齐全，缺失则退避后补跑。
+                    # 【重要】ten-view 的补跑必须走 gen-studio（分格生成：只补缺失格 → 重新拼贴），
+                    # 绝不能用旧 gen ten-view（模型一次画整张卡）覆盖 —— 实测（c0601fc2/执法长老）：
+                    # expr4 缺格 → 拼贴跳过 → 补跑用 gen ten-view 画了两遍整张卡，扭头背面/红脸/换人全出来。
+                    # 另：旧逻辑 for 循环 + if 会把 ten-view 补跑跑两遍（v1/v2 双版本），已合并为一次。
+                    # 群体角色只要求 front-full（群像），不追十视图，否则会陷入永远补不齐的补跑循环。
+                    _req_views = ["front-full", "face-front"] if is_group else \
+                        ["front-full", "face-front", "ten-view"]
+                    _missing = [v for v in _req_views
+                                if not (cast_dir / char_name / "default" / f"{v}.v1.png").exists()]
+                    if _missing:
+                        env["AGNES_API_KEY"] = agnes_pool.pick()
+                        time.sleep(30)
+                        # 先补 front-full / face-front（锚点与参照，studio 拼贴依赖它们）
+                        for _v in ("front-full", "face-front"):
+                            if _v in _missing:
+                                run(f"⑥补跑-{char_name}({_v})", [NODE, mjs, "gen", asset_path, _v],
+                                    strict=False, timeout=900)
+                        if "ten-view" in _missing or "face-front" in _missing:
+                            env["AGNES_API_KEY"] = agnes_pool.pick()
+                            env["TEN_VIEW_REFS"] = str(cfg.get("ten_view_refs") or "both")
+                            time.sleep(20)
+                            if _studio_tv.exists() and _img_ok:
+                                # gen-studio 不带 --force：已有格全部 skip，只画缺失格，最后重拼成卡
+                                run(f"⑥补跑-{char_name}(ten-view·studio)", [NODE, mjs, "gen-studio", asset_path,
+                                    "--profile", img_profile], strict=False, timeout=2400)
+                            else:
+                                # studio 不可用才退回旧单图生成（只跑一次）
+                                run(f"⑥补跑-{char_name}(ten-view)", [NODE, mjs, "gen", asset_path, "ten-view"],
+                                    strict=False, timeout=1800)
+                            env.pop("TEN_VIEW_REFS", None)
+            except Exception as e:
+                steps.append({"name": "⑥圣经卡", "status": "skip", "stderr": str(e)[:200]})
+                _notify()
+
+    else:
+        _stage_skip("⑥圣经卡", "assets_chars")
+
+    ctx.cast_dir = cast_dir
+
+
+def _S10_storyboard(ctx):
+    NODE = ctx.NODE
+    _notify = ctx.notify
+    _stage_on = ctx.stage_on
+    _stage_requested = ctx.stage_requested
+    _stage_skip = ctx.stage_skip
+    art_file = ctx.art_file
+    bible = ctx.bible
+    board_file = ctx.board_file
+    cast_dir = ctx.cast_dir
+    cast_file = ctx.cast_file
+    cfg = ctx.cfg
+    episodes_n = ctx.episodes_n
+    llm_spec = ctx.llm_spec
+    outline_file = ctx.outline_file
+    output_path = ctx.output_path
+    resume = ctx.resume
+    run = ctx.run
+    script_file = ctx.script_file
+    seg_duration = ctx.seg_duration
+    staging_file = ctx.staging_file
+    steps = ctx.steps
+    if _stage_on("storyboard"):
+        # ⑦ storyboard：seed 直接产出 board.json；若已生成圣经卡则注入 --char-refs
+        board_file = output_path / "storyboard" / "board.json"
+        sb_args = [NODE, str(SKILLS_DIR / "novel-storyboard" / "scripts" / "novel-storyboard.mjs"), "seed", str(script_file), "--staging", str(staging_file), "--aspect", "16:9", "--eps", f"1-{episodes_n}", "--outline", str(outline_file), "--art", str(art_file), "--cast", str(cast_file)]
+        if cast_dir.exists():
+            sb_args += ["--char-refs", str(cast_dir)]
+        if resume and not _stage_requested("storyboard") and board_file.exists():
+            steps.append({"name": "⑦分镜(沿用)", "status": "skip",
+                          "stdout": "board.json 已存在（重启续跑跳过）"})
+            _notify()
+        else:
+            run("⑦分镜", sb_args, out_file=str(board_file))
+            # ⑦ 切镜：把 seed 骨架交给 LLM 切成 segments/cuts，再确定性构造 h3Prompt 并跑 validate 闭环
+            _generate_storyboard_agnes(str(script_file), str(outline_file), str(cast_file), str(art_file),
+                                       str(board_file), cfg, llm_spec, steps, _notify, seg_duration=seg_duration,
+                                       bible=bible)
+
+    else:
+        _stage_skip("⑦分镜", "storyboard")
+
+    ctx.board_file = board_file
+
+
+def _S11_keyframes(ctx):
+    _notify = ctx.notify
+    _stage_on = ctx.stage_on
+    _stage_skip = ctx.stage_skip
+    agnes_pool = ctx.agnes_pool
+    board_file = ctx.board_file
+    cast_dir = ctx.cast_dir
+    cfg = ctx.cfg
+    env = ctx.env
+    has_agnes = ctx.has_agnes
+    job_id = ctx.job_id
+    output_path = ctx.output_path
+    steps = ctx.steps
+    if _stage_on("keyframes"):
+        # ⑨关键帧（图片）：独立于视频，skip_video 也生成（分镜参考图，非成片）
+        if has_agnes:
+            _generate_keyframes(str(board_file), cast_dir, output_path / "scene-props",
+                                output_path / "frames", cfg, agnes_pool, env, steps, _notify, job_id=job_id)
+            _render_run_reports(output_path, steps, tag="⑧报告·补渲染（关键帧后）", env=env, job_id=job_id)
+
+    else:
+        _stage_skip("⑧关键帧", "keyframes")
+
+
+def _S12_report(ctx):
+    env = ctx.env
+    job_id = ctx.job_id
+    output_path = ctx.output_path
+    steps = ctx.steps
+    # ⑧ report：分镜 + 角色 + 美术 + 站位四份报告（cwd=run 目录，图相对路径才对）
+    _render_run_reports(output_path, steps, tag="⑧报告", env=env, job_id=job_id)
+
+
+def _S13_videos(ctx):
+    _notify = ctx.notify
+    _stage_on = ctx.stage_on
+    _stage_skip = ctx.stage_skip
+    board_file = ctx.board_file
+    cast_dir = ctx.cast_dir
+    cfg = ctx.cfg
+    env = ctx.env
+    has_vid = ctx.has_vid
+    job_id = ctx.job_id
+    output_path = ctx.output_path
+    script_file = ctx.script_file
+    steps = ctx.steps
+    vid_fb = ctx.vid_fb
+    vid_profile = ctx.vid_profile
+    if _stage_on("videos"):
+        # ⑨ 视频生成（按配置的视频 profile 多 key 随机；默认 agnes）
+        # 抽出为独立函数，供全量重跑与「单集重跑」共用
+        if has_vid:
+            generate_videos_for_board(str(board_file), output_path / "frames", str(script_file),
+                                      cast_dir, cfg, vid_profile, env, steps, _notify,
+                                      vid_fb=vid_fb, only_eps=None, job_id=job_id)
+            # 关键帧/视频落地后补渲染全部报告，把「未生成」占位换成真图
+            if (output_path / "frames").exists() and any((output_path / "frames").glob("*/*.png")):
+                _render_run_reports(output_path, steps, tag="⑧报告·补渲染（出图后）", env=env, job_id=job_id)
+
+    else:
+        _stage_skip("⑨视频", "videos")
+
+
+def _S14_concat(ctx):
+    _notify = ctx.notify
+    _stage_on = ctx.stage_on
+    _stage_skip = ctx.stage_skip
+    board_file = ctx.board_file
+    cfg = ctx.cfg
+    has_vid = ctx.has_vid
+    job_id = ctx.job_id
+    output_path = ctx.output_path
+    steps = ctx.steps
+    if _stage_on("concat"):
+        # ⑪ 合集视频：把每集的 segment 视频拼成一条完整 mp4（frames/episodes/E0x.mp4 + 播放页）
+        _check_cancelled(job_id or _current_job_id(), "⑪合集视频")
+        if has_vid:
+            concatenate_episode_videos(str(board_file), output_path / "frames", cfg, steps, _notify)
+
+    else:
+        _stage_skip("⑪合集", "concat")
+
+
+def _S15_qc(ctx):
+    NODE = ctx.NODE
+    _stage_on = ctx.stage_on
+    _stage_skip = ctx.stage_skip
+    cast_dir = ctx.cast_dir
+    cfg = ctx.cfg
+    env = ctx.env
+    job_id = ctx.job_id
+    output_path = ctx.output_path
+    run = ctx.run
+    steps = ctx.steps
+    if _stage_on("qc"):
+        _check_cancelled(job_id or _current_job_id(), "⑩漂移检测")
+        # ⑩ 漂移检测：复用「多模型配置中心」的 vision_profile（默认回退 llm_profile → agnes）。
+        # 不再硬绑 agnes——可在配置中心「模型选择」里把漂移检测单独指定到任意 OpenAI 兼容视觉模型。
+        # 本函数内没有现成的 frames 变量，
+        # 之前误用 frames_dir（那是 generate_videos_for_board 的入参名）→ 走到这里必 NameError。
+        frames = output_path / "frames"
+        vision_spec = _vision_spec()
+        if vision_spec and not cfg.get("skip_drift_qc", False) and (frames / "seedance-manifest.json").exists():
+            # 帧→角色真映射在 frames/E*/manifest.json（{key:{file,characters}}）；
+            # seedance-manifest.json 是段级附件清单（列表），传给 scan 永远查不到
+            # → 旧行为退化为「每帧×全部角色」比对，60 帧能烧出 360 次 vision 调用（这就是 300s 看门狗超时的根因）。
+            qc_manifest = {}
+            total_checks = 0  # 按「帧×角色」实际比对组累加，不靠双键数 //2（键名==file 时会减半）
+            for _mf in sorted(frames.glob("E*/manifest.json")):
+                try:
+                    with open(_mf, "r", encoding="utf-8") as _f:
+                        _m = json.load(_f)
+                    if not isinstance(_m, dict):
+                        continue
+                    for _k, _v in _m.items():
+                        if isinstance(_v, dict) and _v.get("characters"):
+                            _chars = list(_v["characters"])
+                            total_checks += len(_chars)
+                            _fname = str(_v.get("file") or f"{_k}.png")
+                            qc_manifest[_fname] = _chars
+                            qc_manifest[str(_k)] = _chars  # 带扩展名/不带扩展名双键，scan 两种查找都命中
+                except Exception:
+                    pass
+            qc_manifest_path = frames / "qc-manifest.json"
+            if qc_manifest:
+                with open(qc_manifest_path, "w", encoding="utf-8") as _f:
+                    json.dump(qc_manifest, _f, ensure_ascii=False, indent=1)
+                qc_args = [NODE, str(SKILLS_DIR / "character-qc" / "scripts" / "character-qc.mjs"), "scan", str(frames),
+                           "--manifest", str(qc_manifest_path), "--manifest-only",
+                           "--out", str(output_path / "qc-results.json")]
+            else:  # 旧 run 没有分集 manifest：退回旧参数（全角色比对），但有动态超时兜底
+                qc_args = [NODE, str(SKILLS_DIR / "character-qc" / "scripts" / "character-qc.mjs"), "scan", str(frames),
+                           "--manifest", str(frames / "seedance-manifest.json"),
+                           "--out", str(output_path / "qc-results.json")]
+                total_checks = 0
+            if cast_dir.exists():
+                qc_args += ["--char-refs", str(cast_dir)]
+            # 串行 vision 比对每组 15~60s，固定 300s 看门狗必杀 → 按任务规模动态算超时。
+            drift_conc = max(1, int(cfg.get("drift_qc_concurrency", 3)))
+            per_check = max(10, int(cfg.get("drift_qc_per_check_timeout", 60)))
+            drift_timeout = int(cfg.get("drift_qc_timeout") or max(900, (total_checks or 40) * per_check // drift_conc + 300))
+            qc_args += ["--concurrency", str(drift_conc)]
+            # 接通 vision 后端：走 vision_profile（默认 agnes-2.5-flash，可在配置中心改）。
+            # backends.mjs 只认 CQ_* 环境变量；drift_qc_api_base/model 仍可作单任务覆盖。
+            env["CQ_API_BASE"] = str(cfg.get("drift_qc_api_base") or _vision_chat_base(vision_spec))
+            env["CQ_API_MODEL"] = str(cfg.get("drift_qc_model") or vision_spec["model_id"])
+            env["CQ_API_KEY"] = vision_spec["pool"].pick()
+            run("⑩漂移检测", qc_args, timeout=drift_timeout)
+            steps[-1]["stdout"] = (steps[-1].get("stdout") or "") + f"\n（后端 {vision_spec['name']} / 超时预算 {drift_timeout}s：{total_checks or '?'} 组比对 ÷ 并发 {drift_conc} × {per_check}s/组 + 冗余）"
+            run("⑩QC报告", [NODE, str(SKILLS_DIR / "character-qc" / "scripts" / "character-qc.mjs"), "report", str(output_path / "qc-results.json"), "--out", str(output_path / "qc-report.html")])
+
+    else:
+        _stage_skip("⑩漂移检测", "qc")
+
+
+def _S16_finalize(ctx):
+    _notify = ctx.notify
+    _stage_on = ctx.stage_on
+    _stage_skip = ctx.stage_skip
+    board_file = ctx.board_file
+    cfg = ctx.cfg
+    has_vid = ctx.has_vid
+    output_path = ctx.output_path
+    run = ctx.run
+    script_file = ctx.script_file
+    steps = ctx.steps
+    if _stage_on("finalize"):
+        # ⑫ 成片(finalize)：TTS 配音 + 字幕烧录 + 音轨混流 → 有声成片。
+        # 放在所有视觉步骤之后；无 TTS 引擎时自动降级为「仅字幕烧录」静默成片。
+        _fin_args = [sys.executable, str(SCRIPTS_DIR / "finalize.py"),
+                     "--board", str(board_file), "--script", str(script_file),
+                     "--frames", str(output_path / "frames"),
+                     "--out", str(output_path / "final"),
+                     "--tts", str(cfg.get("tts_engine") or "edge-tts")]
+        if cfg.get("tts_voice"):
+            _fin_args += ["--voice", str(cfg.get("tts_voice"))]
+        if cfg.get("tts_key"):
+            _fin_args += ["--tts-key", str(cfg.get("tts_key"))]
+        if cfg.get("skip_finalize_audio"):
+            _fin_args += ["--no-audio"]
+        _eps_dir = output_path / "frames" / "episodes"
+        _have_eps = list(_eps_dir.glob("E*.mp4")) if _eps_dir.exists() else []
+        if has_vid and _have_eps:
+            run("⑫成片(finalize)", _fin_args, timeout=1800)
+            if (output_path / "final").exists() and any((output_path / "final").glob("*.mp4")):
+                steps.append({"name": "⑫成片", "status": "ok",
+                              "stdout": "已生成带字幕/配音的成品到 final/（详见 final/final.log）"})
+                _notify()
+            else:
+                steps.append({"name": "⑫成片(finalize)", "status": "warn",
+                              "stderr": "finalize.py 未产出 mp4（可能 TTS/字幕均不可用，已降级跳过音频）"})
+                _notify()
+        else:
+            steps.append({"name": "⑫成片(finalize)", "status": "skip",
+                          "stderr": "没有可用的合集视频（需先跑 ⑨视频 + ⑪合集），跳过 finalize"})
+            _notify()
+    else:
+        _stage_skip("⑫成片", "finalize")
+
+
+PIPELINE = [
+    Step('①大纲', _S1_outline),
+    Step('①b 世界观设定锚', _S2_bible),
+    Step('⓪ 三端编排自检', _S3_parity),
+    Step('① 大纲数组规范化', _S4_normalize),
+    Step('②角色', _S5_characters, gate='characters', label='②角色'),
+    Step('③美术', _S6_art, gate='art', label='③美术'),
+    Step('④剧本', _S7_script, gate='script', label='④剧本'),
+    Step('⑤站位', _S8_staging, gate='storyboard_pre', label='⑤站位'),
+    Step('⑥圣经卡', _S9_cast, gate='assets_chars', label='⑥圣经卡'),
+    Step('⑦分镜', _S10_storyboard, gate='storyboard', label='⑦分镜'),
+    Step('⑧关键帧', _S11_keyframes, gate='keyframes', label='⑧关键帧'),
+    Step('⑧报告', _S12_report),
+    Step('⑨视频', _S13_videos, gate='videos', label='⑨视频'),
+    Step('⑪合集', _S14_concat, gate='concat', label='⑪合集'),
+    Step('⑩漂移检测', _S15_qc, gate='qc', label='⑩漂移检测'),
+    Step('⑫成片', _S16_finalize, gate='finalize', label='⑫成片'),
+]

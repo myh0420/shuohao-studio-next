@@ -1,0 +1,388 @@
+#!/usr/bin/env python3
+# -*- coding: utf-8 -*-
+"""流水线编排骨架（P5）：显式上下文 + Step 策略 + Runner 模板方法。
+
+把原 ``run_pipeline`` 的 982 行拆成：
+  * ``build_context()``  —— 初始化 + 6 个闭包 helper（源码原样搬入）
+  * ``Step``             —— name / gate / should_run / run 策略对象
+  * ``Runner``           —— 遍历、门控、跳过记录、早退、结果汇总
+  * ``pipeline_steps.py`` —— 16 个真正干活的 Step
+
+**业务代码逐字未改**：``run()``/``_notify()``/``_stage_on()`` 等闭包仍捕获
+build_context 的局部变量（list/dict 原地修改，两边看到同一对象）；
+需要跨步骤传递的标量（如 episodes_n / bible）由 Step 末尾显式回写 ctx。
+"""
+import sys
+from pathlib import Path
+
+_WEBAPP_DIR = Path(__file__).parent.resolve()
+if str(_WEBAPP_DIR) not in sys.path:
+    sys.path.insert(0, str(_WEBAPP_DIR))
+from app_state import SCRIPTS_DIR
+if str(SCRIPTS_DIR) not in sys.path:
+    sys.path.insert(0, str(SCRIPTS_DIR))
+
+import copy
+import os
+import time
+from pathlib import Path
+from app_state import (
+    KeyPool, MASTER_KEY_ENV, PLACEHOLDER_KEYS, PROJECT_ROOT,
+)
+from creds import (
+    get_fallback_chain, get_master_key, load_models, profile_usable, resolve_key, resolve_profile_keys,
+)
+from llm import _llm_spec, effective_proxy
+from job_runtime import (
+    _PipelineCancelled, _set_current_job, jobs, jobs_lock, run_checked,
+)
+
+
+class PipelineContext:
+    """一次运行的显式上下文：属性即原 run_pipeline 的局部状态。"""
+
+    def __init__(self, **attrs):
+        self.__dict__.update(attrs)
+
+
+class Step:
+    """策略对象：一个可替换、可单测的流水线步骤。"""
+
+    def __init__(self, name, fn, gate="", label=""):
+        self.name, self.fn, self.gate, self.label = name, fn, gate, label
+
+    def should_run(self, ctx):
+        """无 gate = 无条件执行；有 gate = 查 stage_plan（未提供时全开）。"""
+        return not self.gate or ctx.stage_on(self.gate)
+
+    def run(self, ctx):
+        return self.fn(ctx)
+
+    def __repr__(self):
+        return f"<Step {self.name} gate={self.gate or '-'}>"
+
+
+class Runner:
+    """模板方法：只管编排，不碰业务。"""
+
+    def __init__(self, steps):
+        self.steps = list(steps)
+
+    def run(self, ctx):
+        for step in self.steps:
+            if not step.should_run(ctx):
+                ctx.stage_skip(step.label, step.gate)
+                continue
+            result = step.run(ctx)
+            # 步骤主动早退（如 ①大纲 缺失）：原函数在这里直接 return 结果字典，
+            # 不经过末尾的 warnings 汇总，行为必须逐字保持。
+            if isinstance(result, dict) and "steps" in result:
+                return result
+        return _finish(ctx)
+
+
+def build_context(novel_text, output_dir, cfg, outline_data=None,
+                  progress_callback=None, resume=False, job_id=None):
+    """构造上下文：以下三段为 P5 前 run_pipeline 的初始化代码，源码原样搬入。"""
+    import subprocess
+    # 绑定本 worker 线程的 job_id：老函数（validate/seed/报告/重试镜头等）没显式传
+    # job_id 时，run_checked 会从这里取，取消信号才能覆盖全部子进程。
+    _set_current_job(job_id)
+
+    output_path = Path(output_dir).resolve()
+    output_path.mkdir(parents=True, exist_ok=True)
+    for sub in ("outline", "characters", "art", "script", "staging"):
+        (output_path / sub).mkdir(parents=True, exist_ok=True)
+
+    novel_file = output_path / "input.txt"
+    # 续跑且文件已存在时跳过重写：novel_text 为空，重写只会覆盖为空串且无意义，
+    # 还会触碰可能被外部进程（如 sandbox-center 句柄泄漏）锁死的路径导致续跑秒退。
+    if novel_text or not (resume and novel_file.exists()):
+        novel_file.write_text(novel_text or "", encoding="utf-8")
+
+    env = os.environ.copy()
+    # 门控日志落到本任务目录，多个任务同时跑时不再混进项目根的 .gates.jsonl。
+    env["SHUOHAO_GATE_LOG_DIR"] = str(output_path)
+
+    # ── agnes key 解析：配置优先，环境变量回退；支持多 key 随机分配 + 密文存储 ──
+    # 1) 收集配置中的 key（单个 agnes_api_key 或列表 agnes_api_keys，支持 enc: 密文）
+    raw_sources = []
+    if cfg.get("agnes_api_keys"):
+        raw_sources += [str(x) for x in cfg["agnes_api_keys"]]
+    if cfg.get("agnes_api_key"):
+        raw_sources.append(str(cfg["agnes_api_key"]))
+    # 2) 逐个解密/校验，过滤占位符
+    resolved = []
+    for r in raw_sources:
+        k = resolve_key(r)
+        if k and k not in PLACEHOLDER_KEYS:
+            resolved.append(k)
+    # 3) 配置优先：配置里只要有一个可用 key，就忽略环境变量；否则回退到 AGNES_API_KEY
+    if not resolved:
+        env_val = os.environ.get("AGNES_API_KEY", "") or ""
+        if env_val and env_val not in PLACEHOLDER_KEYS:
+            resolved.append(env_val)
+    # ── 对话模型（LLM）：大纲 / 角色设定 / 剧本 / 补拍裁剪等所有内容生成都走它 ──
+    # 用的是 config/models.json 的 llm_profile，与图片/视频同一套 profile + 多 key 池机制。
+    llm_spec = _llm_spec()
+    has_agnes = bool(llm_spec)
+    # character-refs 等子脚本（⑥圣经卡/十视图）直连 apihub.agnes-ai.com，必须拿
+    # 「agnes 官方 profile」的 key。绝不能用 llm_spec["pool"]：默认对话模型已切到本机
+    # 8787 免 Key 网关（free-llm-gateway），其池里是占位串 "local"，注入后官方 API 会回
+    # HTTP 401 Invalid token —— 表现为 ⑥gen-* 全部失败、face-front 报「还没有锚点」、
+    # 十视图补跑空转十几分钟，而前端只看到被截断的「HTTP 40」，极难定位。
+    agnes_pool = resolve_profile_keys("agnes")
+    if not agnes_pool:
+        # credentials.json 没配 agnes 时，回退 config.json / 环境变量里解析出的 key
+        agnes_pool = KeyPool(resolved)
+    if bool(agnes_pool):
+        env["AGNES_API_KEY"] = agnes_pool.pick()
+
+    # ── 图片/视频 profile 的多 key 池（用于 ③b / ⑨，按 config/models.json 的默认 profile 随机取 key）──
+    models_cfg = load_models()
+    _defaults = models_cfg.get("defaults", {}) or {}
+    img_profile = _defaults.get("image_profile", "agnes")
+    vid_profile = _defaults.get("video_profile", "agnes")
+    # 故障转移链：默认 profile 在前，其余「支持该类型且真的能调用」的模型在后。
+    # 主 profile 超时/503/排队时，provider_gen 会按此顺序自动切到下一个模型继续。
+    img_chain = get_fallback_chain("image", models_cfg)
+    vid_chain = get_fallback_chain("video", models_cfg)
+    # 只把真正可用的备用模型传下去：上游日志不再刷「跳过 xxx（无可用 key）」，
+    # 故障转移链里究竟剩几个、是哪几个，一眼可见。
+    img_fb = ",".join([p for p in img_chain
+                       if p and p != img_profile and profile_usable(p, "image", models_cfg)])
+    vid_fb = ",".join([p for p in vid_chain
+                       if p and p != vid_profile and profile_usable(p, "video", models_cfg)])
+    # 可用性按「链上是否有可调用的 provider」判定，兼容免 key 的本地网关。
+    has_img = profile_usable(img_profile, "image", models_cfg) or bool(img_fb)
+    has_vid = profile_usable(vid_profile, "video", models_cfg) or bool(vid_fb)
+
+    _proxy = effective_proxy(cfg)   # 代理探不通就直接连，避免子进程卡到超时
+    if _proxy:
+        env["HTTPS_PROXY"] = _proxy
+        env["HTTP_PROXY"] = _proxy
+
+    # provider_gen.py（③b场景道具 / ⑨视频）解密 credentials.json 依赖该环境变量，
+    # 必须显式注入子进程，否则它拿不到主密钥 → 解不出 key → 报「profile 无可用 key」。
+    _mk = get_master_key()
+    if _mk:
+        env[MASTER_KEY_ENV] = _mk
+
+    steps = []
+    errors = []      # 致命：缺大纲 / 剧本完全失败 —— 只有这些才判任务失败
+    warnings = []    # 非致命：单角色卡失败、某集出图缺失、某段视频超时 —— 任务算成功但要提醒
+
+    def _notify():
+        if progress_callback:
+            # 给尚无时间字段的步骤补上完成时刻（run() 包裹的子进程步骤已带 started_at/finished_at，
+            # 这里只覆盖判断型 / LLM 填充等同步步骤，使其不再显示前端 new Date() 的实时时间）
+            for _s in steps:
+                if "ts" not in _s and "started_at" not in _s and "finished_at" not in _s:
+                    _s["ts"] = time.strftime("%Y-%m-%d %H:%M:%S")
+            # 深拷贝：以前 list(steps) 只是浅拷贝，内层步骤 dict 仍被 worker 与
+            # /api/jobs 的 GET 线程共享，会读到「status 已翻、其它字段没补」的撕裂状态，
+            # _save_job 里的 json.dumps 也可能撞上 dictionary changed size。
+            progress_callback(copy.deepcopy(steps))
+
+    def _is_cancelled():
+        """看门狗/用户取消信号：读内存中的 job 对象，避免只改磁盘 JSON 而 worker 看不见。"""
+        try:
+            with jobs_lock:
+                j = jobs.get(job_id)
+                return bool(j and j.get("_cancel"))
+        except Exception:
+            return False
+
+    def run(name, args, out_file=None, strict=True, timeout=300, cwd=None):
+        """执行一步：args 为列表（不走 shell）。
+        out_file 非空时把 stdout 捕获写入该文件（替代 shell 的 `>` 重定向）。
+        cwd 缺省为项目根；报告渲染等需要以产出目录为 cwd（图相对路径才对）时传入覆盖。
+        strict=False 时非 0 退出记为 warn 且不计入 errors（用于 checkup / chunk 等）。
+
+        停止机制：①每步开始前检查 _cancel，已被取消则跳过该步；②用 Popen 替代 run，
+        把子进程句柄挂到 job["_proc"]，看门狗判卡死时可 terminate 正在卡住的进程，
+        而不是只改状态、留着 worker 继续跑（旧行为）。"""
+        if _is_cancelled():
+            steps.append({"name": name, "status": "cancelled",
+                          "started_at": time.strftime("%Y-%m-%d %H:%M:%S"),
+                          "finished_at": time.strftime("%Y-%m-%d %H:%M:%S"),
+                          "stderr": "任务已取消，跳过该步骤"})
+            if progress_callback:
+                progress_callback(copy.deepcopy(steps))
+            return None
+        steps.append({"name": name, "status": "running",
+                      "started_at": time.strftime("%Y-%m-%d %H:%M:%S")})
+        try:
+            # run_checked：启动前查取消、句柄登记到全局表、运行期间每 0.3s 查取消，
+            # 命中即杀整个进程树。旧版这里用裸 Popen + communicate(timeout)，
+            # 用户点停止后只能干等本步超时/自然结束。
+            r = run_checked(job_id, args, timeout=timeout,
+                            cwd=cwd or str(PROJECT_ROOT), env=env)
+            stdout, stderr = r.stdout, r.stderr
+            ok = r.returncode == 0
+            steps[-1]["status"] = "ok" if ok else ("warn" if not strict else "fail")
+            steps[-1]["finished_at"] = time.strftime("%Y-%m-%d %H:%M:%S")
+            steps[-1]["stdout"] = (stdout or "")[:2000]
+            steps[-1]["stderr"] = (stderr or "")[:2000]
+            if progress_callback:
+                progress_callback(copy.deepcopy(steps))
+            if not ok and strict:
+                errors.append(f"{name}: {(stderr or stdout or '')[:500]}")
+                return None
+            if out_file and stdout:
+                Path(out_file).parent.mkdir(parents=True, exist_ok=True)
+                Path(out_file).write_text(stdout, encoding="utf-8")
+            return stdout
+        except subprocess.TimeoutExpired:
+            # run_checked 已杀掉进程树，这里只补状态
+            steps[-1]["status"] = "timeout"
+            steps[-1]["finished_at"] = time.strftime("%Y-%m-%d %H:%M:%S")
+            steps[-1]["stderr"] = f"超过 {timeout}s 未结束，已中止"
+            if progress_callback:
+                progress_callback(copy.deepcopy(steps))
+            if strict:
+                errors.append(f"{name}: 超时（{timeout}s）")
+            return None
+        except _PipelineCancelled:
+            steps[-1]["status"] = "cancelled"
+            steps[-1]["finished_at"] = time.strftime("%Y-%m-%d %H:%M:%S")
+            steps[-1]["stderr"] = "任务已取消"
+            if progress_callback:
+                progress_callback(copy.deepcopy(steps))
+            raise
+        except Exception as e:
+            steps[-1]["status"] = "error"
+            steps[-1]["finished_at"] = time.strftime("%Y-%m-%d %H:%M:%S")
+            if progress_callback:
+                progress_callback(copy.deepcopy(steps))
+            if strict:
+                errors.append(f"{name}: {str(e)[:500]}")
+            return None
+
+    NODE = "node"
+    look = cfg.get("default_look", "xianxia-cinematic")
+    genre = cfg.get("default_genre", "仙侠古风")
+    # 【增强①】题材×画风自动推荐：根据题材类型自动选择匹配的画风预设
+    # 来源：《AIGC角色资产卡提取专家》规范附录「各题材‑画风映射词库」
+    _GENRE_LOOK_MAP = {
+        "仙侠古风": "xianxia-cinematic",
+        "武侠": "wuxia",
+        "古装": "xianxia-cinematic",
+        "玄幻": "xianxia-cinematic",
+        "都市复仇": "realistic-cinematic",
+        "现代悬疑": "realistic-cinematic",
+        "甜宠恋爱": "anime",
+        "年代怀旧": "vintage",
+        "末世": "realistic-cinematic",
+        "无限流": "anime",
+        "民国谍战": "vintage",
+        "克苏鲁": "realistic-cinematic",
+        "赛博奇幻": "cyberpunk",
+        "都市职场": "realistic-cinematic",
+        "二次元": "anime",
+        "轻小说": "anime",
+        "港风": "vintage",
+    }
+    if genre in _GENRE_LOOK_MAP:
+        recommended = _GENRE_LOOK_MAP[genre]
+        # 仅当用户未手动指定 look 时才自动推荐
+        if cfg.get("default_look") == "xianxia-cinematic" and genre != "仙侠古风":
+            look = recommended
+            steps.append({"name": f"⑥画风推荐({genre}→{look})", "status": "ok"})
+            _notify()
+    episodes_n = int(cfg.get("default_episodes", 5) or 5)
+    seg_duration = int(cfg.get("default_duration_seconds", 10) or 10)
+
+    # ── 向导阶段门（stage gating）────────────────────────────────────
+    # 六步向导：project(①)→script(④)→assets(②③⑥)→storyboard(⑤⑦)→generate(⑧⑨)→assembly(⑩⑪)。
+    # stage_plan 未提供时所有门全开 = 原全量流水线（100% 向后兼容）。
+    # 提供时只跑列表内阶段；各阶段产物落同一 output_dir，配合 resume 断点续跑/回退重跑。
+    _WIZARD_ALIASES = {
+        "project":    [],
+        "script":     ["script"],
+        "assets":     ["characters", "art", "assets_chars"],
+        "storyboard": ["storyboard_pre", "storyboard"],
+        "generate":   ["keyframes", "videos"],
+        "assembly":   ["qc", "concat", "finalize"],
+    }
+
+    def _stage_on(key):
+        plan = cfg.get("stage_plan")
+        if not plan:
+            return True
+        keys = set()
+        for _s in plan:
+            keys.add(_s)
+            keys.update(_WIZARD_ALIASES.get(_s, []))
+        return key in keys
+
+    def _stage_requested(key):
+        """本次 stage_plan 是否「明确点名」要重跑该门控阶段。
+
+        六步向导阶段运行会强制 resume=True（沿用既有产物），但 resume 的
+        「文件已存在就跳过」语义会把用户点名要重跑的阶段一并吃掉
+        （实测：点『⑤⑦ 分镜』→ ⑦分镜被『沿用』跳过，等于没重跑）。
+        因此 resume 的三处跳过判断都要排除被点名的阶段：
+          断点续跑（兜底重启 / 显式 resume）→ 照旧跳过；
+          阶段重跑（stage_plan 点名）→ 强制重做该阶段产物。
+        """
+        return bool(cfg.get("stage_plan")) and _stage_on(key)
+
+    def _stage_skip(label, key):
+        steps.append({"name": f"{label}(阶段跳过)", "status": "skip",
+                      "stderr": f"本次运行 stage_plan 不含 {key}，该段产物未重做（沿用目录已有文件）"})
+        _notify()
+
+    # 门控所需产物路径统一定义（各区域内部有同名赋值，等价无害）：
+    # 后续区域（⑤⑦⑧⑨⑩⑪）引用这些变量，对应阶段被跳过时才不会 NameError。
+    cast_file = output_path / "characters" / "cast.json"
+    art_file = output_path / "art" / "art.json"
+    script_file = output_path / "script" / "script.json"
+    staging_file = output_path / "staging" / "staging.json"
+    cast_dir = output_path / "cast"
+    board_file = output_path / "storyboard" / "board.json"
+    # outline_file 原本定义在 ①大纲 段内；这里补一个等价初值，
+    # 让「大纲数组规范化」Step 与后续门控在上下文里就能拿到（路径相同，等价无害）。
+    outline_file = output_path / "outline" / "outline.json"
+
+    ctx = PipelineContext()
+    ctx.run = run
+    ctx.notify = _notify
+    ctx.is_cancelled = _is_cancelled
+    ctx.stage_on = _stage_on
+    ctx.stage_requested = _stage_requested
+    ctx.stage_skip = _stage_skip
+    # list/dict 挂的是同一对象引用（Step 里原地修改两边都看得见）；
+    # 需要跨步骤传递的标量由各 Step 末尾显式 ``ctx.xxx = xxx`` 回写。
+    # 用 locals() 快照而不手写名单：Python 3 的列表推导变量不在 locals() 里，
+    # 手写名单会把它们误收进来并在运行时 KeyError。
+    for _k, _v in list(locals().items()):
+        if not _k.startswith("__") and _k != "ctx":
+            setattr(ctx, _k, _v)
+    ctx.outline_file = outline_file
+    return ctx
+
+
+def _finish(ctx):
+    """把非致命但需要人看的步骤汇总成 warnings（原 run_pipeline 尾段，逐字搬入）。"""
+    errors = ctx.errors
+    output_path = ctx.output_path
+    steps = ctx.steps
+    warnings = ctx.warnings
+    # 把「非致命但需要人看」的步骤统一汇总成 warnings：
+    # 前端以前只显示「完成/失败」，warn 步骤要展开长列表才能发现，等于没有。
+    _seen = set(warnings)
+    for _st in steps:
+        if _st.get("status") in ("warn", "timeout", "fail"):
+            _n = _st.get("name", "")
+            if _n and _n not in _seen:
+                _seen.add(_n)
+                warnings.append(f"{_n}: 未完全成功（{_st.get('status')}），详见步骤输出")
+
+    return {
+        "steps": steps,
+        "errors": errors,
+        "warnings": warnings,
+        "output_dir": str(output_path),
+        "output_path": str(output_path),
+    }
