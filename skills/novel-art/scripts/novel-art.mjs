@@ -3,7 +3,7 @@
 // Zero dependencies on purpose: the skill must work in any directory
 // without an npm install. Node 18+ (stdlib only).
 
-import { existsSync, readdirSync, readFileSync, realpathSync, statSync } from 'node:fs';
+import { existsSync, readdirSync, readFileSync, realpathSync, renameSync, statSync, writeFileSync } from 'node:fs';
 import { join, relative, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
@@ -216,6 +216,321 @@ export function gateReport(doc, castNames = null) {
   add('prop-white', '道具设定图纯白背景可抠', props.length === 0 || bad.whitebg.length === 0, bad.whitebg.join('；'));
 
   return gates;
+}
+
+/* ------------------------------------------------------------------ */
+/* fix-gates —— 质量门的确定性修补                                        */
+/* ------------------------------------------------------------------ */
+/*
+ * checkup 只诊断、render 只展示：以前报告里 ✗ 4 项未过，点多少次「重跑本步」
+ * 都还是同样 4 项——③ seed 每次从大纲重建 art.json，LLM 填充只补 prompt，
+ * 从不补 sheet / 中文 / 尺度 / 禁人词。checklist 是代码，修它也必须是代码，
+ * 不能靠「把规则写进 prompt 求模型别再犯」。
+ *
+ * 本函数只读 art.json（可选 cast.json 的角色名），不调用任何模型；
+ * 修补是幂等的：第二次跑 changes 为空。修完立刻 gateReport 复检，
+ * 仍有未过项由 CLI exit 1 交给流水线硬阻断，绝不带着废资产进下一步。
+ */
+
+/** 中文词组 → 英文：模型把中文词嵌进英文提示词时用它做局部替换，再兜底清残留 CJK。 */
+const ZH2EN = [
+  [/软乳白色/g, 'soft milky-white'], [/乳白色/g, 'milky white'], [/半透明/g, 'semi-transparent'],
+  [/纯白背景/g, 'pure white background'], [/白色背景/g, 'white background'], [/材质/g, 'material'],
+  [/结界/g, 'barrier'], [/仙侠/g, 'xianxia'], [/古风/g, 'classical Chinese'],
+  [/手持/g, 'handheld'], [/桌面/g, 'tabletop'], [/家具/g, 'furniture'],
+  [/无人/g, 'no people'], [/无手/g, 'no hands'], [/光泽/g, 'sheen'],
+  [/色泽/g, 'color'], [/形制/g, 'form'], [/尺寸/g, 'size'],
+  [/氛围/g, 'atmosphere'], [/灵气/g, 'spiritual energy'], [/纹路/g, 'patterns'],
+  [/纹饰/g, 'ornament'], [/宗门/g, 'sect'], [/建筑/g, 'architecture'],
+  [/画面/g, 'frame'], [/场景/g, 'scene'], [/道具/g, 'prop'],
+];
+const CJK_RUN = /[\u3400-\u9FFF\u3040-\u30FF\uAC00-\uD7AF\u3000-\u303F\uFF00-\uFFEF]+/g;
+const PEOPLE_BAN_TEXT = 'people, human, human figure, crowd, person, character';
+const HANDS_BAN_TEXT = 'hand, hands, fingers, arms';
+const WHITE_BG_TEXT = 'pure white background';
+const SURFACE_TREATMENT =
+  'Weathered, lived-in materials: chipped paint, water stains, patina on metal, worn wood grain, dust in corners and light shafts; nothing looks factory-new. Atmospheric depth with haze or volumetric light where the space allows';
+
+const SCALE_ALIASES = {
+  '手持级': '手持级', handheld: '手持级', 'handheld-scale': '手持级', 'handheld scale': '手持级',
+  '桌面级': '桌面级', tabletop: '桌面级', desktop: '桌面级', 'tabletop-scale': '桌面级',
+  'tabletop scale': '桌面级', 'desktop-scale': '桌面级',
+  '家具级': '家具级', furniture: '家具级', 'furniture-scale': '家具级', 'furniture scale': '家具级',
+};
+const LIGHTING_RULES = [
+  [/晨|清晨|晨曦|晨间|拂晓|日出|黎明/, 'early morning cool daylight'],
+  [/黄昏|暮|夕阳|傍晚|琥珀/, 'dusk warm amber light'],
+  [/夜|月华|月光|月|低照度|幽暗/, 'moonlit low-key night'],
+  [/逆光|侧逆/, 'backlit rim lighting'],
+  [/冷|蓝|青|寒/, 'cool blue color grade'],
+  [/暖|橙|金|火把|残灯/, 'warm amber accents'],
+  [/雾|云|烟|霭|朦胧/, 'soft volumetric haze'],
+  [/剪影|高对比|轮廓/, 'high contrast silhouette'],
+  [/柔光|散射|柔化|均匀/, 'soft diffused light'],
+  [/体积光|光束|佛光|穿透/, 'volumetric light rays'],
+];
+
+/** 清掉机器字段里的中文：先做已知词组的语义替换，再清残留字符，最后收拾标点空白。 */
+function stripCJK(text, fallback = '') {
+  let s = typeof text === 'string' ? text : '';
+  for (const [re, en] of ZH2EN) s = s.replace(re, en);
+  s = s.replace(CJK_RUN, ' ')
+    .replace(/,\s*,+/g, ', ')
+    .replace(/\s{2,}/g, ' ')
+    .replace(/\s+([,.;:])/g, '$1')
+    .replace(/^[,;\-\s]+/, '')
+    .replace(/[,\s;]+$/, '')
+    .trim();
+  if (!s || !/[A-Za-z]{3}/.test(s)) return fallback;
+  return s;
+}
+
+/** 中文光照描述 → 英文光照提示词（关键词拼装，确定性、不调模型）。 */
+function lightingEn(text) {
+  const hits = [];
+  for (const [re, en] of LIGHTING_RULES) {
+    if (re.test(String(text || '')) && !hits.includes(en)) hits.push(en);
+  }
+  return `${hits.length ? hits.join(', ') : 'soft natural daylight'}, cinematic lighting, no people`;
+}
+
+/** 门查的是空格写法 `handheld scale`，LLM 模板曾写成连字符 `handheld-scale`。 */
+function normScalePhrase(s) {
+  return String(s || '')
+    .replace(/handheld[-\s]?scale/gi, 'handheld scale')
+    .replace(/(?:tabletop|desktop)[-\s]?scale/gi, 'tabletop scale')
+    .replace(/furniture[-\s]?scale/gi, 'furniture scale');
+}
+
+/** 把英文别名 / 缺失值收敛成中文枚举；实在判断不出按提示词猜，兜底手持级。 */
+function normalizeScale(value, promptText) {
+  const v = String(value ?? '').trim().toLowerCase();
+  if (SCALE_ALIASES[v]) return SCALE_ALIASES[v];
+  if (/tabletop|desktop|桌面/.test(v)) return '桌面级';
+  if (/furniture|家具/.test(v)) return '家具级';
+  if (/handheld|palm|手持/.test(v)) return '手持级';
+  const p = String(promptText || '').toLowerCase();
+  if (/tabletop scale|desktop scale/.test(p)) return '桌面级';
+  if (/furniture scale/.test(p)) return '家具级';
+  return '手持级';
+}
+
+function appendPhrase(s, phrase) {
+  const t = String(s || '').trim().replace(/[,\s]+$/, '');
+  return t ? `${t}, ${phrase}` : phrase;
+}
+
+/** 出图脚本旧版把相对图片路径写进 image.sheet，把「设定图版面指令」字段覆盖了。 */
+const isPathLikeSheet = (v) => /\.(png|jpe?g|webp|gif|bmp)(\?.*)?$/i.test(String(v || '').trim());
+
+function sceneSheet(id, prompt) {
+  return `16:9 environment design sheet for ${id}: one large master view at standard framing (about 72% width x 70% height), plus an L-shaped border of close-up detail panels (two on the right, three along the bottom) cropped from that same master view. THE SPACE MUST BE IDENTICAL ACROSS ALL PANELS, nothing invented that is not present in the master view. Absolutely no people anywhere, empty scene. ${SURFACE_TREATMENT}. ${prompt}`.trim();
+}
+
+function propSheet(id, prompt, phrase) {
+  return `16:9 prop design sheet for ${id}: one three-quarter master view on a ${WHITE_BG_TEXT}, plus an L-shaped border of detail panels, other states and an orthographic side view. Every panel stays on the ${WHITE_BG_TEXT} for clean cutout. ${phrase}. Absolutely no people anywhere, no hands holding the prop, no stand or shadow base. THE OBJECT MUST BE IDENTICAL ACROSS ALL PANELS. ${prompt}`.trim();
+}
+
+/** lighting / states 里的中文字符串 → {state(中文标签), prompt(英文)}；tags 保持字符串。 */
+function normalizeMachineList(list, kind, label, note) {
+  if (!Array.isArray(list)) return list;
+  return list.map((v, i) => {
+    if (kind === 'tags') {
+      if (typeof v === 'string') {
+        const en = stripCJK(v, 'design detail');
+        if (en !== v) { note(`${label}: image.tags[${i}] 去中文`); return en; }
+        return v;
+      }
+      if (v && typeof v === 'object' && typeof v.prompt === 'string' && CJK.test(v.prompt)) {
+        note(`${label}: image.tags[${i}].prompt 去中文`);
+        return { ...v, prompt: stripCJK(v.prompt, 'design detail') };
+      }
+      return v;
+    }
+    if (typeof v === 'string') {
+      const en = kind === 'lighting' ? lightingEn(v)
+        : stripCJK(v, 'neutral state of the prop, pure white background, no people, no hands');
+      note(`${label}: ${kind}[${i}] 中文字符串 → {state, 英文 prompt}`);
+      return {
+        state: kind === 'states' ? `状态${i + 1}` : (v.slice(0, 24) || `Light ${i + 1}`),
+        prompt: normScalePhrase(en),
+      };
+    }
+    if (v && typeof v === 'object') {
+      const p = v.prompt;
+      if (typeof p !== 'string' || !p.trim() || CJK.test(p)) {
+        const en = kind === 'lighting' ? lightingEn(p || v.state)
+          : stripCJK(p || '', 'neutral state of the prop, pure white background, no people, no hands');
+        note(`${label}: ${kind}[${i}].prompt 补/换成英文`);
+        return { ...v, state: v.state || `状态${i + 1}`, prompt: normScalePhrase(en) };
+      }
+      const np = normScalePhrase(p);
+      if (np !== p) { note(`${label}: ${kind}[${i}].prompt 尺度短语改空格写法`); return { ...v, prompt: np }; }
+      return v;
+    }
+    note(`${label}: ${kind}[${i}] 无效项补英文兜底`);
+    return { state: `状态${i + 1}`, prompt: lightingEn('') };
+  });
+}
+
+export function fixGates(doc, castNames = null) {
+  const changes = [];
+  const note = (s) => changes.push(s);
+  if (!doc || typeof doc !== 'object') return { doc, changes, gates: gateReport(doc, castNames) };
+
+  const scenes = Array.isArray(doc.scenes) ? doc.scenes : [];
+  const props = Array.isArray(doc.props) ? doc.props : [];
+  const all = [...scenes, ...props];
+  const ids = new Set(all.map((s) => s?.id));
+  const names = (castNames || []).filter((n) => typeof n === 'string' && n.trim());
+  const stripNames = (s) => names.reduce((acc, n) => acc.split(n).join('the character'), s);
+
+  for (const s of all) {
+    if (!s || typeof s !== 'object') continue;
+    const isProp = props.includes(s);
+    const label = s.name ?? s.id ?? '(无名)';
+    const id = s.id || label;
+    if (!s.image || typeof s.image !== 'object') s.image = {};
+    const img = s.image;
+
+    // ① sheet 被出图脚本写成图片路径 → 迁到 sheetImage，重建版面指令
+    if (isPathLikeSheet(img.sheet)) {
+      if (!img.sheetImage) img.sheetImage = img.sheet;
+      img.sheet = '';
+      note(`${label}: image.sheet 原是图片路径，已迁移到 image.sheetImage 并重建英文版面指令`);
+    }
+
+    // ② 机器字段去中文（negativePrompt 兜底词不能是中文）
+    for (const f of ['prompt', 'negativePrompt', 'sheet']) {
+      const before = img[f];
+      if (typeof before === 'string' && CJK.test(before)) {
+        const fb = f === 'negativePrompt' ? 'text, watermark'
+          : f === 'sheet' ? '' : `Chinese xianxia ${isProp ? 'prop' : 'environment'} design, consistent materials, empty scene, cinematic lighting`;
+        const after = stripCJK(before, fb);
+        if (after !== before) {
+          img[f] = after;
+          note(`${label}: image.${f} 去除中文残留`);
+        }
+      }
+    }
+
+    // ③ 反向词禁人（道具再禁手）
+    let neg = typeof img.negativePrompt === 'string' ? img.negativePrompt : '';
+    if (!PEOPLE_BAN.test(neg)) {
+      neg = appendPhrase(neg, PEOPLE_BAN_TEXT);
+      note(`${label}: negativePrompt 补禁人词`);
+    }
+    if (isProp && !HANDS_BAN.test(neg)) {
+      neg = appendPhrase(neg, HANDS_BAN_TEXT);
+      note(`${label}: negativePrompt 补禁手词`);
+    }
+    if (neg !== (img.negativePrompt || '')) img.negativePrompt = neg;
+
+    // ④ 尺度短语连字符 → 空格（门查 `handheld scale`，模板曾写 `handheld-scale`）
+    for (const f of ['prompt', 'sheet']) {
+      if (typeof img[f] === 'string') {
+        const np = normScalePhrase(img[f]);
+        if (np !== img[f]) { img[f] = np; note(`${label}: image.${f} 尺度短语改成空格写法`); }
+      }
+    }
+
+    // ⑤ lighting / states / tags 结构与语言
+    if (Array.isArray(s.lighting) || s.lighting !== undefined) {
+      const fixed = normalizeMachineList(s.lighting, 'lighting', label, note);
+      if (fixed !== s.lighting) s.lighting = fixed;
+    }
+    if (isProp && (Array.isArray(s.states) || s.states !== undefined)) {
+      const fixed = normalizeMachineList(s.states, 'states', label, note);
+      if (fixed !== s.states) s.states = fixed;
+    }
+    if (img.tags !== undefined) {
+      const fixed = normalizeMachineList(img.tags, 'tags', label, note);
+      if (fixed !== img.tags) img.tags = fixed;
+    }
+    if (!Array.isArray(img.tags)) { img.tags = []; note(`${label}: image.tags 补数组`); }
+    if (!Array.isArray(s.lighting) || s.lighting.length === 0) {
+      if (!isProp) { s.lighting = [{ state: '默认光位', prompt: lightingEn('') }]; note(`${label}: lighting 补默认英文状态`); }
+    }
+    if (isProp && (!Array.isArray(s.states) || s.states.length === 0)) {
+      s.states = [{ state: '常态', prompt: normScalePhrase(stripCJK(img.prompt || '', 'neutral state of the prop, pure white background, no people, no hands')) }];
+      note(`${label}: states 补默认英文状态`);
+    }
+
+    // ⑥ 锚点 3–5 且结构合规（中文字符串 → {name, desc}，报告/validate 都能读）
+    const anchors = Array.isArray(s.anchors) ? s.anchors : [];
+    const badAnchor = anchors.length < ANCHOR_RANGE[0] || anchors.length > ANCHOR_RANGE[1]
+      || anchors.some((a) => !a || typeof a !== 'object' || !a.name || !a.desc);
+    if (badAnchor) {
+      const out = anchors.map((a) => {
+        if (a && typeof a === 'object' && a.name && a.desc) return a;
+        const text = typeof a === 'string' ? a : String(a?.name ?? a?.desc ?? '');
+        return { name: text.slice(0, 24) || `${id} anchor`, desc: text || `stable visual detail of ${id}` };
+      });
+      while (out.length < ANCHOR_RANGE[0]) {
+        out.push({ name: `Anchor ${out.length + 1}`, desc: `stable visual detail of ${id}, identical across all generated views` });
+      }
+      s.anchors = out.slice(0, ANCHOR_RANGE[1]);
+      note(`${label}: anchors 规范成 ${ANCHOR_RANGE[0]}–${ANCHOR_RANGE[1]} 个 {name, desc}`);
+    }
+
+    // ⑦ 变体引用失效：留着就是过不了门，改成独立资产最不容易引发下游串场景
+    if (s.variantOf !== undefined) {
+      if (!ids.has(s.variantOf) || s.variantOf === s.id || !thText(s.changes)) {
+        delete s.variantOf;
+        delete s.changes;
+        note(`${label}: variantOf 引用失效/缺 changes，已移除变体声明（按独立资产出图）`);
+      }
+    }
+
+    // ⑧ 道具专属：scale 枚举 + prompt/sheet 尺度短语 + 白底版面指令
+    if (isProp) {
+      const cn = normalizeScale(s.scale, `${img.prompt || ''} ${img.sheet || ''}`);
+      if (s.scale !== cn) { s.scale = cn; note(`${label}: scale 归一成「${cn}」`); }
+      const phrase = PROP_SCALES[cn];
+      if (typeof img.prompt !== 'string' || !img.prompt.trim()) {
+        img.prompt = `Chinese xianxia prop, ${phrase}, ${WHITE_BG_TEXT}, no people, no hands`;
+        note(`${label}: image.prompt 补英文兜底`);
+      }
+      if (typeof img.sheet !== 'string' || !img.sheet.trim()) {
+        img.sheet = propSheet(id, img.prompt, phrase);
+        note(`${label}: image.sheet 补英文白底版面指令`);
+      }
+      for (const f of ['prompt', 'sheet']) {
+        if (!img[f].toLowerCase().includes(phrase)) {
+          img[f] = appendPhrase(img[f], phrase);
+          note(`${label}: image.${f} 补「${phrase}」`);
+        }
+      }
+      if (!/white background/i.test(img.sheet)) {
+        img.sheet = appendPhrase(img.sheet, WHITE_BG_TEXT);
+        note(`${label}: image.sheet 补「${WHITE_BG_TEXT}」`);
+      }
+    } else if (typeof img.sheet !== 'string' || !img.sheet.trim()) {
+      img.sheet = sceneSheet(id, img.prompt || '');
+      note(`${label}: image.sheet 补英文环境版面指令`);
+    }
+
+    if (!thText(s.summary)) { s.summary = '（自动补登，待美术细化）'; note(`${label}: summary 补占位`); }
+
+    // ⑨ 角色名不得进机器字段（给了 cast 才查）
+    for (const f of ['prompt', 'sheet']) {
+      if (typeof img[f] === 'string' && names.some((n) => img[f].includes(n))) {
+        img[f] = stripNames(img[f]);
+        note(`${label}: image.${f} 移除角色名`);
+      }
+    }
+    for (const key of ['lighting', 'states']) {
+      if (!Array.isArray(s[key])) continue;
+      s[key] = s[key].map((v, i) => {
+        if (!v || typeof v !== 'object' || typeof v.prompt !== 'string'
+          || !names.some((n) => v.prompt.includes(n))) return v;
+        note(`${label}: ${key}[${i}].prompt 移除角色名`);
+        return { ...v, prompt: stripNames(v.prompt) };
+      });
+    }
+  }
+
+  return { doc, changes, gates: gateReport(doc, castNames) };
 }
 
 /* ------------------------------------------------------------------ */
@@ -958,6 +1273,7 @@ const USAGE = `novel-art.mjs — novel-art skill 的确定性工具（场景 + �
   validate <art.json> [--cast c.json]    校验；有违规逐条打印并 exit 1
                                          给了 cast.json 才查「提示词不含角色名」
   checkup <art.json> [--cast c.json]     打印质量门 ✓/✗/⊘（⊘=未检），有未过项 exit 1
+  fix-gates <art.json> [--cast c.json]   确定性修补全部质量门并写回，随后复检；仍有未过项 exit 1
   render  <art.json> --html [--cast c.json]  报告里的角色名门会真检查；没给 --cast 显示 ⊘ 未检
   render <art.json> [--html|--md]        渲染报告到 stdout（默认 --md）
         [--lang zh|en]                   界面语言优先级：--lang > art.json 顶层 lang 字段 > 中文
@@ -987,6 +1303,45 @@ function main(argv) {
     const [path] = rest;
     if (!path) throw new Error('用法：seed <outline.json>');
     console.log(JSON.stringify(seedFromOutline(readJson(path)), null, 2));
+    return;
+  }
+
+  if (cmd === 'fix-gates') {
+    const [path] = rest;
+    if (!path) throw new Error('用法：fix-gates <art.json> [--cast cast.json]');
+    const file = resolve(path);
+    const doc = readJson(file);
+    const castPath = flag(rest, '--cast');
+    const names = castPath ? castNamesOf(readJson(castPath)) : null;
+    const { doc: fixed, changes, gates } = fixGates(doc, names);
+    // 原子写：先写同目录临时文件再 rename，避免中途失败把 art.json 写成半截。
+    // 即便复检仍有过不去项也要写回：用户能直接看到修到哪一步、剩哪几条。
+    const tmp = `${file}.fix-gates.tmp`;
+    writeFileSync(tmp, `${JSON.stringify(fixed, null, 2)}\n`, 'utf8');
+    renameSync(tmp, file);
+    const failed = gates.filter((g) => !g.ok);
+    const checkedN = gates.filter((g) => !g.skipped).length;
+    // 结论放首行：流水线的 run() 只留 stdout 前 2000 字符，修补清单一长就把结论挤没了。
+    // 失败明细另写 stderr：阻断异常靠 stderr 才能把「还剩哪几条」准确带给用户。
+    const verdict = failed.length ? `仍有 ${failed.length} 项未过` : `全部通过（${checkedN}/${checkedN} 道已检）`;
+    console.log(changes.length
+      ? `已确定性修补 ${changes.length} 处；复检${verdict}`
+      : failed.length
+        ? `无可自动修补项（需人工处理）；复检${verdict}`
+        : `无需修补（已是合规状态）；复检${verdict}`);
+    for (const c of changes.slice(0, 30)) console.log(`  · ${c}`);
+    if (changes.length > 30) console.log(`  … 其余 ${changes.length - 30} 处省略（已全部写回 art.json）`);
+    console.log('\n复检：');
+    for (const g of gates) {
+      console.log(`${g.skipped ? '⊘' : g.ok ? '✓' : '✗'} ${g.label}${((!g.ok || g.skipped) && g.detail) ? ` — ${g.detail}` : ''}`);
+    }
+    if (failed.length) {
+      console.log(`\n✗ ${failed.length} 项未过（已阻断下游）`);
+      console.error(`✗ 质量门复检仍有 ${failed.length} 项未过（已阻断下游）：`);
+      for (const g of failed) console.error(`  ✗ ${g.label}${g.detail ? ` — ${g.detail}` : ''}`);
+      process.exit(1);
+    }
+    console.log('\n✓ 质量门全部通过');
     return;
   }
 
@@ -1040,6 +1395,8 @@ function main(argv) {
     // 写成 青阳城上空-失衡虚空.png；再兜底按 id 直接读 scene-props/S04.png，
     // 这样即使这个 run 没跑过 ③c，重渲染报告也能把图补回来。
     const altCandidates = (item) => [
+      // 出图脚本把结果路径写在 image.sheetImage（相对 art.json 所在目录），优先认它
+      ...(item.image?.sheetImage ? [resolve(outDir, item.image.sheetImage)] : []),
       join(imagesDir, `${slug(item.name)}-sheet.png`),
       join(imagesDir, `${item.name}.png`),
       join(scenesAltDir, `${item.name}.png`),

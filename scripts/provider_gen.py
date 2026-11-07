@@ -11,7 +11,7 @@ provider_gen.py —— 统一的图片/视频生成层，支持多模型 profile
   * provider 适配：agnes(图+视频) / openai(图) / seedance(视频,fal) / minimax(视频) / comfyui(无key,本地)。
 
 用法：
-  # 图片：读 art.json 的场景/道具，逐个出图并写回 image.sheet
+  # 图片：读 art.json 的场景/道具，逐个出图并把图片路径写回 image.sheetImage
   python3 provider_gen.py image --profile openai --art art.json --outdir scene-props
 
   # 视频：给定提示词文本生成视频
@@ -774,6 +774,12 @@ def load_pool_for_profile(profile):
 
 
 # ── 图片：art.json 场景/道具出图（移植自 agnes_sceneprops 的遍历逻辑）──
+def _is_image_path(v):
+    """旧版把出图路径写进 image.sheet，这里识别出来好迁移到 image.sheetImage。"""
+    import re
+    return bool(re.search(r"\.(png|jpe?g|webp|gif|bmp)(\?.*)?$", str(v or "").strip(), re.I))
+
+
 def gen_images_from_art(gen_func, art_file, outdir, scene_size="1280x720", prop_size="1024x1024"):
     """gen_func(prompt, neg, size) -> bytes（内部已含故障转移：主模型失败自动切下一个）。
 
@@ -804,10 +810,18 @@ def gen_images_from_art(gen_func, art_file, outdir, scene_size="1280x720", prop_
                 with open(out, "wb") as f:
                     f.write(png)
                 rel = os.path.relpath(out, os.path.dirname(os.path.abspath(art_file)))
-                img["sheet"] = rel.replace("\\", "/")
+                # image.sheet 是「设定图版面指令」（英文提示词），不是图片路径。
+                # 旧版把出图结果路径直接写进去，把提示词整段覆盖 → novel-art 的
+                # 「道具白底可抠」「尺度短语写进提示词」两道门必定挂，报告里
+                # 「设定图提示词」也变成一行 ../scene-props/P01.png。
+                # 图片路径单独放 image.sheetImage，两个语义互不侵占。
+                if _is_image_path(img.get("sheet")):
+                    img.setdefault("sheetImage", img["sheet"])
+                    img["sheet"] = ""
+                img["sheetImage"] = rel.replace("\\", "/")
                 succeeded.append(sid)
                 consecutive_fail = 0     # 中途成功 → 说明只是偶发抖动，继续出完
-                print("  ✓ %s -> %s (%d bytes)\n" % (sid, img["sheet"], len(png)), flush=True)
+                print("  ✓ %s -> %s (%d bytes)\n" % (sid, img["sheetImage"], len(png)), flush=True)
             except Exception as e:
                 # 单张失败不中断整批：以前 S01 一挂，后面 9 张一张都不试（全或无）。
                 failed.append((kind, sid, str(e)[:200]))
@@ -822,9 +836,9 @@ def gen_images_from_art(gen_func, art_file, outdir, scene_size="1280x720", prop_
 
     walk("scenes", "场景", scene_size)
     walk("props", "道具", prop_size)
-    # 部分成功也要回填 image.sheet，别让已出的图白费
+    # 部分成功也要回填 image.sheetImage，别让已出的图白费（image.sheet 保持英文版面指令）
     json.dump(art, open(art_file, "w", encoding="utf-8"), ensure_ascii=False, indent=2)
-    print("=== 出图结束：成功 %d 张，失败 %d 张，已回填 image.sheet 到 %s ===\n"
+    print("=== 出图结束：成功 %d 张，失败 %d 张，已回填 image.sheetImage 到 %s ===\n"
           % (len(succeeded), len(failed), art_file), flush=True)
     if failed:
         sys.stderr.write("出图失败清单：%s\n" % "；".join("%s/%s: %s" % f for f in failed))

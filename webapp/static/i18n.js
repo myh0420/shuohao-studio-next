@@ -247,6 +247,8 @@
     '「重跑本步」沿用剧情、按当前表单参数刷新大纲口径并自动补登生成难点；「按新参数重生成大纲」会重新调用对话模型改写剧情，后续步骤需重跑。': '"Re-run this step" keeps the plot, refreshes the outline with current form values and auto-registers generation risks; "Regenerate outline with current params" calls the LLM again to rewrite the plot, so later steps must be re-run.',
     '将按当前表单的集数与单集时长重新生成大纲：会重新调用对话模型、剧情可能变化，后续步骤需要重跑。旧大纲会备份到 outline/ 目录。继续？': 'Regenerate the outline using the current episode count and episode length? This calls the LLM again, may change the plot, and requires re-running later steps. The old outline is backed up under outline/. Continue?',
     '①生成难点预警': '① Generation-risk registration',
+    '美术质检报告': 'Art QC report',
+    '🛠 重跑本步会先自动修补美术质检未过项并复检（禁人 / 全英文 / 尺度 / 白底），全绿后才出图；仍有未过项会阻断下游并在任务详情里列出。': '🛠 Re-running this step automatically repairs failed art QC gates (no people / English-only / scale / white background) and re-checks before any image is generated; anything still failing blocks downstream and is listed in the job details.',
     '①大纲(按新参数重生成)': '① Outline (regenerated with new params)',
     '⏩ 从此步起转全自动': '⏩ Switch to full auto from here',
     '👁 本步任务详情': '👁 Details of this step',

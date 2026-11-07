@@ -1389,15 +1389,18 @@ def _fill_art_scenes(art_file, outline_file, bible, cfg, spec, steps, notify=Non
 {{
   "summary": "一句话场景描述，中文，40 字内",
   "anchors": ["画面里必须固定出现的元素，3-5 条，中文"],
-  "lighting": ["光位/色温/氛围，2-3 条，中文"],
+  "lighting": [{{"state": "光位/时段，中文短标签", "prompt": "纯英文：光位、色温、氛围、阴影，不得含中日韩字符"}}],
   "image": {{
     "prompt": "纯英文出图提示词：建筑形制、材质、陈设、光线、氛围、景别；必须符合上面的世界观设定锚",
-    "negativePrompt": "英文反向词：modern buildings, power lines, cars, glass curtain wall, plastic, neon sign, air conditioner, signage, text, watermark"
+    "negativePrompt": "英文反向词：modern buildings, power lines, cars, glass curtain wall, plastic, neon sign, air conditioner, signage, text, watermark, people, human, human figure, crowd, character",
+    "sheet": "纯英文设定图版面指令：16:9 主视角大图 + 右侧/底部 L 形细节边框；必须含 THE SPACE MUST BE IDENTICAL ACROSS ALL PANELS 与 Absolutely no people anywhere"
   }}
 }}
 
 硬性要求：
-- prompt 必须是纯英文，且**绝不能**出现现代/西式建筑元素（玻璃幕墙、电线杆、空调外机、路灯、汽车、
+- prompt / negativePrompt / sheet / lighting[].prompt 必须是**纯英文，零中日韩字符**（中文只准出现在 summary / anchors / lighting[].state）
+- negativePrompt 必须含 people / human / crowd 等禁人词，否则参考图里会出现人，下游关键帧会把人当成固定锚点
+- prompt 绝不能出现现代/西式建筑元素（玻璃幕墙、电线杆、空调外机、路灯、汽车、
   霓虹灯、塑料、现代家具）；建筑形制用中式古建语汇（飞檐、斗拱、青瓦、木构、石阶、丹陛、回廊）
 - 风格要与「{bible.get('genre')}」一致；只输出 JSON"""
         ok = False
@@ -1412,12 +1415,22 @@ def _fill_art_scenes(art_file, outline_file, bible, cfg, spec, steps, notify=Non
                 for k in ("anchors", "lighting"):
                     v = data.get(k)
                     if isinstance(v, list) and v:
-                        sc[k] = [str(x) for x in v if str(x).strip()]
+                        if k == "lighting":
+                            # 规范结构是 {state(中文标签), prompt(英文)}；旧模板曾输出中文字符串数组，
+                            # 那会让「出图提示词全部英文」门整批挂掉。这里保留对象、字符串交给
+                            # ③ 的 fix-gates 确定性转成对象，绝不把对象 stringify 成 "[object Object]"。
+                            sc[k] = [x for x in v
+                                     if (isinstance(x, dict) and str(x.get("prompt") or "").strip())
+                                     or (isinstance(x, str) and x.strip())]
+                        else:
+                            sc[k] = [str(x) for x in v if str(x).strip()]
                 im = data.get("image") if isinstance(data.get("image"), dict) else {}
                 if im.get("prompt"):
                     img["prompt"] = str(im["prompt"]).strip()
                     if im.get("negativePrompt"):
                         img["negativePrompt"] = str(im["negativePrompt"]).strip()
+                    if im.get("sheet"):
+                        img["sheet"] = str(im["sheet"]).strip()
                     ok = True
                     filled += 1
                     break
@@ -1453,17 +1466,21 @@ def _fill_art_scenes(art_file, outline_file, bible, cfg, spec, steps, notify=Non
 输出严格 JSON（不要 Markdown 围栏、不要解释）：
 {{
   "summary": "一句话道具描述，中文，30 字内",
-  "scale": "手持级 / 桌面级 / 家具级 三者之一（按真实尺寸）",
+  "scale": "只能填这三个中文枚举之一：手持级 / 桌面级 / 家具级（按真实尺寸）；不要写英文、不要写多个",
   "anchors": ["画面里必须固定出现的元素，3-5 条，中文"],
-  "states": [{{"state": "常态", "prompt": "纯英文出图提示词：材质、形制、尺寸、色泽、光泽，纯白背景无人"}}],
+  "states": [{{"state": "常态", "prompt": "纯英文出图提示词：材质、形制、尺寸、色泽、光泽，必须含 handheld scale（空格写法）、pure white background、无人无手"}}],
   "image": {{
-    "prompt": "纯英文出图提示词：材质、形制、尺寸、色泽、光泽；必须含尺度短语（handheld-scale / tabletop-scale / furniture-scale）；纯白背景、无人、无手",
-    "negativePrompt": "英文反向词：person, human, hand, fingers, people, text, watermark, colored background"
+    "prompt": "纯英文出图提示词：材质、形制、尺寸、色泽、光泽；必须含与 scale 对应的尺度短语（handheld scale / tabletop scale / furniture scale），**空格写法，不要连字符**；pure white background、无人、无手",
+    "negativePrompt": "英文反向词：person, human, hand, fingers, people, text, watermark, colored background, modern material",
+    "sheet": "纯英文设定图版面指令：16:9 主视角 + L 形细节边框；必须含 pure white background、对应的尺度短语（空格写法）、no people、no hands"
   }}
 }}
 
 硬性要求：
-- prompt 必须是纯英文；必须含尺度短语避免被画成家具尺寸；纯白背景、绝不可出现人或手
+- prompt / negativePrompt / sheet / states[].prompt 必须是**纯英文，零中日韩字符**（中文只准出现在 summary / anchors / state）
+- scale 必须是中文枚举三选一；提示词里的尺度短语用**空格写法**（handheld scale 而不是 handheld-scale），
+  否则「道具尺度参照写进提示词」门会挂；尺度短语必须同时出现在 image.prompt 与 image.sheet
+- image.sheet 必须写明 pure white background 才能抠图；绝不可出现人或手
 - 风格要与「{bible.get('genre')}」一致；只输出 JSON"""
         ok = False
         for attempt in range(2):
@@ -1485,6 +1502,8 @@ def _fill_art_scenes(art_file, outline_file, bible, cfg, spec, steps, notify=Non
                     img["prompt"] = str(im["prompt"]).strip()
                     if im.get("negativePrompt"):
                         img["negativePrompt"] = str(im["negativePrompt"]).strip()
+                    if im.get("sheet"):
+                        img["sheet"] = str(im["sheet"]).strip()
                     ok = True
                     filled_props += 1
                     break

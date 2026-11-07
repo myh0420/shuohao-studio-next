@@ -44,6 +44,49 @@ from cast_anchor import looks_group as _looks_group_char, resolve_and_remember a
 
 from pipeline import Step
 
+
+def _repair_art_gates(ctx, tag, refill=False):
+    """美术质量门「确定性修补 → 复检 → 不过就阻断」。
+
+    checkup 只诊断、render 只展示：以前报告挂 4 项，点多少次「重跑本步」还是同样 4 项。
+    根因是 ③ seed 每次从大纲重建 art.json、LLM 填充只补 image.prompt，从不补 sheet /
+    中文残留 / 尺度短语 / 禁人词；③b 又把 sheet 覆写成图片路径。所以重跑 = 同样的坏输入。
+
+    本钩子在 **③b 出图之前**跑：图才会按修好的提示词生成，而不是事后把报告刷绿。
+    ④剧本的 _fix_script_gates 会往 art.json 补登空道具 / 中文光照状态，故在那里再跑一次
+    （refill=True 先让 LLM 只补这些空提示词）。复检仍有未过项直接抛错 → 任务判 error，
+    绝不带着废资产进下一步。步进「重跑本步」与「一键成片」共用这一条路径。
+    """
+    art_file = Path(ctx.art_file)
+    if not art_file.exists():
+        return
+    if refill:
+        try:
+            _fill_art_scenes(art_file, ctx.outline_file, getattr(ctx, "bible", {}), ctx.cfg,
+                             ctx.llm_spec, ctx.steps, ctx.notify,
+                             should_stop=ctx.is_cancelled)
+        except _PipelineCancelled:
+            raise
+        except Exception as e:
+            ctx.steps.append({"name": tag + "(补登道具提示词)", "status": "warn",
+                              "stderr": str(e)[:200]})
+            ctx.notify()
+    cast_file = ctx.output_path / "characters" / "cast.json"
+    cmd = [ctx.NODE, str(SKILLS_DIR / "novel-art" / "scripts" / "novel-art.mjs"),
+           "fix-gates", str(art_file)]
+    if cast_file.exists():
+        cmd += ["--cast", str(cast_file)]
+    ctx.run(tag, cmd, strict=False, timeout=120)
+    st = ctx.steps[-1]
+    if st.get("status") == "cancelled":
+        raise _PipelineCancelled("用户取消（美术质量门修补）")
+    if st.get("status") != "ok":
+        detail = ((st.get("stdout") or "") + "\n" + (st.get("stderr") or "")).strip()
+        raise RuntimeError(
+            "美术质量门修补后仍有未过项，已阻断下游（不会拿这些提示词出图、也不会进下一步）：\n"
+            + detail[:1500])
+
+
 def _S1_outline(ctx):
     NODE = ctx.NODE
     _notify = ctx.notify
@@ -344,6 +387,11 @@ def _S6_art(ctx):
         _fill_step["finished_at"] = time.strftime("%Y-%m-%d %H:%M:%S")
         _notify()
 
+        # ③a′ 质量门自动修补 + 复检：必须在 ③b 出图「之前」。
+        # 否则场景/道具图已经按缺禁人词、混中文、缺尺度短语的提示词生成了，
+        # 事后改 art.json 只是把报告刷绿，图还是废的（关键帧会拿它当参考图）。
+        _repair_art_gates(ctx, "③a′美术质检自动修补")
+
         # ③b 场景/道具出图（按配置的图像 profile 多 key 随机；默认 agnes）
         if has_img and not cfg.get("skip_scene_props", False):
             # 每张图 agnes 约 50~60s，排队/SSL 抖动还会重试；旧版沿用 run() 默认 300s，
@@ -538,6 +586,11 @@ def _S7_script(ctx):
                 _fill_step["stderr"] = f"LLM 填充失败 — {script_err or '未知错误'}，使用骨架继续"
                 _notify()
                 errors.append(f"④剧本: LLM 填充失败 — {script_err or '未知错误'}，使用骨架继续")
+
+        # ④b′ _fix_script_gates() 刚往 art.json 补登过「剧本引用但美术没登记的道具」
+        # （prompt/sheet/scale 全空）和中文光照状态——它们会把 ③ 刚修好的道具门重新打挂。
+        # 先用 LLM 只补这些空提示词，再跑一次确定性修补 + 复检，保证 ⑧报告不会又变红。
+        _repair_art_gates(ctx, "④b′美术质检复修补", refill=True)
 
     else:
         _stage_skip("④剧本", "script")

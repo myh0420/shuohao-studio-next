@@ -34,6 +34,7 @@ novel-art        → art.json     (where & what they hold: art assets)
 node scripts/novel-art.mjs seed outline.json > art.json
 node scripts/novel-art.mjs validate art.json --cast cast.json
 node scripts/novel-art.mjs checkup art.json
+node scripts/novel-art.mjs fix-gates art.json --cast cast.json  # repair all gates, then re-check
 node scripts/novel-art.mjs render art.json --html             # Chinese report UI (default)
 node scripts/novel-art.mjs render art.json --html --lang en   # English report UI
 ```
@@ -56,6 +57,14 @@ Full spec in `references/sheet.md`.
 node scripts/selftest.mjs
 ```
 
-151 assertions — seeding, gate-defeating cases for all 10 gates, rendering (zh/en report UI), export. No model calls, runs in about a second.
+180 assertions — seeding, gate-defeating cases for all 10 gates, `fixGates` repair + idempotency, rendering (zh/en report UI), export. No model calls, runs in about a second.
+
+`checkup` only diagnoses and `render` only displays. `fix-gates` is the deterministic repair pass:
+it patches all ten gates in place (people/hands bans in negatives, English-only machine fields,
+Chinese lighting strings → `{state, prompt}`, `scale` enum + space-written scale phrases,
+sheet-path migration to `image.sheetImage` with a rebuilt white-background layout instruction,
+anchors, states, variants and character names), then re-checks. It is idempotent, calls no model,
+writes atomically, and exits 1 if anything is still failing so the pipeline can hard-stop instead
+of generating downstream assets from broken prompts.
 
 **Only tested on macOS + Node 24.**

@@ -45,6 +45,28 @@
 
 自测里每道门都有**击穿用例**——证明它真的会拦。
 
+### `fix-gates`：门没过就自动修，不是只报一遍
+
+`checkup` 只诊断、`render` 只展示。以前报告里挂 4 项，点多少次「重跑本步」还是同样 4 项：
+`seed` 每次从大纲重建 `art.json`，LLM 填充只补 `image.prompt`，从不补 `sheet`、中文残留、
+尺度短语、禁人词。**checklist 是代码，修它也必须是代码。**
+
+```bash
+node scripts/novel-art.mjs fix-gates art.json --cast cast.json
+```
+
+确定性、幂等、不调模型，原子写回 `art.json` 并立刻复检 10 道门：
+
+- 反向词补禁人（道具另补禁手）；机器字段里的中文先做词组替换再去残留
+- `lighting` / `states` 的中文字符串规范成 `{state, 英文 prompt}`
+- `scale` 归一成中文枚举；`handheld-scale` 之类连字符写法改成门认的 `handheld scale`
+- **旧版出图脚本把图片路径写进 `image.sheet`** —— 迁移到 `image.sheetImage`，重建成
+  含「pure white background / 尺度短语 / 禁人禁手」的英文版面指令（这是白底门和尺度门必挂的根因）
+- 锚点补到 3–5 个 `{name, desc}`、光照/状态补英文兜底、失效变体声明移除、角色名从提示词摘掉
+
+修补清单逐条打印；复检仍有未过项 `exit 1`（流水线据此硬阻断，不带着废资产进下一步）。
+跑第二遍输出「无需修补」，文件内容逐字节不变。
+
 ## 跟另外两个 skill 的接力
 
 ```
@@ -62,6 +84,7 @@ novel-art        → art.json     （哪里 + 手里拿的：美术资产）
 node scripts/novel-art.mjs seed outline.json > art.json      # 从大纲预填场景骨架
 node scripts/novel-art.mjs validate art.json --cast cast.json
 node scripts/novel-art.mjs checkup art.json                  # 只跑质量门
+node scripts/novel-art.mjs fix-gates art.json --cast cast.json  # 自动修补 10 道门并复检
 node scripts/novel-art.mjs render art.json --html            # 出报告（界面默认中文）
 node scripts/novel-art.mjs render art.json --html --lang en  # 英文界面报告
 ```
@@ -80,8 +103,8 @@ node scripts/novel-art.mjs render art.json --html --lang en  # 英文界面报�
 ```
 SKILL.md                 给 agent 读的工作流
 scripts/
-  novel-art.mjs          seed / validate / checkup / render / slug
-  selftest.mjs           151 项断言，不调模型
+  novel-art.mjs          seed / validate / checkup / fix-gates / render / slug
+  selftest.mjs           180 项断言，不调模型
 references/
   schema.md              art.json 结构 + 硬规则
   scene-pass.md          怎么填场景设定（AI 短剧的思路）

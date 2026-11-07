@@ -86,7 +86,9 @@ function stepOutputLinks(key, outputRel) {
     // 免得步进首步只能看到大纲、想看整体进度还得切到任务列表。
     project:       [['/outline/outline.json', '大纲'], ['/report.html', '报告']],
     characters:    [['/characters/cast.json', '角色卡'], ['/report.html', '报告']],
-    art:           [['/art/art.json', '美术设定']],
+    // 美术质检门就在 art-report.html 里：以前只给 art.json，想看「✗ 几项未过」
+    // 得自己拼路径。重跑本步后 ⑧报告 会重渲染，点这个就能直接核对修补结果。
+    art:           [['/art/art.json', '美术设定'], ['/art/art-report.html', '美术质检报告']],
     assets_chars:  [['/report.html', '角色圣经卡报告']],
     script:        [['/script/script.json', '剧本']],
     storyboard_pre:[['/staging/staging.json', '站位']],
@@ -187,9 +189,14 @@ function _renderRunStepActions(job) {
   const head = ok
     ? `本步「${st.label}」已完成，等待你确认。上方进度只记录本次实际跑过的步骤；网关监控里的调用到此为止是正常的，点「继续下一步」才会发起下一批调用。`
     : `本步「${st.label}」${job.status === 'cancelled' ? '已取消' : '未完成'}，可重跑本步或打开任务详情查看错误。`;
+  // 美术步专属：把「重跑本步会先修质检门」写明，省得用户以为重跑只是把同一份坏报告再刷一遍
+  const artHint = key === 'art'
+    ? '<div style="font-size:12px;line-height:1.7;color:var(--text2);margin-bottom:8px;">🛠 重跑本步会先自动修补美术质检未过项并复检（禁人 / 全英文 / 尺度 / 白底），全绿后才出图；仍有未过项会阻断下游并在任务详情里列出。</div>'
+    : '';
   box.innerHTML = `
     <div style="border:1px solid var(--border);border-radius:8px;padding:10px;background:var(--surface2);">
       <div style="font-size:12px;line-height:1.7;color:var(--text2);margin-bottom:8px;">${esc(head)}</div>
+      ${artHint}
       ${paramHint}
       <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;">
         ${ok ? (isLast

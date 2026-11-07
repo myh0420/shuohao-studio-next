@@ -528,6 +528,36 @@ python scripts/check_parity.py --json     # 机器可读
 
 边界：不做分镜、不写剧本、不管角色。
 
+> **美术 10 道质量门：质检没过就别进下一步（2026-11-08 修）**
+>
+> 旧行为：报告里「✗ 4 项未过」（反向提示词禁人 / 出图提示词全部英文 / 道具尺度参照 / 道具设定图纯白背景），
+> 点多少次「✏️ 重跑本步」还是同样 4 项；一键成片也一样。原因是 `checkup` 只诊断、`render` 只展示，
+> 而 ③ `seed` 每次从大纲重建 `art.json`、③a LLM 填充只补 `image.prompt`，从不修 `sheet`、中文残留、
+> 尺度短语与禁人词——重跑等于把同一份坏输入再喂一遍。更关键的是 **③b 会拿这些提示词直接出图**，
+> 场景图又会被关键帧当参考图：缺禁人词 → 参考图里出现人、被当成固定锚点；混中文 → 出图理解漂移；
+> 缺 `handheld scale` → 手持道具被画成家具尺寸；`sheet` 是图片路径 → 白底可抠的门必挂。
+> 所以这不是「报告好不好看」，是会实打实污染下游产物。
+>
+> 现在的质量门是「**确定性修补 → 复检 → 不过就阻断**」：
+> - `node skills/novel-art/scripts/novel-art.mjs fix-gates <art.json> --cast <cast.json>`：
+>   幂等、不调模型、原子写回。补禁人/禁手词、机器字段去中文、`lighting`/`states` 中文字符串转
+>   `{state, 英文 prompt}`、`scale` 归一成中文枚举、连字符 `handheld-scale` 改成门认的 `handheld scale`、
+>   锚点补到 3–5、失效变体与角色名清理；**旧版出图脚本把图片路径写进 `image.sheet`** 的根因一并修掉
+>   （路径迁到 `image.sheetImage`，`sheet` 重建成含 pure white background / 尺度短语的英文版面指令）。
+>   跑完立刻复检 10 道门，仍有未过项 `exit 1` 并把剩余条目写进 stderr。
+> - 流水线 `_repair_art_gates()` 挂两处：**③a′ 在 ③b 出图之前**（图才会按修好的提示词生成，不是事后刷绿报告）、
+>   **④b′ 在剧本对账之后**（④ `_fix_script_gates()` 会补登空道具与中文光照状态，把刚修好的门重新打挂；
+>   先 refill 空提示词再修补）。复检不过直接抛错 → 任务判 error 并列出剩余项，**不进下一步**。
+>   步进「重跑本步」与「一键成片」共用这条路径，不会再出现「重跑 N 次报告一模一样」。
+> - `scripts/provider_gen.py` 出图后只写 `image.sheetImage`，不再覆盖 `image.sheet`；
+>   `novel-art.mjs render` 优先认 `image.sheetImage`。⑧报告是无条件步骤，重跑本步会重渲染，
+>   新建任务页 `art` 节点现在直接给「美术质检报告」链接，修补结果当场可核对。
+> - 兜底守护「失败自动重启续跑」对这类**确定性阻断**自动豁免（同一份输入重启多少次结果都一样，
+>   不该空转到 `fallback_max_restarts`）；用户改好数据后手动重启不受影响，不落任何持久开关。
+>
+> 实测：那次 run 的 `art.json` 副本 63 处修补后 10/10 全绿，第二遍「无需修补」且文件逐字节不变；
+> `novel-art` 自测 156 → 180 项。
+
 ### ④ novel-script（剧本）
 
 输入：outline.json（seed）+ art.json（可选，对账光照/道具）
@@ -737,7 +767,7 @@ python webapp/model-config.py test video
 | 详情弹窗不显示「打开报告」按钮 / 产出目录显示 `—`                     | `GET /api/job/<id>` 只返回 `output_rel`，前端读的是 `output`                                                                                                                                                                                                                                                                                | 接口已补 `output` 别名 + `report_ready`/`storyboard_report_ready`/`episodes_ready`，刷新页面即可                                                                                                                                                                                                    |
 | SQLite 里任务缺 `parent_id` 等层级字段 / 写库像没生效           | `jobdb.py` 的 `_SCHEMA` 曾在老库补列**之前**建 `idx_jobs_parent(parent_id)`，`executescript` 整段抛 `no such column`，`JobDB.ok=False` 后所有 upsert 被静默吞掉；`JobDB.delete_job()` 又对 jobs 表误用 `WHERE job_id=?`（主键实为 `id`）                                                                                                                              | 索引已移到补列之后逐个容错创建，删除改用 `id=?`；现已是 SQLite 单源，启动从 DB 加载，不再有「JSON 写了、DB 没写」的分叉。另修了 `FALLBACK_COOLDOWN_SEC` 被上一行注释吞掉导致看门狗 `NameError` 的隐患                                                                                                                                                    |
 | 🧩 运行环境里「✗ 输出目录可写」但提示让我挂载 `/app/output`          | 该项只是往 `output/` 写 `.write_probe` 临时文件再删掉来验证写权限；旧版把 Docker 的修复文案套在所有环境上，且异常原因被吞掉，Windows 裸机上看着像路径错了                                                                                                                                                                                                                                 | 与流水线无关，不会阻断已生成的产物；现在 `error` 会显示具体异常（如 `PermissionError: ...`），hint 按容器/裸机分别给。裸机常见原因是服务进程被沙箱限制写盘、目录只读/ACL、磁盘满或安全软件拦截；点「🔄 复检」或重启 8765 服务即可                                                                                                                                             |
-| 美术报告「✗ 参考图无人：反向提示词禁人」「✗ 出图提示词全部英文」               | `novel-art` 的确定性门禁查 `image.negativePrompt` 是否含 `people/human/figure/character/crowd`（缺就 4 个场景全挂），以及 `image.prompt / negativePrompt / sheet / lighting.prompt / states.prompt / tags` 是否含中日韩字符。本次 `art.json` 的反向词只列了现代物件、S02/S03 的 prompt 混了中文；另外 `lighting` 被写成中文字符串数组（规范是 `{state, prompt}` 对象、prompt 必须英文），旧门禁只读 `l.prompt` 反而漏检 | 2026-11-06 已修：反向词补禁人词 + `Absolutely no people anywhere`，prompt 去中文，lighting 改成 `{state(中文标签), prompt(英文)}` 对象数组（报告光照面板也因此不再空白）；门禁新增 `machineText()` 兼容字符串数组兜底。用 `node skills/novel-art/scripts/novel-art.mjs checkup <art.json>` 复查，改完数据需重跑 ⑧报告 或按 `_render_run_reports` 的命令重渲染，报告才会转绿 |
+| 美术报告「✗ 参考图无人：反向提示词禁人」「✗ 出图提示词全部英文」               | `novel-art` 的确定性门禁查 `image.negativePrompt` 是否含 `people/human/figure/character/crowd`（缺就 4 个场景全挂），以及 `image.prompt / negativePrompt / sheet / lighting.prompt / states.prompt / tags` 是否含中日韩字符。本次 `art.json` 的反向词只列了现代物件、S02/S03 的 prompt 混了中文；另外 `lighting` 被写成中文字符串数组（规范是 `{state, prompt}` 对象、prompt 必须英文），旧门禁只读 `l.prompt` 反而漏检 | 2026-11-06 先修了数据本身（反向词补禁人 + `Absolutely no people anywhere`、prompt 去中文、lighting 改对象数组、门禁加 `machineText()` 兜底）；**2026-11-08 起不再需要手工改数据**：`fix-gates <art.json> --cast cast.json` 确定性修补全部 10 道门并写回，流水线在 ③b 出图前 / ④ 剧本对账后各跑一次、复检不过就硬阻断。详见「③ novel-art」章节。历史 run 可直接对旧 `art.json` 跑一次 `fix-gates` 再重渲染报告；新任务自动生效 |
 | 子任务点「🔄 重启」跑成了全流程                                | `_do_restart()` 只从脱敏后的 `config` 恢复参数，而 `stage_plan` 被 `_sanitize_cfg` 白名单剔除、只存在 job 顶层，门控因此全开                                                                                                                                                                                                                                      | 现从 `job.stage_plan` 单独恢复：分步子任务只重跑点名阶段，主任务/续跑才是全量断点续跑；REST 回 `scope`，前端确认框写明范围                                                                                                                                                                                                          |
 
 ---

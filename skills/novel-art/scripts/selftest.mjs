@@ -10,6 +10,7 @@ import { fileURLToPath } from 'node:url';
 import {
   ANCHOR_RANGE,
   castNamesOf,
+  fixGates,
   gateReport,
   renderHtml,
   renderMarkdown,
@@ -483,4 +484,85 @@ eq(FIXTURE.props.length, 2, '样例带两件叙事道具');
   ok(gateEn.includes('Consistency anchors, 3–5'), 'EN 报告的质量门标签翻译且阈值原样保留');
   ok(!gateEn.includes('一致性锚点 3–5 个'), 'EN 报告不再出现中文门标签');
 }
+/* ---------------- fix-gates：确定性质量门修补 ---------------- */
+// 复刻流水线里真实踩到的 4 道门：禁人词缺失 / 中文串进机器字段 /
+// scale 写成英文连字符 / sheet 被出图脚本覆写成图片路径。
+{
+  const broken = () => ({
+    source: '测试剧',
+    scenes: [{
+      id: 'S01', name: '青阳宗演武台', primary: true, summary: '宗门演武台',
+      anchors: ['飞檐', '石阶', '青瓦'],
+      lighting: ['晨间冷调天光，微蓝青灰滤镜', '侧逆光勾勒高台剪影'],
+      image: {
+        prompt: 'Chinese ancient sect arena, 材质 wooden beams',
+        negativePrompt: 'modern buildings, power lines, cars, glass curtain wall',
+        sheet: '../scene-props/S01.png', tags: [],
+      },
+      usage: { episodes: [1], beats: [] },
+    }],
+    props: [{
+      id: 'P01', name: '衡律鞭', summary: '刑鞭', scale: 'handheld-scale',
+      anchors: ['铁鞭', '黑铁柄', '盘绕形态'], states: [{ state: '常态', prompt: 'handheld-scale coiled whip, 材质 iron' }],
+      image: {
+        prompt: 'handheld-scale ancient punishment whip',
+        negativePrompt: 'person, human, hand, fingers, people',
+        sheet: '../scene-props/P01.png', tags: [],
+      },
+    }],
+  });
+  const names = castNamesOf(CAST);
+  const failedBefore = gateReport(broken(), names).filter((g) => !g.ok).map((g) => g.id).sort();
+  eq(failedBefore.join(','), 'english,no-people,prop-scale,prop-white',
+    '破损样本精确复现 4 道门未过');
+
+  const { doc: fixed, changes, gates } = fixGates(broken(), names);
+  ok(changes.length > 0, 'fixGates 报出修补清单');
+  ok(gates.every((g) => g.ok), '修补后 10 道门全过');
+  const again = fixGates(fixed, names);
+  eq(again.changes.length, 0, '第二次跑无需再修补（幂等）');
+  eq(JSON.stringify(again.doc), JSON.stringify(fixed), '幂等：第二次逐字节一致');
+
+  const sc = fixed.scenes[0];
+  const pr = fixed.props[0];
+  ok(/people|human|figure|character|crowd/i.test(sc.image.negativePrompt), '场景补上禁人反向词');
+  ok(sc.lighting.every((l) => l && typeof l === 'object' && typeof l.prompt === 'string' && !CJKtest(l.prompt)),
+    '中文 lighting 字符串 → {state, 英文 prompt}');
+  ok(!/\.png$/i.test(sc.image.sheet) && sc.image.sheet.includes('THE SPACE MUST BE IDENTICAL'),
+    '场景 sheet 从图片路径恢复成英文版面指令');
+  eq(sc.image.sheetImage, '../scene-props/S01.png', '原图片路径迁到 image.sheetImage 不丢');
+  eq(fixed.scenes[0].usage.episodes[0], 1, '修补不动 usage 等无关字段');
+
+  eq(pr.scale, '手持级', '英文连字符 scale 归一成中文枚举');
+  ok(pr.image.prompt.includes(PROP_SCALES[pr.scale]), '道具 prompt 含空格写法尺度短语');
+  ok(pr.image.sheet.includes(PROP_SCALES[pr.scale]), '道具 sheet 含尺度短语');
+  ok(/white background/i.test(pr.image.sheet), '道具 sheet 写明 pure white background 可抠');
+  eq(pr.image.sheetImage, '../scene-props/P01.png', '道具图片路径也迁到 sheetImage');
+  eq(pr.anchors.length, ANCHOR_RANGE[0], '锚点数收敛到下限 3 个');
+  ok(pr.anchors.every((a) => a.name && a.desc), '补出的锚点带 name/desc');
+  ok(validateArt(fixed, names).length === 0, '修补后 validate 也无违规');
+
+  // 已经合规的样本必须零改动，不能把好数据「修坏」
+  const good = fixGates(clone(), names);
+  eq(good.changes.length, 0, '合规 fixture 零改动');
+  ok(good.gates.every((g) => g.ok || g.skipped), '合规 fixture 复检仍全过');
+
+  // 角色名进了提示词也要被摘掉（给了 cast 才查）
+  const named = broken();
+  const someone = names[0] || '渡口';
+  named.scenes[0].image.prompt += `, ${someone} stands here`;
+  const cleaned = fixGates(named, names);
+  ok(!cleaned.doc.scenes[0].image.prompt.includes(someone), '机器字段里的角色名被移除');
+  ok(cleaned.gates.find((g) => g.id === 'no-names').ok, 'no-names 门修补后通过');
+
+  // 剧本步补登的空道具（scale/prompt/sheet 全空）必须能一次补齐
+  const stub = broken();
+  stub.props.push({ id: 'P02', name: 'P02', summary: '', scale: '', anchors: [], states: [],
+    image: { prompt: '', negativePrompt: '', sheet: '', tags: [] } });
+  const filled = fixGates(stub, names);
+  ok(filled.gates.every((g) => g.ok), '剧本补登的空道具也能自动补齐全部门');
+  eq(filled.doc.props[1].scale, '手持级', '空 scale 兜底手持级');
+}
+function CJKtest(s) { return /[㐀-鿿぀-ヿ가-힯]/.test(s); }
+
 console.log(`✓ ${passed} 项自测全部通过`);

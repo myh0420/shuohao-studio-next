@@ -834,8 +834,14 @@ def _watchdog_loop():
                                             or FALLBACK_MAX_RESTARTS)
                     except Exception:
                         _max_restarts = FALLBACK_MAX_RESTARTS
+                    # 确定性质检阻断（如美术 10 道门修补后仍有未过项）不该被兜底守护复活：
+                    # 同一份输入重启多少次结果都一样，只会空转到上限。用户改好数据后手动
+                    # 重启仍然可用（不落任何持久开关，错误文本变了就自动恢复续跑）。
+                    _det_block = any("美术质量门修补后仍有未过项" in str(e)
+                                     for e in (job.get("errors") or []))
                     if (job.get("status") == "error"
                             and job.get("fallback_enabled")
+                            and not _det_block
                             and int(job.get("fallback_restarts", 0) or 0) < _max_restarts):
                         fin = job.get("finished_at")
                         # 冷却：失败刚发生不要立刻重启，避免失败过快时空转
