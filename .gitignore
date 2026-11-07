@@ -41,7 +41,9 @@ skills/*/config.local.json
 output/
 # 运行时任务 DB + JSON 镜像
 webapp/.jobs/
-webapp/__pycache__/
+# Python 字节码缓存（全局忽略，任何位置的 __pycache__/ 与 *.pyc 都不入库）
+__pycache__/
+*.pyc
 webapp/logs/
 webapp/_locktest/
 # 项目本地记忆，可能含敏感内容
@@ -63,4 +65,6 @@ webapp/config.json
 webapp/master_key.json
 # 各类备份文件
 *.bak
+# 旧版脚本归档（已被现行 gen_frames_v3.py / tenview_spec.py 取代，仅本地留底不入库）
+scripts/历史脚本/
 *.bak-*
