@@ -750,7 +750,7 @@ python webapp/model-config.py test video
     版号最高的钦定版）；图存在才挂、缺图显示占位；⑨ 出图完成后自动补渲染全部报告，
     「未生成」占位换成真图
 
-## 后端模块划分（2026-11-07，P4/P5）
+## 后端模块划分（2026-11-07 起，P4/P5/P6）
 
 `webapp/server.py` 仍是唯一启动入口（`python webapp/server.py --port 8765`）与 HTTP 组装点，
 业务实现已按领域与流水线步骤拆开，改某一步不必再动几千行的主文件：
@@ -764,9 +764,9 @@ python webapp/model-config.py test video
 | `job_runtime.py` | 272 | 取消信号 / 活跃子进程表 / `run_checked` | `app_state` |
 | `creative.py` | 1984 | ①大纲 ②角色 intake ③美术 ④剧本 | 上述 infra + `story_bible` |
 | `board.py` | 1099 | ⑦分镜 ⑨关键帧 / 视频 ⑧报告 | 上述 infra + `story_bible` / `cast_anchor` / `grade_concat` |
-| `pipeline.py` | 388 | `PipelineContext` / `Step` 策略接口 / `Runner` 模板方法 | 上述 infra |
+| `pipeline.py` | 392 | `PipelineContext` / `Step` 策略接口 / `Runner` 模板方法 | 上述 infra |
 | `pipeline_steps.py` | 1002 | 16 个 Step（11 个 stage_plan 门控 + 5 个无条件） | `pipeline` + 上述 infra |
-| `server.py` | 2986 | HTTP 路由 / 看门狗 / Composition Root | 全部 |
+| `server.py` | 3035 | HTTP 路由 / 看门狗 / Composition Root（`init_runtime()`） | 全部 |
 
 **流水线编排**：`run_pipeline()` 现在只有 8 行——构造上下文后交给 `Runner(PIPELINE).run(ctx)`。
 `Runner` 只管遍历、`should_run()` 门控、跳过记录、早退与结果汇总；每个 Step 的 `run(ctx)`
@@ -777,12 +777,45 @@ python webapp/model-config.py test video
 因此 `import creative` / `import board` / `import pipeline_steps` 不会触发
 `server.lock` / `JobDB` 初始化，可脱离 HTTP 独立单测。
 
-`jobs` / `jobs_lock` 是唯一例外：`server.py` 构造完 `JobStore` 后调用
+`jobs` / `jobs_lock` 是唯一例外：`server.py` 在导入期构造 `JobStore` 后调用
 `job_runtime.bind_jobs(jobs, jobs_lock)` 显式注入同一个对象引用，取消层与编排层不会分裂成两份状态。
 **新增后台动作若需取消检查，仍走 `run_checked()` / `_check_cancelled()`，不要自己起 `subprocess.run`。**
 
-> `server.py` 里仍偏大的是 `Handler`（约 1600 行）与任务存储 / 看门狗，留待后续阶段继续拆。
-> P4/P5 未改任何对外契约：`stage_plan` / `resume` / `mode` / `.gates.jsonl` 与所有 HTTP 接口行为保持一致。
+### P6：Composition Root 与「import 零副作用」（2026-11-08）
+
+`server.py` 顶层现在只留纯内存占位：`jobs_lock`、`JOBDB=None`、`_SERVER_SINGLETON=None`、
+`_RUNTIME_READY=False`，以及一个尚未绑定数据库的 `JobStore` 空壳。
+**`import server` 不会**创建 `.jobs/`、不抢 `server.lock`、不建 `jobs.db`、不跑迁移、不起看门狗线程；
+领域函数与 HTTP handler 因此可以直接 import 单测。
+
+所有带 I/O / 锁副作用的组装集中在 `init_runtime(jobs_dir=None)`，由 `main()` 显式调用，
+顺序固定为 `mkdir → try_singleton_lock → JobDB → 迁移/对账 → jobs.bind_db(JOBDB)`：
+取锁失败立即返回 `False` 并退出，**连库都不打开**（旧版取锁失败仍会建库、跑迁移）。
+`main()` 之后才依次 `_load_jobs()` → `_start_watchdog()` → `ThreadingHTTPServer(...).serve_forever()`。
+
+单测可显式传目录隔离运行状态：
+
+```python
+import server
+assert server.init_runtime(jobs_dir=<临时目录>) is True
+# 之后才调用 _load_jobs() / HTTP handler
+```
+
+`JobStore` 对象身份在 import 时就固定并已注入 `job_runtime`；`bind_db()` 只换数据库、不换对象。
+`init_runtime()` 同时把 `JOBS_DIR` 显式注入 `app_state`（路径常量单一归属）与 `board`
+（它按值绑定过该常量），避免两处读到不同目录。
+
+**顺手修掉的 P5 遗留隐患**：`pipeline.py` 原先用 `from job_runtime import jobs, jobs_lock`
+按值绑定，而 `bind_jobs()` 只改 `job_runtime` 模块属性，不会更新已绑定的名字 ——
+`ctx.is_cancelled()` 会永远读到默认空 `dict` 和另一把锁，取消信号失效。
+现改为 `import job_runtime as _jr` 后动态读 `_jr.jobs` / `_jr.jobs_lock`。
+
+**CLI 脚本受益**：`scripts/recut_storyboard.py` 这类只取纯函数的脚本 `import server` 时，
+不会再抢占主服务的 `server.lock`、也不会打开 `jobs.db`。
+
+> `server.py` 里仍偏大的是 `Handler`（约 1600 行）与任务存储 / 看门狗；
+> 方案里建议的 `app/` 子包与 `handlers_*.py` 物理拆分**未实施**（保持平铺模块 + 零框架），留待后续。
+> P4/P5/P6 未改任何对外契约：`stage_plan` / `resume` / `mode` / `.gates.jsonl` 与所有 HTTP 接口行为一致。
 
 ## Web 控制台功能（http://127.0.0.1:8765）
 

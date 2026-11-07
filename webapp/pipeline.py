@@ -33,8 +33,9 @@ from creds import (
     get_fallback_chain, get_master_key, load_models, profile_usable, resolve_key, resolve_profile_keys,
 )
 from llm import _llm_spec, effective_proxy
+import job_runtime as _jr
 from job_runtime import (
-    _PipelineCancelled, _set_current_job, jobs, jobs_lock, run_checked,
+    _PipelineCancelled, _set_current_job, run_checked,
 )
 
 
@@ -187,8 +188,11 @@ def build_context(novel_text, output_dir, cfg, outline_data=None,
     def _is_cancelled():
         """看门狗/用户取消信号：读内存中的 job 对象，避免只改磁盘 JSON 而 worker 看不见。"""
         try:
-            with jobs_lock:
-                j = jobs.get(job_id)
+            # P6：必须经模块属性动态读。`from job_runtime import jobs` 是按值绑定，
+            # server 后续的 bind_jobs() 只改 job_runtime 模块属性，不会更新这里的名字
+            # —— P5 曾因此让取消检查永远读到默认的空 dict 与另一把 Lock。
+            with _jr.jobs_lock:
+                j = _jr.jobs.get(job_id)
                 return bool(j and j.get("_cancel"))
         except Exception:
             return False

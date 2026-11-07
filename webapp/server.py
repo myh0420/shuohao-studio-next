@@ -166,31 +166,67 @@ def _is_within(child, parent):
 # JOBS_DIR/<jid>.json（镜像），任一成功即不丢；启动时 SQLite 可用则双向对账
 # （用 JSON 补回静默丢失的记录、用 SQLite 修齐镜像），SQLite 彻底不可用则从
 # JSON 镜像全量恢复内存。本质是「加回原来的 JSON 存储方式做双保险 + 同步」。
-JOBS_DIR.mkdir(parents=True, exist_ok=True)
-jobs_lock = threading.Lock()
-
-# ★ 单实例锁必须在打开 jobs.db 之前取得。第二个 server.py 若在 bind 端口前
-#   就实例化 JobDB、跑迁移、再执行 _load_jobs()，会把主服务所有 running 任务
-#   标成 error 并写脏同一个库（Windows SO_REUSEADDR 甚至允许双进程同时 listen）。
-#   锁是文件句柄级的，进程被强杀会自动释放，不会留下陈旧锁文件。
-_SERVER_SINGLETON = try_singleton_lock(JOBS_DIR / "server.lock")
-
+# ★ P6（2026-11-08）：以上「有 I/O / 锁副作用」的组装动作全部收进 init_runtime()。
+#   模块导入时只准备纯内存占位 —— import server 不再 mkdir、不抢 server.lock、
+#   不建 jobs.db、不跑迁移、不起线程。领域函数与 HTTP handler 因此可以直接
+#   import 单测，验证不必再用 AST 把函数抠到隔离 globals 里 exec。
 from jobdb import JobDB  # noqa: E402
-JOBDB = JobDB(JOBS_DIR / "jobs.db")
-if not JOBDB.ok:
-    print("   ⚠ SQLite 任务库初始化失败：%s（任务状态将无法持久化）" % JOBDB._last_error)
-try:
-    # 库完全为空时先把历史 JSON 灌进来（全新安装/删库重建的场景）
-    _migrated = JOBDB.migrate_from_jobs_dir(JOBS_DIR)
-    if _migrated:
-        print("   ⓘ 已从 .jobs/*.json 迁移 %d 个任务到 SQLite" % _migrated)
-    # 一次性收敛：JSON 里的任务成为唯一 active 集合，DB 里其余历史镜像软归档
-    _imp, _arch, _ran = JOBDB.consolidate_from_json(JOBS_DIR)
-    if _ran:
-        print("   ⓘ SQLite 单源切换：%d 条 active，%d 条历史镜像已软归档（数据未删）"
-              % (_imp, _arch))
-except Exception as _e:
-    print("   ⚠ 任务库迁移异常：%s" % str(_e)[:200])
+
+jobs_lock = threading.Lock()      # 纯内存，无副作用
+JOBDB = None                      # init_runtime() 里绑定 JobDB 实例
+_SERVER_SINGLETON = None          # init_runtime() 里取得单实例锁
+_RUNTIME_READY = False            # 显式组装是否完成（重入保护）
+
+
+def init_runtime(jobs_dir=None):
+    """P6 Composition Root：显式组装运行时资源，只由 main()（或单测）调用。
+
+    import 本模块不会执行这里任何一行。顺序硬约束：先 mkdir → 先取单实例锁，
+    再打开 SQLite（否则第二个 server.py 会在 bind 端口前把 running 任务标 error）。
+    返回 True 表示组装完成；False 表示已有实例在跑，调用方应直接退出。
+    """
+    global JOBS_DIR, JOBDB, _SERVER_SINGLETON, _RUNTIME_READY
+    if _RUNTIME_READY:
+        return True
+    import app_state as _app_state
+    if jobs_dir is not None:
+        JOBS_DIR = Path(jobs_dir)
+        # app_state 是路径常量的单一归属；board.py 按值绑定过 JOBS_DIR，一并显式注入
+        _app_state.JOBS_DIR = JOBS_DIR
+        import board as _board
+        _board.JOBS_DIR = JOBS_DIR
+    else:
+        JOBS_DIR = _app_state.JOBS_DIR
+    JOBS_DIR.mkdir(parents=True, exist_ok=True)
+
+    # ★ 单实例锁必须在打开 jobs.db 之前取得。取锁失败立刻返回，连库都不碰，
+    #   避免第二个进程跑迁移/对账写脏主服务的 jobs.db（旧版取锁失败仍会建库）。
+    #   锁是文件句柄级的，进程被强杀会自动释放，不会留下陈旧锁文件。
+    _SERVER_SINGLETON = try_singleton_lock(JOBS_DIR / "server.lock")
+    if _SERVER_SINGLETON is None:
+        return False
+
+    JOBDB = JobDB(JOBS_DIR / "jobs.db")
+    if not JOBDB.ok:
+        print("   ⚠ SQLite 任务库初始化失败：%s（任务状态将无法持久化）" % JOBDB._last_error)
+    try:
+        # 库完全为空时先把历史 JSON 灌进来（全新安装/删库重建的场景）
+        _migrated = JOBDB.migrate_from_jobs_dir(JOBS_DIR)
+        if _migrated:
+            print("   ⓘ 已从 .jobs/*.json 迁移 %d 个任务到 SQLite" % _migrated)
+        # 一次性收敛：JSON 里的任务成为唯一 active 集合，DB 里其余历史镜像软归档
+        _imp, _arch, _ran = JOBDB.consolidate_from_json(JOBS_DIR)
+        if _ran:
+            print("   ⓘ SQLite 单源切换：%d 条 active，%d 条历史镜像已软归档（数据未删）"
+                  % (_imp, _arch))
+    except Exception as _e:
+        print("   ⚠ 任务库迁移异常：%s" % str(_e)[:200])
+
+    # JobStore 对象身份在 import 时就固定并已注入取消层；这里只换 db，绝不换对象，
+    # 否则 job_runtime.jobs / pipeline 会指向旧 store，状态静默分裂。
+    jobs.bind_db(JOBDB)
+    _RUNTIME_READY = True
+    return True
 
 
 class JobStore(MutableMapping):
@@ -205,9 +241,19 @@ class JobStore(MutableMapping):
       启动重载时那会把整个数据库删空。
     """
 
-    def __init__(self, db):
+    def __init__(self, db=None):
+        # P6：导入期先造空壳（零 I/O），db 由 init_runtime() 通过 bind_db() 注入
         self._db = db
         self._cache = {}
+
+    def bind_db(self, db):
+        """P6：显式注入 JobDB，保持 JobStore 对象身份不变。
+
+        取消层（job_runtime）与编排层（pipeline）持有的是同一个 store 引用，
+        换 db 时绝不能换成新 store，否则两处状态静默分裂。
+        """
+        self._db = db
+        return self
 
     def __getitem__(self, jid):
         return self._cache[jid]
@@ -232,7 +278,8 @@ class JobStore(MutableMapping):
         return len(self._cache)
 
     def __repr__(self):
-        return "<JobStore %d jobs, db=%s>" % (len(self._cache), self._db.db_path)
+        return "<JobStore %d jobs, db=%s>" % (
+            len(self._cache), getattr(self._db, "db_path", None))
 
     def clear(self):
         """只清运行态缓存，绝不动数据库（启动重载用）。"""
@@ -244,9 +291,10 @@ class JobStore(MutableMapping):
         return len(self._cache)
 
 
-jobs = JobStore(JOBDB)   # id → job dict；持久化由 JobStore 代理到 SQLite
+jobs = JobStore(JOBDB)   # P6：先造空壳；init_runtime() 里 bind_db() 只换 db 不换对象
 
-# P4：把同一个 JobStore 引用注入取消层，避免 job_runtime 与 server 状态分裂
+# P4：把同一个 JobStore 引用注入取消层，避免 job_runtime 与 server 状态分裂。
+# P6：改在导入期完成注入（纯赋值、零副作用）；之后 bind_db() 不改变对象身份。
 bind_jobs(jobs, jobs_lock)
 
 
@@ -2961,8 +3009,9 @@ def main():
     ap.add_argument('--host', default='127.0.0.1', help='绑定地址（默认 127.0.0.1）')
     args = ap.parse_args()
 
-    # 单实例锁在模块导入时已取得（早于 JobDB 初始化），这里只检查。
-    if _SERVER_SINGLETON is None:
+    # P6：运行时资源在此显式组装（import 时零副作用）。init_runtime() 内部
+    # 先取单实例锁再打开 jobs.db；取锁失败直接退出，连库都不碰。
+    if not init_runtime():
         print("ⓘ 已有一个 Web 服务实例在运行（.jobs/server.lock 被占用）。")
         print("  本进程直接退出，避免误标运行中的任务、双写 jobs.db 或抢占同一产出目录。")
         return
