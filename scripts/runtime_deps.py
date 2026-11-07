@@ -5,7 +5,7 @@ runtime_deps.py —— 运行时依赖解析与预检（跨平台，仅标准库
 
 为什么需要它：
   裸机（Windows/macOS/Linux）与容器（Docker）里 ffmpeg / node 的落点完全不同。
-  过去 _find_ffmpeg() 里硬编码了 E:/mayuh/AI/OpenMontage/... 这类绝对路径，
+  过去 _find_ffmpeg() 里硬编码了 <项目根>/tools/... 这类绝对路径，
   换台机器或进容器就找不到。本模块把「找依赖」变成一条有优先级的统一链路，
   并提供机器可读的预检报告，供 webapp 的「运行环境」卡片直接展示。
 
@@ -35,10 +35,9 @@ from pathlib import Path
 IS_WIN = os.name == "nt"
 EXE_EXT = ".exe" if IS_WIN else ""
 
-# 老环境兜底路径：只在前面全部未命中时才用，避免污染新机器的解析结果。
-_LEGACY_FFMPEG_HINTS = [
-    r"E:/mayuh/AI/OpenMontage/tools/ffmpeg",
-]
+# 老环境兜底路径：只在前面全部未命中时才用，指向仓库内的 tools/ffmpeg，
+# 不再硬编码本机绝对路径（如需自定义，设环境变量 FFMPEG_BIN / FFMPEG_PATH）。
+_LEGACY_FFMPEG_HINTS = []
 
 
 def project_root() -> Path:
@@ -99,7 +98,7 @@ def _candidates(bin_name: str, env_names: tuple[str, ...]):
         yield ("PATH", p)
 
     if IS_WIN:
-        for hint in _LEGACY_FFMPEG_HINTS:
+        for hint in [str(project_root() / "tools" / "ffmpeg")]:
             p = _existing_file(Path(hint) / (bin_name + EXE_EXT))
             if p:
                 yield ("legacy", p)

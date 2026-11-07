@@ -1,4 +1,5 @@
 @echo off
-set "PY=C:\Users\mayuh\.workbuddy\binaries\python\versions\3.13.12\python.exe"
-set "ADAPTER=E:\mayuh\AI\shuohao-studio-next\skills\character-refs\scripts\agnes_charrefs_adapter.py"
+rem 解释器不硬编码本机路径：优先用环境变量 SHUOHAO_PYTHON，否则退回 PATH 的 python。
+if defined SHUOHAO_PYTHON (set "PY=%SHUOHAO_PYTHON%") else (set "PY=python")
+set "ADAPTER=%~dp0agnes_charrefs_adapter.py"
 "%PY%" "%ADAPTER%" %*

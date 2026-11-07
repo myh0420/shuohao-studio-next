@@ -27,6 +27,9 @@ import subprocess
 import sys
 from pathlib import Path
 
+# 仓库根目录（本文件位于 <root>/scripts/），用于定位仓库内 tools/ffmpeg 等本地依赖。
+REPO_ROOT = Path(__file__).resolve().parent.parent
+
 # 统一的依赖解析（裸机 / 容器 / 离线分发自适应）。
 # 本模块可能被 webapp 以 `from grade_concat import ...` 方式加载，此时 scripts/ 已在
 # sys.path 里；也支持 `python grade_concat.py` 直接跑，故做一次兜底插入。
@@ -67,8 +70,8 @@ def _find_ffmpeg():
         p = shutil.which(name)
         if p:
             return p
-    for cand in (r"E:/mayuh/AI/OpenMontage/tools/ffmpeg/ffmpeg.exe",
-                r"E:/mayuh/AI/OpenMontage/tools/ffmpeg/ffmpeg"):
+    for cand in (str(REPO_ROOT / "tools" / "ffmpeg" / "ffmpeg.exe"),
+                str(REPO_ROOT / "tools" / "ffmpeg" / "ffmpeg")):
         if os.path.exists(cand):
             return cand
     return None

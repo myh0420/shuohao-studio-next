@@ -6,7 +6,7 @@
 ' Style 0 (SW_HIDE) hides the Electron main window too: process alive but no
 ' window appears. Do not add --enable-logging=stderr: it attaches the parent
 ' console, so closing cmd kills the desktop and Chinese output turns to mojibake.
-' App logs go to E:/mayuh/AI/.electron-logs/run-<ts>.log with UTF-8 BOM.
+' App logs go to the .electron-logs/ folder (sibling of the repo) with UTF-8 BOM.
 
 Set fso = CreateObject("Scripting.FileSystemObject")
 scriptDir = fso.GetParentFolderName(WScript.ScriptFullName)

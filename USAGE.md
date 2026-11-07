@@ -47,7 +47,7 @@
 ### 准备工作
 
 ```bash
-cd E:/mayuh/AI/shuohao-studio-next
+cd <repo-root>
 WORK=examples/我的短剧    # 你自己的工作目录
 mkdir -p $WORK/{outline,characters,art,script,staging,storyboard,cast,frames}
 ```
@@ -777,10 +777,10 @@ webapp\start-desktop.bat      # 首次会自动 npm install electron（npmmirror
 - 8765 已有服务 → **复用**（但若不是本桌面拉起的进程，关窗时也会一并清理，避免旧 server 残留导致下次又复用旧代码）；没有 → 自动用 `python server.py --port 8765` 拉起，退出时连带清理。
 - **报告/分镜报告/合集链接开独立报告窗口**（2026-11-06 修复）：Electron 的 `setWindowOpenHandler` 对 `target="_blank"` 返回 `deny` 就是「什么都不发生」，旧版只把外链交给系统浏览器、站内链接全 deny，于是点「📄 报告」没有任何反应。现 `routeWindowOpen()` 把 `http://127.0.0.1:8765/...` 交给 `openAuxWindow()` 开子窗口（子窗口自身的外链仍走系统浏览器），关主窗口时一并关闭所有报告窗口；日志新增 `[AUX]` 频道。
 - 关掉桌面时 8765 也会被清理，若浏览器里还开着旧页面，列表是缓存、报告链接必然打不开。现任务列表顶部会在连续 2 次轮询失败后显示红字提示，说明需要重新启动服务。
-- 解释器锁定：`startServer()` 优先用已验证的 `C:\Users\mayuh\.workbuddy\binaries\python\versions\3.13.12.old.29728\python.exe`，PATH 上的 Python 3.14 仅作兜底（避免 3.14 起不来导致 40s 超时）。
-- 控制台日志带**实例标识 + 角色频道**：每行形如 `[shuohao-electron shuohao-studio-next@5664#a1b2c3] [MAIN] …` / `[SERVER pid=12345] …`；`[MAIN]`=主进程、`[SERVER]`=python 服务、`[REUSE]`=复用外部服务、`[RENDERER]`=网页窗口。多桌面/多 electron 同时跑时靠 PID+SID 区分谁是谁。完整日志落 `E:\mayuh\AI\.electron-logs\run-<ts>.log`（不占 C 盘）。
-- 缓存/用户数据全部落 `E:/mayuh/AI/`（不写 C 盘）；`ELECTRON_RUN_AS_NODE` 会被启动器清除。
-- **启动器行为（2026-11-05 修正）**：双击 `start-desktop.bat` 后，bat 通过 `webapp/launch-desktop.vbs`（`WScript.Shell.Run(..., 1, False)` —— **正常显示窗口** + 异步不等待）**独立**拉起 electron。bat 的 cmd 控制台**会立即自动消失**（bat 末尾直接 `exit`，与窗口样式无关），之后没有任何 cmd 窗口残留；electron 的父进程由系统接管（不是 cmd），因此**关闭任何 cmd/控制台窗口都绝不会影响已弹出的桌面**。应用层日志统一写 `E:\mayuh\AI\.electron-logs\run-<ts>.log`（已带 UTF-8 BOM，记事本/VS Code 打开中文正常），不再依赖 cmd 控制台输出。
+- 解释器锁定：`startServer()` 优先用已验证的 `<本地 Python 3.13 解释器（路径因机而异，运行时从环境变量/本地配置读取）>`，PATH 上的 Python 3.14 仅作兜底（避免 3.14 起不来导致 40s 超时）。
+- 控制台日志带**实例标识 + 角色频道**：每行形如 `[shuohao-electron shuohao-studio-next@5664#a1b2c3] [MAIN] …` / `[SERVER pid=12345] …`；`[MAIN]`=主进程、`[SERVER]`=python 服务、`[REUSE]`=复用外部服务、`[RENDERER]`=网页窗口。多桌面/多 electron 同时跑时靠 PID+SID 区分谁是谁。完整日志落 `<repo-root>/../.electron-logs\run-<ts>.log`（不占 C 盘）。
+- 缓存/用户数据全部落 `<repo-root>/../`（不写 C 盘）；`ELECTRON_RUN_AS_NODE` 会被启动器清除。
+- **启动器行为（2026-11-05 修正）**：双击 `start-desktop.bat` 后，bat 通过 `webapp/launch-desktop.vbs`（`WScript.Shell.Run(..., 1, False)` —— **正常显示窗口** + 异步不等待）**独立**拉起 electron。bat 的 cmd 控制台**会立即自动消失**（bat 末尾直接 `exit`，与窗口样式无关），之后没有任何 cmd 窗口残留；electron 的父进程由系统接管（不是 cmd），因此**关闭任何 cmd/控制台窗口都绝不会影响已弹出的桌面**。应用层日志统一写 `<repo-root>/../.electron-logs\run-<ts>.log`（已带 UTF-8 BOM，记事本/VS Code 打开中文正常），不再依赖 cmd 控制台输出。
   - ⚠️ **坑（2026-11-05 二次修复）**：VBS 的 `Run` 窗口样式**绝不能用 `0`（SW_HIDE）**——那会把 electron 主窗口也一起隐藏，表现为「cmd 闪退、桌面却不弹」（进程活着、日志也说已显示，但窗口被隐藏）。必须用 `1`（SW_NORMAL）。electron 是 GUI 程序，要给它可见窗口样式。
 
 > **2026-11-05 修复速览**（详见 [INTEGRATION.md Phase 6](INTEGRATION.md)）：
@@ -806,7 +806,7 @@ webapp\start-desktop.bat      # 首次会自动 npm install electron（npmmirror
 >   附带发现：该 run 的 90 段视频**全部失败**（19 段卡满 300s 超时 + 71 段被终止），`frames/*.mp4` 产出 0。日志显示视频模型 `限流 429`（30s/45s 各重试一次），且 seedance / ark / minimax_h3 都「无可用 key」，兜底链实际只有 agnes 一路 —— 属于视频 Key 配额问题，与停止逻辑无关。
 
 > - **视频兜底链 / 429 重试全链路排查（2026-11-05，任务 b6c2282f 续查）**：90 段视频产出 0 个 mp4，逐层核对后确认不是单个任务的数据问题，而是五层叠加：
->   ① **上游只剩一条且几乎全忙**：`E:/mayuh/AI/gateways/video/video-config.json` 中 `zhipu-video` / `novai-video` 两组 `enabled: false`，agnes 付费成员 `agnes-video-2.5` 也 `enabled: false`，实际只剩 `agnes-video-2.5-flash` 一把免费 key；`video-key-stats.json` 记录 1108 次调用仅 8 次成功、1081 次 `queue_full`（97.6%）。
+>   ① **上游只剩一条且几乎全忙**：`<repo-root>/../gateways/video/video-config.json` 中 `zhipu-video` / `novai-video` 两组 `enabled: false`，agnes 付费成员 `agnes-video-2.5` 也 `enabled: false`，实际只剩 `agnes-video-2.5-flash` 一把免费 key；`video-key-stats.json` 记录 1108 次调用仅 8 次成功、1081 次 `queue_full`（97.6%）。
 >   ② **故障转移链是空的**：`failover.video_order` 写了 6 个，但 `seedance` 凭据是占位 `fal-test`、`ark`/`minimax_h3` 未配置（日志三行「跳过 xxx（无可用 key）」），`agnes` 官方直连与 8789 网关是**同一个上游同一个队列**，`comfyui_local` 本机 8188 未启动。
 >   ③ **重试预算远大于单段 300s 硬超时**：网关 `queue_full_retry=3 × 30s` + 提交最长 240s、客户端 429 退避 15/30/45/60s、异步轮询上限 800s；第一个 provider 就吃满 300s，后面的备用模型从未被走到。
 >   ④ **网关把「冷却中」误判成「配额耗尽」**：`_submit()` 的 cooldown 分支没给 attempt 打 `transient` 标记 → `all_congested=False` → 120s 冷却被回成 `429 insufficient_quota「所有视频上游均不可用 (已尝试 0 个)」`。

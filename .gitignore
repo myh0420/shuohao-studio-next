@@ -63,6 +63,8 @@ webapp/credentials.json
 # 本机实配（含 agnes_api_key 明文）+ 主密钥；用 *.example.json 占位提交
 webapp/config.json
 webapp/master_key.json
+# 本地运行配置（含本机 Python 解释器路径等，因机而异，绝不入库）
+webapp/electron/local-config.json
 # 各类备份文件
 *.bak
 # 旧版脚本归档（已被现行 gen_frames_v3.py / tenview_spec.py 取代，仅本地留底不入库）

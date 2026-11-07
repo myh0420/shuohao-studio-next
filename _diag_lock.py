@@ -3,8 +3,8 @@ import ctypes
 from ctypes import wintypes, byref, c_uint, c_ulong, c_wchar, Structure
 
 TARGETS = [
-    r"E:\mayuh\AI\shuohao-studio-next\output\run-1793416215\input.txt",
-    r"E:\mayuh\AI\shuohao-studio-next\webapp\.jobs\4a37ae78.json",
+    r"output\run-1793416215\input.txt",
+    r"webapp\.jobs\4a37ae78.json",
 ]
 
 

@@ -1,4 +1,6 @@
 #!/usr/bin/env python
+from pathlib import Path
+REPO_ROOT = Path(__file__).resolve().parent
 # -*- coding: utf-8 -*-
 """
 run-1793416215 续跑守护：
@@ -13,9 +15,9 @@ import urllib.request, json, time, subprocess, sys, os
 
 API = "http://127.0.0.1:8765"
 JID = "4a37ae78"
-WEBAPP_DIR = r"E:\mayuh\AI\shuohao-studio-next\webapp"
-WEBAPP_LOG = r"E:\mayuh\AI\shuohao-studio-next\webapp_run.log"
-MON_LOG = r"E:\mayuh\AI\shuohao-studio-next\resume_monitor.log"
+WEBAPP_DIR = REPO_ROOT / "webapp"
+WEBAPP_LOG = REPO_ROOT / "webapp_run.log"
+MON_LOG = REPO_ROOT / "resume_monitor.log"
 MAX_RESTARTS = 400
 POLL = 60
 

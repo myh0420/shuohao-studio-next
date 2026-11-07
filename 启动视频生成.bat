@@ -1,7 +1,7 @@
 @echo off
 chcp 65001 >nul
 title 视频生成自动重试 - 请保持窗口打开
-cd /d E:\mayuh\AI\shuohao-studio-next
+cd /d "%~dp0"
 
 echo ========================================
 echo  平安如意渡仙途 - 视频生成自动重试

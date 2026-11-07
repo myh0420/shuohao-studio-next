@@ -20,8 +20,8 @@ novel file path plus the basic parameters.
 
 | Parameter | Example | Note |
 | --- | --- | --- |
-| Novel file | `E:\Work\小说\尘镜归墟\xxx.docx` | docx or txt |
-| Project dir | `E:\Work\小说\尘镜归墟\短剧制作\` | outputs land here |
+| Novel file | `<你的小说目录>/尘镜归墟/xxx.docx` | docx or txt |
+| Project dir | `<你的小说目录>/尘镜归墟/短剧制作\` | outputs land here |
 | Episode count | 5 | |
 | Duration per episode | 2 min | |
 | Genre | xianxia | determines the hook types |

@@ -22,10 +22,10 @@
 ### Windows (PowerShell)
 
 ```powershell
-cd E:\mayuh\AI\shuohao-studio-next\scripts
+cd <repo-root>\scripts
 .\run-full-pipeline.ps1 `
-  -Novel "E:\Work\小说\尘镜归墟\novel.txt" `
-  -Output "E:\Work\小说\尘镜归墟\短剧制作" `
+  -Novel "<你的小说目录>/尘镜归墟/novel.txt" `
+  -Output "<你的小说目录>/尘镜归墟/短剧制作" `
   -Episodes 5 `
   -EpisodeSeconds 120 `
   -Genre "仙侠古风" `
@@ -278,7 +278,7 @@ python generate-video.py --prompt-text "你的提示词" --out output.mp4 --dura
 
 ```powershell
 # Windows：双击启动
-cd E:\mayuh\AI\shuohao-studio-next\webapp
+cd <repo-root>\webapp
 .\start-webapp.bat
 
 # 或命令行

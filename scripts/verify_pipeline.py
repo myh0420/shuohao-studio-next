@@ -1,4 +1,6 @@
 #!/usr/bin/env python3
+from pathlib import Path
+REPO_ROOT = Path(__file__).resolve().parent.parent
 """Clean verification of the deterministic pipeline via the web API.
 Starts nothing itself; expects a server already listening on BASE.
 """
@@ -13,7 +15,7 @@ for k in ("http_proxy", "https_proxy", "HTTP_PROXY", "HTTPS_PROXY"):
     os.environ.pop(k, None)
 
 BASE = "127.0.0.1:8799"
-ROOT = "E:/mayuh/AI/shuohao-studio-next"
+ROOT = REPO_ROOT
 
 def req(method, path, body=None):
     conn = http.client.HTTPConnection("127.0.0.1", 8799, timeout=30)

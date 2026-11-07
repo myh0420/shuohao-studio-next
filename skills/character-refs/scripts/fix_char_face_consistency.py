@@ -27,7 +27,9 @@ from PIL import Image
 API_URL = "https://apihub.agnes-ai.com/v1/images/generations"
 MODEL = "agnes-image-2.5-flash"
 
-REFS = "E:/Work/小说/平安如意渡仙途/短剧制作/character-refs"
+# 角色参考图目录：不硬编码本机路径，按项目用环境变量 CHAR_REFS_DIR 指定；
+# 未设置时回落到相对路径 character-refs（从运行目录解析）。
+REFS = os.environ.get("CHAR_REFS_DIR", "character-refs")
 # 处理用户标记的 3 个角色 + 平安（关建帧平安特写暴露 face-front 漂移，须同步锁定）
 CHARS = ["执法长老", "夺念死士", "青阳宗弟子群", "平安"]
 # 要重出的视图（不含 front-full，front-full 是锚点不重出）

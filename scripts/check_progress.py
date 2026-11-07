@@ -1,11 +1,13 @@
 #!/usr/bin/env python3
+from pathlib import Path
+REPO_ROOT = Path(__file__).resolve().parent.parent
 # -*- coding: utf-8 -*-
 """检查关键帧生成进度"""
 import json
 import os
 from datetime import datetime
 
-BASE = 'E:/mayuh/AI/shuohao-studio-next/output/run-1792845435'
+BASE = REPO_ROOT / "output" / "run-1792845435"
 BOARD = f'{BASE}/storyboard/board.json'
 FRAMES_DIR = f'{BASE}/frames'
 

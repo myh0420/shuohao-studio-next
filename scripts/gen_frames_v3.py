@@ -1,3 +1,5 @@
+from pathlib import Path
+REPO_ROOT = Path(__file__).resolve().parent.parent
 """
 重新生成全部关键帧 - 使用正确的角色十视图和场景图
 """
@@ -9,27 +11,27 @@ import time
 
 API_KEY = os.environ.get('AGNES_API_KEY', '')
 URL = 'https://apihub.agnes-ai.com/v1/images/generations'
-BASE_DIR = r'E:/mayuh/AI/shuohao-studio-next/output/run-1792845435/frames'
+BASE_DIR = REPO_ROOT / "output" / "run-1792845435" / "frames"
 
 # Load board.json
-with open(r'E:/mayuh/AI/shuohao-studio-next/output/run-1792845435/storyboard/board.json', 'r', encoding='utf-8') as f:
+with open(REPO_ROOT / "output" / "run-1792845435" / "storyboard" / "board.json", 'r', encoding='utf-8') as f:
     board = json.load(f)
 
 # Scene mapping
 SCENE_PATHS = {
-    1: r'E:/mayuh/AI/shuohao-studio-next/output/run-1792845435/frames/scenes/青阳宗演武台.png',
-    2: r'E:/mayuh/AI/shuohao-studio-next/output/run-1792845435/frames/scenes/后山思过崖.png',
-    3: r'E:/mayuh/AI/shuohao-studio-next/output/run-1792845435/frames/scenes/青阳宗主殿.png',
-    4: r'E:/mayuh/AI/shuohao-studio-next/output/run-1792845435/frames/scenes/青阳城上空.png',
+    1: REPO_ROOT / "output" / "run-1792845435" / "frames" / "scenes" / "青阳宗演武台.png",
+    2: REPO_ROOT / "output" / "run-1792845435" / "frames" / "scenes" / "后山思过崖.png",
+    3: REPO_ROOT / "output" / "run-1792845435" / "frames" / "scenes" / "青阳宗主殿.png",
+    4: REPO_ROOT / "output" / "run-1792845435" / "frames" / "scenes" / "青阳城上空.png",
 }
 
 # Character ten-view mapping - use latest versions
 CHAR_TENVIEW = {
-    'C01': r'E:/mayuh/AI/shuohao-studio-next/output/run-1792845435/cast/平安/default/ten-view.v29.png',
-    'C02': r'E:/mayuh/AI/shuohao-studio-next/output/run-1792845435/cast/如意/default/ten-view.v15.png',
-    'C03': r'E:/mayuh/AI/shuohao-studio-next/output/run-1792845435/cast/玄衡叟/default/ten-view.v15.png',
-    'C04': r'E:/mayuh/AI/shuohao-studio-next/output/run-1792845435/cast/执法长老/default/ten-view.v21.png',
-    'C05': r'E:/mayuh/AI/shuohao-studio-next/output/run-1792845435/cast/死士首领/default/ten-view.v19.png',
+    'C01': REPO_ROOT / "output" / "run-1792845435" / "cast" / "平安" / "default" / "ten-view.v29.png",
+    'C02': REPO_ROOT / "output" / "run-1792845435" / "cast" / "如意" / "default" / "ten-view.v15.png",
+    'C03': REPO_ROOT / "output" / "run-1792845435" / "cast" / "玄衡叟" / "default" / "ten-view.v15.png",
+    'C04': REPO_ROOT / "output" / "run-1792845435" / "cast" / "执法长老" / "default" / "ten-view.v21.png",
+    'C05': REPO_ROOT / "output" / "run-1792845435" / "cast" / "死士首领" / "default" / "ten-view.v19.png",
 }
 
 # 最新 ten-view 的最大修改时间, 用作"已是最新版"的判断基准

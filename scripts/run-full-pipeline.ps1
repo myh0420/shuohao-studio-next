@@ -8,7 +8,7 @@
 #   5. 最终合成报告（含 QC 面板）
 #
 # 用法：
-#   ./run-full-pipeline.ps1 -Novel "E:\Work\小说\尘镜归墟\novel.txt" -Episodes 5 -EpisodeSeconds 120 -Genre "仙侠古风" -Look xianxia-cinematic -Output "E:\Work\小说\尘镜归墟\短剧制作"
+#   ./run-full-pipeline.ps1 -Novel "<你的小说目录>\尘镜归墟\novel.txt" -Episodes 5 -EpisodeSeconds 120 -Genre "仙侠古风" -Look xianxia-cinematic -Output "<你的小说目录>\尘镜归墟\短剧制作"
 #
 # 电影质感（去 AI 图感）开关：
 #   -VideoGrade   <bool, 默认 $true>   ⑨ 单段视频生成后是否重编码加电影质感

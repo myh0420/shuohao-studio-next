@@ -30,8 +30,8 @@ try {
   app.commandLine.appendSwitch('enable-unsafe-swiftshader');
 } catch { /* 某些开关老版本不支持，忽略 */ }
 
-// ── 启动诊断日志（落 E 盘，不占 C 盘）──
-const LOG_DIR = 'E:\\mayuh\\AI\\.electron-logs';
+// ── 启动诊断日志（落在仓库同级的数据目录，不占 C 盘；相对仓库根定位，避免硬编码本机路径）──
+const LOG_DIR = require('path').join(__dirname, '..', '..', '..', '.electron-logs');
 const LOG_FILE = require('path').join(LOG_DIR, `run-${Date.now()}.log`);
 try { require('fs').mkdirSync(LOG_DIR, { recursive: true }); } catch { /* ignore */ }
 // 写 UTF-8 BOM（仅文件首次创建时），让 GBK 默认查看器（记事本/Windows 控制台）也能正确显示中文，
@@ -65,7 +65,7 @@ process.on('unhandledRejection', (e) => showFatal('未处理的 Promise 拒绝',
 // 全部重定向到 E 盘。
 // ⚠ 只重定向 userData 不够：Chromium 的 HTTP 缓存（Local\Electron\Cache）仍会落在 C 盘，
 //   实测单次冒烟就写出 1GB。必须同时设 sessionData + disk-cache-dir。
-const ELECTRON_HOME = 'E:\\mayuh\\AI\\.electron-userdata\\shuohao-studio';
+const ELECTRON_HOME = require('path').join(__dirname, '..', '..', '..', '.electron-userdata', 'shuohao-studio');
 try {
   const fs = require('fs');
   fs.mkdirSync(ELECTRON_HOME, { recursive: true });
@@ -125,9 +125,15 @@ function findListenerPid(port) {
 
 function startServer() {
   // 优先用本机已知的可用解释器（与 WorkBuddy 同款的 3.13.12）；PATH 上的 `python` 可能指向
-  // 不兼容的 3.14，导致 server.py 依赖缺失起不来。已知路径不存在时退回 PATH 的 python/python3。
-  const KNOWN_PY = 'C:\\Users\\mayuh\\.workbuddy\\binaries\\python\\versions\\3.13.12.old.29728\\python.exe';
-  const py = fs.existsSync(KNOWN_PY) ? KNOWN_PY : (process.platform === 'win32' ? 'python' : 'python3');
+  // 不兼容的 3.14，导致 server.py 依赖缺失起不来。解释器路径不硬编码：依次读环境变量
+  // SHUOHAO_PYTHON、本地配置 webapp/electron/local-config.json 的 pythonPath；都没有则退回 PATH 的 python/python3。
+  let KNOWN_PY = process.env.SHUOHAO_PYTHON;
+  if (!KNOWN_PY) {
+    try {
+      KNOWN_PY = JSON.parse(require('fs').readFileSync(require('path').join(__dirname, 'local-config.json'), 'utf8')).pythonPath;
+    } catch { /* 无本地配置则用 PATH */ }
+  }
+  const py = (KNOWN_PY && fs.existsSync(KNOWN_PY)) ? KNOWN_PY : (process.platform === 'win32' ? 'python' : 'python3');
   // 子进程环境：强制 Python stdout/stderr 走 utf-8，避免 Windows GBK 管道下
   // server.py 打印 emoji 触发 UnicodeEncodeError 让服务秒退；同时清掉从宿主
   // （如 WorkBuddy）继承的 ELECTRON_RUN_AS_NODE，避免污染 python 派生的 node 子进程。
@@ -198,7 +204,7 @@ animation:slide 1.4s ease-in-out infinite}
 small{display:block;margin-top:16px;color:#9aa6bd;font-size:12px}
 </style></head><body><div class="card">
 <h1>短剧制作流水线</h1><p>正在启动本地服务，请稍候…<br>窗口已就绪，页面稍后自动切换。</p>
-<div class="bar"><i></i></div><small>日志目录 E:/mayuh/AI/.electron-logs/</small>
+<div class="bar"><i></i></div><small>日志目录：仓库同级 .electron-logs/</small>
 </div></body></html>`;
 const STARTUP_URL = 'data:text/html;charset=utf-8,' + encodeURIComponent(STARTUP_HTML);
 

@@ -1,4 +1,6 @@
 #!/usr/bin/env python3
+from pathlib import Path
+REPO_ROOT = Path(__file__).resolve().parent.parent
 # -*- coding: utf-8 -*-
 """视频生成自动重试 - 硬编码绝对路径"""
 
@@ -11,7 +13,7 @@ import urllib.error
 from datetime import datetime
 
 # 硬编码绝对路径
-ROOT = r'E:\mayuh\AI\shuohao-studio-next'
+ROOT = REPO_ROOT
 RUN_DIR = os.path.join(ROOT, 'output', 'run-1792845435')
 BOARD_FILE = os.path.join(RUN_DIR, 'storyboard', 'board.json')
 CAST_DIR = os.path.join(RUN_DIR, 'cast')

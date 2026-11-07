@@ -1,11 +1,13 @@
+from pathlib import Path
+REPO_ROOT = Path(__file__).resolve().parent.parent
 import json, os, urllib.request, time
 
 API_KEY = os.environ.get('AGNES_API_KEY', '')
 URL = 'https://apihub.agnes-ai.com/v1/images/generations'
-BASE_DIR = r'E:/mayuh/AI/shuohao-studio-next/output/run-1792845435/frames'
+BASE_DIR = REPO_ROOT / "output" / "run-1792845435" / "frames"
 
 # Load board.json
-with open(r'E:/mayuh/AI/shuohao-studio-next/output/run-1792845435/storyboard/board.json', 'r', encoding='utf-8') as f:
+with open(REPO_ROOT / "output" / "run-1792845435" / "storyboard" / "board.json", 'r', encoding='utf-8') as f:
     board = json.load(f)
 
 ep1 = board['episodes'][0]

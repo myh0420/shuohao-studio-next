@@ -1,11 +1,13 @@
 #!/usr/bin/env python3
+from pathlib import Path
+REPO_ROOT = Path(__file__).resolve().parent.parent
 # -*- coding: utf-8 -*-
 """仅重新生成缺失的帧（修复characters后）"""
 import json, os, sys, time, urllib.request, base64
 
-BASE_DIR = 'E:/mayuh/AI/shuohao-studio-next/output/run-1792845435/frames'
-BOARD = 'E:/mayuh/AI/shuohao-studio-next/output/run-1792845435/storyboard/board.json'
-TENVIEW_DIR = 'E:/mayuh/AI/shuohao-studio-next/output/run-1792845435/cast'
+BASE_DIR = REPO_ROOT / "output" / "run-1792845435" / "frames"
+BOARD = REPO_ROOT / "output" / "run-1792845435" / "storyboard" / "board.json"
+TENVIEW_DIR = REPO_ROOT / "output" / "run-1792845435" / "cast"
 API_KEY = os.environ.get('AGNES_API_KEY', '')
 URL = 'https://apihub.agnes-ai.com/v1/images/generations'
 

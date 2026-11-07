@@ -29,7 +29,9 @@ import { basename, dirname, join, relative, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 const here = dirname(fileURLToPath(import.meta.url));
-const skillsDir = 'C:/Users/mayuh/.workbuddy/skills';
+// 技能目录不硬编码本机路径：优先环境变量 SHUOHAO_SKILLS_DIR，否则按仓库布局从本脚本位置推导
+// （本文件位于 <repo>/skills/shuohao-report/scripts/，故上三级即 <repo>/skills）。
+const skillsDir = process.env.SHUOHAO_SKILLS_DIR || resolve(here, '..', '..', '..', 'skills');
 
 /* ------------------------------------------------------------------ */
 /* 面板定义                                                            */

@@ -1,4 +1,6 @@
 #!/usr/bin/env python3
+from pathlib import Path
+REPO_ROOT = Path(__file__).resolve().parent.parent
 # -*- coding: utf-8 -*-
 """验证关键帧修复状态 - 检查哪些帧需要重生成"""
 
@@ -7,7 +9,7 @@ import os
 import re
 from datetime import datetime
 
-RUN_DIR = 'E:/mayuh/AI/shuohao-studio-next/output/run-1792845435'
+RUN_DIR = REPO_ROOT / "output" / "run-1792845435"
 BOARD_FILE = os.path.join(RUN_DIR, 'storyboard/board.json')
 FRAMES_DIR = os.path.join(RUN_DIR, 'frames')
 CAST_DIR = os.path.join(RUN_DIR, 'cast')

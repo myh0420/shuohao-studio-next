@@ -1,15 +1,15 @@
 @echo off
-SET "TRACE=E:/mayuh/AI/.electron-logs\bat-trace.log"
+SET "TRACE=%~dp0..\..\.electron-logs\bat-trace.log"
 echo === BAT started %DATE:~0,10% %TIME% === >> "%TRACE%"
 echo [0] ELECTRON_RUN_AS_NODE=[%ELECTRON_RUN_AS_NODE%] >> "%TRACE%"
 set "ELECTRON_RUN_AS_NODE="
 echo [1] cleared ELECTRON_RUN_AS_NODE >> "%TRACE%"
 cd /d "%~dp0electron"
 echo [2] cwd=%CD% >> "%TRACE%"
-set "npm_config_cache=E://mayuh//AI//.npm-cache"
-set "ELECTRON_CACHE=E://mayuh//AI//.electron-cache"
+set "npm_config_cache=%~dp0..\..\.npm-cache"
+set "ELECTRON_CACHE=%~dp0..\..\.electron-cache"
 set "ELECTRON_MIRROR=https://npmmirror.com/mirrors/electron/"
-if not exist "E:/mayuh/AI/.electron-logs" mkdir "E:/mayuh/AI/.electron-logs"
+if not exist "%~dp0..\..\.electron-logs" mkdir "%~dp0..\..\.electron-logs"
 if not exist "node_modules\electron\dist\electron.exe" (
   echo [3] electron.exe NOT FOUND, npm install >> "%TRACE%"
   call npm install --registry=https://registry.npmmirror.com >> "%TRACE%" 2>&1
