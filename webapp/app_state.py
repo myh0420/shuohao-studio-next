@@ -30,6 +30,7 @@ MODELS_FILE = HERE.parent / "config" / "models.json"
 CAST_INTAKES_DIR = HERE.parent / "config" / "cast-intakes"
 CREDENTIALS_FILE = HERE / "credentials.json"
 MASTER_KEY_FILE = HERE / "master_key.json"
+JOBS_DIR = HERE / ".jobs"          # 任务记录目录；mkdir 由 server.py 启动时执行
 
 # ── 凭据常量 ──────────────────────────────────────────
 MASTER_KEY_ENV = "SHUOHAO_MASTER_KEY"

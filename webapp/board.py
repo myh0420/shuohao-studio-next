@@ -1,0 +1,1093 @@
+#!/usr/bin/env python3
+# -*- coding: utf-8 -*-
+"""分镜域（P4 从 server.py 抽出，定义与原处逐字一致）：
+⑦ 分镜切镜 / 调度与站位 / ⑨ 关键帧 / ⑨ 视频 / ⑧ 报告。
+
+依赖方向：app_state + job_runtime + story_bible + cast_anchor + grade_concat
+          → 本模块 → server。本模块不 import server，可独立 import 单测。
+"""
+import json
+import math as _math
+import os
+import re
+import subprocess
+import sys
+import uuid
+from pathlib import Path
+
+_WEBAPP_DIR = Path(__file__).parent.resolve()
+if str(_WEBAPP_DIR) not in sys.path:
+    sys.path.insert(0, str(_WEBAPP_DIR))
+
+from app_state import NODE, PROJECT_ROOT, SCRIPTS_DIR, SKILLS_DIR, JOBS_DIR
+
+# grade_concat 在 scripts/ 下；server.py 启动时插过，独立 import 时这里补上。
+if str(SCRIPTS_DIR) not in sys.path:
+    sys.path.insert(0, str(SCRIPTS_DIR))
+
+from job_runtime import (
+    _PipelineCancelled, _check_cancelled, _current_job_id, _job_cancelled, run_checked,
+)
+from story_bible import build_bible, generic_look
+from cast_anchor import looks_group as _looks_group_char
+from grade_concat import _find_ffmpeg, _grade_single_clip
+
+
+# ──────────────────────────────────────────────────────────────
+# ⑦ 分镜切镜：把 seed 骨架交给 LLM 切成 segments/cuts，
+#    再确定性构造 h3Prompt（zh），跑 validate 反馈闭环。
+# ──────────────────────────────────────────────────────────────
+SHOT_SIZES_ZH = {
+    'extreme-wide': '大远景', 'wide': '全景', 'medium': '中景',
+    'close': '特写', 'extreme-close': '大特写',
+}
+CAMERA_MOVES_ZH = {
+    'Static Shot': '固定', 'Push In': '推', 'Pull Out': '拉', 'Zoom In': '变焦推',
+    'Zoom Out': '变焦拉', 'Pan Left': '左摇', 'Pan Right': '右摇', 'Truck Left': '左移',
+    'Truck Right': '右移', 'Tilt Up': '仰摇', 'Tilt Down': '俯摇', 'Pedestal Up': '升',
+    'Pedestal Down': '降', 'Arc Shot': '环绕', 'Tracking Shot': '跟拍',
+    'Shake Slightly': '轻微晃动', 'Shake Strongly': '强烈晃动', 'POV': '主观视角',
+    'Roll Clockwise': '顺旋', 'Roll Counterclockwise': '逆旋',
+}
+
+
+def _h3_time(t):
+    t = max(0.0, float(t))
+    m = int(t // 60); s = int(t % 60); ms = int(round((t - int(t)) * 1000))
+    return f"{m:02d}:{s:02d}.{ms:03d}"
+
+
+def _as_int_pair(v):
+    try:
+        return (int(v[0]), int(v[1]))
+    except Exception:
+        return (0, 0)
+
+
+def _script_line_beats(script_file):
+    """返回 {(ep, sceneIndex): [(beatNo, text), ...]} 的台词拍，用于 h3Prompt 的 <d> 块。"""
+    try:
+        s = json.loads(Path(script_file).read_text(encoding="utf-8"))
+    except Exception:
+        return {}
+    out = {}
+    for ep in s.get("episodes") or []:
+        for i, sc in enumerate(ep.get("scenes", [])):
+            lbs = []
+            for j, b in enumerate(sc.get("flow", [])):
+                if isinstance(b, dict) and isinstance(b.get("line"), str):
+                    lbs.append((j + 1, b["line"]))
+            if lbs:
+                out[(ep.get("ep"), i + 1)] = lbs
+    return out
+
+
+def _build_h3_zh(seg, line_beats):
+    cuts = seg.get("cuts") or []
+    n = len(cuts)
+    starts = [0.0]
+    for c in cuts:
+        try:
+            starts.append(starts[-1] + float(c.get("seconds", 3)))
+        except Exception:
+            starts.append(starts[-1] + 3.0)
+    starts = starts[:-1]
+    if n <= 1:
+        align = "目标视频在 0.00 秒处完全参照图 1（来自镜头 1）。"
+    else:
+        parts = [f"图 {i+1}（来自镜头 {i+1}）对齐目标视频 {starts[i]:.2f} 秒处" for i in range(n)]
+        align = "参考图与目标视频的对齐——" + "；".join(parts) + "。"
+    blocks = []
+    for i, c in enumerate(cuts):
+        cam = CAMERA_MOVES_ZH.get(c.get("camera"), "固定")
+        if i == 0:
+            marker = "[镜头 1]"
+        else:
+            marker = f"[镜头 {i+1}] 于 {_h3_time(starts[i])}，"
+        dlg = ""
+        frm, to = _as_int_pair(c.get("beats"))
+        for (bn, txt) in line_beats:
+            if frm <= bn <= to:
+                dlg += f" <d>[Chinese] {txt}</d>"
+        blocks.append(f"{marker}{cam}，{c.get('shot','')}{dlg}")
+    desc = "\n".join(blocks)
+    sound = (seg.get("soundscape") or "").strip() or "风声与远处雾气流动声"
+    music = (seg.get("music") or "").strip() or "无"
+    return f"{align}\n\n整体视听描述：\n{desc}\n\n整体音景：{sound}\n\n非叙事配乐：{music}"
+
+
+def _validate_board(board_file, script_file, outline_file, cast_file):
+    """跑 novel-storyboard validate，返回违规列表（空=通过）。不传 --char-refs，
+    以免尚未出齐圣经卡的角色（如父亲）造成假失败。"""
+    args = [NODE, str(SKILLS_DIR / "novel-storyboard" / "scripts" / "novel-storyboard.mjs"),
+            "validate", str(board_file), "--script", str(script_file)]
+    if Path(outline_file).exists():
+        args += ["--outline", str(outline_file)]
+    if Path(cast_file).exists():
+        args += ["--cast", str(cast_file)]
+    try:
+        r = run_checked(_current_job_id(), args, timeout=120)
+    except Exception as e:
+        return [f"validate 调用失败：{e}"]
+    if r.returncode == 0:
+        return []
+    problems = []
+    for line in r.stderr.splitlines():
+        if line.startswith("  ") and line[2:].strip():
+            problems.append(line[2:].strip())
+    if not problems:
+        for line in (r.stderr + r.stdout).splitlines():
+            t = line.strip()
+            if t and not t.startswith("✓") and "通过" not in t:
+                problems.append(t)
+    return problems
+
+
+# ──────────────────────────────────────────────────────────────
+# ⑦ 分镜切镜（混合型）：LLM 只产出每镜「创意内容」平面数组，
+#    结构（节拍全覆盖 / 时长 / 分段 / 段号 / 构图字段 / h3）由代码确定性重组。
+# ──────────────────────────────────────────────────────────────
+_SHOT_SIZES = set(SHOT_SIZES_ZH.keys())
+_CAMERA_MOVES_JSCAM = {
+    'Static Shot': '固定', 'Push In': '推', 'Pull Out': '拉', 'Pan Left': '左摇',
+    'Pan Right': '右摇', 'Truck Left': '左移', 'Truck Right': '右移', 'Tilt Up': '仰摇',
+    'Tilt Down': '俯摇', 'Pedestal Up': '升', 'Pedestal Down': '降', 'Arc Shot': '环绕',
+    'Tracking Shot': '跟拍', 'Shake Slightly': '轻微晃动', 'Shake Strongly': '强烈晃动',
+    'POV': '主观视角', 'Roll Clockwise': '顺旋', 'Roll Counterclockwise': '逆旋',
+}
+_STABILITY = {'stable', 'slight-shake', 'handheld'}
+_BANNED_FOR_SHOT = [
+    re.compile(r'\d+(?:\.\d+)?\s*(?:[–\-~至到]\s*\d+(?:\.\d+)?\s*)?秒|\d{1,2}:\d{2}'),
+    re.compile(r'【镜头|镜头\s*\d'),
+    re.compile(r'@\s*\[?图片|<Picture|\[Shot|<\/?d>'),
+    re.compile(r'[{}<>（）]'),
+]
+
+
+def _line_chars(t):
+    return len(re.sub(r'\s+', '', t or ''))
+
+
+def _parse_script_beats(script_file):
+    """返回 {ep: {'targetSeconds':int, 'scenes':[{sceneIndex,sceneId,lighting,characters,props,beats:[{n,kind,seconds,text}]}]}}"""
+    try:
+        s = json.loads(Path(script_file).read_text(encoding='utf-8'))
+    except Exception:
+        return {}
+    out = {}
+    for ep in s.get('episodes', []):
+        scenes = []
+        for i, sc in enumerate(ep.get('scenes', [])):
+            beats = []
+            for j, b in enumerate(sc.get('flow', [])):
+                if isinstance(b, dict) and isinstance(b.get('line'), str):
+                    txt = b['line']
+                    beats.append({'n': j + 1, 'kind': 'line', 'seconds': round(_line_chars(txt) / 4.5, 1), 'text': txt})
+                else:
+                    act = b.get('action') if isinstance(b, dict) else str(b)
+                    beats.append({'n': j + 1, 'kind': 'action', 'seconds': 2.5, 'text': act})
+            scenes.append({'sceneIndex': i + 1, 'sceneId': sc.get('sceneId'),
+                           'lighting': sc.get('lighting', ''),
+                           'characters': sc.get('characters', []) or [],
+                           'props': sc.get('props', []) or [],
+                           'beats': beats})
+        out[ep.get('ep')] = {'targetSeconds': ep.get('targetSeconds') or 120, 'scenes': scenes}
+    return out
+
+
+def _distribute_beats(B, n):
+    """把 1..B 连续切成 n 段（每段 [from,to]，1-based，连号不漏）。"""
+    if n <= 0:
+        return []
+    bounds = []
+    for j in range(1, n + 1):
+        start = (B * (j - 1)) // n + 1
+        end = max(start, (B * j) // n)
+        bounds.append([start, end])
+    bounds[-1][1] = B
+    return [(a, b) for a, b in bounds]
+
+
+def _assign_seconds(n, T, dlg, hi=5, dialogue_ceiling=10):
+    """返回 n 个整数秒数，总和尽量贴近目标 T；每个分镜秒数 ≥ 其覆盖台词所需秒数。
+
+    - 纯画面分镜（无台词）：秒数锁定在 [2, hi]（hi 由用户「每段时长」决定，默认 5）。
+    - 带台词的分镜：允许放宽到「能装下台词」的上限 = min(dialogue_ceiling, ceil(dlg+0.3))，
+      这样 dialogue-fit 门天然成立（短剧里长台词单机位 6–10 秒是常态，不该被 2–5 秒硬压）。
+    dialogue_ceiling 默认 10，是单条长台词镜头的上限（超过则视为脚本台词本身过长，交给门提示）。
+    """
+    lo = 2
+    hi = max(lo + 1, int(hi))
+    dialogue_ceiling = max(hi + 1, int(dialogue_ceiling))
+    if n <= 0:
+        return []
+    T = max(n * lo, min(n * hi, int(round(T))))
+
+    def _dlg(i):
+        return (dlg[i] or 0) if i < len(dlg) else 0
+
+    def _cap(i):
+        # 该分镜的秒数上限：有长台词时放宽到能装下台词，否则守 hi
+        d = _dlg(i)
+        if d <= hi:
+            return hi
+        return min(dialogue_ceiling, _math.ceil(d + 0.3))
+
+    # 先按台词需求给每个分镜一个下限（带长台词者放宽到能装下）
+    vals = [max(lo, min(_cap(i), _math.ceil(_dlg(i) + 0.3))) for i in range(n)]
+    s = sum(vals)
+    # 目标秒数不得低于已分配的台词下限之和
+    T = max(s, min(T, n * hi))
+    rem = T - s
+    i = 0
+    guard = 0
+    while rem != 0 and guard < 20000:
+        guard += 1
+        if rem > 0:
+            if vals[i] < _cap(i):
+                vals[i] += 1
+                rem -= 1
+            i = (i + 1) % n
+        else:
+            if vals[i] > lo:
+                vals[i] -= 1
+                rem += 1
+            i = (i + 1) % n
+    return vals
+
+
+def _group_segments(slots, max_sec=15, max_cuts=5):
+    segs = []
+    cur = []
+    cur_sec = 0
+    for c in slots:
+        if cur and (cur_sec + c['seconds'] > max_sec or len(cur) >= max_cuts
+                    or cur[0]['sceneIndex'] != c['sceneIndex']):
+            segs.append(cur)
+            cur = []
+            cur_sec = 0
+        cur.append(c)
+        cur_sec += c['seconds']
+    if cur:
+        segs.append(cur)
+    return segs
+
+
+def _sanitize_shot(shot, banned):
+    s = shot or ''
+    for rx in _BANNED_FOR_SHOT:
+        s = rx.sub('', s)
+    for name in banned:
+        s = s.replace(name, '')
+    return re.sub(r'\s+', ' ', s).strip()
+
+
+def _fix_cut(cut, scene_chars, banned, scene_ctx=None):
+    size = cut.get('size')
+    if size not in _SHOT_SIZES:
+        size = 'medium'
+    cam = cut.get('camera')
+    if cam not in _CAMERA_MOVES_JSCAM:
+        cam = 'Static Shot'
+    chars = [c for c in (cut.get('characters') or []) if c in scene_chars]
+    if not chars:
+        chars = list(scene_chars[:3])
+    frame = (cut.get('frame') or '').strip()
+    zh = SHOT_SIZES_ZH[size]
+    if zh not in frame:
+        frame = (frame + f'（{zh}）') if frame else f'{zh}镜头'
+    # 【场景锚】把 art.json 的场景名 + 视觉锚点钉进每一镜的 frame。
+    # 不钉的话，同一座「演武台」在 10 个镜头里会长出 10 种样子——因为模型每镜都在即兴发挥，
+    # 而 ③b 出的场景图以前根本没被任何下游消费，等于美术白花钱。
+    if scene_ctx:
+        _sname = (scene_ctx.get('name') or '').strip()
+        _anchor = (scene_ctx.get('anchor') or '').strip()
+        if _sname and _sname not in frame:
+            frame = f'{_sname}：{frame}' if frame else _sname
+        if _anchor and _anchor not in frame:
+            frame = f'{frame}（环境锚点：{_anchor}）'
+    shot = _sanitize_shot(cut.get('shot') or '', banned)
+    if not shot or not re.search(r'[一-鿿]', shot):
+        shot = f'{_CAMERA_MOVES_JSCAM[cam]}，画面缓缓推进。'
+    stab = cut.get('stability')
+    if stab not in _STABILITY:
+        stab = 'stable'
+    return {
+        'size': size, 'camera': cam, 'characters': chars,
+        'frame': frame, 'shot': shot,
+        'lens': (cut.get('lens') or '').strip() or '50mm 标准，中浅景深',
+        'cameraPosition': (cut.get('cameraPosition') or '').strip() or '平视正面',
+        'composition': (cut.get('composition') or '').strip() or '三分法',
+        'eyeline': (cut.get('eyeline') or '').strip() or '对方面部',
+        'focus': (cut.get('focus') or '').strip() or '锁定主体上半身',
+        'stability': stab,
+        'note': str(cut.get('note') or '').strip(),
+    }
+
+
+def _build_blocking(names):
+    if not names:
+        return '空镜，无人物走位。'
+    if len(names) == 1:
+        return f'{names[0]}居画面中央偏左，正面朝向镜头，身姿微侧。'
+    if len(names) == 2:
+        return f'{names[0]}居左、{names[1]}居右，相向而立，间距约一臂。'
+    return f'{names[0]}居左、{names[1]}居右、{names[2]}立于二人之后，三人相向，构成三角站位。'
+
+
+def _merge_staging_blocking(sb, board):
+    """把 seed 阶段从 novel-staging 算好的开场走位句（board 里 episodes[].seedScenes[].blocking）
+    按 sceneId 并入「重解析剧本」的 sbep['scenes']，供 _assemble_episode 取用。
+    staging 没填（places 未定）或没有 --staging 时不动，后续回落 _build_blocking 模板。"""
+    if not isinstance(board, dict):
+        return
+    mapping = {}
+    for ep in board.get('episodes', []) or []:
+        for sc in ep.get('seedScenes', []) or []:
+            sid = sc.get('sceneId')
+            blk = sc.get('blocking')
+            if sid and blk:
+                mapping[sid] = blk
+    if not mapping:
+        return
+    for sbep in sb.values():
+        if not isinstance(sbep, dict):
+            continue
+        for sc in sbep.get('scenes', []) or []:
+            sid = sc.get('sceneId')
+            if sid in mapping:
+                sc['blocking'] = mapping[sid]
+
+
+def _staging_has_manual_placements(staging_file):
+    """判断 staging.json 是否含用户手动摆位（places 里有 present 且 item 非空）。
+    用于全量重跑时决定是否保留手动编辑、跳过 ⑤ 重新生成。"""
+    try:
+        d = json.loads(Path(staging_file).read_text(encoding="utf-8"))
+    except Exception:
+        return False
+    scenes = d.get("scenes") if isinstance(d, dict) else None
+    if scenes is None:
+        scenes = d if isinstance(d, list) else []
+    for sc in scenes:
+        for p in (sc.get("places") or []):
+            if p.get("present") and p.get("item"):
+                return True
+    return False
+
+
+def _refresh_board_blocking_from_staging(board_file, staging_file, script_file,
+                                         outline_file, art_file, cast_file, env, steps, _notify):
+    """用当前 staging.json 重算开场走位句，刷新 board.json 的 seedScenes.blocking，
+    但保留已有 segments（供单集重跑使用，不影响其他集的成片结构）。"""
+    import subprocess as _sp
+    board_path = Path(board_file)
+    # 固定临时名曾被同目录里并行的另一路流水线覆盖 / 提前 unlink；
+    # 带上 job_id + 随机后缀后，各任务各用各的临时文件。
+    tmp = board_path.parent / ("_reseed_tmp-%s-%s.json"
+                               % (_current_job_id() or "cli", uuid.uuid4().hex[:6]))
+    seed_args = ["node", str(SKILLS_DIR / "novel-storyboard" / "scripts" / "novel-storyboard.mjs"),
+                 "seed", str(script_file), "--staging", str(staging_file), "--aspect", "16:9",
+                 "--outline", str(outline_file), "--art", str(art_file), "--cast", str(cast_file)]
+    steps.append({"name": "⑦刷新走位", "status": "running"})
+    _notify()
+    try:
+        r = run_checked(_current_job_id(), seed_args, timeout=300,
+                        cwd=str(PROJECT_ROOT), env=env)
+        if r.returncode != 0 or not r.stdout.strip():
+            steps[-1]["status"] = "warn"
+            steps[-1]["stderr"] = (r.stderr or r.stdout or "")[:300]
+            _notify()
+            return
+        tmp.write_text(r.stdout, encoding="utf-8")
+        real = json.loads(board_path.read_text(encoding="utf-8"))
+        fresh = json.loads(tmp.read_text(encoding="utf-8"))
+        fmap = {}
+        for ep in fresh.get("episodes") or []:
+            for _i, sc in enumerate(ep.get("seedScenes", []), 1):
+                # 按 (ep, sceneIndex) 而非 (ep, sceneId) 建键：同集重复 sceneId（如五个 S03）时，
+                # 每一场次各自保留自己的开场走位句，不再互相覆盖（旧键会只命中末场）。
+                _key = (ep.get("ep"), sc.get("sceneIndex") if sc.get("sceneIndex") is not None else _i)
+                fmap[_key] = sc.get("blocking")
+        n = 0
+        for ep in real.get("episodes") or []:
+            for _i, sc in enumerate(ep.get("seedScenes", []), 1):
+                _key = (ep.get("ep"), sc.get("sceneIndex") if sc.get("sceneIndex") is not None else _i)
+                blk = fmap.get(_key)
+                if blk:
+                    sc["blocking"] = blk
+                    n += 1
+        board_path.write_text(json.dumps(real, ensure_ascii=False, indent=2), encoding="utf-8")
+        try:
+            tmp.unlink()
+        except Exception:
+            pass
+        steps[-1]["status"] = "ok"
+        steps[-1]["stdout"] = f"已刷新 {n} 个场景的开场走位句"
+    except Exception as e:
+        steps[-1]["status"] = "error"
+        steps[-1]["stderr"] = str(e)[:300]
+    _notify()
+
+
+def _ep_cut_count(sbep, avg_sec=5):
+    target = sbep['targetSeconds']
+    # 每 cut 平均约 avg_sec 秒（由用户「每段时长」决定），据此推算切镜数
+    N = max(1, round(target / max(2, avg_sec - 0.4)))
+    if target:
+        N = max(_math.ceil(target / max(5, avg_sec)), min(N, _math.floor(target / 2)))
+    return N
+
+
+def _creative_prompt(epno, scenes_ctx, N, cast_info, art_info):
+    p = []
+    p.append(
+        f'你是一名 AI 短剧分镜师。第 {epno} 集需要切成约 {N} 个分镜（cut）。请只输出一个 JSON 数组，'
+        f'含恰好 {N} 个分镜对象（按剧本时间顺序，从开场到结尾），每个对象描述该分镜的创意内容。'
+        '不要输出 segments、不要输出 beats、不要输出 seconds、不要解释、不要 markdown 代码块。\n')
+    p.append(
+        '每个分镜对象字段（严格如下）：\n'
+        '- size: 英文枚举，从 [extreme-wide, wide, medium, close, extreme-close] 选一\n'
+        '- camera: 英文枚举，从 [Static Shot, Push In, Pull Out, Pan Left, Pan Right, Truck Left, Truck Right, Tilt Up, Tilt Down, Pedestal Up, Pedestal Down, Arc Shot, Tracking Shot, Shake Slightly, Shake Strongly, POV, Roll Clockwise, Roll Counterclockwise] 选一\n'
+        '- characters: 该分镜画内人物，用本场 C 编号数组（如 ["C01","C02"]），空镜给 []\n'
+        '- frame: 分镜图提示词（中文，必含景别中文词：大远景/全景/中景/特写/大特写，以及角色名如「沈砚」「苏泠」），写构图、姿态、动作瞬间、光线氛围；不要重写外貌长相\n'
+        '- shot: Seedance 镜头正文（中文，通用身份，用「一名持石刀的男子」「颈悬素玉坠的女子」这类说法，禁止写角色真名、禁止写秒数/时间、禁止写「镜头1」之类编号、禁止写 {} <> （）符号）\n'
+        '- lens: 焦距说明，如 \'50mm 标准，中浅景深\'\n'
+        '- cameraPosition: 机位，如 \'沈砚+平视\'\n'
+        '- composition: 构图，如 \'三分法\' / \'中心构图\' / \'对角线\' / \'对称\'\n'
+        '- eyeline: 视线落点，如 \'对方面部\'\n'
+        '- focus: 焦点，如 \'锁定沈砚上半身\'\n'
+        '- stability: 稳定性枚举，从 [stable, slight-shake, handheld] 选一\n'
+        '- note: 拆解说明（仅当 characters 超过 3 人时必填，其余留空字符串）：用一句话说明同框人物的前后景分组与出场顺序，例如「前排玄衡叟与执法长老对峙，后排死士首领隐于柱后，分组出镜」；≤3 人直接给空字符串 ""\n')
+    p.append(f'\n本集共 {N} 个分镜，请严格输出 {N} 个。\n')
+    p.append('【角色资料】')
+    for cid, c in cast_info.items():
+        p.append(f'- {cid} = {c["name"]}：{c["look"]}')
+    p.append('\n【本集逐场底稿（按时间顺序，分镜请对应其覆盖的节拍）】')
+    for sc in scenes_ctx:
+        _sid = sc.get('sceneId')
+        # 容错：模型可能把 S03 拆成 S03A..S03E 子场景，art.json 只按基础 id（S03）存美术设定。
+        # 直接查找 miss 时回退到去掉末尾字母的基础 id，避免该场丢失光照/场景名锚点。
+        art = (art_info.get(_sid)
+               or (art_info.get(_sid[:-1]) if isinstance(_sid, str) and _sid[-1:].isalpha() else None)
+               or {})
+        p.append(f'\n场 {sc["sceneIndex"]}（{sc["sceneId"]}）光照：{sc["lighting"] or art.get("lighting","")}；'
+                 f'场景：{art.get("name","")} {art.get("summary","")}')
+        p.append(f'  本场人物：{sc["characters"]}；道具：{sc["props"]}')
+        p.append(f'  节拍（{len(sc["beats"])} 拍）：')
+        for b in sc['beats']:
+            p.append(f'    [{b["n"]}] {b["kind"]}：{b["text"]}')
+    p.append('\n只输出 JSON 数组，例：'
+             '[{"size":"wide","camera":"Static Shot","characters":["C01"],'
+             '"frame":"全景，沈砚立于崖边","shot":"一名持石刀的男子缓步走向雾中",'
+             '"lens":"35mm 广角","cameraPosition":"沈砚+平视","composition":"三分法",'
+             '"eyeline":"前方雾气","focus":"锁定沈砚全身","stability":"stable"}, ...]')
+    return '\n'.join(p)
+
+
+def _assemble_episode(epno, sbep, creative, cast_info, line_beats, art_info, banned, seg_sec=10):
+    target = sbep['targetSeconds']
+    scenes = sbep['scenes']
+    total_beats = sum(len(s['beats']) for s in scenes) or 1
+    # 单切（cut）长度上限锁定 2–5 秒（短剧注意力节奏），不再把「每段时长」当成单切长度；
+    # 用户设定的「每段时长」只决定一个 segment（一次生成）的长度，段内自动切成多个 2–5 秒分镜。
+    cut_target = max(2, min(int(seg_sec), 5))
+    N = _ep_cut_count(sbep, avg_sec=cut_target)
+    # 防御：cut 数不能多于拍数——否则 _distribute_beats 会把同一拍分给多个 cut，
+    # 踩「节拍恰好一次、连续认领」门。每镜至少认领 1 拍，所以 N 上限 = 总拍数。
+    # （真实剧本的拍数本就由 targetSeconds 决定，N 通常远小于总拍数；此上限只在
+    #  拍数异常偏少时才生效，此时宁可少切几镜、把每镜秒数控制在 2–seg_sec s 内。）
+    N = min(N, total_beats)
+    # 每场分镜数（按拍数比例），至少 1，且不超过该场拍数
+    scene_cuts = []
+    assigned = 0
+    for si, s in enumerate(scenes):
+        cap = len(s['beats']) or 1
+        if si == len(scenes) - 1:
+            c = max(1, min(N - assigned, cap))
+        else:
+            c = max(1, min(round(N * len(s['beats']) / total_beats), cap))
+            assigned += c
+        scene_cuts.append(c)
+    total_cuts = sum(scene_cuts)
+    # 建槽（不含秒数）
+    slots = []
+    for si, s in enumerate(scenes):
+        bnds = _distribute_beats(len(s['beats']), scene_cuts[si])
+        for (frm, to) in bnds:
+            dlg = sum(b['seconds'] for b in s['beats'][frm - 1:to] if b['kind'] == 'line')
+            slots.append({'sceneIndex': s['sceneIndex'], 'sceneId': s['sceneId'],
+                          'beats': [frm, to], 'dlg': dlg})
+    secs = _assign_seconds(total_cuts, target, [sl['dlg'] for sl in slots], hi=cut_target)
+    for i, sl in enumerate(slots):
+        sl['seconds'] = secs[i]
+    # 绑定 LLM 创意（按时间顺序 zip，不足则循环复用）
+    n_cr = len(creative)
+    for i, sl in enumerate(slots):
+        cr = creative[i % n_cr] if n_cr else {}
+        scene_chars = next((s['characters'] for s in scenes if s['sceneIndex'] == sl['sceneIndex']), [])
+        sl.update(_fix_cut(cr, scene_chars, banned, art_info.get(sl['sceneId'])))
+        # 同框 > 3 人自动补拆解说明（note）：模型漏给或 prompt 未要求时也能过质量门
+        if len(sl.get('characters') or []) > 3 and not str(sl.get('note') or '').strip():
+            _names = []
+            for c in sl['characters']:
+                ci = cast_info.get(c)
+                _names.append((ci.get('name') if isinstance(ci, dict) else ci) or c)
+            sl['note'] = '同框%d人拆解：%s，分组出镜、前后景错开避免同帧拥挤' % (len(_names), '、'.join(_names))
+    # 分段：段长上限取「每段时长 × 1.5」，让一段可含 1–2 个分镜、又不会过长
+    seg_groups = _group_segments(slots, max_sec=min(int(seg_sec), 15), max_cuts=5)
+    segments = []
+    seen_scenes = set()
+    for gi, grp in enumerate(seg_groups):
+        seg_id = f'E{epno:02d}-{gi + 1:02d}'
+        scene_idx = grp[0]['sceneIndex']
+        scene = next((s for s in scenes if s['sceneIndex'] == scene_idx), None)
+        names = [cast_info.get(c, {}).get('name', c)
+                 for c in dict.fromkeys(sum((g.get('characters', []) for g in grp), []))]
+        # 开场走位：每场第一段用 staging 的走位句（若有），其余段落回落模板，
+        # 避免把「开场站位」错配到中后段（staging 只描述开场）
+        if scene_idx not in seen_scenes and scene and scene.get('blocking'):
+            blocking = scene['blocking']
+        else:
+            blocking = _build_blocking(names)
+        seen_scenes.add(scene_idx)
+        sound = '风声与衣料摩擦声，远处水声回荡'
+        lb = line_beats.get((epno, scene_idx), [])
+        h3 = _build_h3_zh({'cuts': grp, 'soundscape': sound, 'music': '无'}, lb)
+        segments.append({'id': seg_id, 'sceneIndex': scene_idx,
+                         'blocking': blocking, 'soundscape': sound, 'music': '无',
+                         'h3Prompt': h3, 'cuts': grp})
+    return segments
+
+
+def _enrich_agnes_prompts(board, sb):
+    """在 board.json 的每个 segment 上内联生成 Agnes 自然语言提示词（agnesPrompt），
+    复用 scripts/convert-to-agnes.py 的转换逻辑，免去流水线之外再单独跑一次 CLI。"""
+    try:
+        agn = None
+        for cand in (SCRIPTS_DIR / "convert-to-agnes.py", SCRIPTS_DIR / "convert_to_agnes.py"):
+            if cand.exists():
+                import importlib.util
+                spec = importlib.util.spec_from_file_location("convert_to_agnes", str(cand))
+                agn = importlib.util.module_from_spec(spec)
+                spec.loader.exec_module(agn)
+                break
+        if agn is None:
+            raise FileNotFoundError("scripts/convert-to-agnes.py 未找到")
+        agnes_prompt_from_segment = agn.agnes_prompt_from_segment
+    except Exception as e:
+        print(f"[agnes] 无法加载 convert-to-agnes：{e}", file=sys.stderr)
+        return
+    for ep in board.get("episodes") or []:
+        sbep = sb.get(ep.get("ep"))
+        scenes = sbep["scenes"] if isinstance(sbep, dict) else []
+        for seg in ep.get("segments") or []:
+            scene = None
+            try:
+                scene = scenes[seg.get("sceneIndex", 1) - 1]
+            except Exception:
+                scene = None
+            try:
+                seg["agnesPrompt"] = agnes_prompt_from_segment(seg, scene)
+            except Exception as e:
+                print(f"[agnes] 段 {seg.get('id')} 转换失败：{e}", file=sys.stderr)
+                seg["agnesPrompt"] = ""
+
+
+def _generate_storyboard_agnes(script_file, outline_file, cast_file, art_file, board_file,
+                               cfg, llm_spec, steps, _notify, seg_duration=10, only_ep=None,
+                               bible=None):
+    board_path = Path(board_file)
+    if not board_path.exists():
+        steps.append({"name": "⑦分镜(切镜)", "status": "skip", "stderr": "board.json 不存在（seed 失败）"})
+        _notify(); return
+    # 设定锚兜底：单集重跑等入口没传 bible 时按 cfg 现推一份，避免角色 look 变空串后模型乱画
+    if not bible:
+        try:
+            _o = json.loads(Path(outline_file).read_text(encoding="utf-8"))
+            _g = ((_o.get("params") or {}).get("genre") or cfg.get("genre") or "仙侠古风")
+        except Exception:
+            _g = cfg.get("genre") or "仙侠古风"
+        bible = build_bible(genre=_g, look=cfg.get("look") or "")
+    board = json.loads(board_path.read_text(encoding="utf-8"))
+
+    cast_info = {}
+    try:
+        cd = json.loads(Path(cast_file).read_text(encoding="utf-8"))
+        for c in cd.get("characters", []):
+            look = ((c.get("persona", {}) or {}).get("appearance")
+                    or (c.get("image", {}) or {}).get("prompt") or "")
+            if not look.strip():
+                # 空外貌 = 模型完全自由发挥（历史事故：分镜里人物造型跳变）
+                look = generic_look(bible, c.get("name", ""))
+            # 群体角色（宗门众弟子…）在分镜里必须是「多人」，不能写成单人特写；
+            # 这类角色没有十视图参考图，靠这句话防止模型画成一个主角。
+            if bool(c.get("isGroup")) or _looks_group_char(c.get("name") or ""):
+                look = (look + "（群体角色：画面必须出现多名装束一致的成员，"
+                               "不可画成单人特写或英雄式构图）").strip()
+            cast_info[c.get("id")] = {"name": c.get("name", c.get("id")), "look": look}
+    except Exception:
+        pass
+
+    art_info = {}
+    try:
+        ad = json.loads(Path(art_file).read_text(encoding="utf-8"))
+        for sc in ad.get("scenes", []):
+            lit = sc.get("lighting")
+            if isinstance(lit, list):
+                lit = lit[0] if lit else ""
+            _anch = sc.get("anchors") or []
+            if isinstance(_anch, str):
+                _anch = [_anch]
+            # 锚点只取前 3 条：太多会把提示词塞满，模型反而抓不住重点
+            _anchor = "、".join(str(a).strip() for a in _anch[:3] if str(a).strip())
+            art_info[sc.get("id")] = {"name": sc.get("name", ""), "lighting": lit or "",
+                                      "summary": sc.get("summary", ""), "anchor": _anchor}
+    except Exception:
+        pass
+
+    banned = set()
+    try:
+        od = json.loads(Path(outline_file).read_text(encoding="utf-8"))
+        for c in od.get("characters", []):
+            if c.get("name"):
+                banned.add(c["name"])
+            for a in c.get("aliases", []):
+                banned.add(a)
+    except Exception:
+        pass
+    for c in cast_info.values():
+        banned.add(c["name"])
+
+    line_beats = _script_line_beats(script_file)
+    sb = _parse_script_beats(script_file)
+
+    # 把 seed 阶段算好的 staging 开场走位句并入剧本场景，供切镜时取用
+    _merge_staging_blocking(sb, board)
+
+    if not llm_spec:
+        steps.append({"name": "⑦分镜(切镜)", "status": "warn",
+                      "stderr": "未配置对话模型（llm_profile），跳过切镜，board 仅有骨架"})
+        _notify(); return
+    if not board.get("episodes"):
+        steps.append({"name": "⑦分镜(切镜)", "status": "warn", "stderr": "board 没有 episodes（seed 失败）"})
+        _notify(); return
+
+    def _cut_episode(epno, sbep):
+        N = _ep_cut_count(sbep, avg_sec=seg_duration)
+        prompt = _creative_prompt(epno, sbep["scenes"], N, cast_info, art_info)
+        try:
+            content = _llm_chat(prompt, cfg, llm_spec, max_tokens=12000, temperature=0.7, tries=3)
+        except Exception as e:
+            steps.append({"name": "⑦分镜(切镜)", "status": "warn", "stderr": f"LLM 调用失败：{e}"})
+            _notify(); return None
+        creative = _loads_llm(content)
+        if isinstance(creative, dict):
+            creative = creative.get("cuts") or creative.get("cuts_flat") or []
+        if not isinstance(creative, list):
+            creative = []
+        return _assemble_episode(epno, sbep, creative, cast_info, line_beats, art_info, banned, seg_sec=seg_duration)
+
+    last_problems = None
+
+    # ── 单集重切模式（regen-episode）：只重切目标集，保留其他集的 segments ──
+    if only_ep is not None:
+        all_segments = {ep.get("ep"): ep.get("segments") or [] for ep in board.get("episodes") or []}
+        target = next((e for e in board.get("episodes") or [] if e.get("ep") == only_ep), None)
+        if target and sb.get(only_ep):
+            segs = _cut_episode(only_ep, sb[only_ep])
+            if segs is not None:
+                all_segments[only_ep] = segs
+            else:
+                steps.append({"name": f"⑦分镜(单集重切 E{only_ep:02d})", "status": "warn",
+                              "stderr": "LLM 切镜失败，保留原 segments"})
+        else:
+            steps.append({"name": f"⑦分镜(单集重切 E{only_ep:02d})", "status": "warn",
+                          "stderr": "board 无该集或剧本无对应场景，跳过"})
+        for ep in board.get("episodes") or []:
+            ep["segments"] = all_segments.get(ep.get("ep"), ep.get("segments") or [])
+        board["promptLang"] = "zh"
+        _enrich_agnes_prompts(board, sb)
+        board_path.write_text(json.dumps(board, ensure_ascii=False, indent=2), encoding="utf-8")
+        problems = _validate_board(board_file, script_file, outline_file, cast_file)
+        if problems:
+            steps.append({"name": f"⑦分镜(单集重切 E{only_ep:02d})", "status": "warn",
+                          "stderr": "校验提示：" + "；".join(problems[:6])})
+        else:
+            n = len(all_segments.get(only_ep, []))
+            steps.append({"name": f"⑦分镜(单集重切 E{only_ep:02d})", "status": "ok",
+                          "stdout": f"已重切 E{only_ep:02d}，{n} 段"})
+        _notify()
+        return
+
+    for attempt in range(3):
+        all_segments = {}
+        for ep in board.get("episodes") or []:
+            epno = ep.get("ep")
+            sbep = sb.get(epno)
+            if not sbep:
+                all_segments[epno] = ep.get("segments") or []
+                continue
+            all_segments[epno] = _cut_episode(epno, sbep)
+
+        for ep in board.get("episodes") or []:
+            ep["segments"] = all_segments.get(ep.get("ep"), ep.get("segments") or [])
+        board["promptLang"] = "zh"
+        _enrich_agnes_prompts(board, sb)
+        board_path.write_text(json.dumps(board, ensure_ascii=False, indent=2), encoding="utf-8")
+
+        problems = _validate_board(board_file, script_file, outline_file, cast_file)
+        if not problems:
+            nseg = sum(len(e.get("segments") or []) for e in board.get("episodes") or [])
+            ncut = sum(len(s.get("cuts", [])) for e in board.get("episodes") or [] for s in e.get("segments") or [])
+            steps.append({"name": "⑦分镜(切镜)", "status": "ok",
+                          "stdout": f"切镜成功，{nseg} 段 / {ncut} 个分镜，校验通过"})
+            _notify(); return
+        last_problems = problems
+        steps.append({"name": f"⑦分镜(切镜) 第{attempt + 1}轮", "status": "warn",
+                      "stderr": "校验未完全通过：" + "；".join(problems[:6])})
+        _notify()
+
+    total_segs = sum(len(e.get("segments") or []) for e in board.get("episodes") or [])
+    if total_segs:
+        steps.append({"name": "⑦分镜(切镜)", "status": "ok",
+                      "stderr": f"已生成 {total_segs} 段，但仍有 {len(last_problems or [])} 项校验未过（已尽力修正，render 继续）："
+                                + "；".join((last_problems or [])[:6])})
+    else:
+        steps.append({"name": "⑦分镜(切镜)", "status": "warn", "stderr": "切镜失败：模型未产出 segments"})
+    _notify()
+
+def generate_videos_for_board(board_file, frames_dir, script_file, cast_dir, cfg, vid_profile, env, steps, _notify, vid_fb="", only_eps=None, job_id=None):
+    """⑨ 视频生成：把 board 的 segments 导出 seedance manifest，再逐段出视频。
+    only_eps 非空时只重出指定集的视频（用于单集重跑），其余集不动。"""
+    import subprocess as _sp
+    # 单段硬超时 vs provider 内部预算：预算留 60s 余量给进程启动/写盘，
+    # provider_gen 会在预算内自行收尾并把机会让给备用模型，硬超时只作兜底。
+    VIDEO_SEG_TIMEOUT = 300
+    VIDEO_MAX_WAIT = 240
+    # 上游配额耗尽时「90 段串行逐段空等」曾白烧约 100 分钟、产出 0 个 mp4。
+    # 连续失败达到阈值就熔断，写一条明确告警，剩下的段留给修好上游后续跑。
+    VIDEO_FAIL_CIRCUIT = 5
+    frames_dir = Path(frames_dir)
+    frames_dir.mkdir(parents=True, exist_ok=True)
+    if cfg.get("skip_video_generation", False):
+        return
+
+    def _step(name, args, out_file=None, timeout=300):
+        # ⑨ 视频循环此前完全不查取消标记：任务被标 cancelled 后仍一段接一段出视频，
+        # 每段还卡满 300s 超时，能继续烧几小时。启动前 + 运行中都查一次。
+        _check_cancelled(job_id or _current_job_id(), name)
+        steps.append({"name": name, "status": "running",
+                      "started_at": time.strftime("%Y-%m-%d %H:%M:%S")})
+        _notify()
+        try:
+            r = run_checked(job_id, args, timeout=timeout,
+                            cwd=str(PROJECT_ROOT), env=env)
+            ok = r.returncode == 0
+            steps[-1]["status"] = "ok" if ok else "warn"
+            steps[-1]["finished_at"] = time.strftime("%Y-%m-%d %H:%M:%S")
+            steps[-1]["stdout"] = (r.stdout or "")[:2000]
+            steps[-1]["stderr"] = (r.stderr or "")[:2000]
+            if out_file and r.stdout:
+                Path(out_file).parent.mkdir(parents=True, exist_ok=True)
+                Path(out_file).write_text(r.stdout, encoding="utf-8")
+            _notify()
+            return r.stdout
+        except subprocess.TimeoutExpired:
+            steps[-1]["status"] = "timeout"
+            steps[-1]["finished_at"] = time.strftime("%Y-%m-%d %H:%M:%S")
+            steps[-1]["stderr"] = f"超过 {timeout}s 未结束"
+            _notify()
+            return None
+        except _PipelineCancelled:
+            # 必须继续冒泡：若在这里吞掉，外层 for 循环会接着出下一段视频。
+            steps[-1]["status"] = "cancelled"
+            steps[-1]["finished_at"] = time.strftime("%Y-%m-%d %H:%M:%S")
+            steps[-1]["stderr"] = "任务已取消"
+            _notify()
+            raise
+        except Exception as e:
+            steps[-1]["status"] = "error"
+            steps[-1]["stderr"] = str(e)[:500]
+            _notify()
+            return None
+
+    export_args = ["node", str(SKILLS_DIR / "novel-storyboard" / "scripts" / "novel-storyboard.mjs"),
+                   "export", str(board_file), "--script", str(script_file), "--protocol", "seedance"]
+    if cast_dir and Path(cast_dir).exists():
+        export_args += ["--char-refs", str(cast_dir)]
+    export_args += ["--out", str(frames_dir)]
+    _step("⑨导出seedance", export_args)
+    manifest_file = frames_dir / "seedance-manifest.json"
+    if not manifest_file.exists():
+        return
+
+    # 优先复用 ⑦分镜内联生成的 agnesPrompt（board.json），免去再单独跑 convert-to-agnes.py
+    _board_agnes = {}
+    try:
+        _b = json.loads(Path(board_file).read_text(encoding="utf-8"))
+        for _ep in _b.get("episodes") or []:
+            for _sg in _ep.get("segments") or []:
+                if _sg.get("agnesPrompt"):
+                    _board_agnes[_sg.get("id")] = _sg["agnesPrompt"]
+    except Exception:
+        pass
+
+    # sceneIndex → 场景名：⑨ 可选把场景图作为首帧（config.video_first_frame）
+    _scene_name_by_idx = {}
+    try:
+        _art = json.loads((Path(frames_dir).parent / "art" / "art.json").read_text(encoding="utf-8"))
+        _id2name = {str(s.get("id")): str(s.get("name") or s.get("id"))
+                    for s in (_art.get("scenes") or []) if s.get("id")}
+        _bp = json.loads(Path(board_file).read_text(encoding="utf-8"))
+        for _ep in _bp.get("episodes") or []:
+            for _sc in _ep.get("scenes", []):
+                if _sc.get("sceneIndex") is not None and _sc.get("sceneId") in _id2name:
+                    _scene_name_by_idx[_sc["sceneIndex"]] = _id2name[_sc["sceneId"]]
+    except Exception:
+        _scene_name_by_idx = {}
+
+    # only_eps 过滤：只重出指定集的 segment
+    allowed = None
+    if only_eps:
+        allowed = set()
+        try:
+            _b = json.loads(Path(board_file).read_text(encoding="utf-8"))
+            for _ep in _b.get("episodes") or []:
+                if _ep.get("ep") in only_eps:
+                    for _sg in _ep.get("segments") or []:
+                        allowed.add(_sg.get("id"))
+        except Exception:
+            allowed = None
+
+    try:
+        manifest = json.loads(manifest_file.read_text(encoding="utf-8"))
+        _consec_fail = 0
+        for _seg_i, seg in enumerate(manifest):
+            seg_id = seg.get("segment", "")
+            # 每段的显式检查点：即使某一步的异常被吞掉，也不会继续往下一段烧钱
+            _check_cancelled(job_id or _current_job_id(), f"⑨视频-{seg_id}")
+            if allowed is not None and seg_id not in allowed:
+                continue
+            seedance_md = frames_dir / seg_id / "seedance.md"
+            prompt_json = frames_dir / seg_id / "agnes-prompt.json"
+            if _board_agnes.get(seg_id):
+                prompt_json.write_text(json.dumps({"prompt": _board_agnes[seg_id], "refs": {}}, ensure_ascii=False, indent=2), encoding="utf-8")
+            elif seedance_md.exists():
+                run_checked(job_id, [sys.executable, str(SCRIPTS_DIR / "convert-to-agnes.py"),
+                                     "--seedance", str(seedance_md), "--out", str(prompt_json)],
+                            timeout=60, env=env, cwd=str(PROJECT_ROOT))
+            if prompt_json.exists():
+                pobj = json.loads(prompt_json.read_text(encoding="utf-8"))
+                prompt_text = pobj.get("prompt", "")
+                dur = min(max(int(seg.get("seconds", 10)), 4), 12)
+                out_video = frames_dir / f"{seg_id}.mp4"
+                # provider_gen 内部对每个片段随机挑一个 key
+                # 首帧参考图（可选，config.video_first_frame 默认关）：
+                # 把 ③b 出的场景图当首帧，同一场景的分镜空间/光比才锁得住。
+                # 默认关是因为部分模型不支持 image 模式；provider_gen 内部有自动回落。
+                _ref_args = []
+                if cfg.get("video_first_frame"):
+                    _sname = _scene_name_by_idx.get(seg.get("sceneIndex"))
+                    if _sname:
+                        _scp = Path(frames_dir) / "scenes" / f"{_sname}.png"
+                        if _scp.exists():
+                            _ref_args = ["--ref-image", str(_scp)]
+                _step(f"⑨视频-{seg_id}", [sys.executable, str(SCRIPTS_DIR / "provider_gen.py"), "video",
+                                          "--profile", vid_profile, "--prompt", prompt_text,
+                                          "--out", str(out_video), "--duration", str(dur),
+                                          "--resolution", cfg.get("default_resolution", "720P"),
+                                          "--fallback-profiles", vid_fb,
+                                          "--max-wait", str(VIDEO_MAX_WAIT),
+                                          *_ref_args], timeout=VIDEO_SEG_TIMEOUT)
+                # 连续失败熔断：上游配额耗尽 / 队列满时逐段空等只会白烧数小时。
+                # 必须在 ⑨质感 step 插入之前读 steps[-1]，否则读到的是质感步骤。
+                _vstat = steps[-1].get("status")
+                if _vstat == "ok":
+                    _consec_fail = 0
+                else:
+                    _consec_fail += 1
+                    if _consec_fail >= VIDEO_FAIL_CIRCUIT:
+                        _verr = (steps[-1].get("stderr") or steps[-1].get("stdout") or "")[:220]
+                        steps.append({
+                            "name": "⑨视频·熔断",
+                            "status": "warn",
+                            "stderr": (f"连续 {_consec_fail} 段视频生成失败，最后一因：{_verr}。"
+                                       f"视频上游多半是配额耗尽 / 队列满，已跳过余下 "
+                                       f"{max(0, len(manifest) - _seg_i - 1)} 段，避免逐段空等。"
+                                       "修好上游后可用「单集重跑」续跑，或勾「跳过视频生成」先出关键帧。"),
+                        })
+                        _notify()
+                        break
+                # ⑨后加：若 video_grade 开，则对单段再叠加电影质感（_GRADE 三层：eq + vignette + noise）
+                if cfg.get("video_grade", True):
+                    vid_path = out_video.resolve()
+                    _ffmpeg = _find_ffmpeg()
+                    if _ffmpeg:
+                        _step(f"⑨质感-{seg_id}", [])
+                        _grade_single_clip(_ffmpeg, vid_path, vid_path, steps, f"⑨质感-{seg_id}", True)
+                    else:
+                        steps.append({"name": f"⑨质感-{seg_id}", "status": "warn",
+                                      "stderr": "未找到 ffmpeg，跳过单段重编码"})
+    except _PipelineCancelled:
+        steps.append({"name": "⑨视频生成", "status": "cancelled", "stderr": "任务已取消"})
+        _notify()
+        raise
+    except Exception as e:
+        steps.append({"name": "⑨视频生成", "status": "error", "stderr": str(e)[:300]})
+        _notify()
+
+
+def _generate_keyframes(board_file, cast_dir, scene_props_dir, frames_dir, cfg, agnes_pool, env, steps, _notify, only_eps=None, job_id=None):
+    """关键帧生成（图片）：把 board.json 每个 cut 落成一张关键帧，供分镜/视频参考。
+
+    独立于 ⑨ 视频：即使 skip_video_generation，关键帧仍生成（它们是图片，不是成片 mp4）。
+    依赖：agnes 图片 key、cast/<角色>/asset.json（定妆图）、可选 scene-props（场景图，缺失则跳过）。
+    """
+    kf = SKILLS_DIR / "character-refs" / "scripts" / "agnes_keyframes.py"
+    if not kf.exists():
+        steps.append({"name": "⑨关键帧", "status": "skip", "stderr": "agnes_keyframes.py 不存在"})
+        _notify()
+        return
+    frames_dir = Path(frames_dir)
+    try:
+        _b = json.loads(Path(board_file).read_text(encoding="utf-8"))
+        eps = only_eps or [e.get("ep") for e in _b.get("episodes") or []]
+    except Exception:
+        return
+    for ep in eps:
+        if not ep:
+            continue
+        _check_cancelled(job_id or _current_job_id(), f"⑨关键帧-E{ep}")
+        outdir = frames_dir / f"E{int(ep):02d}"
+        args = [sys.executable, str(kf),
+                "--storyboard", str(board_file),
+                "--refs", str(cast_dir),
+                "--scenes", str(scene_props_dir),
+                "--outdir", str(outdir),
+                "--ep", str(ep)]
+        # 可选：把每镜头 task 记录写入 SQLite（供「重试失败」使用）。库不可用时自动跳过。
+        if job_id:
+            args += ["--jobdb", str(JOBS_DIR / "jobs.db"), "--job-id", str(job_id)]
+        env["AGNES_API_KEY"] = agnes_pool.pick() if agnes_pool else (os.environ.get("AGNES_API_KEY") or "")
+        try:
+            r = run_checked(job_id, args, timeout=1800,
+                            cwd=str(PROJECT_ROOT), env=env)
+            steps.append({"name": f"⑨关键帧-E{int(ep):02d}",
+                          "status": "ok" if r.returncode == 0 else "warn",
+                          "stdout": (r.stdout or "")[-600:], "stderr": (r.stderr or "")[-600:]})
+        except subprocess.TimeoutExpired:
+            steps.append({"name": f"⑨关键帧-E{int(ep):02d}", "status": "timeout", "stderr": "超过 1800s 未结束"})
+        except _PipelineCancelled:
+            steps.append({"name": f"⑨关键帧-E{int(ep):02d}", "status": "cancelled", "stderr": "任务已取消"})
+            _notify()
+            raise
+        except Exception as e:
+            steps.append({"name": f"⑨关键帧-E{int(ep):02d}", "status": "error", "stderr": str(e)[:300]})
+        _notify()
+
+
+def _render_run_reports(output_path, steps=None, tag="⑧报告", env=None, job_id=None):
+    """渲染 run 目录的全部 HTML 报告（分镜/角色/美术/站位 + 汇总总报告）。
+
+    落点约定（修复 2026-11-04「分镜页占用了根 report.html、汇总报告消失」）：
+      - 根 report.html          = shuohao-report 合成的【汇总总报告】（大纲/角色/美术/剧本/分镜 五面板）
+                                   前端「📄 打开报告」按钮即指向它。
+      - storyboard/storyboard-report.html = 分镜独立报告（不再覆盖根 report.html）
+      - characters/characters-report.html = 角色独立报告
+      - art/art-report.html               = 美术独立报告
+      - staging/staging-report.html       = 站位独立报告
+
+    cwd=run 目录：报告里图片 src 写成相对 run 目录的路径，报告挪走才不断；
+    各渲染器自带回落（frames/、frames/scenes/、cast/<角色>/ten-view 最新版本）。"""
+    output_path = Path(output_path).resolve()
+    board = output_path / "storyboard" / "board.json"
+    script_json = output_path / "script" / "script.json"
+    cast_json = output_path / "characters" / "cast.json"
+    art_json = output_path / "art" / "art.json"
+    staging_json = output_path / "staging" / "staging.json"
+    outline_json = output_path / "outline" / "outline.json"
+    cast_dir = output_path / "cast"
+    frames = output_path / "frames"
+    jobs = []
+    # 注意：各「独立报告」渲染器把 HTML 输出到 stdout，需要本函数写盘（write_stdout=True）；
+    # 而 shuohao-report 的 report.mjs 自己把汇总 HTML 写到 --out 文件、stdout 仅打印进度日志，
+    # 因此不能再用 r.stdout 覆盖它（否则会把 1MB 汇总报告覆盖成几行日志）。
+    # job 三元组 = (args, 输出路径, 是否把 stdout 写入输出路径)
+    # ① 分镜独立报告 → storyboard/ 子目录（归位，不再覆盖根 report.html）
+    if board.exists() and script_json.exists():
+        (output_path / "storyboard").mkdir(parents=True, exist_ok=True)
+        args = [NODE, str(SKILLS_DIR / "novel-storyboard" / "scripts" / "novel-storyboard.mjs"),
+                "render", str(board), "--script", str(script_json), "--html", "--frames", str(frames)]
+        if cast_dir.exists():
+            args += ["--char-refs", str(cast_dir)]
+        jobs.append((args, output_path / "storyboard" / "storyboard-report.html", True))
+    # ② 角色 / 美术 / 站位 独立报告 → 各自子目录
+    if cast_json.exists():
+        args = [NODE, str(SKILLS_DIR / "novel-characters" / "scripts" / "novel-characters.mjs"),
+                "render", str(cast_json), "--html"]
+        if cast_dir.exists():
+            args += ["--char-refs", str(cast_dir)]
+        # 渲染器把图路径算成相对 cast.json 所在目录，报告必须写在它旁边
+        jobs.append((args, cast_json.parent / "characters-report.html", True))
+    if art_json.exists():
+        # 同上：图路径相对 art.json 所在目录。
+        # 【必须带 --cast】否则 novel-art 的「提示词不含角色名」门永远拿不到角色名，
+        # 报告里显示「未提供 cast.json，本门跳过（视为通过）」的假 ✓。
+        _art_args = [NODE, str(SKILLS_DIR / "novel-art" / "scripts" / "novel-art.mjs"),
+                     "render", str(art_json), "--html"]
+        if cast_json.exists():
+            _art_args += ["--cast", str(cast_json)]
+        jobs.append((_art_args, art_json.parent / "art-report.html", True))
+    if staging_json.exists():
+        jobs.append(([NODE, str(SKILLS_DIR / "novel-staging" / "scripts" / "novel-staging.mjs"),
+                      "render", str(staging_json), "--html"], output_path / "staging" / "staging-report.html", True))
+    # ③ 汇总总报告 → 根 report.html（shuohao-report 把各段渲染合成单页，前端「打开报告」指向它）
+    #    给了哪几段就出哪几个面板；缺某段不影响其它面板。SHUOHAO_SKILLS_DIR 必须指向项目 skills/。
+    #    write_stdout=False：report.mjs 已自写 --out 文件，stdout 是进度日志，不能再覆盖。
+    pane_args = [NODE, str(SKILLS_DIR / "shuohao-report" / "scripts" / "report.mjs"),
+                 "--out", str(output_path / "report.html"), "--lang", "zh"]
+    pane_present = False
+    if outline_json.exists():
+        pane_args += ["--outline", str(outline_json)]; pane_present = True
+    if cast_json.exists():
+        pane_args += ["--cast", str(cast_json)]; pane_present = True
+    if art_json.exists():
+        pane_args += ["--art", str(art_json)]; pane_present = True
+    if script_json.exists():
+        pane_args += ["--script", str(script_json)]; pane_present = True
+    if board.exists():
+        pane_args += ["--storyboard", str(board)]; pane_present = True
+    if pane_present:
+        jobs.append((pane_args, output_path / "report.html", False))
+    env = env or os.environ.copy()
+    env["SHUOHAO_SKILLS_DIR"] = str(SKILLS_DIR)
+    for args, out, write_stdout in jobs:
+        # 任务已停止就别再逐个渲染（一次 5 份报告，每份最多 300s）
+        if _job_cancelled(job_id or _current_job_id()):
+            return
+        # 分镜报告落在 storyboard/ 子目录，而渲染器按 cwd 计算图片相对路径。
+        # 若 cwd 用 run 根，src 会写成 frames/E01/...，浏览器却按
+        # storyboard/frames/E01/... 解析 → 关键帧全断。汇总总报告自己会 rebase，不受影响。
+        job_cwd = out.parent if out.name == "storyboard-report.html" else output_path
+        try:
+            r = run_checked(job_id, args, timeout=300,
+                            cwd=str(job_cwd), env=env)
+            if r.returncode == 0:
+                if write_stdout:
+                    # 渲染器把 HTML 输出到 stdout，由本函数落盘
+                    out.write_text(r.stdout, encoding="utf-8")
+                else:
+                    # 汇总报告由 report.mjs 自写 --out；仅做存在性/非空校验，绝不回写 stdout
+                    if not out.exists() or out.stat().st_size < 1024:
+                        raise RuntimeError("汇总报告未生成或过小（可能 report.mjs 静默失败）")
+                if steps is not None:
+                    # 一个 job 一条、且带上产物名；以前五条全叫「⑧报告」，日志里看着像重复执行
+                    steps.append({"name": f"{tag} · {out.name}", "status": "ok", "stdout": f"→ {out.name}"})
+            elif steps is not None:
+                steps.append({"name": f"{tag} · {out.name}", "status": "warn", "stderr": (r.stderr or "")[:300]})
+        except _PipelineCancelled:
+            raise
+        except Exception as e:
+            if steps is not None:
+                steps.append({"name": f"{tag} · {out.name}", "status": "warn", "stderr": str(e)[:300]})

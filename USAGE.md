@@ -750,6 +750,32 @@ python webapp/model-config.py test video
     版号最高的钦定版）；图存在才挂、缺图显示占位；⑨ 出图完成后自动补渲染全部报告，
     「未生成」占位换成真图
 
+## 后端模块划分（2026-11-07，P4）
+
+`webapp/server.py` 仍是唯一启动入口（`python webapp/server.py --port 8765`）与 HTTP 组装点，
+但业务实现已按领域拆开，改某一步不必再动几千行的主文件：
+
+| 模块 | 约行数 | 职责 | 依赖 |
+| --- | ---: | --- | --- |
+| `app_state.py` | 68 | 路径常量 / 共享锁 / 代理探测缓存 / `KeyPool` | 零上层依赖 |
+| `text_utils.py` | 293 | docx 解析 / LLM 返回 JSON 修复 / 正文提取 | 纯 stdlib |
+| `creds.py` | 270 | 主密钥 / 加解密 / profile 与密钥池 | `app_state` |
+| `llm.py` | 305 | spec 解析 / 故障转移链 / `_llm_chat` | `app_state` + `creds` + `text_utils` |
+| `job_runtime.py` | 272 | 取消信号 / 活跃子进程表 / `run_checked` | `app_state` |
+| `creative.py` | 1984 | ①大纲 ②角色 intake ③美术 ④剧本 | 上述 infra + `story_bible` |
+| `board.py` | 1093 | ⑦分镜 ⑨关键帧 / 视频 ⑧报告 | 上述 infra + `story_bible` / `cast_anchor` / `grade_concat` |
+| `server.py` | 3960 | HTTP 路由 / `run_pipeline` 编排 / 看门狗 | 全部（组装根） |
+
+**依赖严格单向**：下层不 import 上层，P3/P4 的模块都不 import `server`。
+因此 `import creative` / `import board` 不会触发 `server.lock` / `JobDB` 初始化，可脱离 HTTP 独立单测。
+
+`jobs` / `jobs_lock` 是唯一例外：`server.py` 构造完 `JobStore` 后调用
+`job_runtime.bind_jobs(jobs, jobs_lock)` 显式注入同一个对象引用，取消层与编排层不会分裂成两份状态。
+**新增后台动作若需取消检查，仍走 `run_checked()` / `_check_cancelled()`，不要自己起 `subprocess.run`。**
+
+> `server.py` 里仍偏大的是 `run_pipeline` 与 `Handler`，留待后续阶段继续拆。
+> 本阶段只做领域拆分，`stage_plan` / `resume` / `mode` / `.gates.jsonl` 与所有 HTTP 接口契约均未改动。
+
 ## Web 控制台功能（http://127.0.0.1:8765）
 
 以上「相关文件」列的是 webapp 的基础能力；下面是近期加的控制台功能速览，全部向后兼容。
@@ -969,7 +995,7 @@ docker compose exec studio python scripts/runtime_deps.py check   # 进容器先
 
 > **单位约定（2026-11-05 起）**：单集时长一律按**秒**，唯一真相源是 `default_episode_seconds`（新建任务页默认 120 秒）。
 > 旧字段 `default_duration`（分钟）只作兼容输入，不参与计算；`default_duration_seconds` 是「每段视频/生成段」的秒数，和单集时长是两个不同的量。
-> 所有换算集中在 `server.py::_episode_seconds()`，下游一律直接拿秒，不再自行 ×60。
+> 所有换算集中在 `webapp/creative.py::_episode_seconds()`（P4 从 `server.py` 抽出，server 仍以同名函数导入），下游一律直接拿秒，不再自行 ×60。
 
 | 键                                                       | 默认                              | 作用                                                               |
 | ------------------------------------------------------- | ------------------------------- | ---------------------------------------------------------------- |

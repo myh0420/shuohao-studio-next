@@ -37,32 +37,6 @@ def parse_docx(data):
         return {"ok": False, "error": str(e)[:200]}
 
 
-def parse_docx(data):
-    """解析 .docx 文件，返回纯文本内容。"""
-    try:
-        import io
-        from docx import Document
-        doc = Document(io.BytesIO(data))
-        # 提取所有段落文本
-        paragraphs = [p.text for p in doc.paragraphs if p.text.strip()]
-        # 提取表格文本
-        tables = []
-        for table in doc.tables:
-            for row in table.rows:
-                row_text = " | ".join(cell.text.strip() for cell in row.cells if cell.text.strip())
-                if row_text:
-                    tables.append(row_text)
-        # 合并内容
-        content = "\n".join(paragraphs)
-        if tables:
-            content += "\n\n" + "\n".join(tables)
-        return {"ok": True, "content": content}
-    except ImportError:
-        return {"ok": False, "error": "python-docx 未安装，请运行: pip install python-docx"}
-    except Exception as e:
-        return {"ok": False, "error": str(e)[:200]}
-
-
 def _repair_json(text):
     """修复 LLM 输出的常见 JSON 错误，并尽力从截断/损坏的输出中恢复。"""
     if not text or not text.strip():

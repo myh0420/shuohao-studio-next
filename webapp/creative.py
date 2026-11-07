@@ -1,0 +1,1984 @@
+#!/usr/bin/env python3
+# -*- coding: utf-8 -*-
+"""创作域（P4 从 server.py 抽出，定义与原处逐字一致）：
+① 大纲 / ② 角色 intake / 群像合影 / ③ 美术场景 / ④ 剧本生成与修复。
+
+依赖方向：app_state + text_utils + llm + job_runtime + story_bible
+          → 本模块 → server。本模块不 import server，可独立 import 单测。
+"""
+import json
+import re
+import sys
+import time
+import uuid
+import urllib.request
+import urllib.error
+from pathlib import Path
+
+_WEBAPP_DIR = Path(__file__).parent.resolve()
+if str(_WEBAPP_DIR) not in sys.path:
+    sys.path.insert(0, str(_WEBAPP_DIR))
+
+from app_state import NODE, PROJECT_ROOT
+from text_utils import _repair_json, _loads_llm, _sanitize_en
+from llm import _llm_chat, _llm_spec, _call_agnes_text
+from job_runtime import _PipelineCancelled, _current_job_id, run_checked
+from story_bible import bible_block, lint_costume, apply_fixes, fallback_rewrite
+
+
+def _episode_seconds(cfg=None, outline=None):
+    """单集时长（秒）—— 全链路唯一口径；任何调用点都不许再自己 ×60。
+
+    优先级（秒优先、旧分钟字段兜底）：
+      1. cfg["default_episode_seconds"]   新建任务页填的秒数（唯一真相源）
+      2. outline.params.secondsPerEpisode 上传/沿用大纲自带的秒数
+      3. outline.params.minutesPerEpisode skills 传统字段，秒化
+      4. outline["minutesPerEpisode"]     极老格式（根级）
+      5. cfg["default_duration"]          旧任务 / 旧 config.json 的分钟数
+      6. 120                              默认 2 分钟
+    ⚠ 大纲时长字段在 `params` 里，不在根级。旧代码只读根级导致这一路恒回退到 cfg。
+    """
+    cfg = cfg or {}
+    outline = outline or {}
+    p = outline.get("params") or {}
+    candidates = (
+        (cfg.get("default_episode_seconds"), 1),
+        (p.get("secondsPerEpisode"), 1),
+        (p.get("minutesPerEpisode"), 60),
+        (outline.get("minutesPerEpisode"), 60),
+        (cfg.get("default_duration"), 60),
+    )
+    for v, mul in candidates:
+        if v in (None, "", 0):
+            continue
+        try:
+            n = int(round(float(v) * mul))
+        except (TypeError, ValueError):
+            continue
+        if n > 0:
+            return n
+    return 120
+
+
+def _generate_outline_agnes(novel_text, cfg, outline_file, spec=None):
+    """用 LLM（模型配置里的「对话模型」）从小说原文生成 outline.json。"""
+    episodes_n = int(cfg.get("default_episodes", 5) or 5)
+    genre = cfg.get("default_genre", "仙侠古风")
+    look = cfg.get("default_look", "xianxia-cinematic")
+    ep_sec = _episode_seconds(cfg)
+
+    spec = spec or _llm_spec()
+    if not spec:
+        return False, ("未配置可用的对话模型（LLM）。请在「配置 → 模型选择 → 对话模型」选择一个 profile，"
+                       "并在 API Key 管理中给它配置至少一个可用 Key。")
+
+    # 截断过长原文
+    text = novel_text[:60000]
+
+    prompt = f"""你是一个短剧改编大纲师。请把下面的小说原文改编成 {episodes_n} 集、每集 {ep_sec} 秒（约 {ep_sec / 60:.1f} 分钟）的短剧大纲。
+
+题材：{genre}
+画风：{look}
+
+输出严格 JSON，不要任何 Markdown 围栏、不要解释文字。JSON 结构如下：
+{{
+  "source": "小说名（从原文推断）",
+  "lang": "zh",
+  "params": {{
+    "episodes": {episodes_n},
+    "secondsPerEpisode": {ep_sec},
+    "minutesPerEpisode": {round(ep_sec / 60, 6)},
+    "genre": "{genre}",
+    "adaptMode": "抽核",
+    "preferences": []
+  }},
+  "adaptation": {{
+    "core": "一句话核心剧情",
+    "keep": [{{"what": "保留的内容", "why": "原因"}}],
+    "cut": [{{"what": "砍掉的内容", "why": "原因"}}],
+    "merge": [{{"what": "合并的角色/线", "why": "原因"}}],
+    "risks": [{{"what": "风险点", "plan": "应对方案"}}]
+  }},
+  "characters": [
+    {{"id": "C01", "name": "角色名", "role": "定位描述", "tier": "lead|support|functional", "arc": "人物弧（lead/support必填）", "from": ["原著对应"]}}
+  ],
+  "scenes": [
+    {{"id": "S01", "name": "场景名", "primary": true, "reusePlan": "复用计划"}}
+  ],
+  "beats": [
+    {{"id": "B01", "type": "爽点类型", "weight": "major|minor", "episode": 1, "setup": "铺垫", "payoff": "收获"}}
+  ],
+  "props": [
+    {{"id": "P01", "name": "道具名", "function": "这件道具承载的剧情功能（必填，一句话）", "beatIds": ["B01"], "firstEp": 1}}
+  ],
+  "episodes": [
+    {{"ep": 1, "synopsis": "本集梗概", "hook": "钩子", "suspense": "悬念", "sceneIds": ["S01"], "characterIds": ["C01"], "propIds": ["P01"], "crowdPlan": "人群安排", "warnings": []}}
+  ]
+}}
+
+要求：
+- characters 的 tier 只能是 lead/support/functional 三档，lead ≤5人，support ≤10人
+- episodes 数组长度必须等于 {episodes_n}
+- 每集必须有 hook 和 suspense
+- beats 的 episode 字段必须在 1-{episodes_n} 范围内
+- 所有 id 必须唯一且符合格式（C01/S01/B01/P01 等）
+- props 列出本剧关键叙事道具（≤8 件），每件含 id(P01)、name、function（戏剧功能，必填）、beatIds（关联节拍）、firstEp（首现集）；episodes 里的 propIds 必须引用这里定义的 id
+- 严格输出 JSON，不要任何前缀后缀
+
+小说原文：
+{text}"""
+
+    last_err = "未知错误"
+    # 重试：LLM 偶尔会返回截断或格式异常的响应，重试通常能拿到完整 JSON
+    for attempt in range(3):
+        try:
+            content = _llm_chat(prompt, cfg, spec, max_tokens=8192)
+            outline = _repair_json(content)
+            if outline is None:
+                last_err = f"LLM 返回的 JSON 无法解析（原始内容前120字符: {content[:120]}）"
+            else:
+                outline_file.parent.mkdir(parents=True, exist_ok=True)
+                outline_file.write_text(json.dumps(outline, ensure_ascii=False, indent=2), encoding="utf-8")
+                return True, None
+        except Exception as e:
+            last_err = str(e)
+        sys.stderr.write(f"[outline-gen] 第 {attempt + 1} 次尝试失败: {last_err}\n")
+    return False, last_err[:200]
+
+def _generate_script_agnes(outline_file, script_file, cfg, spec, should_stop=None):
+    """用 LLM（模型配置里的「对话模型」）从 outline.json 生成完整剧本（填充 scenes/beats）。
+
+    逐集生成（每集一次调用）。之前是一次性让模型吐全部集的 JSON，
+    集数一多必然撞 max_tokens 被截断（实测 10 集时输出停在 `"ep`），整份剧本作废。
+    现在按集循环：单集失败重试 3 次，仍失败只把那一集换成骨架，其余集照常产出。
+    """
+    if not spec:
+        return False, "未配置可用的对话模型（LLM）"
+
+    try:
+        if hasattr(outline_file, 'read_text'):
+            outline = json.loads(outline_file.read_text(encoding="utf-8"))
+        else:
+            outline = json.loads(Path(outline_file).read_text(encoding="utf-8"))
+    except Exception as e:
+        return False, f"读取 outline.json 失败: {e}"
+
+    # 骨架（④剧本 seed 已产出）：作为容器，保留 params / 集数 / 单集兜底
+    try:
+        skeleton = json.loads(Path(script_file).read_text(encoding="utf-8"))
+    except Exception:
+        skeleton = {}
+
+    # 每集目标秒数统一由 _episode_seconds() 给出（秒），不再自己 ×60。
+    # 旧代码读 outline 根级的 minutesPerEpisode（实际在 params 里）恒为 0 → 一直回退 cfg。
+    _target = _episode_seconds(cfg, outline)
+    # 校验器估时方式：动作节拍约 2.5s/拍、台词约 4.5 字/秒；按 0.9 折算动作节拍下限，
+    # 实测 0.75 算出来的下限偏小会欠时长（落在 ±15% 门之外），0.9 能进 102~138s 的通过区间。
+    _min_beats = max(4, int(_target / 2.5 * 0.9))
+    _max_beats = max(_min_beats + 2, int(_target / 2.5 * 1.1))
+    _lo = int(round(_target * 0.85))
+    _hi = int(round(_target * 1.15))
+
+    # ── id 目录：让模型只从既有 id 里挑，避免自造 S09/C12 之类 ──
+    def _catalog(items, label):
+        parts = []
+        for it in items or []:
+            if not isinstance(it, dict):
+                continue
+            iid = str(it.get("id") or "").strip()
+            if not iid:
+                continue
+            nm = str(it.get("name") or "").strip()
+            parts.append(f"{iid}={nm}" if nm else iid)
+        return f"{label}: " + "、".join(parts) if parts else ""
+
+    catalog = "\n".join(x for x in (
+        _catalog(outline.get("characters"), "角色"),
+        _catalog(outline.get("scenes"), "场景"),
+        _catalog(outline.get("props"), "道具"),
+    ) if x) or "（大纲未提供 id 清单，按 S01/C01/P01 顺序自行编号并保持一致）"
+
+    # ── 允许的 sceneId 集合：只认大纲给出的纯 S+数字 id。
+    #    根因修复：模型有时把同一置景拆成多机位场次时，自造 S03A/S03B 之类带字母后缀的
+    #    sceneId（prompt 的 3c/3d 要求「拆多场」但只给一个 sceneId，模型为区分就加后缀）。
+    #    这些越界 id 写进 script.json 后，下游美术锚点（art.json 只按基础 id 存）整体 miss。
+    #    故在生成源头把关：凡不在允许集合、但能剥出基础 id（S03A→S03）的，一律归一化回基础 id。
+    allowed_scene_ids = {str(s.get("id") or "").strip() for s in (outline.get("scenes") or [])
+                         if str(s.get("id") or "").strip()}
+    _SCENEID_SUFFIX_RE = re.compile(r'^(S\d+)[A-Za-z0-9_.-]*$')
+    def _norm_scene_id(sid):
+        sid = str(sid or "").strip()
+        if not sid:
+            return sid
+        if sid in allowed_scene_ids:
+            return sid
+        m = _SCENEID_SUFFIX_RE.match(sid)
+        if m and m.group(1) in allowed_scene_ids:
+            return m.group(1)
+        return sid
+
+    # ── 大纲里每集的资料：synopsis/hook/suspense/sceneIds/characterIds/propIds ──
+    out_eps = {}
+    for _i, _e in enumerate(outline.get("episodes") or [], 1):
+        if not isinstance(_e, dict):
+            continue
+        try:
+            _no = int(_e.get("ep") or _i)
+        except (TypeError, ValueError):
+            _no = _i
+        out_eps[_no] = _e
+
+    # 集数以骨架为准（用户填的集数），大纲缺该集时用空 dict
+    skel_eps = [e for e in (skeleton.get("episodes") or []) if isinstance(e, dict)]
+    ep_numbers = []
+    for e in skel_eps:
+        try:
+            ep_numbers.append(int(e.get("ep")))
+        except (TypeError, ValueError):
+            continue
+    if not ep_numbers:
+        ep_numbers = sorted(out_eps) or [1]
+    total = len(ep_numbers)
+
+    def _build_prompt(ep_no, eo):
+        scene_ids = eo.get("sceneIds") or []
+        char_ids = eo.get("characterIds") or []
+        prop_ids = eo.get("propIds") or []
+        ep_info = {
+            "ep": ep_no,
+            "synopsis": eo.get("synopsis") or "",
+            "hook": eo.get("hook") or "",
+            "suspense": eo.get("suspense") or "",
+            "sceneIds": scene_ids,
+            "characterIds": char_ids,
+            "propIds": prop_ids,
+            "crowdPlan": eo.get("crowdPlan") or "",
+        }
+        return f"""你是一个短剧剧本师。这次只写【第 {ep_no} 集 / 共 {total} 集】的 scenes 与 beats。
+
+输出严格 JSON（一个单集对象），不要 Markdown 围栏、不要解释文字。结构：
+{{
+  "ep": {ep_no},
+  "targetSeconds": {_target},
+  "hook": "开场钩子说明（不是台词，是效果描述）",
+  "cliff": "结尾悬念说明",
+  "beatsClaimed": ["爽点类型"],
+  "hookBeat": [场号, 拍号],
+  "scenes": [
+    {{
+      "sceneId": "S01",
+      "lighting": "光照状态名（可省略）",
+      "characters": ["C01"],
+      "props": ["P01"],
+      "flow": [
+        {{"action": "叙述体画面描述，一拍一件事。不许出现引号台词"}},
+        {{"speaker": "C01", "line": "台词本体，单句≤35字", "delivery": "表演提示（可省略）"}}
+      ]
+    }}
+  ]
+}}
+
+本集大纲：
+{json.dumps(ep_info, ensure_ascii=False, indent=2)}
+
+可用 id 清单（只能用这些 id，不得自造）：
+{catalog}
+
+硬规则：
+1. targetSeconds 必须是 {_target}（= 单集时长 {_target} 秒，来自大纲 secondsPerEpisode），不许写成别的值
+2. 必须有 hook（开场钩子效果说明）和 cliff（结尾悬念说明）
+3. 至少 1 个 scene，每个 scene 至少 1 个动作节拍
+3b. 全集动作节拍总数写满 {_min_beats}~{_max_beats} 个。估时口径：动作节拍约 2.5 秒/拍，
+    台词约 4.5 字/秒。目标是让本集估时落在 {_lo}~{_hi} 秒之间（{_target} 秒的 ±15%），
+    低于 {_lo} 秒或高于 {_hi} 秒都过不了时长质量门——宁可适当多写动作节拍，但别为了凑时长注水重复。
+3c. 本集至少 3 个 scene（同一场景内的连续戏可拆成 2-3 个机位场次），把 {_min_beats} 拍分摊到各场（拆出的多场全部写同一个 sceneId，不要用 A/B/C 之类后缀去区分场次）；
+    单场一次性堆 20 拍以上不算合格。收尾前必须交出至少 {_min_beats} 拍。
+3d. 若大纲只给了 1 个 sceneId，就重复用这个 sceneId 写满 {_min_beats} 拍（拆成多个连续场次，全部用同一个 sceneId，严禁加 A/B/C 后缀），
+    不要因为"只有一个场景"就只写十几拍。
+3e. 输出前自检一遍：把所有 flow 里的动作项与台词项加总，总数必须 ≥ {_min_beats}。
+    不足就继续往下写动作拍，绝不允许在达标前收尾。
+4. 动作节拍一拍一件事，叙述体，不许出现引号台词
+5. 台词节拍：speaker 是角色 id（C01 格式），line 单句 ≤35 字
+6. 最后一拍必须是悬念（没说完的话、没解释的动作、来历不明的响）
+7. 钩子要在运动中给（奔跑、追赶、挣脱、猛地按住），不是静物特写
+8. hookBeat 认领钩子位置，格式 [场号, 拍号]，必须在前 3 拍内
+9. beatsClaimed 里的每个爽点，这一集里必须有连续节拍在兑现
+10. 场次切换要合理，人物位置不能跳变（上一拍还在 A，下一拍不能已经在 B）
+11. 台词短、动作密，超过四句连续对白就闷
+12. 本集只用大纲给出的 sceneIds/characterIds/propIds，其它 id 一律不许出现；sceneId 只许是大纲给的纯「S+数字」（如 S03），绝不许写成 S03A、S03-2、S03_2 这类带字母/符号的变体——同一置景拆成多机位场次时仍统一写同一个 sceneId。
+13. 每一句台词（speaker/line/delivery）都必须写进所属 scene 的 flow 数组里，绝不能把台词写成与 flow 并列的 scene 层级键（例如 scene 上直接挂 speaker/line）。
+
+只输出这一集的 JSON 对象。"""
+
+    def _pick_episode(obj):
+        """从模型返回的对象里抠出单集对象。"""
+        if isinstance(obj, list):
+            for it in obj:
+                got = _pick_episode(it)
+                if got:
+                    return got
+            return None
+        if not isinstance(obj, dict):
+            return None
+        for key in ("episodes", "episode", "script", "data", "result"):
+            v = obj.get(key)
+            if isinstance(v, (dict, list)):
+                got = _pick_episode(v)
+                if got:
+                    return got
+        return obj if obj.get("scenes") else None
+
+    def _clean_episode(ep_obj, ep_no):
+        """规范化单集：补 ep/targetSeconds，过滤非法 scene/flow，确保非空。"""
+        if not isinstance(ep_obj, dict):
+            return None
+        scenes = [s for s in (ep_obj.get("scenes") or []) if isinstance(s, dict) and s.get("sceneId")]
+        if not scenes:
+            return None
+        clean_scenes = []
+        for s in scenes:
+            s = dict(s)
+            # 根因修复：归一化 sceneId（S03A→S03），剥掉模型自造的字母/符号后缀，
+            # 防止越界 id 写进 script.json 后下游美术锚点整体 miss。
+            _sid = _norm_scene_id(s.get("sceneId"))
+            if not _sid:
+                continue
+            s["sceneId"] = _sid
+            flow = []
+            for f in (s.get("flow") or []):
+                if not isinstance(f, dict):
+                    continue
+                if f.get("action") or (f.get("speaker") and f.get("line")):
+                    flow.append(f)
+            # ── 修复：模型偶尔把台词写成 scene 层级的 stray 键（漏进 flow），三种表现：
+            #   ① 整条台词（speaker+line+delivery）全在 scene 层 → 台词整句丢失；
+            #   ② 台词在 flow 内、仅 delivery 漏在 scene 层 → 语气提示丢失；
+            #   ③ 用 dialogue/lines 整块键放台词 → 被整体忽略。
+            #   下游只扫 flow，scene 层的这些键会被忽略，故统一在此归位。
+            _stray_sp = s.pop("speaker", None)
+            _stray_ln = s.pop("line", None)
+            _stray_dl = s.pop("delivery", None)
+            if _stray_ln and (_stray_sp or _stray_dl):
+                # 整条台词漏在 scene 层 → 作为新 flow 项补回（否则该句对白凭空消失）
+                flow.append({"speaker": _stray_sp, "line": _stray_ln, "delivery": _stray_dl})
+            elif _stray_dl and flow and isinstance(flow[-1], dict) and flow[-1].get("speaker") \
+                    and not flow[-1].get("delivery"):
+                # 仅 delivery 漏出，且最后一条 flow 是同人台词 → 归位到那条台词
+                flow[-1]["delivery"] = _stray_dl
+            for _dk in ("dialogue", "lines", "dialog"):
+                _blk = s.pop(_dk, None)
+                if isinstance(_blk, list):
+                    for _d in _blk:
+                        if isinstance(_d, dict) and (_d.get("line") or _d.get("speaker")):
+                            flow.append({"speaker": _d.get("speaker"),
+                                         "line": _d.get("line"),
+                                         "delivery": _d.get("delivery")})
+            if not flow:
+                continue
+            s["flow"] = flow
+            clean_scenes.append(s)
+        if not clean_scenes:
+            return None
+        ep_obj = dict(ep_obj)
+        ep_obj["ep"] = ep_no
+        try:
+            ep_obj["targetSeconds"] = int(ep_obj.get("targetSeconds") or _target)
+        except (TypeError, ValueError):
+            ep_obj["targetSeconds"] = _target
+        ep_obj["scenes"] = clean_scenes
+        ep_obj.pop("episodes", None)
+        return ep_obj
+
+    def _fallback_episode(eo, ep_no):
+        """单集彻底失败时的骨架：大纲信息拼一条最小可跑的集，保证下游不中断。"""
+        sid = (eo.get("sceneIds") or ["S01"])[0]
+        chars = [c for c in (eo.get("characterIds") or []) if c][:2]
+        synopsis = (eo.get("synopsis") or eo.get("hook") or "").strip()
+        flow = [
+            {"action": (synopsis or "本集开场的动作画面")[:80]},
+            {"action": "人物在此场推进本集主要冲突"},
+            {"action": "冲突升级，局面暂时失控"},
+            {"action": "留下未解释的动作或声响收尾"},
+        ]
+        return {
+            "ep": ep_no,
+            "targetSeconds": _target,
+            "hook": eo.get("hook") or "",
+            "cliff": eo.get("suspense") or eo.get("hook") or "",
+            "beatsClaimed": [],
+            "hookBeat": [1, 1],
+            "scenes": [{"sceneId": sid, "characters": chars, "props": [], "flow": flow}],
+            "_fallback": True,
+        }
+
+    episodes_out = []
+    failed = []
+    for idx, ep_no in enumerate(ep_numbers, 1):
+        # 用户点「停止」：逐集生成一集要几十秒~几分钟，必须在集与集之间响应取消
+        if should_stop and should_stop():
+            raise _PipelineCancelled("用户取消（④剧本 LLM 填充中断）")
+        eo = out_eps.get(ep_no) or {}
+        prompt = _build_prompt(ep_no, eo)
+        ep_obj, last_err = None, ""
+        for attempt in range(3):
+            try:
+                content = _llm_chat(prompt, cfg, spec, max_tokens=8192)
+                ep_obj = _clean_episode(_pick_episode(_repair_json(content)), ep_no)
+                if ep_obj:
+                    # 救回来的残缺集：输出没以 }/] 收尾且节拍数远低于下限 → 重试
+                    _beats = sum(len(s.get("flow") or []) for s in ep_obj["scenes"])
+                    _tail = (content or "").strip().rstrip("`").rstrip()
+                    if not _tail.endswith(("}", "]")) and _beats < _min_beats:
+                        ep_obj = None
+                        last_err = f"疑似被截断（仅 {_beats} 拍 < {_min_beats}），重试"
+                if ep_obj:
+                    break
+                last_err = last_err or f"JSON 不可用（前120字符: {content[:120]}）"
+            except Exception as e:
+                last_err = str(e)[:160]
+            sys.stderr.write(f"[script-gen] 第 {ep_no} 集第 {attempt + 1} 次失败: {last_err}\n")
+            if attempt < 2:
+                time.sleep(3 * (attempt + 1))
+        if ep_obj:
+            episodes_out.append(ep_obj)
+            sys.stderr.write(f"[script-gen] 第 {ep_no}/{total} 集 ✓（{len(ep_obj['scenes'])} 场）\n")
+        else:
+            failed.append(ep_no)
+            episodes_out.append(_fallback_episode(eo, ep_no))
+            sys.stderr.write(f"[script-gen] 第 {ep_no}/{total} 集 ✗ 用骨架顶替: {last_err}\n")
+
+    script = {
+        "source": skeleton.get("source") or outline.get("source") or "",
+        "lang": skeleton.get("lang") or "zh",
+        "params": skeleton.get("params") or {
+            "charsPerSecond": 4.5, "actionSeconds": 2.5,
+            "tolerance": 0.15, "maxLineChars": 35,
+        },
+        "episodes": episodes_out,
+    }
+    sf = Path(script_file) if not hasattr(script_file, 'write_text') else script_file
+    sf.parent.mkdir(parents=True, exist_ok=True)
+    sf.write_text(json.dumps(script, ensure_ascii=False, indent=2), encoding="utf-8")
+
+    if failed and len(failed) == total:
+        return False, f"全部 {total} 集 LLM 生成失败：{last_err}"
+    if failed:
+        return True, f"第 {'、'.join(map(str, failed))} 集生成失败，已用骨架顶替"
+    return True, None
+
+
+def _fill_source(f):
+    """给 intake 的某个字段补上合法的 source。"""
+    if not isinstance(f, dict):
+        return
+    if f.get("source") not in ("stated", "inferred", "default"):
+        f["source"] = "inferred"
+
+
+
+
+# ── outfit.details 的合法性修复（对齐 intakeProblems 的规则）──
+_DETAIL_SLOTS = ("hair", "neck", "sleeve", "feet")
+_DETAIL_PARTS = ("hair", "neck", "hands", "waist", "body", "feet")
+_MAX_DETAILS = 8
+
+
+def _detail_slot_guess(d):
+    """按 text/en 的关键词猜 slot，猜不出返回 ''. """
+    blob = (str(d.get("text", "")) + " " + str(d.get("en", ""))).lower()
+    if any(k in blob for k in ("鞋", "靴", "shoe", "boot")):
+        return "feet"
+    if any(k in blob for k in ("袖", "sleeve", "cuff")):
+        return "sleeve"
+    if any(k in blob for k in ("领", "巾", "neck", "collar", "scarf")):
+        return "neck"
+    if any(k in blob for k in ("发", "簪", "hair", "hairpin")):
+        return "hair"
+    return ""
+
+
+def _fix_details(x):
+    """把 outfit.details 修到能过 intakeProblems：丢无效项、补合法 slot、槽位去重、控制条数。"""
+    name = str(x.get("name", "")).strip()
+    o = x.get("outfit")
+    if not isinstance(o, dict):
+        return
+    det = o.get("details")
+    if not isinstance(det, list):
+        o["details"] = []
+        return
+    seen = set()
+    out = []
+    custom_n = 0
+    for d in det:
+        if not isinstance(d, dict):
+            continue
+        en = str(d.get("en", "")).strip()
+        tx = str(d.get("text", "")).strip()
+        # en（出图）与 text（报告）都必须非空，缺任一就只能丢弃该项
+        if not en or not tx:
+            continue
+        if name and name in en:
+            en = en.replace(name, "the character").strip()
+        if not en.startswith("Zoom in to "):
+            en = re.sub(r'\b(close-?up|zoom|macro|extreme)\b', '', en, flags=re.I)
+            en = re.sub(r'\s{2,}', ' ', en).strip().strip(' ,.;')
+        if not en:
+            continue
+        d["en"] = en
+        d["text"] = tx
+        _fill_source(d)
+        slot = str(d.get("slot", "")).strip()
+        cid = str(d.get("id", "")).strip()
+        part = str(d.get("part", "")).strip()
+        user_custom = (
+            slot == "custom"
+            and bool(re.fullmatch(r'[a-z0-9-]+', cid))
+            and cid not in _DETAIL_SLOTS      # id 不能与默认槽位同名
+            and part in _DETAIL_PARTS
+            and ("custom:" + cid) not in seen
+        )
+        if user_custom:
+            # 用户在 config/cast-intakes 里手写的自定义槽位：原样保留语义化 id，
+            # 别把它改成 extra-N——id 会出现在确认表和报告里，是给人认的。
+            key = "custom:" + cid
+        elif slot in _DETAIL_SLOTS and slot not in seen:
+            d["slot"] = slot
+            key = slot
+        else:
+            g = _detail_slot_guess(d)
+            if g in _DETAIL_SLOTS and g not in seen:
+                d["slot"] = g
+                key = g
+            else:
+                # 归到自定义槽位：id 只允许小写字母/数字/连字符，part 需在合法列表内
+                custom_n += 1
+                cid = "extra-%d" % custom_n
+                d["slot"] = "custom"
+                d["id"] = cid
+                d["part"] = "waist" if any(
+                    k in (tx + " " + en).lower() for k in ("腰", "waist", "belt")) else "hands"
+                key = "custom:%s" % cid
+        if key in seen:
+            continue
+        seen.add(key)
+        out.append(d)
+        if len(out) >= _MAX_DETAILS:
+            break
+    o["details"] = out
+
+
+def _ensure_en_text(x):
+    """identity / face / hair / top / bottom 的 en 若被清洗成空，兜底填中性英文，
+    避免 intakeProblems 判「缺英文」让整张圣经卡失败（宁可描述朴素也不能整 steps 挂掉）。"""
+    ident = x.get("identity") if isinstance(x.get("identity"), dict) else {}
+    # 兜底英文描述别写死 male：性别未知时用中性词，避免污染后续锚图提示词
+    g = ident.get("gender") or "person"
+    try:
+        age = int(ident.get("age"))
+    except (TypeError, ValueError):
+        age = 30
+    for k, fb in (("identity", "a %d-year-old %s character" % (age, g)),
+                  ("face", "an ordinary %s face" % g),
+                  ("hair", "ordinary %s hair" % g),
+                  ("backCue", "a plain neutral background")):
+        f = x.get(k)
+        if isinstance(f, dict):
+            if not str(f.get("en", "")).strip():
+                f["en"] = fb
+            if not str(f.get("text", "")).strip():
+                f["text"] = "（模型未给出，自动兜底）"
+            _fill_source(f)
+    o = x.get("outfit")
+    if isinstance(o, dict):
+        for sub, fb in (("top", "a simple %s upper garment" % g),
+                        ("bottom", "a simple %s lower garment" % g)):
+            f = o.get(sub)
+            if isinstance(f, dict):
+                if not str(f.get("en", "")).strip():
+                    f["en"] = fb
+                if not str(f.get("text", "")).strip():
+                    f["text"] = "（模型未给出，自动兜底）"
+                _fill_source(f)
+
+
+def _normalize_intake(x):
+    """把 agnes 产出的 intake 修正为 character-refs 的 INTAKE_TEMPLATE 结构。
+
+    主要修复：details 对象→数组、补 identity.age/gender/source、补各字段 source、
+    清理 en 字段中的中文/画风词/推断标记，尽量满足 intakeProblems 校验，
+    避免 new 命令因格式不符而崩溃。"""
+    if not isinstance(x, dict):
+        return None
+    x.setdefault("lang", "zh")
+    x["lang"] = "zh"
+
+    # identity：补 age / gender / source
+    ident = x.get("identity")
+    if isinstance(ident, dict):
+        g = str(ident.get("gender", "")).strip().lower()
+        if g not in ("male", "female"):
+            blob = (str(ident.get("text", "")) + " " + str(ident.get("en", ""))).lower()
+            g = "female" if any(w in blob for w in ("女", "woman", "female", "girl", "少女", "女子", "女学生", "姑娘", "姐")) else "male"
+            ident["gender"] = g
+        try:
+            age = int(ident.get("age"))
+        except (TypeError, ValueError):
+            age = None
+        if not (isinstance(age, int) and 1 <= age <= 110):
+            m = re.search(r'(\d{1,3})\s*岁|(\d{1,3})\s*(?:years|y/o|岁)', str(ident.get("text", "")) + " " + str(ident.get("en", "")), re.I)
+            age = int(m.group(1) or m.group(2)) if m else 30
+            ident["age"] = max(1, min(110, age))
+        if ident.get("source") not in ("stated", "inferred", "default"):
+            ident["source"] = "inferred"
+        if ident.get("source") == "default":
+            ident["source"] = "inferred"
+    else:
+        x["identity"] = {"age": 30, "gender": "male", "en": "", "text": "", "source": "inferred"}
+
+    for k in ("face", "hair"):
+        if not isinstance(x.get(k), dict):
+            x[k] = {"en": "", "text": "", "source": "inferred"}
+        else:
+            _fill_source(x[k])
+
+    # outfit
+    o = x.get("outfit")
+    if not isinstance(o, dict):
+        x["outfit"] = {"id": "default", "label": "常态",
+                       "top": {"en": "", "text": "", "source": "inferred"},
+                       "bottom": {"en": "", "text": "", "source": "inferred"}, "details": []}
+        o = x["outfit"]
+    else:
+        for sub in ("top", "bottom"):
+            if not isinstance(o.get(sub), dict):
+                o[sub] = {"en": "", "text": "", "source": "inferred"}
+            else:
+                _fill_source(o[sub])
+        det = o.get("details")
+        if isinstance(det, dict):
+            arr = []
+            for slot, val in det.items():
+                if isinstance(val, dict):
+                    val.setdefault("slot", slot)
+                    _fill_source(val)
+                    arr.append(val)
+                else:
+                    arr.append({"slot": slot, "en": str(val), "text": str(val), "source": "inferred"})
+            o["details"] = arr
+        elif not isinstance(det, list):
+            o["details"] = []
+        else:
+            for d in o["details"]:
+                if isinstance(d, dict):
+                    _fill_source(d)
+
+    bc = x.get("backCue")
+    if isinstance(bc, dict):
+        if not (str(bc.get("en", "")).strip() or str(bc.get("text", "")).strip()):
+            # backCue 可省：若模型留空，直接删除，避免 new 命令校验失败
+            x.pop("backCue", None)
+        else:
+            _fill_source(bc)
+
+    _sanitize_en(x)
+    _fix_details(x)
+    _ensure_en_text(x)
+    return x
+
+
+def _gen_intake_agnes(ch, char_name, look, cfg, spec, bible=None):
+    """用 LLM（模型配置里的「对话模型」）从角色基本信息生成 character-refs 的 intake 字段。
+
+    bible：世界观设定锚（story_bible.build_bible 的产物）。注入后模型才知道
+    「这是古代中国仙侠世界、死士该穿交领长袍布靴」，否则会按"刺客"的现代刻板印象
+    编出露肩无袖+系带皮靴（实战事故：死士首领）。
+    """
+    if not spec:
+        return None
+    _bible_txt = bible_block(bible) if bible else ""
+
+    # cast.json 真实结构：{id,name,importance,aliases,oneLiner,persona:{gender,ageRange,
+    # identity,appearance,personality,temperament,motivation,arc,relationships,evidence},
+    # image:{...},voice:{...},seedNote}
+    # 旧代码读的是 ch["role"] / ch["arc"] / ch["tier"] / ch["from"] —— 这四个键在 cast.json
+    # 里根本不存在，于是喂给 LLM 的只有角色名，性别只能靠猜（「死士统领」被猜成 female）。
+    p = ch.get("persona") or {}
+    role = (ch.get("role") or p.get("identity") or ch.get("oneLiner")
+            or ch.get("seedNote") or "")
+    arc = ch.get("arc") or p.get("arc") or ""
+    tier = ch.get("tier") or ch.get("importance") or "support"
+    _from_raw = ch.get("from") or ch.get("aliases") or []
+    from_src = [str(v) for v in _from_raw] if isinstance(_from_raw, list) else [str(_from_raw)]
+
+    # 已定性别（若有）：LLM 必须照抄，不许改写
+    _given_gender = str(p.get("gender") or ch.get("gender") or "").strip().lower()
+    given_gender = _given_gender if _given_gender in ("male", "female") else ""
+    # 原文/大纲的确定性标注优先级最高：若 ② 把 gender 判错，这里必须能纠正，
+    # 否则错误会被「强制照抄」锁死进 asset.json → 十视图 → 关键帧（如意变男的链路）。
+    _source_gender = _infer_gender_from_source(
+        ch.get("from"), ch.get("aliases"), ch.get("seedNote"), ch.get("oneLiner"),
+        p.get("identity"), p.get("appearance"), p.get("temperament"),
+        p.get("relationships"), p.get("evidence"))
+    if _source_gender:
+        given_gender = _source_gender
+
+    def _short(v, n=160):
+        if v is None:
+            return ""
+        if isinstance(v, (list, tuple)):
+            parts = []
+            for x in v:
+                if isinstance(x, dict):
+                    parts.append("，".join(str(y) for y in x.values() if y))
+                else:
+                    parts.append(str(x))
+            v = "；".join(parts)
+        elif isinstance(v, dict):
+            v = "；".join(f"{k}:{y}" for k, y in v.items() if y)
+        return str(v).strip()[:n]
+
+    _profile = [
+        ("身份", _short(p.get("identity"))),
+        ("年龄区间", _short(p.get("ageRange"))),
+        ("外貌", _short(p.get("appearance"))),
+        ("性情", _short(p.get("personality"))),
+        ("气质", _short(p.get("temperament"))),
+        ("动机", _short(p.get("motivation"))),
+        ("关系", _short(p.get("relationships"))),
+        ("原文依据", _short(p.get("evidence"))),
+        ("大纲备注", _short(ch.get("seedNote"), 220)),
+    ]
+    profile_block = "\n".join(f"- {k}：{v}" for k, v in _profile if v)
+    if profile_block:
+        profile_block = "\n【角色原始资料】\n" + profile_block + "\n"
+    gender_hint = ""
+    if given_gender:
+        gender_hint = (f"\n【已定性别】{given_gender}（依据原文/大纲的明确标注，identity.gender 必须照抄，"
+                       f"不得改写，en/text 两个字段都要与之保持一致）\n")
+    else:
+        gender_hint = ("\n【性别未定】没有可采信的原文标注，请严格依据原文依据与人物关系判定，"
+                       "不要照抄下面 JSON 示例里的占位写法。\n")
+
+    prompt = f"""你是一个角色设定师。请根据下面的角色信息，生成 character-refs 技能需要的 intake JSON（严格遵循下面给定的结构，不要增减字段）。
+
+角色名：{char_name}
+定位：{role}
+人物弧：{arc or '（可省）'}
+分档：{tier}
+来源：{', '.join(from_src) if from_src else '原创'}
+画风：{look}
+{profile_block}{gender_hint}{_bible_txt}
+
+输出严格 JSON，不要任何 Markdown 围栏、不要解释文字。结构如下：
+{{
+  "name": "{char_name}",
+  "lang": "zh",
+  "source": "出处，可省",
+  "identity": {{
+    "age": 30,
+    "gender": "按判定填 male 或 female",
+    "en": "一句完整英文人物介绍：年龄、性别、族裔、年代、身份（纯英文）",
+    "text": "中文版：年龄、性别、族裔、年代、身份",
+    "source": "stated"
+  }},
+  "face": {{
+    "en": "脸型、眼、眉、鼻、嘴、肤色、有辨识度的面部特征（纯英文）",
+    "text": "中文版",
+    "source": "inferred"
+  }},
+  "hair": {{
+    "en": "发色、长短、发型、发饰（纯英文）",
+    "text": "中文版",
+    "source": "inferred"
+  }},
+  "outfit": {{
+    "id": "default",
+    "label": "常态",
+    "top": {{"en": "上装、领口、袖子状态（纯英文）", "text": "中文版", "source": "inferred"}},
+    "bottom": {{"en": "下装与鞋袜（纯英文，可省则空串）", "text": "中文版（可省则空串）", "source": "inferred"}},
+    "details": [
+      {{"slot": "hair", "en": "发饰细节（纯英文）", "text": "发饰细节", "source": "inferred"}},
+      {{"slot": "neck", "en": "颈饰细节（纯英文）", "text": "颈饰细节", "source": "inferred"}},
+      {{"slot": "sleeve", "en": "袖子细节（纯英文）", "text": "袖子细节", "source": "inferred"}},
+      {{"slot": "feet", "en": "鞋袜细节（纯英文）", "text": "鞋袜细节", "source": "inferred"}}
+    ]
+  }},
+  "backCue": {{
+    "en": "背面才看到的东西（纯英文，可省则空串）",
+    "text": "中文版（可省则空串）",
+    "source": "inferred"
+  }}
+}}
+
+硬性要求（违反会导致后续出错）：
+- identity.age 必须是整数（1-110），gender 只能是 "male" 或 "female"
+- **性别判定（最容易错，务必按顺序）**：① 若上面给了「已定性别」，直接照抄，不许改；
+  ② 若角色资料 / 原文依据里明确写了性别（女主/男主、他/她、少女/少年、女子/男子、兄弟/姐妹等），
+  一律按原文，**绝不允许把「女主 / 少女 / 姑娘 / 她」判成 male**；
+  ③ 都没有时，才按称谓与身份合理推断：古风仙侠语境下「统领」「首领」「队长」「长老」「宗主」
+  「掌门」「死士」「护卫」「掌柜」「师父」等中性偏男性称谓可推 male（防止「死士统领」被猜成 female），
+  但情形 ③ 不得覆盖 ①/② 的任何明确线索。情形 ③ 时 identity.source 标 "inferred"
+- identity.en / identity.text 里的性别描述必须与 identity.gender 一致（male 用 man/he/his，female 用 woman/she/her），
+  面部描述（face）也要与性别一致，不得出现「棱角男性面庞」配 female 这种自相矛盾
+- **服化道必须符合上面的【世界观设定锚】**：outfit.top / bottom / details、hair、face、backCue 里写的每一件
+  衣物配饰，都要是该时代该地域真实存在的东西。**严禁**出现设定锚「绝对禁止出现」清单里的任何元素
+  （尤其：无袖/露肩紧身、系带皮靴/战术靴、拉链、纽扣衬衫、牛仔裤、战术装备、西装领带）。
+  若要表现"刺客/死士"，用「玄色窄袖夜行劲装 + 交领 + 布靴 + 束发蒙面巾」这类古制说法，
+  绝不能用现代特工/忍者/西幻刺客的造型词汇（sleeveless / tactical / lace-up boots 等一律禁止）
+- details 必须是数组（用 [ ]），每个元素含 slot / en / text / source 四个字段；slot 用 hair / neck / sleeve / feet（或 custom）
+- 所有 en 字段必须是纯英文，绝不能出现中文、绝不能出现角色名（{char_name}）、绝不能出现画风词（anime、photorealistic、cinematic、realistic 等）、绝不能出现 "(inferred)" 这类标记文字
+- 所有 text 字段用中文
+- source 字段只能是 "stated" 或 "inferred"（身份三件套 age/gender/年代不能用 default）
+- 严格输出 JSON，不要任何前缀后缀"""
+
+    last_err = "未知错误"
+    for attempt in range(3):
+        try:
+            content = _llm_chat(prompt, cfg, spec, max_tokens=8192)
+            intake = _repair_json(content)
+            if intake is not None:
+                return _normalize_intake(intake)
+            last_err = f"JSON 解析失败（截断或格式错误）: {content[:120]}"
+        except Exception as e:
+            last_err = str(e)
+        sys.stderr.write(f"[intake-gen] {char_name} 第 {attempt + 1} 次尝试失败: {last_err}\n")
+    return None
+
+
+def _repair_intake_costume(intake, bible, cfg, spec, char_name=""):
+    """服化道闸门（确定性 + LLM 兜底）：拦下 intake 里的现代/西式元素。
+
+    返回 (ok, note)。ok=False 表示仍有残留（记 warn，不阻断流水线）。
+    """
+    if not intake or not bible or not bible.get("is_ancient_cn"):
+        return True, ""
+    issues = lint_costume(intake)
+    if not issues:
+        return True, ""
+    _hits = "、".join(sorted({h for i in issues for h in (i["hard"] + i["soft"])}))
+    n_llm = 0
+    # ① LLM 定向改写：只重写越界字段，保持原意（刺客→夜行劲装，皮靴→布靴）
+    if spec:
+        try:
+            fields = "\n".join(f'- `{i["path"]}`: {i["value"]}' for i in issues)
+            prompt = f"""你是古装/仙侠剧组服装指导。下面这个角色的英文造型描述里混进了现代或西式元素，
+请在不改变人物身份、气质、功能（刺客/护卫/长老等）的前提下，把它们改写成该世界观里真实存在的古制说法。
+
+{bible_block(bible)}
+
+需要改写的字段：
+{fields}
+
+要求：
+- 只输出 JSON 对象，键是字段路径（原样照抄，如 "outfits.default.bottom"），值是改写后的纯英文描述
+- 保留原描述里的颜色、材质倾向、装饰位置，只替换不符合古代中国服制的剪裁/鞋靴/配件
+- 例：sleeveless fitted assassin tunic → 玄色交领窄袖夜行劲装；
+  knee-high black leather boots → 黑色布制皂靴；
+  tactical harness → 束带；garrote wires → 细索（藏于袖中）
+- 不要解释，不要 Markdown 围栏
+
+只输出 JSON："""
+            content = _llm_chat(prompt, cfg, spec, max_tokens=1600)
+            data = _repair_json(content)
+            if isinstance(data, dict):
+                n_llm = apply_fixes(intake, {k: v for k, v in data.items()
+                                             if isinstance(v, str) and k in {i["path"] for i in issues}})
+        except Exception:
+            n_llm = 0
+    # ② 确定性兜底：LLM 没改掉的，按替换表硬换
+    left = lint_costume(intake)
+    n_fb = fallback_rewrite(intake, left) if left else 0
+    left = lint_costume(intake)
+    parts = []
+    if n_llm:
+        parts.append(f"LLM改写{n_llm}处")
+    if n_fb:
+        parts.append(f"兜底替换{n_fb}处")
+    note = f"{char_name}: 拦截 {len(issues)} 处越界（{_hits}）→ " + ("、".join(parts) or "无改动")
+    if left:
+        note += f"；仍残留 {len(left)} 处"
+        return False, note
+    return True, note
+
+
+
+
+def _fit_contain(im, cw, ch):
+    """把图等比缩放到 (cw,ch) 内（contain），居中贴到白底，返回新图。"""
+    from PIL import Image  # 独立函数内自行导入：模块级没有 Image（_compose_mob_sheet 才局部 import）
+    im = im.copy()
+    im.thumbnail((cw, ch), Image.LANCZOS)
+    bg = Image.new("RGB", (cw, ch), (255, 255, 255))
+    bg.paste(im, ((cw - im.width) // 2, (ch - im.height) // 2))
+    return bg
+
+
+def _mob_sheet_valid(sheet_path, n):
+    """判断已存在的 mob-sheet 是「真有成员图」还是「只有编号条、格子全灰」的坏表。
+
+    历史事故：gen 输出的是 front-full.v3/v4，而旧版写死读 front-full.v1.png，
+    12 次生图全白跑 → 合成出 6 个纯灰格（约 8KB）却照样登记成功；续跑逻辑
+    见 sheet 存在就 skip，坏表永远修不好。这里用「内容区像素方差」识别并强制重拼。
+    """
+    from PIL import Image, ImageStat
+    import os as _os
+    try:
+        p = str(sheet_path)
+        # 不能按文件大小判：白底人像表压缩后也可能很小，但内容是真的。
+        # 纯靠每个格子的像素方差识别「灰格占位」。
+        if not _os.path.exists(p) or _os.path.getsize(p) == 0:
+            return False
+        im = Image.open(p).convert("RGB")
+        n = max(1, int(n or 6))
+        cell_w, cell_h, pad, label_h = 360, 460, 14, 30
+        cols = max(1, min(3 if n > 4 else 2, (im.width - pad) // (cell_w + pad)))
+        good = 0
+        for idx in range(n):
+            c, r = idx % cols, idx // cols
+            x = pad + c * (cell_w + pad)
+            y = pad + r * (cell_h + label_h + pad) + label_h
+            if x + cell_w > im.width or y + cell_h > im.height:
+                break
+            st = ImageStat.Stat(im.crop((x, y, x + cell_w, y + cell_h)).resize((60, 60)))
+            if max(st.stddev) > 3:   # 纯灰格 stddev≈0；真实人像 >>3
+                good += 1
+        return good >= max(1, (n + 1) // 2)
+    except Exception:
+        return False
+
+
+def _mob_sheet_version_file(vpath):
+    """从 gen 回写的 asset.json 里取本次真正产出的 front-full 文件名。
+
+    gen 的 recordVersion 会按资产里已有版本递增（deepcopy 自已有 v1/v2 的主资产
+    → 实际写 front-full.v3.png，补跑再写 v4）。旧版写死 v1 导致一张都拿不到。
+    """
+    try:
+        a = json.loads(Path(vpath).read_text(encoding="utf-8"))
+        vers = ((a.get("outfits") or {}).get("default", {}).get("views") or {}).get("front-full", {}).get("versions") or []
+        f = (vers[-1].get("file") or "").replace("\\", "/")
+        return f or None
+    except Exception:
+        return None
+
+
+def _compose_mob_sheet(member_paths, sheet_path, n):
+    """把 N 张成员定妆图拼成一张带编号的 contact sheet（mob-sheet.v1.png）。
+    每个群演只占 1 张参考图额度；编号供关键帧按镜头哈希指定「本镜以第 k 张脸为主」。
+    n 应传「实际成功生成的成员数」，避免 focal 指向空格。"""
+    from PIL import Image, ImageDraw, ImageFont
+    import os as _os
+    cols = 3 if n > 4 else 2
+    rows = (n + cols - 1) // cols
+    cell_w, cell_h = 360, 460
+    pad = 14
+    label_h = 30
+    canvas_w = cols * cell_w + (cols + 1) * pad
+    canvas_h = rows * (cell_h + label_h) + (rows + 1) * pad
+    canvas = Image.new("RGB", (canvas_w, canvas_h), (238, 238, 238))
+    draw = ImageDraw.Draw(canvas)
+    font = None
+    for _fp in ("C:/Windows/Fonts/arial.ttf", "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf"):
+        if _os.path.exists(_fp):
+            try:
+                font = ImageFont.truetype(_fp, 20)
+                break
+            except Exception:
+                font = None
+    if font is None:
+        font = ImageFont.load_default()
+    for idx in range(n):
+        mp = member_paths[idx] if idx < len(member_paths) else None
+        c = idx % cols
+        r = idx // cols
+        x = pad + c * (cell_w + pad)
+        y = pad + r * (cell_h + label_h + pad)
+        draw.rectangle([x, y, x + cell_w, y + label_h], fill=(205, 205, 205))
+        draw.text((x + 10, y + 4), str(idx + 1), fill=(20, 20, 20), font=font)
+        im_y = y + label_h
+        if mp and _os.path.exists(mp):
+            im = Image.open(mp).convert("RGB")
+            im = _fit_contain(im, cell_w, cell_h)
+            canvas.paste(im, (x, im_y))
+        else:
+            canvas.paste(Image.new("RGB", (cell_w, cell_h), (220, 220, 220)), (x, im_y))
+    sheet_path = Path(sheet_path)
+    sheet_path.parent.mkdir(parents=True, exist_ok=True)
+    canvas.save(sheet_path)
+
+
+def _gen_mob_members(cast_dir, char_name, asset_path, mjs, agnes_pool, env, run_fn, cfg, steps, notify):
+    """为群体角色生成 N 个共享同款服制、但脸型/发型/年龄各异的成员定妆图，
+    再合成成**一张**带编号的 contact sheet（mob-sheet.v1.png）作为唯一参考图，
+    使每个群演只占 1 张参考图额度（而非 N 张），解决「传入参考图数量有限」的约束；
+    关键帧端按镜头哈希指定「本镜以第 k 张脸为主」，保留跨镜头差异。
+
+    N 由 config.mob_members 控制（默认 6）。合成成功后删除独立成员图，最小化体积。
+    重启续跑时若 mob-sheet 已存在则整步跳过；缺失成员自动补跑后重拼。
+    PIL 不可用时兜底：退回登记 member-01..N 视图（旧逻辑），保证仍可用。
+    """
+    import shutil as _shutil
+    from copy import deepcopy as _deepcopy
+    n = max(2, int(cfg.get("mob_members", 6) or 6))
+    out_dir = cast_dir / char_name / "default"
+    out_dir.mkdir(parents=True, exist_ok=True)
+    sheet_path = out_dir / "mob-sheet.v1.png"
+    try:
+        asset = json.loads(Path(asset_path).read_text(encoding="utf-8"))
+    except Exception as e:
+        steps.append({"name": f"⑥mob-{char_name}", "status": "warn", "stderr": f"读 asset 失败: {e}"})
+        notify()
+        return
+    # 续跑判定：sheet 存在、已登记视图、且人数与当前配置一致 → 跳过。
+    # 若只改了 config.mob_members，旧 sheet 的人数对不上，删掉重拼（避免配置改了却不生效）。
+    _registered = ((asset.get("outfits") or {}).get("default", {}).get("views") or {}).get("mob-sheet")
+    _old_n = int((asset.get("mob") or {}).get("sheetCount", 0) or 0)
+    if sheet_path.exists() and _registered:
+        # 空白灰格表（历史上 src 版本写错造成的假成功）必须作废重拼，不能因为
+        # 「文件存在 + 已登记」就 skip，否则坏表永远修不好。
+        _valid = _mob_sheet_valid(sheet_path, _old_n or n)
+        if _valid and _old_n in (0, n):  # 0 = 历史 sheet（未记人数），按当前配置信任
+            steps.append({"name": f"⑥mob-{char_name}", "status": "skip",
+                          "stdout": f"群体成员表已合并为单张参考图（{n} 人），跳过"})
+            notify()
+            return
+        try:
+            sheet_path.unlink()
+            steps.append({"name": f"⑥mob-{char_name}", "status": "ok",
+                          "stdout": ("旧成员表为空白灰格（未拿到成员图），作废并重拼"
+                                     if not _valid else f"人数由 {_old_n} 改为 {n}，旧成员表作废并重拼")})
+            notify()
+        except Exception as e:
+            sys.stderr.write(f"[mob-sheet] 删除旧表失败: {e}\n")
+    faces = ["round", "oval", "long", "square", "heart-shaped", "angular"]
+    hairs = ["short neat hair", "medium hair in a topknot", "long hair tied back",
+             "close-cropped hair", "hair with a short forelock", "shoulder-length hair"]
+    ages = [22, 28, 35, 41, 25, 31, 38, 46]
+    zh_face = ["圆脸", "鹅蛋脸", "长脸", "方脸", "心形脸", "棱角脸"]
+    zh_hair = ["短发利落", "发髻中发", "长发束后", "寸头", "额前短刘海", "及肩发"]
+    # 每任务独立临时目录：固定名 _mob_tmp 会在 finally 里 rmtree，
+    # 并行任务会把对方刚写好的 member-*-asset.json 一起删掉。
+    tmp_root = cast_dir / char_name / ("_mob_tmp-%s-%s"
+                                       % (_current_job_id() or "cli", uuid.uuid4().hex[:6]))
+    tmp_root.mkdir(parents=True, exist_ok=True)
+    try:
+        for i in range(1, n + 1):
+            dst = out_dir / ("member-%02d.v1.png" % i)
+            if dst.exists():
+                continue
+            variant = _deepcopy(asset)
+            vid = variant.setdefault("layers", {}).setdefault("identity", {})
+            fi = faces[(i - 1) % len(faces)]
+            hi = hairs[(i - 1) % len(hairs)]
+            ai = ages[(i - 1) % len(ages)]
+            vid["en"] = (f"A single {char_name} disciple of the same sect, variant {i} of {n}: "
+                         f"{fi} face, {hi}, about {ai} years old, dressed in the identical sect uniform "
+                         f"as the other disciples but with a distinct face")
+            vid["text"] = (f"同一支队伍中第 {i} 名弟子（与群像同款服制），面貌各异："
+                           f"{zh_face[(i - 1) % len(zh_face)]}、{zh_hair[(i - 1) % len(zh_hair)]}、约 {ai} 岁")
+            vpath = tmp_root / ("member-%02d-asset.json" % i)
+            Path(vpath).write_text(json.dumps(variant, ensure_ascii=False, indent=1), encoding="utf-8")
+            if agnes_pool:
+                env["AGNES_API_KEY"] = agnes_pool.pick()
+            run_fn(f"⑥gen-{char_name}(member-{i:02d})",
+                   [NODE, mjs, "gen", str(vpath), "front-full"], strict=False, timeout=900)
+            # gen 按资产已有版本递增写文件（v3/v4…），不能写死 v1。
+            _vf = _mob_sheet_version_file(vpath)
+            src = (tmp_root / _vf) if _vf else None
+            if src and src.exists() and src.stat().st_size > 10000:
+                _shutil.copy(src, dst)
+        # 补跑缺失成员（agnes 偶发 503）
+        for i in range(1, n + 1):
+            dst = out_dir / ("member-%02d.v1.png" % i)
+            if dst.exists():
+                continue
+            time.sleep(20)
+            vpath = tmp_root / ("member-%02d-asset.json" % i)
+            if not vpath.exists():
+                continue
+            if agnes_pool:
+                env["AGNES_API_KEY"] = agnes_pool.pick()
+            run_fn(f"⑥补跑-{char_name}(member-{i:02d})",
+                   [NODE, mjs, "gen", str(vpath), "front-full"], strict=False, timeout=900)
+            _vf = _mob_sheet_version_file(vpath)
+            src = (tmp_root / _vf) if _vf else None
+            if src and src.exists() and src.stat().st_size > 10000:
+                _shutil.copy(src, dst)
+        # 3) 只把「真实拿到」的成员图拼进 sheet；缺的格不占位，避免 focal 指向空白格。
+        member_paths = [out_dir / ("member-%02d.v1.png" % i) for i in range(1, n + 1)]
+        valid_paths = [p for p in member_paths
+                       if p.exists() and p.stat().st_size > 10000]
+        made = len(valid_paths)
+        if made == 0:
+            # 一张都没拿到：绝不生成/登记「六个灰格」的假成功表（历史事故根因）。
+            # 清掉可能已存在的坏表与 mob-sheet 视图，让下游回退 front-full 并明确告警。
+            try:
+                sheet_path.unlink()
+            except Exception:
+                pass
+            try:
+                _a = json.loads(Path(asset_path).read_text(encoding="utf-8"))
+                _v = _a.setdefault("outfits", {}).setdefault("default", {}).setdefault("views", {})
+                _v.pop("mob-sheet", None)
+                _a.setdefault("mob", {})["sheetCount"] = 0
+                Path(asset_path).write_text(json.dumps(_a, ensure_ascii=False, indent=1), encoding="utf-8")
+            except Exception as e:
+                sys.stderr.write(f"[mob-sheet] 清理坏表登记失败: {e}\n")
+            steps.append({"name": f"⑥mob-{char_name}", "status": "warn",
+                          "stderr": f"0/{n} 张成员图落盘（gen 未产出或文件为空），已作废空白成员表；"
+                                    f"关键帧将回退 front-full。检查 ⑥gen-{char_name}(member-*) 的报错"})
+            notify()
+            return
+        sheet_ok = False
+        try:
+            _compose_mob_sheet(valid_paths, sheet_path, made)
+            sheet_ok = sheet_path.exists() and _mob_sheet_valid(sheet_path, made)
+        except Exception as e:
+            sys.stderr.write(f"[mob-sheet] {char_name} 合成失败: {e}\n")
+        if not sheet_ok:
+            # 兜底：PIL 不可用时按旧逻辑登记 member-* 视图
+            asset2 = json.loads(Path(asset_path).read_text(encoding="utf-8"))
+            views = asset2.setdefault("outfits", {}).setdefault("default", {}).setdefault("views", {})
+            for i in range(1, n + 1):
+                fn = "member-%02d.v1.png" % i
+                key = "member-%02d" % i
+                if (out_dir / fn).exists() and key not in views:
+                    views[key] = {
+                        "current": 1,
+                        "versions": [{"v": 1, "id": f"{char_name}/default/{key}/v1", "file": f"default/{fn}",
+                                      "model": "custom:agnes", "seed": 0,
+                                      "prompt": "", "negativePrompt": "", "refs": [], "notes": [], "gates": []}],
+                    }
+            Path(asset_path).write_text(json.dumps(asset2, ensure_ascii=False, indent=1), encoding="utf-8")
+            steps.append({"name": f"⑥mob-{char_name}", "status": "warn" if made < n else "ok",
+                          "stdout": f"群体成员 {made}/{n} 人（PIL 不可用，退回登记 member-* 视图）"})
+            notify()
+            return
+        # 4) 合成成功：删除独立成员图，只保留合成表，最小化体积与参考图数量
+        for mp in member_paths:
+            try:
+                mp.unlink()
+            except Exception:
+                pass
+        asset2 = json.loads(Path(asset_path).read_text(encoding="utf-8"))
+        views = asset2.setdefault("outfits", {}).setdefault("default", {}).setdefault("views", {})
+        # 清掉旧版遗留的 member-* 视图：分图已删，留着会变成悬空引用，
+        # 也会让「只登记 1 张参考图」的意图落空（历史 run 重跑时尤其需要）。
+        for k in [k for k in views if k.startswith("member-")]:
+            views.pop(k, None)
+        fn = "mob-sheet.v1.png"
+        if "mob-sheet" not in views:
+            views["mob-sheet"] = {
+                "current": 1,
+                "versions": [{"v": 1, "id": f"{char_name}/default/mob-sheet/v1", "file": f"default/{fn}",
+                              "model": "custom:agnes", "seed": 0,
+                              "prompt": "", "negativePrompt": "", "refs": [], "notes": [], "gates": []}],
+            }
+        # 记录「实际成功」的成员数，供关键帧按镜头哈希轮选「本镜以第 k 张脸为主」。
+        # 用 made 而非 n：缺图时 focal 不会落在空白格上。
+        asset2.setdefault("mob", {})["sheetCount"] = made
+        Path(asset_path).write_text(json.dumps(asset2, ensure_ascii=False, indent=1), encoding="utf-8")
+        steps.append({"name": f"⑥mob-{char_name}", "status": "ok" if made == n else "warn",
+                      "stdout": f"群体成员合并为单张参考图 mob-sheet（{made}/{n} 张各异面孔，仅占 1 张参考图额度）"})
+        notify()
+    finally:
+        _shutil.rmtree(tmp_root, ignore_errors=True)
+
+
+# 结构化原文线索：大纲 characters[].from 常直接写「女主 / 男主」，这是最高优先级信号，
+# 不该交给 LLM 猜（实测同一份 input.txt，旧 run 判 female、新 run 判 male，evidence 里
+# 明明还写着「来源标注为女主」→ 性别错误一直传到 asset.json / 十视图 / 关键帧）。
+_GENDER_FEMALE_WORDS = ("女主", "少女", "女子", "姑娘", "女性", "女弟子", "师妹", "小姐",
+                        "公主", "皇后", "妃子", "母亲", "女儿", "姐姐", "妹妹", "她")
+_GENDER_MALE_WORDS = ("男主", "少年", "男子", "男性", "男弟子", "师兄", "公子", "少爷",
+                      "父亲", "儿子", "哥哥", "弟弟", "他")
+
+
+def _infer_gender_from_source(*texts):
+    """从原文/大纲/角色卡的确定性线索判性别，返回 'male' / 'female' / ''（无线索或冲突）。"""
+    blob = " ".join(str(t) for t in texts if t)
+    # 「其他/他人」里的「他」不是性别线索，先剔除，避免把中性文本误判成 male
+    for w in ("其他", "其它", "他人", "他方", "排他"):
+        blob = blob.replace(w, "")
+    f = any(w in blob for w in _GENDER_FEMALE_WORDS)
+    m = any(w in blob for w in _GENDER_MALE_WORDS)
+    if f and not m:
+        return "female"
+    if m and not f:
+        return "male"
+    return ""
+
+
+def _fix_cast_gender(cast, outline=None, steps=None, notify=None):
+    """②角色档案填充后的**性别自愈门**：persona.gender 与原文/大纲线索矛盾时按原文纠正。
+
+    只认确定性线索（女主/男主/少女/少年/女子/男子…），线索冲突或全无时保持原值不动，
+    避免把「死士统领」这类中性称谓硬改成女性。纠正结果会作为 ② 的一个步骤显示。
+    """
+    o_chars = {c.get("name"): c for c in ((outline or {}).get("characters") or [])}
+    fixed = []
+    for c in cast.get("characters", []):
+        name = c.get("name") or c.get("id")
+        p = c.setdefault("persona", {})
+        oc = o_chars.get(name) or {}
+        g = _infer_gender_from_source(
+            oc.get("from"), oc.get("role"), oc.get("arc"),
+            c.get("from"), c.get("aliases"), c.get("seedNote"), c.get("oneLiner"),
+            p.get("identity"), p.get("appearance"), p.get("temperament"),
+            p.get("motivation"), p.get("arc"), p.get("relationships"), p.get("evidence"))
+        cur = str(p.get("gender") or "").strip().lower()
+        if g and cur != g:
+            p["gender"] = g
+            fixed.append(f"{name}: {cur or '空'}→{g}")
+    if fixed and steps is not None:
+        steps.append({"name": "②角色档案(性别自愈)", "status": "ok",
+                      "stdout": "依据原文/大纲纠正性别：" + "、".join(fixed)})
+        if notify:
+            notify()
+    return fixed
+
+
+def _fill_cast_persona(cast_file, outline_file, bible, cfg, spec, steps, notify=None, should_stop=None):
+    """②角色 的 LLM 填充步：把 cast.json 里空着的 persona 补全。
+
+    为什么必须有这一步：② seed 只写 seedNote，persona.identity/appearance 全空；
+    下游 ⑥圣经卡（intake）和 ⑦分镜（角色 look）都从这里取外貌，取到空串就只能让模型
+    自由发挥——这是「死士首领被画成现代刺客」「分镜画面跑偏」的源头。
+    """
+    if not spec:
+        return 0, "（无 LLM 配置，跳过 persona 填充）"
+    try:
+        cast = json.loads(Path(cast_file).read_text(encoding="utf-8"))
+    except Exception as e:
+        return 0, f"读取 cast.json 失败: {e}"
+    try:
+        outline = json.loads(Path(outline_file).read_text(encoding="utf-8"))
+    except Exception:
+        outline = {}
+    o_chars = {c.get("name"): c for c in (outline.get("characters") or [])}
+    filled = 0
+    for c in cast.get("characters", []):
+        # 用户点「停止」：每个角色一次 LLM 调用，循环之间响应取消
+        if should_stop and should_stop():
+            raise _PipelineCancelled("用户取消（②角色档案 LLM 填充中断）")
+        name = c.get("name") or c.get("id")
+        p = c.setdefault("persona", {})
+        if (p.get("identity") or "").strip() and (p.get("appearance") or "").strip():
+            continue  # 已有内容，不覆盖（可能来自上传的 cast 或人工修订）
+        oc = o_chars.get(name) or {}
+        # 大纲 characters[].from 里的「女主 / 男主」是结构化事实，直接定性别，
+        # 不让 LLM 按「神子/天才弟子」这类中性称谓去猜（如意被判成 male 的根因）。
+        declared_gender = _infer_gender_from_source(
+            oc.get("from"), oc.get("role"), oc.get("arc"),
+            c.get("from"), c.get("seedNote"), c.get("oneLiner"))
+        if declared_gender:
+            p["gender"] = declared_gender
+        gender_block = (
+            f"\n【已定性别】{declared_gender}（原文/大纲明确标注，gender 必须照抄，"
+            f"identity / appearance / evidence 都不得与之矛盾）\n" if declared_gender else "")
+        prompt = f"""你是短剧角色设定师。请补全下面这个角色的档案（persona），供后续生成角色形象与分镜使用。
+
+角色：{name}（{c.get('id')}，{c.get('importance') or oc.get('tier') or 'support'}）
+大纲定位：{oc.get('role') or p.get('identity') or c.get('seedNote') or '（未提供）'}
+人物弧：{oc.get('arc') or p.get('arc') or '（可省）'}
+来源：{'、'.join(oc.get('from') or c.get('aliases') or []) or '原创'}
+{bible_block(bible)}{gender_block}
+输出严格 JSON（不要 Markdown 围栏、不要解释）：
+{{
+  "gender": "male 或 female",
+  "ageRange": "如 25-30",
+  "identity": "一句话身份，中文，40 字内",
+  "appearance": "外貌与常服，中文，120 字内；必须符合上面的服制规范，写清发式、衣袍、鞋履、随身配饰",
+  "personality": ["性格关键词 3-5 个"],
+  "temperament": "气质一句",
+  "motivation": "动机一句",
+  "relationships": ["与主要人物的关系，一句一条"],
+  "evidence": ["来自原文/大纲的依据短句；无依据的字段写「（原文未描写，按设定锚推断）」"]
+}}
+
+硬性要求：
+- appearance 里**绝不能**出现现代/西式元素（无袖紧身、系带皮靴、拉链、战术装备、西装等），
+  只能是设定锚允许的古代中国服制；刺客/死士要写成「玄色窄袖夜行劲装、交领、布靴、束发表情」
+- 原文没写外貌时，按「角色身份 + 设定锚」合理推断，并在 evidence 里注明是推断
+- 所有字段都要填，不许留空；只输出 JSON"""
+
+        ok = False
+        for attempt in range(2):
+            try:
+                content = _llm_chat(prompt, cfg, spec, max_tokens=1600)
+                data = _repair_json(content)
+                if not isinstance(data, dict):
+                    continue
+                for k in ("gender", "ageRange", "identity", "appearance", "temperament", "motivation"):
+                    v = data.get(k)
+                    if isinstance(v, str) and v.strip():
+                        p[k] = v.strip()
+                for k in ("personality", "relationships", "evidence"):
+                    v = data.get(k)
+                    if isinstance(v, list) and v:
+                        p[k] = [str(x) for x in v if str(x).strip()]
+                # 原文标注优先于 LLM 输出：LLM 偶尔会忽略【已定性别】重新猜一遍
+                if declared_gender:
+                    p["gender"] = declared_gender
+                if p.get("appearance"):
+                    ok = True
+                    filled += 1
+                    # 顺手把 image.prompt 也补上，供只读 image.prompt 的下游使用
+                    img = c.setdefault("image", {})
+                    if not (img.get("prompt") or "").strip():
+                        img["prompt"] = p["appearance"]
+                    break
+            except Exception as e:
+                sys.stderr.write(f"[persona-fill] {name} 第 {attempt+1} 次失败: {e}\n")
+        if steps is not None:
+            steps.append({"name": f"②角色档案-{name}", "status": "ok" if ok else "warn",
+                          "stdout": (p.get("appearance") or "")[:80]})
+            if notify:
+                notify()
+    # 二级自愈：即使 LLM 把 gender 写反，也按原文/大纲/evidence 的确定性线索纠正回来。
+    # 放在写回之前，保证 ⑥圣经卡读到的是正确性别。
+    _fix_cast_gender(cast, outline, steps, notify)
+    try:
+        Path(cast_file).write_text(json.dumps(cast, ensure_ascii=False, indent=1), encoding="utf-8")
+    except Exception as e:
+        sys.stderr.write(f"[persona-fill] 写回失败: {e}\n")
+    return filled, f"补全 {filled} 个角色的 persona"
+
+
+def _fill_art_scenes(art_file, outline_file, bible, cfg, spec, steps, notify=None, should_stop=None):
+    """③美术 的 LLM 填充步：把 art.json 里空着的场景 summary/lighting/image.prompt 补全。
+
+    为什么必须有：③ seed 只产出场景名（summary=""、image.prompt=""），
+    ③b 出图时遇到空提示词会**静默跳过**（只写 stderr，步骤仍显示 ok），
+    实测一个 run 5 个场景 0 张图——分镜与关键帧手里没有任何场景参考，全靠模型自由发挥。
+    """
+    if not spec:
+        return 0, "（无 LLM 配置，跳过美术填充）"
+    try:
+        art = json.loads(Path(art_file).read_text(encoding="utf-8"))
+    except Exception as e:
+        return 0, f"读取 art.json 失败: {e}"
+    try:
+        outline = json.loads(Path(outline_file).read_text(encoding="utf-8"))
+    except Exception:
+        outline = {}
+    eps_meta = {e.get("ep"): e for e in (outline.get("episodes") or [])}
+    filled = 0
+    for sc in art.get("scenes") or []:
+        # 用户点「停止」：每个场景一次 LLM 调用，循环之间响应取消
+        if should_stop and should_stop():
+            raise _PipelineCancelled("用户取消（③美术设定 LLM 填充中断）")
+        img = sc.setdefault("image", {})
+        if (img.get("prompt") or "").strip():
+            continue
+        _eps = (sc.get("usage") or {}).get("episodes") or []
+        _beats = (sc.get("usage") or {}).get("beats") or []
+        _ctx = "；".join(f"第{e}集：{(eps_meta.get(e) or {}).get('synopsis', '')[:40]}"
+                        for e in _eps[:4] if eps_meta.get(e))
+        prompt = f"""你是短剧美术指导。请为下面这个场景写美术设定，用于 AI 出图，作为全剧背景基准。
+
+场景：{sc.get('name')}（{sc.get('id')}）
+出现集数：{_eps or '（未标注）'}
+相关剧情节拍：{'、'.join(_beats) or '（未标注）'}
+剧情上下文：{_ctx or '（未提供）'}
+大纲备注：{sc.get('seedNote') or '（无）'}
+{bible_block(bible)}
+输出严格 JSON（不要 Markdown 围栏、不要解释）：
+{{
+  "summary": "一句话场景描述，中文，40 字内",
+  "anchors": ["画面里必须固定出现的元素，3-5 条，中文"],
+  "lighting": ["光位/色温/氛围，2-3 条，中文"],
+  "image": {{
+    "prompt": "纯英文出图提示词：建筑形制、材质、陈设、光线、氛围、景别；必须符合上面的世界观设定锚",
+    "negativePrompt": "英文反向词：modern buildings, power lines, cars, glass curtain wall, plastic, neon sign, air conditioner, signage, text, watermark"
+  }}
+}}
+
+硬性要求：
+- prompt 必须是纯英文，且**绝不能**出现现代/西式建筑元素（玻璃幕墙、电线杆、空调外机、路灯、汽车、
+  霓虹灯、塑料、现代家具）；建筑形制用中式古建语汇（飞檐、斗拱、青瓦、木构、石阶、丹陛、回廊）
+- 风格要与「{bible.get('genre')}」一致；只输出 JSON"""
+        ok = False
+        for attempt in range(2):
+            try:
+                content = _llm_chat(prompt, cfg, spec, max_tokens=1200)
+                data = _repair_json(content)
+                if not isinstance(data, dict):
+                    continue
+                if isinstance(data.get("summary"), str) and data["summary"].strip():
+                    sc["summary"] = data["summary"].strip()
+                for k in ("anchors", "lighting"):
+                    v = data.get(k)
+                    if isinstance(v, list) and v:
+                        sc[k] = [str(x) for x in v if str(x).strip()]
+                im = data.get("image") if isinstance(data.get("image"), dict) else {}
+                if im.get("prompt"):
+                    img["prompt"] = str(im["prompt"]).strip()
+                    if im.get("negativePrompt"):
+                        img["negativePrompt"] = str(im["negativePrompt"]).strip()
+                    ok = True
+                    filled += 1
+                    break
+            except Exception as e:
+                sys.stderr.write(f"[art-fill] {sc.get('id')} 第 {attempt+1} 次失败: {e}\n")
+        if steps is not None:
+            steps.append({"name": f"③美术设定-{sc.get('name') or sc.get('id')}",
+                          "status": "ok" if ok else "warn",
+                          "stdout": (sc.get("summary") or "")[:60]})
+            if notify:
+                notify()
+    # 道具同样需要填充：③ seed 只产出 props 骨架（id/name），image.prompt 由本步补全；
+    # 否则 ③b 出图遇到空提示词静默跳过 → 道具 0 张。与场景同逻辑，逐件补 prompt。
+    filled_props = 0
+    for pr in art.get("props") or []:
+        if should_stop and should_stop():
+            raise _PipelineCancelled("用户取消（③美术设定 LLM 填充中断）")
+        img = pr.setdefault("image", {})
+        if (img.get("prompt") or "").strip():
+            continue
+        _pr_eps = (pr.get("usage") or {}).get("episodes") or []
+        _pr_ctx = "；".join(f"第{e}集：{(eps_meta.get(e) or {}).get('synopsis', '')[:40]}"
+                           for e in _pr_eps[:4] if eps_meta.get(e))
+        prompt = f"""你是短剧美术指导。请为下面这件叙事道具写美术设定，用于 AI 出图（道具参考图：纯白背景、无人物、无手持它的手）。
+
+道具：{pr.get('name')}（{pr.get('id')}）
+戏剧功能：{pr.get('summary') or '（未标注）'}
+出现集数：{_pr_eps or '（未标注）'}
+剧情上下文：{_pr_ctx or '（未提供）'}
+{ ('关联场景：' + '、'.join(pr.get('relatedScenes') or [])) if pr.get('relatedScenes') else '' }
+大纲备注：{pr.get('seedNote') or '（无）'}
+{bible_block(bible)}
+输出严格 JSON（不要 Markdown 围栏、不要解释）：
+{{
+  "summary": "一句话道具描述，中文，30 字内",
+  "scale": "手持级 / 桌面级 / 家具级 三者之一（按真实尺寸）",
+  "anchors": ["画面里必须固定出现的元素，3-5 条，中文"],
+  "states": [{{"state": "常态", "prompt": "纯英文出图提示词：材质、形制、尺寸、色泽、光泽，纯白背景无人"}}],
+  "image": {{
+    "prompt": "纯英文出图提示词：材质、形制、尺寸、色泽、光泽；必须含尺度短语（handheld-scale / tabletop-scale / furniture-scale）；纯白背景、无人、无手",
+    "negativePrompt": "英文反向词：person, human, hand, fingers, people, text, watermark, colored background"
+  }}
+}}
+
+硬性要求：
+- prompt 必须是纯英文；必须含尺度短语避免被画成家具尺寸；纯白背景、绝不可出现人或手
+- 风格要与「{bible.get('genre')}」一致；只输出 JSON"""
+        ok = False
+        for attempt in range(2):
+            try:
+                content = _llm_chat(prompt, cfg, spec, max_tokens=1000)
+                data = _repair_json(content)
+                if not isinstance(data, dict):
+                    continue
+                if isinstance(data.get("summary"), str) and data["summary"].strip():
+                    pr["summary"] = data["summary"].strip()
+                if isinstance(data.get("scale"), str) and data["scale"].strip():
+                    pr["scale"] = data["scale"].strip()
+                for k in ("anchors", "states"):
+                    v = data.get(k)
+                    if isinstance(v, list) and v:
+                        pr[k] = v if k == "states" else [str(x) for x in v if str(x).strip()]
+                im = data.get("image") if isinstance(data.get("image"), dict) else {}
+                if im.get("prompt"):
+                    img["prompt"] = str(im["prompt"]).strip()
+                    if im.get("negativePrompt"):
+                        img["negativePrompt"] = str(im["negativePrompt"]).strip()
+                    ok = True
+                    filled_props += 1
+                    break
+            except Exception as e:
+                sys.stderr.write(f"[art-fill] {pr.get('id')} 第 {attempt+1} 次失败: {e}\n")
+        if steps is not None:
+            steps.append({"name": f"③美术设定-{pr.get('name') or pr.get('id')}",
+                          "status": "ok" if ok else "warn",
+                          "stdout": (pr.get("summary") or "")[:40]})
+            if notify:
+                notify()
+    try:
+        Path(art_file).write_text(json.dumps(art, ensure_ascii=False, indent=1), encoding="utf-8")
+    except Exception as e:
+        sys.stderr.write(f"[art-fill] 写回失败: {e}\n")
+    return filled, f"补全 {filled} 个场景 + {filled_props} 件道具的美术设定"
+
+
+def _script_validate(script_file, skills_dir, outline_file=None, art_file=None):
+    """跑 novel-script validate，返回 (ok, 合并后的输出文本)。不走 run()，避免污染 steps。
+    outline_file / art_file 存在时追加 --outline / --art，启用角色引用、爽点认领、场景光照道具对账。"""
+    import subprocess
+    cmd = ["node", str(skills_dir / "novel-script" / "scripts" / "novel-script.mjs"), "validate", str(script_file)]
+    if outline_file and Path(outline_file).exists():
+        cmd += ["--outline", str(outline_file)]
+    if art_file and Path(art_file).exists():
+        cmd += ["--art", str(art_file)]
+    try:
+        r = run_checked(_current_job_id(), cmd, timeout=120, cwd=str(PROJECT_ROOT))
+        return r.returncode == 0, ((r.stdout or "") + "\n" + (r.stderr or ""))
+    except Exception as e:
+        return False, str(e)
+
+
+_SHORTFALL_RE = re.compile(
+    r'第\s*(\d+)\s*集欠\s*([\d.]+)\s*秒\s*[（(]\s*估\s*([\d.]+)s\s*/\s*目标\s*(\d+)s', re.I)
+
+
+def _parse_shortfall(text):
+    """从 validate 输出里解析「第 N 集欠 X 秒（估 Es / 目标 Ts）」。"""
+    out = []
+    for m in _SHORTFALL_RE.finditer(text or ""):
+        try:
+            out.append({"ep": int(m.group(1)), "short": float(m.group(2)),
+                        "est": float(m.group(3)), "target": int(m.group(4))})
+        except (TypeError, ValueError):
+            continue
+    return out
+
+
+_OVERRUN_RE = re.compile(
+    r'第\s*(\d+)\s*集超\s*([\d.]+)\s*秒\s*[（(]\s*估\s*([\d.]+)s\s*/\s*目标\s*(\d+)s', re.I)
+
+
+def _parse_overrun(text):
+    """从 validate 输出里解析「第 N 集超 X 秒（估 Es / 目标 Ts）」。"""
+    out = []
+    for m in _OVERRUN_RE.finditer(text or ""):
+        try:
+            out.append({"ep": int(m.group(1)), "over": float(m.group(2)),
+                        "est": float(m.group(3)), "target": int(m.group(4))})
+        except (TypeError, ValueError):
+            continue
+    return out
+
+
+
+
+def _match_scene_by_idx(scenes, sid, sidx=None):
+    """在单集 scenes 列表里定位目标 scene，支持同集重复 sceneId 时按场次序号精确命中。
+
+    sid: sceneId（必填）；sidx: 场次序号(sceneIndex，1-based，可选)。
+    - 提供且能匹配 sceneIndex → 精确命中该场次（修复「只命中首场景」隐患）；
+    - 否则回退到第一个匹配 sceneId 的场景（旧行为），保证下游不整乱。
+    脚本 scenes 本身可能没持久化 sceneIndex，按列表位置 1-based 派生。
+    """
+    sid = str(sid or "").strip()
+    if not sid:
+        return None
+    best = None
+    for i, s in enumerate(scenes, 1):
+        if str(s.get("sceneId", "")).strip() != sid:
+            continue
+        if sidx is not None and int(s.get("sceneIndex", i)) == int(sidx):
+            return s
+        if best is None:
+            best = s
+    return best
+
+
+def _with_scene_index(script):
+    """返回给 LLM 看的副本：给每个 scene 补上 1-based sceneIndex，便于模型在重复 sceneId 时
+    用 sceneIndex 精确指向某一场次（原始 script.json 不持久化 sceneIndex，这里只用于 prompt）。"""
+    import copy
+    sc = copy.deepcopy(script)
+    for ep in sc.get("episodes") or []:
+        for i, s in enumerate(ep.get("scenes") or [], 1):
+            s["sceneIndex"] = i
+    return sc
+
+
+def _trim_script_agnes(script_file, problems, cfg, spec):
+    """④剧本超时长时，让 LLM 挑出可以删掉的动作节拍（按节拍下标删，保留结尾悬念与钩子）。"""
+    if not spec:
+        return False, "未配置可用的对话模型（LLM）"
+    try:
+        script = json.loads(Path(script_file).read_text(encoding="utf-8"))
+    except Exception as e:
+        return False, f"读取 script.json 失败: {e}"
+
+    need = "\n".join(
+        f"- 第 {p['ep']} 集：现在估 {p['est']} 秒 / 目标 {p['target']} 秒，超出 {p['over']} 秒"
+        for p in problems)
+    # 每集开头给一份「场次 → 节拍下标」清单，避免模型数错位置
+    index_lines = []
+    for ep in script.get("episodes") or []:
+        for si, sc in enumerate(ep.get("scenes") or []):
+            flow = sc.get("flow") or []
+            sidx = si + 1
+            index_lines.append(
+                f"第 {ep.get('ep')} 集 场次序号{sidx}({sc.get('sceneId')})：共 {len(flow)} 拍，下标 0~{max(0, len(flow) - 1)} —— "
+                + " / ".join((b.get("action") or b.get("line") or "")[:14] for b in flow)[:400])
+    index_txt = "\n".join(index_lines)
+    # 模型通常不会如数全删（实测只删掉要求的 6~7 成），这里按比例多要一些；
+    # 少删了下一轮再来，多删了会落到「欠时长」，闭环里还有补拍兜底。
+    need_beats = int(round(max(p['over'] for p in problems) / 2.5 * 1.5)) + 2
+
+    prompt = f"""你写的短剧剧本有几集写太长了，需要删掉一部分动作节拍。
+
+超出情况：
+{need}
+
+估时口径：动作节拍约 2.5 秒/拍，台词约 4.5 字/秒（每字约 0.22 秒）。
+所以要删掉大约 {need_beats} 拍动作节拍。
+
+下面是当前剧本的「场次 → 节拍下标」清单：
+{index_txt}
+
+只输出要**删除**的节拍，严格 JSON，不要 Markdown 围栏、不要解释。结构：
+```json
+{{
+    "remove": [
+    {{"ep": 1, "sceneIndex": 1, "sceneId": "S01", "beatIndex": [3, 5]}}
+  ]
+}}
+```
+
+硬规则：
+1. beatIndex 用 **0 开始的数组下标**（第一拍是 0）
+2. ep、sceneId、sceneIndex 照抄上面的清单（sceneIndex 是该场在集内的 1-based 序号，同集重复 sceneId 时用来区分不同场次），不要新造
+3. 只删**动作**节拍（action），不要删台词节拍——台词是信息，动作重复才是冗余
+4. 绝对不要删每一集的最后一拍（那是悬念收尾）和第一拍（那是钩子具象）
+5. 优先删同义反复的环境描写、重复的位置移动这一类没有信息增量的动作"""
+
+    try:
+        content = _call_agnes_text(prompt, cfg, spec)
+    except urllib.error.HTTPError as e:
+        return False, f"HTTP {e.code}: {e.read().decode('utf-8', errors='replace')[:300]}"
+    except Exception as e:
+        return False, str(e)[:300]
+
+    rm = _loads_llm(content)
+    if not isinstance(rm, dict):
+        return False, f"裁剪 JSON 解析失败（原文前120字符: {str(content)[:120]}）"
+
+    items = rm.get("remove") if isinstance(rm, dict) else None
+    if not isinstance(items, list) or not items:
+        return False, "裁剪返回为空或格式不对"
+
+    removed = 0
+    for item in items:
+        if not isinstance(item, dict):
+            continue
+        try:
+            ep_no = int(item.get("ep"))
+        except (TypeError, ValueError):
+            continue
+        idxs = item.get("beatIndex")
+        if not isinstance(idxs, list) or not idxs:
+            continue
+        tgt_ep = next((e for e in (script.get("episodes") or []) if int(e.get("ep", -1)) == ep_no), None)
+        if tgt_ep is None:
+            continue
+        scenes = tgt_ep.get("scenes") or []
+        sid = str(item.get("sceneId", "")).strip()
+        sidx = item.get("sceneIndex")
+        try:
+            sidx = int(sidx)
+        except (TypeError, ValueError):
+            sidx = None
+        tgt_scene = _match_scene_by_idx(scenes, sid, sidx)
+        if tgt_scene is None:
+            continue
+        flow = tgt_scene.get("flow")
+        if not isinstance(flow, list) or len(flow) <= 2:
+            continue  # 太短，删了会伤结构
+        is_last_scene = tgt_scene is scenes[-1]
+        drop = set()
+        for i in idxs:
+            try:
+                i = int(i)
+            except (TypeError, ValueError):
+                continue
+            if i < 0 or i >= len(flow):
+                continue
+            if i == 0:
+                continue                      # 第一拍是钩子具象，不删
+            if is_last_scene and i == len(flow) - 1:
+                continue                      # 最后一拍是悬念收尾，不删
+            drop.add(i)
+        if not drop:
+            continue
+        tgt_scene["flow"] = [b for i, b in enumerate(flow) if i not in drop]
+        removed += len(drop)
+
+    if not removed:
+        return False, "没有可删的节拍（下标对不上或都在保护位）"
+
+    _sync_scene_characters(script)
+    Path(script_file).write_text(json.dumps(script, ensure_ascii=False, indent=2), encoding="utf-8")
+    return True, f"删除 {removed} 个节拍"
+
+
+def _sync_scene_characters(script):
+    """把台词里出现的 speaker 补进所在场次的 characters 名单。
+
+    模型（尤其是补拍时）常给某场写了台词却没把角色加进 characters，
+    会触发「说话人在本场人物里」这条质量门。这个是确定性问题，本地对齐即可。
+    返回补齐的数量。"""
+    fixed = 0
+    for ep in script.get("episodes") or []:
+        for sc in ep.get("scenes") or []:
+            flow = sc.get("flow")
+            if not isinstance(flow, list):
+                continue
+            chars = sc.get("characters")
+            if not isinstance(chars, list):
+                chars = []
+            have = {str(c).strip() for c in chars}
+            missing = []
+            for beat in flow:
+                if not isinstance(beat, dict):
+                    continue
+                sp = str(beat.get("speaker", "")).strip()
+                if sp and sp not in have:
+                    have.add(sp)
+                    missing.append(sp)
+            if missing:
+                sc["characters"] = chars + missing
+                fixed += len(missing)
+    return fixed
+
+
+def _fix_script_gates(script, outline_file=None, art_file=None):
+    """把能通过规则判断、不需要再问 LLM 的质量门问题本地修掉（确定性跨文件对账）。
+
+    覆盖 ④剧本校验 的全部可自愈项：
+    - 说话人不在本场人物里 → 补齐（_sync_scene_characters）
+    - 缺 hookBeat 认领 → 兜底 [1, 1]
+    - 钩子开场偏晚（本集内拍序超出 hookWindow）→ 把 hookBeat 认领拨回本集早拍，满足冷开场节奏门
+    - 大纲爽点逐集认领 → 剧本每集 beatsClaimed 自动并入大纲要求的爽点类型
+    - 角色引用对账大纲 → 场景人物与说话人只保留大纲登记过的角色；未登记者从人物名单移除、
+      其台词改标画外音 VO（避免「说话人在本场」与「角色引用对账」互相打架）
+    - 场景/光照/道具对账美术 → 剧本用到的光照状态补登进美术设定；未登记道具从场景引用移除
+    返回修复说明列表。"""
+    msgs = []
+    n = _sync_scene_characters(script)
+    if n:
+        msgs.append(f"补齐 {n} 处「说话人不在本场人物里」")
+    # 大纲 / 美术设定（用于跨文件对账，缺失则跳过相应项）
+    outline = None
+    art = None
+    try:
+        if outline_file and Path(outline_file).exists():
+            outline = json.loads(Path(outline_file).read_text(encoding="utf-8"))
+    except Exception:
+        outline = None
+    try:
+        if art_file and Path(art_file).exists():
+            art = json.loads(Path(art_file).read_text(encoding="utf-8"))
+    except Exception:
+        art = None
+
+    episodes = script.get("episodes") or []
+
+    # 大纲爽点逐集认领：剧本每集认领大纲要求的爽点类型
+    if outline:
+        due_by_ep = {}
+        for b in (outline.get("beats") or []):
+            epn = b.get("episode")
+            t = b.get("type")
+            if epn is not None and t:
+                due_by_ep.setdefault(int(epn), set()).add(t)
+        for ep in episodes:
+            due = due_by_ep.get(int(ep.get("ep") or 0), set())
+            claimed = set(ep.get("beatsClaimed") or [])
+            miss = due - claimed
+            if miss:
+                ep["beatsClaimed"] = sorted(claimed | miss)
+                msgs.append(f"第 {ep.get('ep')} 集补爽点认领：{sorted(miss)}")
+
+    # 角色引用对账大纲
+    if outline:
+        cast_ids = {c.get("id") for c in (outline.get("characters") or []) if c.get("id")}
+        for ep in episodes:
+            for sc in (ep.get("scenes") or []):
+                chars = sc.get("characters") or []
+                kept = [c for c in chars if c in cast_ids]
+                if len(kept) != len(chars):
+                    dropped = sorted(set(chars) - cast_ids)
+                    sc["characters"] = kept
+                    msgs.append(f"第 {ep.get('ep')} 集 {sc.get('sceneId')} 角色对账：移除未登记角色 {dropped}")
+                for b in (sc.get("flow") or []):
+                    if not isinstance(b, dict):
+                        continue
+                    sp = b.get("speaker")
+                    if sp and sp not in cast_ids and sp != "VO":
+                        b["speaker"] = "VO"
+                        msgs.append(f"第 {ep.get('ep')} 集 {sc.get('sceneId')} 说话人「{sp}」非登记角色→画外音")
+
+    # 场景/光照/道具对账美术
+    if art:
+        scene_map = {s.get("id"): s for s in (art.get("scenes") or [])}
+        prop_ids = {p.get("id") for p in (art.get("props") or []) if p.get("id")}
+        art_dirty = False
+        for ep in episodes:
+            for sc in (ep.get("scenes") or []):
+                ref = scene_map.get(sc.get("sceneId"))
+                if not ref:
+                    continue
+                lit = sc.get("lighting")
+                if isinstance(lit, str) and lit:
+                    existing = {l.get("state") for l in (ref.get("lighting") or [])}
+                    if lit not in existing:
+                        ref.setdefault("lighting", []).append({
+                            "state": lit,
+                            "prompt": f"Lighting state '{lit}' auto-registered from script usage; keep the scene's established mood and color grade",
+                        })
+                        art_dirty = True
+                        msgs.append(f"第 {ep.get('ep')} 集 {sc.get('sceneId')} 光照「{lit}」登记进美术设定")
+                props = sc.get("props") or []
+                for pid in props:
+                    if not pid or pid in prop_ids:
+                        continue
+                    # 剧本引用了但美术设定没登记的道具：自动补登进 art.json（而非移除引用），
+                    # 让 ③ 美术填充步能拿到骨架、③b 出图能生成。与光照对账同逻辑（双向对齐）。
+                    art.setdefault("props", []).append({
+                        "id": pid, "name": pid, "summary": "",
+                        "scale": "", "anchors": [], "states": [],
+                        "relatedScenes": [sc.get("sceneId")], "carriedBy": [],
+                        "image": {"prompt": "", "negativePrompt": "", "sheet": "", "tags": []},
+                        "usage": {"episodes": [ep.get("ep")], "beats": []},
+                    })
+                    prop_ids.add(pid)
+                    art_dirty = True
+                    msgs.append(f"第 {ep.get('ep')} 集 {sc.get('sceneId')} 道具对账：补登未登记道具 {pid} 到美术设定（待③填充提示词）")
+        if art_dirty:
+            try:
+                Path(art_file).write_text(json.dumps(art, ensure_ascii=False, indent=2), encoding="utf-8")
+                msgs.append("美术设定已补登光照状态 / 未登记道具")
+            except Exception:
+                pass
+
+    # hookBeat：兜底 + 冷开场节奏（本集内拍序超出窗口则拨回早拍）
+    for ep in episodes:
+        hb = ep.get("hookBeat")
+        scenes = ep.get("scenes") or []
+        beat_count = len(scenes[0].get("flow") or []) if scenes else 0
+        valid = (isinstance(hb, list) and len(hb) == 2
+                 and isinstance(hb[0], int) and isinstance(hb[1], int)
+                 and 1 <= hb[0] <= len(scenes))
+        if valid:
+            scene = scenes[hb[0] - 1]
+            valid = 1 <= hb[1] <= len(scene.get("flow") or [])
+        if not valid and beat_count:
+            ep["hookBeat"] = [1, 1]
+            msgs.append(f"第 {ep.get('ep')} 集补 hookBeat 认领")
+            continue
+        # 已认领但落点偏晚（本集内拍序 > hookWindow）：拨回本集早拍以满足冷开场门
+        if valid:
+            hook_window = int((script.get("params") or {}).get("hookWindow", 3) or 3)
+            pos = hb[1]
+            for i in range(hb[0] - 1):
+                pos += len(scenes[i].get("flow") or [])
+            if pos > hook_window:
+                ep["hookBeat"] = [1, 1]
+                msgs.append(f"第 {ep.get('ep')} 集钩子开场偏晚（第 {pos} 拍），hookBeat 认领拨回本集早拍")
+    return msgs
+
+
+def _extend_script_agnes(script_file, problems, cfg, spec):
+    """④剧本时长不够时，把实测欠的秒数喂回 LLM，让它在保留原节拍的前提下追加动作节拍。
+
+    让模型按 (ep, sceneId, sceneIndex) 追加 flow 项，由本函数做本地合并——避免整份剧本重生成导致内容丢失。
+    """
+    if not spec:
+        return False, "未配置可用的对话模型（LLM）"
+    try:
+        script = json.loads(Path(script_file).read_text(encoding="utf-8"))
+    except Exception as e:
+        return False, f"读取 script.json 失败: {e}"
+
+    need = "\n".join(
+        f"- 第 {p['ep']} 集：现在估 {p['est']} 秒 / 目标 {p['target']} 秒，还欠 {p['short']} 秒"
+        for p in problems)
+    script_json = json.dumps(_with_scene_index(script), ensure_ascii=False, indent=2)
+
+    prompt = f"""你写的短剧剧本有几集时长不够，需要在**不改动已有节拍**的前提下补足。
+
+不足情况：
+{need}
+
+估时口径：动作节拍约 2.5 秒/拍，台词约 4.5 字/秒（即每字约 0.22 秒）。
+据此把上面欠的秒数换算成要补的节拍数（一般补 {int(round(max(p['short'] for p in problems) / 2.5)) + 2} 拍左右起步）。
+
+下面是当前剧本原文（请照里面的 sceneId 追加，保持人物位置与剧情连贯）：
+{script_json}
+
+只输出要**追加**的部分，严格 JSON，不要 Markdown 围栏、不要解释。结构：
+```json
+{{
+  "add": [
+    {{
+      "ep": 1,
+      "sceneIndex": 1,
+      "sceneId": "S01",
+      "flow": [
+        {{"action": "叙述体画面描述，一拍一件事，不许出现引号台词"}},
+        {{"speaker": "C01", "line": "台词本体，单句≤35字", "delivery": "表演提示（可省略）"}}
+      ]
+    }}
+  ]
+}}
+```
+
+硬规则：
+1. ep、sceneId、sceneIndex 必须与上面剧本里的完全一致（照抄；sceneIndex 是该场在集内的 1-based 序号，同集重复 sceneId 时用于区分不同场次），不要新造 sceneId
+2. 追加的节拍接在该 sceneId 原有 flow 的后面，剧情要顺着往下走，不许复述已有内容
+3. flow 项只能有两种：动作项 {{"action": "..."}} 或台词项 {{"speaker": "...", "line": "...", "delivery": "..."}}
+4. 每集最后一拍若还是原剧本的收尾，就让它继续保留——不要给结局收尾之后再补内容
+5. speaker 必须是原文里出现过的角色 id（C01 格式）；line 单句 ≤35 字
+6. 连续对白不要超过四句，中间一定要穿插动作节拍"""
+
+    try:
+        content = _llm_chat(prompt, cfg, spec, max_tokens=16384)
+    except urllib.error.HTTPError as e:
+        return False, f"HTTP {e.code}: {e.read().decode('utf-8', errors='replace')[:300]}"
+    except Exception as e:
+        return False, str(e)[:300]
+
+    add = _loads_llm(content)
+    if not isinstance(add, dict):
+        return False, f"补拍 JSON 解析失败（原文前120字符: {str(content)[:120]}）"
+
+    items = add.get("add") if isinstance(add, dict) else None
+    if not isinstance(items, list) or not items:
+        return False, "补拍返回为空或格式不对"
+
+    # 本地合并：按 ep + sceneId 追加 flow，找不到场景就挂到该集最后一个场景
+    eps = script.get("episodes") or []
+    added = 0
+    for item in items:
+        if not isinstance(item, dict):
+            continue
+        try:
+            ep_no = int(item.get("ep"))
+        except (TypeError, ValueError):
+            continue
+        flow = item.get("flow")
+        if not isinstance(flow, list) or not flow:
+            continue
+        tgt_ep = next((e for e in eps if int(e.get("ep", -1)) == ep_no), None)
+        if tgt_ep is None:
+            continue
+        scenes = tgt_ep.get("scenes") or []
+        if not scenes:
+            continue
+        sid = str(item.get("sceneId", "")).strip()
+        sidx = item.get("sceneIndex")
+        try:
+            sidx = int(sidx)
+        except (TypeError, ValueError):
+            sidx = None
+        tgt_scene = _match_scene_by_idx(scenes, sid, sidx) or scenes[-1]
+        tgt_scene.setdefault("flow", [])
+        if not isinstance(tgt_scene["flow"], list):
+            tgt_scene["flow"] = []
+        tgt_scene["flow"].extend(flow)
+        added += len(flow)
+
+    if not added:
+        return False, "补拍内容没能合并进剧本（ep / sceneId 对不上）"
+
+    # 补拍的台词可能来自本场次 characters 名单里没有的角色，顺手对齐，避免触发「说话人不在本场」质量门
+    _sync_scene_characters(script)
+
+    Path(script_file).write_text(json.dumps(script, ensure_ascii=False, indent=2), encoding="utf-8")
+    return True, f"追加 {added} 个节拍"
