@@ -1,0 +1,57 @@
+{
+  "lang": "zh",
+  "identity": {
+    "age": 22,
+    "gender": "male",
+    "en": "A lean young East Asian man in his early twenties, weathered and watchful, able sword-bearing cultivator of a decaying sect",
+    "text": "清瘦的东亚青年，二十出头，风尘仆仆而目光警惕，一个衰败宗门里尚能提刀的修行者。",
+    "source": "stated"
+  },
+  "face": {
+    "en": "Narrow oval face, high cheekbones, straight nose, thin mouth pressed shut; dark eyes slightly sunken, scar old and pale across the left brow",
+    "text": "窄长的鹅蛋脸，颧骨偏高，鼻梁挺直，薄唇常抿紧；眼窝微陷，瞳色深，左眉上一道陈旧发白的旧疤。",
+    "source": "stated"
+  },
+  "hair": {
+    "en": "Coarse black hair pulled into a low bun at the nape, a few short strands loose at the temples, no ornament",
+    "text": "粗硬的黑发在脑后挽成一个低髻，鬓角散落几缕短发，不配任何发饰。",
+    "source": "stated"
+  },
+  "outfit": {
+    "id": "default",
+    "label": "常态",
+    "top": {
+      "en": "Faded indigo crossed-collar robe with a high standing collar fastened by a single silver button, wide sleeves rolled once at the forearms, white linen under-robe showing at collar and cuffs",
+      "text": "褪色的靛蓝交领长袍，高立领以单颗银扣系合；广袖在小臂处挽起一圈，领口与袖口露出白色亚麻中衣。",
+      "source": "stated"
+    },
+    "bottom": {
+      "en": "Matching loose indigo trousers tucked into black cloth boots, white stitched thick soles",
+      "text": "同色靛蓝阔腿长裤，裤脚束进黑布靴，靴底白线纳厚。",
+      "source": "stated"
+    },
+    "details": [
+      {
+        "slot": "custom",
+        "id": "stone-blade",
+        "part": "waist",
+        "en": "Dull grey stone blade in a plain scabbard hanging at the left waist, blade unpolished and chipped near the tip",
+        "text": "腰左悬一柄灰扑扑的石刀，素面刀鞘，刀身未经打磨，近刀尖处有崩口。",
+        "source": "stated"
+      },
+      {
+        "slot": "custom",
+        "id": "stone-fragment",
+        "part": "waist",
+        "en": "A small fractured grey stone kept beside the blade at the same belt, no string, no setting",
+        "text": "同一条腰带上、石刀旁再系一块碎裂的灰色石块，无线绳无镶嵌。",
+        "source": "stated"
+      }
+    ]
+  },
+  "backCue": {
+    "en": "Short hair at the nape with the low bun fully visible, shoulders unadorned",
+    "text": "后颈短发与完整的低髻清晰可见，肩背无任何饰物。",
+    "source": "stated"
+  }
+}

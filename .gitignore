@@ -1,0 +1,66 @@
+.DS_Store
+node_modules/
+*.log
+
+# skill 的运行产物（用户在自己的输出目录里生成的）
+/report.html
+/*-cast.json
+/*-cast.md
+/images/
+/outline-report.html
+/*-outline.json
+/*-outline.md
+/art-report.html
+/*-art.json
+/*-art.md
+/script-report.html
+/*-script.json
+/*-script.md
+/storyboard-report.html
+/*-storyboard.json
+/*-storyboard.md
+/staging-report.html
+/staging.json
+/staging.md
+/*-staging.json
+/*-staging.md
+
+# 注意：skills/*/examples/ 下的样例必须提交——它们同时是自测夹具。
+# 上面几条都用 / 开头限定在仓库根，不会误伤 examples。
+
+.playwright-mcp/
+
+# 门失败累积日志（用户在自己的输出目录里生成的）
+.gates.jsonl
+
+# 各 skill 的本机配置（character-refs 的出图模型选择等），每台机器不同
+skills/*/config.local.json
+
+# ===== 运行/生成产物（不该上传） =====
+# 每 run 生成的视频/关键帧等大体积产物，可重跑
+output/
+# 运行时任务 DB + JSON 镜像
+webapp/.jobs/
+webapp/__pycache__/
+webapp/logs/
+webapp/_locktest/
+# 项目本地记忆，可能含敏感内容
+.workbuddy/
+
+# 根目录测试/诊断残留
+smoke_image.png
+smoke_video.mp4
+character-qc-results.json
+frames_gen.log
+resume_monitor.log
+resume_monitor.stdout.log
+webapp_run.log
+
+# 含真实密钥的本机凭据（绝不传；models.json 已脱敏、安全可传）
+webapp/credentials.json
+# 本机实配（含 agnes_api_key 明文）+ 主密钥；用 *.example.json 占位提交
+webapp/config.json
+webapp/master_key.json
+# 各类备份文件
+*.bak
+*.bak-*

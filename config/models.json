@@ -1,0 +1,190 @@
+{
+  "$schema": "https://shuohao-studio.config/v1",
+  "$description": "多模型配置中心 —— 统一管理对话(llm)/图片/视频生成模型的 API 和默认选择",
+  "profiles": {
+    "agnes": {
+      "label": "Agnes AI",
+      "api_base": "https://apihub.agnes-ai.com",
+      "llm": {
+        "model_id": "agnes-2.5-flash",
+        "endpoint": "/v1/chat/completions",
+        "env_key": "AGNES_API_KEY"
+      },
+      "image": {
+        "model_id": "agnes-image-2.5-flash",
+        "endpoint": "/v1/images/generations",
+        "env_key": "AGNES_API_KEY"
+      },
+      "video": {
+        "model_id": "agnes-video-2.5-flash",
+        "endpoint": "/v1/videos",
+        "env_key": "AGNES_API_KEY"
+      }
+    },
+    "openai": {
+      "label": "OpenAI (GPT Image)",
+      "api_base": "https://api.openai.com/v1",
+      "llm": {
+        "model_id": "gpt-4o-mini",
+        "endpoint": "/chat/completions",
+        "env_key": "OPENAI_API_KEY"
+      },
+      "image": {
+        "model_id": "gpt-image-2",
+        "endpoint": "/images/generations",
+        "env_key": "OPENAI_API_KEY"
+      },
+      "video": null
+    },
+    "deepseek": {
+      "label": "DeepSeek（对话）",
+      "api_base": "https://api.deepseek.com",
+      "llm": {
+        "model_id": "deepseek-chat",
+        "endpoint": "/chat/completions",
+        "env_key": "DEEPSEEK_API_KEY"
+      },
+      "image": null,
+      "video": null
+    },
+    "seedance": {
+      "label": "Seedance (fal.ai)",
+      "api_base": "https://fal.run/fal",
+      "image": null,
+      "video": {
+        "model_id": "seedance-2.5",
+        "endpoint": "/text-to-video",
+        "env_key": "FAL_KEY"
+      }
+    },
+    "ark": {
+      "label": "火山方舟（豆包 Seedream / Seedance）",
+      "api_base": "https://ark.cn-beijing.volces.com/api/v3",
+      "image": {
+        "model_id": "doubao-seedream-4-5-251128",
+        "endpoint": "/images/generations",
+        "env_key": "ARK_API_KEY",
+        "note": "图生图参考图放顶层 image（URL 或 base64 数组），文生图用 size 字段。doubao-seedream-3.0-t2i 不支持参考图；4.5/4.0/5.0-lite 支持单图/多图参考"
+      },
+      "video": {
+        "model_id": "doubao-seedance-2-0-250615",
+        "endpoint": "/content/generation",
+        "env_key": "ARK_API_KEY",
+        "note": "Seedance 视频走 /content/generation（异步 task），非 /v1/videos"
+      }
+    },
+    "minimax_h3": {
+      "label": "MiniMax H3",
+      "api_base": "https://api.minimaxi.com",
+      "image": null,
+      "video": {
+        "model_id": "h3",
+        "endpoint": "/v1/video/generation",
+        "env_key": "MINIMAX_API_KEY"
+      }
+    },
+    "comfyui_local": {
+      "label": "ComfyUI (本地工作流引擎)",
+      "api_base": "http://127.0.0.1:8188",
+      "image": {
+        "endpoint": "/prompt",
+        "env_key": null,
+        "auth": null,
+        "note": "ComfyUI 是工作流引擎，不是单一模型。在 ComfyUI 界面加载的模型就是当前使用的模型。支持随时切换：Qwen Image 2.1 / Flux.1 / SDXL / Stable Diffusion 等"
+      },
+      "video": {
+        "endpoint": "/prompt",
+        "env_key": null,
+        "auth": null,
+        "note": "ComfyUI 视频生成需要配置工作流。支持 SVD、AnimateDiff、Wan2.1 等视频模型。需在 ComfyUI 界面加载对应的工作流和模型"
+      }
+    },
+    "free-llm-gateway": {
+      "label": "Free LLM 轮询网关（本机 8787）",
+      "tag": "本地·免Key",
+      "api_base": "http://127.0.0.1:8787",
+      "provider": "openai",
+      "llm": {
+        "model_id": "agnes-2.5-flash",
+        "endpoint": "/v1/chat/completions",
+        "env_key": null
+      },
+      "image": null,
+      "video": null
+    },
+    "media-gateway-image": {
+      "label": "媒体网关·图片（本机 8788）",
+      "tag": "本地·免Key",
+      "api_base": "http://127.0.0.1:8788",
+      "provider": "media-gateway",
+      "llm": null,
+      "image": {
+        "model_id": "agnes-image-2.5-flash",
+        "endpoint": "/v1/images/generations",
+        "env_key": null,
+        "note": "OpenAI 兼容本地网关，自动在智谱/agnes/pollinations 之间故障转移；客户端（provider_gen）按 media-gateway 适配器**不发 Authorization 头**，由网关自身上游 key 出图（转发失效 key 会 401）"
+      },
+      "video": null
+    },
+    "media-gateway-video": {
+      "label": "媒体网关·视频（本机 8789）",
+      "tag": "本地·免Key",
+      "api_base": "http://127.0.0.1:8789",
+      "provider": "media-gateway",
+      "llm": null,
+      "image": null,
+      "video": {
+        "model_id": "agnes-video-2.5-flash",
+        "endpoint": "/v1/videos",
+        "env_key": null,
+        "note": "OpenAI 兼容本地网关，异步提交+轮询；入站 key 不校验"
+      }
+    }
+  },
+  "defaults": {
+    "image_profile": "media-gateway-image",
+    "video_profile": "media-gateway-video",
+    "llm_profile": "free-llm-gateway"
+  },
+  "credentials": {
+    "agnes": "",
+    "openai": "",
+    "seedance": "",
+    "minimax_h3": "",
+    "comfyui_local": "",
+    "deepseek": "",
+    "ark": "",
+    "free-llm-gateway": "local",
+    "media-gateway-image": "local",
+    "media-gateway-video": "local"
+  },
+  "proxy": {
+    "enabled": false,
+    "https_proxy": "",
+    "http_proxy": ""
+  },
+  "failover": {
+    "enabled": true,
+    "llm_order": [
+      "free-llm-gateway",
+      "agnes",
+      "openai",
+      "deepseek"
+    ],
+    "image_order": [
+      "media-gateway-image",
+      "agnes",
+      "openai",
+      "ark",
+      "comfyui_local"
+    ],
+    "video_order": [
+      "media-gateway-video",
+      "agnes",
+      "seedance",
+      "ark",
+      "minimax_h3",
+      "comfyui_local"
+    ]
+  }
+}

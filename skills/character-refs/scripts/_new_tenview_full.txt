@@ -1,0 +1,67 @@
+    case 'ten-view': {
+      // 【方案 A 完整模板·豆包同款布局】横版 16:9 角色设定档案海报，对齐用户《AIGC角色资产卡提取专家》规范。
+      // 完整保留：标题区｜左侧大特写｜右侧三视图(正面/90°侧/背面)｜左下 7 项信息卡｜底部一排 6 同角度(正面)表情头像｜最下方服装配饰材质拆解栏。
+      // 语言按模型是否国产切换（agnes/qwen/seedream/豆包…→中文；gpt/dall-e/sdxl/flux…→英文）；视觉渲染由项目 look 统一。
+      // 关键加固：agnes-image-2.5-flash 在单图里渲染第三张「背面」容易退化成正面，故背面图单独强化（禁露五官）。
+      const lang = isDomesticModel(modelId) ? 'zh' : 'en';
+      const pick = (o) => {
+        if (o == null) return '';
+        if (typeof o === 'string') return o;
+        return lang === 'zh' ? (o.text || o.en || '') : (o.en || o.text || '');
+      };
+      const pickBare = (o) => bare(pick(o)).trim();
+      const rcode = roleCode(asset.name, outfitId);
+      const genderZh = L.identity.gender === 'female' ? '女' : '男';
+      const genderEn = L.identity.gender === 'female' ? 'female' : 'male';
+      const age = L.identity.age;
+      const identityZh = pickBare(L.identity);
+      const faceZh = pickBare(L.face);
+      const hairZh = pickBare(L.hair);
+      const buildT = L.build ? pickBare(L.build) : (lang === 'zh' ? '剧本未提及，可自定义' : 'unspecified, customizable');
+      const skinT = (L.skin && (L.skin.text || L.skin.en)) ? pickBare(L.skin) : (lang === 'zh' ? '真实自然肤色（随画风）' : 'natural realistic skin (follows the look)');
+      const topZh = pickBare(L.top);
+      const bottomZh = pickBare(L.bottom);
+      const pcDesc = pick(outfit.primaryColor) ? pickBare(outfit.primaryColor) : (lang === 'zh' ? '（未指定）' : '(unspecified)');
+      const acDesc = pick(outfit.accentColor) ? pickBare(outfit.accentColor) : (lang === 'zh' ? '（未指定）' : '(unspecified)');
+      const detailLines = (L.details || []).map((d) => {
+        const partZh = ({ hair: '发', neck: '颈', waist: '腰', sleeve: '袖', hands: '手', feet: '足', body: '身', custom: (d.part || '自定义') })[d.slot] || d.slot;
+        return `· ${pickBare(d)}（佩戴于${partZh}）`;
+      }).join('；');
+      const clothSummary = `上装：${topZh}；下装：${bottomZh}`;
+      const backZh = pickBare(L.backCue) || (lang === 'zh' ? '后背为同款长袍，无特殊剪裁' : 'the back shows the same robe, no special cut');
+      const lookLabelZh = (look.label && look.label.zh) ? look.label.zh : (lang === 'zh' ? '古风电影感' : 'gufeng cinematic');
+      const expressions = lang === 'zh' ? '平静、微笑、严肃、愤怒、悲伤、思索' : 'calm, smile, serious, angry, sad, pensive';
+      const exprList = lang === 'zh'
+        ? '①平静 ②微笑 ③严肃 ④愤怒 ⑤悲伤 ⑥思索'
+        : '1 calm, 2 smile, 3 serious, 4 angry, 5 sad, 6 pensive';
+
+      if (lang === 'zh') {
+        text = [
+          `横版 16:9 一张独立角色设定档案海报，【小说名】【${asset.name}】【${rcode}】，题材古风仙侠，高级背景，优雅杂志排版，8K 超高清，电影级渲染，真实皮肤材质，精细发丝，高精度布料模拟，柔和侧光，细腻轮廓光，面部曝光精准，饰品不过曝，角色建模参考图纸，规整信息模块。`,
+          `==========【【${asset.name} ${rcode} ${genderZh}】】`,
+          `版面分区：顶部标题区「人物设定档案 ｜ ${asset.name} ｜ （银丝发冠为角色徽记） ｜ ${rcode}」；左侧头部+半身大特写；右侧标准三视图【正面 / 90° 标准侧面 / 背面，统一站姿机位焦段光线】；左下 7 项基础信息卡；底部一排 6 个同角度（正面）表情头像（${expressions}）；最下方服装配饰材质拆解栏。`,
+          `【左侧】头部+半身大特写：正对镜头的正面大头至半身特写，发丝与发饰完整入框至画面上沿，裁至胸口，神态自然放松、眼神清晰锐利；服装、领口、配饰与参考图完全一致。`,
+          `【右侧】标准三视图：三个全身站立像从左到右并排于同一水平线，脚与地板投影完整入框，头脚同高、同站姿、同机位、同焦段、同光线。左=正面（正对镜头）；中=严格 90° 侧面（面朝画面左缘，只露一侧脸与一只眼，绝不可是第二张正面或四分之三视图）；右=背面（背对镜头、面朝画面右缘，脸部完全隐藏，绝不可露出眼睛/鼻子/嘴巴，只见后脑、后颈与后背，发丝由后方可见——这是纯背面，若能看到任何五官即为错误）。三视图的服装、发型、发饰、腰饰、配饰、鞋靴完全一致；侧面与背面不得省略发饰与标志性腰饰，不得简化服装。`,
+          `【左下】7 项基础信息卡（规整排版、清晰可读）：姓名：${asset.name}；年龄：${age}；身份：${identityZh}；气质：${faceZh}（由面部神态体现）；身形：${buildT}；肤色：${skinT}；视觉关键词：${lookLabelZh}、古风、电影感、写实。`,
+          `【底部一排】6 个同角度（正面）表情头像，构图与取景完全一致，仅表情不同：${exprList}。六个头像的脸型、骨相、发际、发型、发饰、领口、配饰，与左侧大特写及右侧三视图完全一致。`,
+          `【最下方】服装配饰材质拆解栏：服装清单：${clothSummary}；配饰清单：${detailLines}；材质细节：真实布料与皮革质感，随画风统一；主配色：${pcDesc}；点缀色：${acDesc}；后背结构说明：${backZh}；画风：${lookLabelZh}。`,
+          `强制校验：全部视图五官、发型、服装、配饰、身材完全统一，禁止五官漂移；6 个表情仅面部发生变化；三视图机位光照站姿完全统一。整体硬性约束：不要额外脑补剧本不存在的纹样、道具；画面排版规整，信息模块清晰可读；无畸形，五官完整，手部结构正常，构图完整，无裁剪。`,
+          `${look.style} ${look.clean}`,
+        ].join(' ');
+      } else {
+        text = [
+          `Landscape 16:9 single independent character design archive poster, [novel name] [${asset.name}] [${rcode}], gufeng xianxia subject, premium background, elegant magazine layout, 8K ultra-HD, cinematic rendering, realistic skin material, fine hair strands, high-precision cloth simulation, soft side light, delicate rim light, precise facial exposure, accessories not overexposed, character modeling reference sheet, tidy info modules.`,
+          `==========[ [${asset.name} ${rcode} ${genderEn}] ]`,
+          `Layout zones: top title bar "Character Design Archive | ${asset.name} | (silver hair crown as emblem) | ${rcode}"; left head-and-bust large close-up; right standard three-view [front / 90° side / back, unified stance camera focal length lighting]; bottom-left 7 basic info cards; bottom row of 6 same-angle (frontal) expression portraits (${expressions}); bottom-most clothing/accessory/material breakdown bar.`,
+          `[Left] head-and-bust large close-up: frontal head-to-bust close-up facing the camera, hair and hair accessory fully in frame to the top edge, cropped at the chest, relaxed natural expression, eyes sharp and in focus; costume, collar and accessories exactly as the reference.`,
+          `[Right] standard three-view: three full-body standing figures left-to-right on one horizontal line, feet and floor shadow fully in frame, identical height, identical stance, identical camera, identical focal length, identical lighting. Left = front view (square to camera); middle = strict 90-degree side profile facing the left edge (only one side of the face and one eye visible, must NOT be a second front view or a three-quarter view); right = BACK view (back to camera, facing the right edge, face completely hidden, NO eyes/nose/mouth may be visible - only the back of the head, back of the neck and the back are seen, hair visible from behind - this is a pure back view, if any facial feature is visible it is wrong). All three share identical costume, hairstyle, hair crown, waist accessory, accessories and shoes; the side and back views must NOT drop the hair crown or the signature waist accessory and must NOT simplify the costume.`,
+          `[Bottom-left] 7 basic info cards (tidy layout, clearly legible): Name: ${asset.name}; Age: ${age}; Identity: ${identityZh}; Temperament: ${faceZh} (shown via facial expression); Build: ${buildT}; Skin: ${skinT}; Visual keywords: ${lookLabelZh}, gufeng, cinematic, realistic.`,
+          `[Bottom row] 6 same-angle (frontal) expression portraits, identical framing and composition, only the expression differs: ${exprList}. The six portraits share the exact same face, bone structure, hairline, hairstyle, hair accessory, collar and accessories as the left close-up and the right three-view.`,
+          `[Bottom-most] clothing/accessory/material breakdown bar: garment list: ${clothSummary}; accessory list: ${detailLines}; material detail: real fabric and leather texture, consistent with the look; primary color: ${pcDesc}; accent color: ${acDesc}; back structure note: ${backZh}; art style: ${lookLabelZh}.`,
+          `Mandatory check: all views share identical facial features, hairstyle, costume, accessories and body shape, no facial drift; the 6 expressions change only the face; the three-view share identical camera, lighting and stance. Hard constraints: do not invent patterns or props absent from the source; tidy layout, legible info modules; no deformities, complete facial features, normal hands, complete composition, no cropping.`,
+          `${look.style} ${look.clean}`,
+        ].join(' ');
+      }
+      negative = `${look.neg}, different people, extra characters, strangers, garbled text, foreign-language text, misspelled text, mixed-language text, FRONT/SIDE/BACK angle labels, emotion labels on image, watermark, logo, UI overlay, deformed hands, extra limbs, broken face, unfocused eyes, missing ears, inconsistent face across zones, simplified hairstyle, missing hair accessory, missing waist accessory, costume clipping, missing accessory, middle figure facing the camera, duplicated front pose, two frontal figures in the three-view, middle figure in three-quarter view, fewer than six portraits in the expression row, duplicated pose in the expression row, missing portrait cell, only three portraits, human body parts in the breakdown bar, legs or shoes in the breakdown bar, headless figure, torso without a head in the breakdown bar, center figures overlapping or bleeding into the breakdown bar, no divider between zones, THE THIRD (RIGHT) FIGURE SHOWING A FACE, third figure facing the camera, back view actually showing the face`;
+      break;
+    }

@@ -1,0 +1,95 @@
+[![中文](https://img.shields.io/badge/%E4%B8%AD%E6%96%87-8b1a1a?style=for-the-badge)](README.md)
+[![English](https://img.shields.io/badge/English-f2e3e3?style=for-the-badge&labelColor=f2e3e3&color=b07070)](README.en.md)
+[![关注作者 X](https://img.shields.io/badge/%E5%85%B3%E6%B3%A8%E4%BD%9C%E8%80%85-%40eternityspring-b07070?style=for-the-badge&labelColor=8b1a1a&logo=x&logoColor=f2e3e3)](https://x.com/eternityspring)
+
+# character-qc
+
+专治「第一镜还是沈砚，第十镜变成路人甲」。
+
+这个 skill **不重新出图**，只做**生成后质检**——拿已经生成好的帧或分镜图，去比对 character-refs 出的
+「十视图身份圣经卡」，用视觉大模型（VLM）逐维度打 0–5 分，标出哪里漂了，产出 pass / warn / fail 报告。
+
+## 它在流程里的位置
+
+```
+character-refs（出十视图圣经卡）  ──┐
+                                    ├─→  novel-storyboard（编排分镜、把圣经卡当每镜主参考 -i）
+视频模型生成帧  ───────────────────┘            │
+                                              ↓
+                                   character-qc（逐帧比对圣经卡，打漂移分）
+                                              │
+                                       fail → 回去重出该镜 / 该角色圣经卡
+```
+
+上游出图用什么引擎与本 skill **无关**：character-refs / storyboard 那侧按 `config/models.json` 的
+`defaults.image_profile` 走（默认 `agnes`，可切 `ark` / `openai` / `comfyui_local` 等），
+character-qc 只认 `default/ten-view.v<N>.png` 这个文件名，不关心它是哪家模型画的。
+
+## 核心规则（先读懂再动手）
+
+- **比对基准只有一张：十视图身份圣经卡。** 单卡锁全貌（正脸 / 三身站姿 / 六格表情 / 底部配饰拆解带）。
+  QC 拿它当「标准答案」，**不拿别的帧当基准**——帧之间互比会越比越漂。
+- **八维度逐维打分 0–5**，加分项见 `references/drift-dimensions.md`：
+  脸型骨相 / 五官 / 发型发饰 / 服装 / **标志性配饰（权重最高）** / 肤色妆容 / 年龄气质 / 身材体态。
+- **配饰是头号雷区**：任何增减、移位、换材质直接 ≥3 分（宁可误报不可漏报）。
+  沈砚的石刀 + 火纹河石、苏泠的素玉小坠，少一个就算漂移。
+- **双做后端**：默认 `auto` = 视觉 API 主力，失败自动回 OmniStudio 本地视觉兜底。
+  两者都是 OpenAI 兼容的 vision chat completions，只差 baseUrl / key / model。
+  无 key、无网也不崩——`--dry-run` 只构造请求不发送。
+
+## 子命令
+
+```
+dims                                                      列出八维度
+check <帧图> --char <角色名> --char-refs <cast目录> \
+      [--backend auto|api|local] [--dry-run]             单帧单角色
+scan  <帧图目录> --char-refs <cast目录> \
+      [--manifest 映射.json] [--manifest-only] [--concurrency N] \
+      [--backend ...] [--dry-run] [--out 结果.json]      批量
+report <结果.json> [--out 报告.html]                     出彩色报告
+```
+
+- `--char-refs` 指向 character-refs 的 cast 根：`<根>/<角色名>/asset.json` + `<根>/<角色名>/default/ten-view.v<N>.png`。
+- `--manifest`（可选）：`{ "帧文件名": ["角色A","角色B"] }`，只比对框定的角色；不给则每帧对全部角色（自行筛误报）。
+  - **注意**：流水线产出的 `seedance-manifest.json` 是段级附件清单（列表）不是这个格式；webapp 会自动聚合 `frames/E*/manifest.json` 生成 `frames/qc-manifest.json` 再喂进来。
+- `--manifest-only`：有 manifest 时只检 manifest 里列出的帧（场景图、`*_thumb.webp` 缩略图自动跳过，不浪费 API）。
+- `--concurrency N`：并发比对（默认 1=串行，兼容旧行为）。vision 单次 5~20s，60 帧批扫建议 `--concurrency 3`。
+- `--dry-run`：打印将要发给 VLM 的 baseUrl / model / 图片路径 / 消息数，**不联网**，用来在没配 key 时验证管线。
+
+## 阈值与结论
+
+| 结论 | 条件 |
+| --- | --- |
+| ✅ pass | 所有维度 ≤1 |
+| ⚠️ warn | 最高 2，但无维度达 fail 线 |
+| ❌ fail | 任一维度 ≥4，**或** 配饰维度 ≥3 |
+
+报告里每帧每角色给八维度色块（绿→红）和逐条证据。`fail` 的帧回 novel-storyboard 重出，
+或回 character-refs 重出该角色圣经卡（尤其配饰画歪了就重出圣经卡，单张坏了单独重出、不连锁）。
+
+## 配置（可选，不落盘）
+
+`{baseDir}/config.local.json`：
+
+```json
+{ "backends": {
+    "api":   { "baseUrl": "https://your-vision-api/v1", "model": "gpt-4o",        "key": "env:YOUR_KEY" },
+    "local": { "baseUrl": "http://localhost:8787/v1",     "model": "omnistudio-vision", "key": "" }
+} }
+```
+
+key 不写进文件——用环境变量覆盖最稳：`CQ_API_KEY`（或 `OPENAI_API_KEY`，或 `AGNES_API_KEY`——agnes 端点 OpenAI 兼容，流水线注入的图片 key 就是这个名字）；`CQ_API_BASE` / `CQ_API_MODEL` 选端点和模型（例如 agnes vision：`CQ_API_BASE=https://apihub.agnes-ai.com/v1`、`CQ_API_MODEL=agnes-2.5-flash`）；本地兜底后端用 `CQ_LOCAL_BASE` / `CQ_LOCAL_MODEL` / `CQ_LOCAL_KEY`；`CQ_HTTP_TIMEOUT`（秒，默认 120）/ `CQ_HTTP_RETRIES`（默认 2）控制单次请求超时与重试（抗服务端 SSL 偶发抖动）。没配置也能跑 dry-run。
+
+> 注意：这里的 `api` 后端是**质检用的 VLM**，与出图侧的 `image_profile` 是两套独立配置，
+> 切换出图引擎不会影响 QC 打分所用的模型。
+
+## 文件结构
+
+```
+character-qc/
+  SKILL.md                     技能定义与触发词
+  README.md / README.en.md     本文档（中 / 英）
+  scripts/character-qc.mjs     主脚本（零依赖，node >= 18）
+  references/
+    drift-dimensions.md        八维度打分细则
+```

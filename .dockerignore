@@ -1,0 +1,45 @@
+# 构建上下文瘦身：镜像里只需要代码 + 技能脚本，不需要任何产物和本地缓存
+.git
+.gitignore
+.github
+
+# 产物（体积最大，且必须由宿主机卷提供）
+output
+*.log
+frames_gen.log
+resume_monitor.log
+webapp_run.log
+
+# Python 缓存
+__pycache__
+*.pyc
+*.pyo
+.pytest_cache
+.venv
+venv
+
+# Node 依赖（Electron 壳只在桌面端用，容器里不需要，且 node_modules 有 300MB+）
+webapp/electron
+node_modules
+**/node_modules
+
+# 任务库与临时文件（用命名卷挂载）
+webapp/.jobs
+webapp/logs
+webapp/server.py.bak-*
+webapp/_locktest
+_diag_lock.py
+
+# 本地密钥/环境文件（通过 env_file 注入，绝不能烤进镜像层）
+.env
+.env.*
+!.env.docker.example
+# 凭据文件不进镜像，由 compose 挂载进容器（避免密钥固化在镜像层里）
+webapp/credentials.json
+webapp/master_key.json
+
+# 编辑器 / 系统垃圾
+.vscode
+.idea
+.DS_Store
+Thumbs.db

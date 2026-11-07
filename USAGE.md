@@ -1,0 +1,983 @@
+# shuohao-studio-next 使用说明
+
+## 完整管线
+
+```
+小说原文
+  │
+  ▼
+① novel-outline        改编大纲五件套        （模型写）
+  │  outline.json
+  ▼
+② novel-characters     角色设定              （模型写 → cast.json）
+  │
+  ▼
+③ novel-art            美术设定              （模型写 → art.json）
+  │
+  ▼
+④ novel-script         剧本                  （模型写 → script.json）
+  │
+  ▼
+⑤ novel-staging        开场站位              （模型+程序 → staging.json）
+  │
+  ▼                              ↓
+⑥ novel-storyboard ← ⑦ character-refs
+   分镜编排 + 圣经卡注入     十视图圣经卡生成
+   → board.json + report.html
+  │
+  ▼
+⑧ 报告                 四份报告挂图（分镜/角色/美术/站位 → report.html）
+  │
+  ▼
+⑨ 视频生成              （外部：H3 / Wan / Seedance，可叠加电影质感）
+  │  生成 frames/E{ep}-{n}.mp4
+  ▼
+⑩ 漂移检测（character-qc）  （VLM 比对，可跳过）
+  │  results.json + qc-report.html
+  ▼
+⑪ 合集视频             每集合成一条完整 mp4 + 电影质感（ffmpeg 拼接，需装 ffmpeg）
+```
+
+**关键：①→⑤是「模型写」层，没有 API key 也能跑（用当前会话额度）；⑥⑦⑨需要视觉/文本 API**
+
+---
+
+## 快速开始：从小说到分镜报告
+
+### 准备工作
+
+```bash
+cd E:/mayuh/AI/shuohao-studio-next
+WORK=examples/我的短剧    # 你自己的工作目录
+mkdir -p $WORK/{outline,characters,art,script,staging,storyboard,cast,frames}
+```
+
+### Step 1 — 改编大纲
+
+```bash
+cd skills/novel-outline/scripts
+# 若只有原始小说，先确定性切分章节（仅切分，不生成内容）：
+node novel-outline.mjs chunk "$WORK/小说原文.txt" "$WORK/volumes"
+# 大纲正文需要 LLM：由 novel-outline 技能（Agent 驱动）产出 outline.json。
+# 校验已存在的大纲：
+node novel-outline.mjs checkup "$WORK/outline/outline.json"
+```
+
+产出：`outline.json`（改编说明、人物表、爽点表、分集梗概、资产清单）
+注意：`novel-outline` 的「内容生成」依赖 LLM（Claude/Codex 等 Agent）；本仓库脚本/服务端只做确定性编排，不会自动生成大纲正文。
+
+### Step 2 — 角色设定
+
+```bash
+cd ../novel-characters/scripts
+node novel-characters.mjs seed "$WORK/outline/outline.json" > "$WORK/characters/cast.json"
+# 可选：人工补充 cast.json 里留空的 layers（face/hair/build 等）
+```
+
+产出：`cast.json`（角色画像、形象提示词、音色提示词）
+
+### Step 3 — 美术设定
+
+```bash
+cd ../novel-art/scripts
+node novel-art.mjs seed "$WORK/outline/outline.json" > "$WORK/art/art.json"
+```
+
+产出：`art.json`（场景锚点、光照变体、道具白底提示词）
+
+> **道具如何出图（2026-11-06 续修 5）**：道具走「大纲 → ③美术 → ③b 出图」链路。大纲需带 `props[]`（id/name/function/beatIds，由 `_generate_outline_agnes` 提示词要求，对未来所有小说自动生效）；`novel-art seed` 预填骨架，③a 填充步（`_fill_art_scenes`）**逐件补 `image.prompt`**（此前只填场景不填道具，导致 ③b 空 prompt 静默跳过、道具 0 张）；③b 对 `art.json.props` 里 `image.prompt` 非空的逐件出图到 `scene-props/P01.png`。剧本引用了但美术没登记的道具，④ 自愈会**自动补登**进 `art.json`（不再移除引用）。
+
+### Step 3b — 场景/道具出图（可选，需要图片生成 API Key）
+
+出图引擎由 `config/models.json` 的 `defaults.image_profile` 决定，支持 Agnes / 火山方舟(豆包 Seedream) / OpenAI / ComfyUI 本地。
+
+```bash
+# 设置环境变量（按所选 profile，示例为 Agnes）
+export AGNES_API_KEY="你的密钥"
+export HTTPS_PROXY="http://127.0.0.1:61613"
+
+# 批量生成场景和道具图（按 profile 自动走对应引擎）
+python ../character-refs/scripts/agnes_sceneprops.py \
+  --art "$WORK/art/art.json" \
+  --outdir "$WORK/scene-props"
+
+# 或者只出指定场景/道具
+python ../character-refs/scripts/agnes_sceneprops.py \
+  --art "$WORK/art/art.json" \
+  --outdir "$WORK/scene-props" \
+  --only S01
+```
+
+**切换引擎**：编辑 `config/models.json` 的 `defaults.image_profile`，或在启动 server 前设置 `image_profile` 环境变量。各引擎要求：
+- `agnes`：设 `AGNES_API_KEY`
+- `ark`（火山方舟）：设 `ARK_API_KEY`；图生图用顶层 `image` 字段
+- `openai`：设 `OPENAI_API_KEY`
+- `comfyui_local`：无需 key，ComfyUI 需在界面预加载模型/工作流
+
+**注意**：`art.json` 里的 `image.sheet` 字段会被自动回填，分镜报告可以直接引用这些图。
+
+### Step 4 — 剧本
+
+```bash
+cd ../novel-script/scripts
+node novel-script.mjs seed "$WORK/outline/outline.json" --eps 1-2 > "$WORK/script/script.json"
+```
+
+产出：`script.json`（逐集场次+节拍流，含台词和动作）
+
+### Step 5 — 开场站位
+
+```bash
+cd ../novel-staging/scripts
+node novel-staging.mjs seed "$WORK/script/script.json" --art "$WORK/art/art.json" > "$WORK/staging/staging.json"
+# 在 HTML 报告里拖动调整站位，导出 staging.json
+```
+
+产出：`staging.json`（每场开场站位，分镜的走位句从这里来）
+
+### Step 6 — 分镜（核心：接圣经卡）
+
+```bash
+cd ../novel-storyboard/scripts
+node novel-storyboard.mjs seed "$WORK/script/script.json" --staging "$WORK/staging/staging.json" \
+  --aspect 16:9 --eps 1-2 > "$WORK/storyboard/board.json"
+```
+
+然后人工填写 `board.json` 里每个 segment 的 `cuts`（镜号、景别、运镜、画面描述、镜头正文），注意 blocking 来自 staging.json。
+
+**先出角色圣经卡（Step 7），再渲染报告。**
+
+### Step 7 — 角色圣经卡（十视图）
+
+**推荐：成功逻辑版（`gen-studio`，分格生成 + 代码拼贴 + 锚图驱动）**
+
+这是《平安如意渡仙途》项目里反复打磨出的正确方案，已通用化为「读 asset.json 直接出图」：
+右区六格是 **6 张统一正面、同一个人、只换表情**（平静/微笑/严肃/愤怒/悲伤/思索）的头像，
+不再是旧版「45°转头/低头抬头/开心生气」那种角度混合格（那种会被模型画成重复或缺格）。
+
+出图引擎由 `config/models.json` 的 `defaults.image_profile` 决定（默认 agnes，与旧版一致）：
+
+```bash
+cd ../character-refs/scripts
+for char in "$WORK"/cast/*/; do
+  c=$(basename "$char")
+  # 按当前 image_profile 出十视图（成功逻辑版）
+  node character-refs.mjs gen-studio "$char/asset.json"
+done
+```
+
+**指定引擎**：`--profile` 可显式覆盖 `config/models.json` 的默认 profile：
+```bash
+node character-refs.mjs gen-studio "$char/asset.json" --profile ark   # 火山方舟
+node character-refs.mjs gen-studio "$char/asset.json" --profile openai
+node character-refs.mjs gen-studio "$char/asset.json" --profile comfyui_local
+```
+
+产出：`$WORK/cast/$c/default/ten-view.v1.png`（下游 `loadCharRefs` 读取；同时生成
+`ten-view-studio.v1.png` 带标签同源副本 + `parts-studio/` 各单格素材，可单独重出）。
+可选参数：`--force`（全重出）、`--concurrency N`、`--only expr|mid|back`（只重做某区）。
+
+**旧版备选（`gen ten-view`，单张合成卡）**：`node character-refs.mjs gen <asset.json> ten-view`
+或拼图版 `node character-refs.mjs compose <asset.json>`。新逻辑已验证更稳，默认走 `gen-studio`。
+
+### Step 8 — 渲染分镜报告（带圣经卡引用）
+
+```bash
+cd ../novel-storyboard/scripts
+node novel-storyboard.mjs render "$WORK/storyboard/board.json" \
+  --script "$WORK/script/script.json" \
+  --char-refs "$WORK/cast" \
+  --html > "$WORK/storyboard/report.html"
+```
+
+关键：`--char-refs` 会让报告中每段自动注入该角色的十视图卡，并显示 `角色名·圣经卡✓` 标记。
+
+### Step 9 — 视频生成（多引擎支持）
+
+视频引擎由 `config/models.json` 的 `defaults.video_profile` 决定，支持 Agnes / 火山方舟(豆包 Seedance) / fal.ai(Seedance) / MiniMax H3 / ComfyUI 本地。
+
+```bash
+# 设置环境变量（按所选 profile）
+export AGNES_API_KEY="Agnes 密钥"
+export ARK_API_KEY="火山方舟密钥"   # 可选：选 ark 时用
+export FAL_KEY="fal.ai 密钥"        # 可选：选 seedance(fal) 时用
+export MINIMAX_API_KEY="MiniMax 密钥" # 可选
+export HTTPS_PROXY="http://127.0.0.1:61613"
+
+# 方法 A：全自动（用 run-full-pipeline.ps1/sh，自动走当前 video_profile）
+cd ../../../scripts
+./run-full-pipeline.sh --novel "$WORK/input.txt" --output "$WORK" --skip-character-refs
+
+# 方法 B：手动逐段生成
+cd ../character-refs/scripts
+for seg_dir in "$WORK/frames"/E*/; do
+  if [ -f "$seg_dir/seedance.md" ]; then
+    # 转换提示词
+    python convert-to-agnes.py --seedance "$seg_dir/seedance.md" \
+      --out "$seg_dir/agnes-prompt.json"
+    # 提取提示词文本
+    prompt=$(python -c "import json; print(json.load(open('$seg_dir/agnes-prompt.json'))['prompt'])")
+    # 生成视频（provider_gen.py 按 image_profile / video_profile 自动选引擎）
+    python ../../scripts/provider_gen.py video \
+      --profile "$IMAGE_PROFILE" \
+      --prompt "$prompt" \
+      --out "$seg_dir/../$(basename $seg_dir).mp4" \
+      --duration 10 \
+      --resolution 720P
+  fi
+done
+```
+
+**原理**：
+1. `convert-to-agnes.py` 把 Seedance 结构化提示词转成自然语言格式
+2. `provider_gen.py video --profile X` 按 `defaults.video_profile` 选对应引擎（agnes/ark/seedance/minimax/comfyui）异步出视频
+3. 每段 10s 视频保存到 `frames/E01-01.mp4` 等
+
+**切换视频引擎**：编辑 `config/models.json` 的 `defaults.video_profile`：
+- `agnes`：设 `AGNES_API_KEY`
+- `ark`（火山方舟 Seedance）：设 `ARK_API_KEY`；走 `/content/generation` 异步 task
+- `seedance`（fal.ai）：设 `FAL_KEY`
+- `minimax_h3`：设 `MINIMAX_API_KEY`
+- `comfyui_local`：无需 key，ComfyUI 需在界面预加载视频工作流（SVC/AnimateDiff/Wan2.1）
+
+### Step 10 — 漂移检测（生成帧出来之后）
+
+> **2026-11-04 起流水线已全自动**：⑩门会自动聚合各集 `frames/E*/manifest.json` 生成
+> `frames/qc-manifest.json`、注入 `CQ_API_BASE/MODEL/KEY`（agnes-2.5-flash vision）、
+> 按比对规模动态算看门狗超时、并发 3 跑——不需要手动跑下面这些命令。
+
+```bash
+# 手动批量扫描（可用参数：--concurrency N 并发数；--manifest-only 只扫 manifest 里有的帧，
+# 跳过缩略图/场景图；backend 走 CQ_API_BASE/CQ_API_MODEL/CQ_API_KEY 环境变量）
+node character-qc/scripts/character-qc.mjs scan "$WORK/frames/" \
+  --char-refs "$WORK/cast" \
+  --manifest "$WORK/frames/qc-manifest.json" \
+  --manifest-only --concurrency 3 \
+  --out "$WORK/frames/qc-results.json"
+# 出报告
+node character-qc/scripts/character-qc.mjs report "$WORK/frames/qc-results.json" --out "$WORK/frames/qc-report.html"
+```
+
+manifest 格式：`{"E01-01-c1.png": ["沈砚", "苏泠"], ...}`（键为帧文件名，值为该帧实际出场的角色）。
+⚠️ 不要把 `seedance-manifest.json`（段级附件清单）当角色映射用——查不到映射会退化成每帧×全部角色，
+比对次数爆炸。视觉后端必须能看图（agnes-2.5-flash 已验证支持 images），key 用环境变量注入、不落盘。
+
+### Step 11 — 画布（可选，可视化编排）
+
+```bash
+cd ../../../apps/canvas
+python -m http.server 8080
+# 打开 http://localhost:8080
+```
+
+### Step 12 — 合集视频（每集合成一条完整 mp4）★ 新增
+
+视频生成是**按分镜段（segment）** 逐段出视频（`frames/E01-01.mp4` …）。本步把每集下所有 segment 视频按 board 顺序拼接成**一条完整 mp4**，方便直接预览/交付整集。
+
+```bash
+# 前提：ffmpeg 在 PATH，或设置环境变量 FFMPEG_BIN 指向 ffmpeg 可执行文件
+# Web 端「运行流水线」⑨视频 之后会自动执行；单集重跑也会只重拼该集
+
+# 也可手动触发（等价逻辑）：
+python - <<'PY'
+import sys
+sys.path.insert(0, "webapp")
+import server
+server.concatenate_episode_videos(
+    "output/<run>/storyboard/board.json",
+    "output/<run>/frames",
+    {}, steps := [], lambda: None)
+PY
+```
+
+**输入/输出**：
+- 输入：每集 segment 视频 `frames/E{ep:02d}-{n:02d}.mp4`（顺序取自 board.json 的 `episodes[].segments`）
+- 输出：
+  - `frames/episodes/E{ep:02d}.mp4` —— 每集一条完整视频
+  - `frames/episodes.html` —— 带 `<video>` 播放器的合集预览页（浏览器直接打开即可看全部集）
+  - `frames/episodes.json` —— 清单（每集视频路径、片段数、缺失片段）
+
+**行为细节**：
+- 单段集：若开启质感则重编码加电影质感，否则直接复制
+- 多段集：用 ffmpeg `filter_complex` 直接多输入拼接（无需临时 list 文件，兼容性最好；重编码为 H.264/yuv420p）
+- 某段视频缺失：自动跳过并在报告注明「跳过缺失 N 段」，不中断其余集
+- `frames` 下无任何 `.mp4` 时整体跳过（例如只跑了出图没跑视频），但仍写出占位 `episodes.html` 保证报告区入口可点
+- `only_eps=[ep]` 时只重拼指定集（单集重跑复用同一函数）
+
+**🎬 电影质感（去 AI 图感）**：
+拼接时默认叠加一层 ffmpeg 调色滤镜串 `_GRADE`（参考「用 ffmpeg 去掉 AI 图感」一文），把 AI 视频常见的"平 / 边缘太干净 / 无镜头语言"三类破绽补回真实质感：
+- `eq=contrast=1.08:saturation=1.12:gamma=1.0` —— 轻对比 + 提饱和，揭掉灰纱（治"平"）
+- `vignette=angle=PI/7:mode=forward` —— 柔和暗角，引导视线、藏边缘瑕疵（治"平板"）
+- `noise=alls=4:allf=t` —— 逐帧胶片颗粒，`allf=t` 让每帧噪点不同，制造"被拍下来"的时间感（治"太干净"，最关键）
+
+降级阶梯（保证一定能出片）：完整 `_GRADE` → 去掉 `noise` 层 → 纯拼接。ffmpeg 任一滤镜异常会自动退到更简组合。
+
+**两个独立开关（均可在 Web 端「新建任务 → 🎞️ 电影质感」勾选，默认开启）**：
+- `video_grade`（⑨ 单段视频质感）：每段视频下载后用 ffmpeg 重编码叠加 `_GRADE`，单段本身即带电影质感（每段约 +10~20s）。
+- `episode_grade`（⑪ 合集质感）：合集步骤对最终成片叠加 `_GRADE`。
+
+关闭方式任选其一：
+- **Web 端**：新建任务时取消「🎞️ 电影质感」下对应勾选；
+- **CLI 全自动脚本**：`run-full-pipeline.ps1` 用 `-VideoGrade:$false -EpisodeGrade:$true`，`run-full-pipeline.sh` 用 `--video-grade false --episode-grade true`；
+  - 两个脚本的 ⑨ 都是**真实生成视频**（导出投产包 → board 内联 agnesPrompt / convert-to-agnes.py 转换 → `generate-video.py` 逐段出片，已有 mp4 自动跳过断点续传），⑪ 合集后自动跑；`.sh` 额外支持 `--resolution 720P|1080P` 参数；
+- **单段预览/生成脚本** `scripts/generate-video.py`：加 `--grade` 开关（默认不加），例如 `python generate-video.py --prompt-text "..." --out seg.mp4 --grade`；
+- **手动调用共享模块** `scripts/grade_concat.py`：`concat --episode-grade true|false`（⑪ 合集）、`grade-clip --grade true|false --src a.mp4 --out b.mp4`（⑨ 单段）；
+- 或在 `config/models.json` 的对应 profile 里加 `video_grade` / `episode_grade`。
+
+> 提示：`video_grade` 与 `episode_grade` 是两个独立开关，可分别控制。两者都开时单段带质感、合集再叠一层"最后一道保险"。
+> 这两个开关的**唯一实现**在 `scripts/grade_concat.py`（电影质感滤镜串 + ffmpeg 拼接/重编码 + 降级阶梯），Web 端（webapp/server.py）与 CLI 流水线（ps1/sh）都 import/调用它，单一事实来源，不会各写一份导致不一致。
+
+---
+
+### Step 13 — 换新小说不跑偏：锚点、稳定化与容错（长期加固）
+
+> 换一本新小说重跑时最容易踩的不是「模型不会画」，而是**信息在某一环断掉**。
+> 下面这些机制就是为此加的，全部是默认生效，不需要手动开。
+
+#### 13.1 世界观设定锚（`webapp/story_bible.py`）
+
+①b 由 `genre + look` 生成唯一一份 bible（时代 / 服制规范 / 绝对禁止清单 / 外貌兜底），②角色档案、③美术、⑥圣经卡、⑦分镜**共用同一份**。
+⑥ 出图前还有一道「服化道闸门」：扫描 intake 英文描述里的现代/西式元素（无袖紧身、系带皮靴、拉链、战术装备…共 17 条硬规则），命中就定向改写，LLM 挂掉则走确定性兜底替换，复检残留记 warn。
+
+#### 13.2 角色名稳定化（`webapp/cast_anchor.py`）
+
+LLM 每次跑给同一个人起的名可能不同（死士统领 / 死士首领 / 夺念死士）。手写权威设定按文件名查找，一旦改名就静默失效。现在走五级解析：
+
+| 级 | 规则 | 例子 |
+|---|---|---|
+| 1 | 精确文件名 | `死士统领.json` |
+| 2 | 别名表 `config/cast-intakes/_aliases.json` | `{"死士首领": "死士统领"}` |
+| 3 | 文件内 `aliases` 数组 | `{"aliases": ["夺念死士"]}` |
+| 4 | `characterId` 绑定 | `{"characterId": "C05"}` |
+| 5 | 核心词相似（剥掉首领/统领/群/众…后缀） | 死士首领 ≈ 死士统领 |
+
+命中非精确级时**自动把映射写回 `_aliases.json`**（自愈 + 可人工审计）。最稳的写法是在权威设定里加 `"characterId": "C05"`，跨 run 完全锁定。
+
+#### 13.3 群体角色（宗门众弟子 / 黑衣人群）
+
+名字命中 `众/群/们/队伍/族人/门人/兵卒/士兵/百姓/喽啰` → 判为群体：
+- intake 的 identity 改写成「6-8 名装束完全一致的成员并列」，不再画成单人；
+- **不画十视图**（对一群人生成六种表情毫无意义，省 15 张图）；改生成 N 个面貌各异、同款服制的成员定妆图，**再用 PIL 拼成一张带编号的 contact sheet** `default/mob-sheet.v1.png`（默认 6 人，`config.mob_members` 可调），拼好后删除独立分图、清理旧 `member-*` 视图——**每个群演只占 1 张参考图额度**（参考图有硬上限：ComfyUI/Qwen 工作流最多 3 张，一个镜头「场景 + 主角 + 群演」正好 3 张）。画面尺寸按人数自适应（6 人 3×2 = 1136×1022，4 人 2×2 = 762×1022）；
+- 差异不靠轮选多张图，而靠**编号 + 提示词**：`asset.json` 记 `mob.sheetCount=N`，关键帧 `pick_char_ref` 返回这张 sheet 并按镜头 `key` 的 md5 哈希算出 `focal`，向出图提示词注入「「XX」以参考图里的第 k 张面孔为主（共 N 张各异面孔，编号见参考图）」+「背景人群由多名面貌各异的群众组成，切勿多人共用同一张脸」，同一群演跨镜头自动换主角脸，仍是 1 张图（2026-11-06 续修 5 → 续修 6 升级）；
+- 续跑：`mob-sheet` 已存在且人数与配置一致则整步跳过；改了 `config.mob_members` 会自动删旧表重拼；PIL 不可用时兜底退回旧的 `member-*` 多图逻辑（不会中断流水线）；
+- ⑦ 分镜的角色描述追加「群体角色：画面必须出现多名成员，不可画成单人特写」。
+
+#### 13.4 场景图真正被消费
+
+以前 ③b 出的场景图写在 `scene-props/S0x.png`，而下游找 `frames/scenes/<场景名>.png`，等于美术白花钱。现在三处打通：
+
+1. **③c 场景图归位**：出图后自动复制到 `frames/scenes/<场景名>.png`（关键帧脚本与报告都认这个路径）。
+2. **场景锚注入**：⑦ 分镜把 art.json 的 `场景名 + 视觉锚点（anchors 前 3 条）` 钉进**每一镜的 frame**，同一座演武台不会在十个镜头里长成十种样子。
+3. **首帧参考（可选）**：`config.json` 设 `"video_first_frame": true`，⑨ 把场景图作为 image-to-video 首帧传给 `provider_gen.py video --ref-image`。默认关（部分模型不支持 image 模式）；不支持时自动回落文生视频并打印 warn，不会让整段作废。
+
+#### 13.5 任务不再永久卡在「运行中」（看门狗）
+
+- 服务重启时，磁盘上遗留的 `status=running`（上次进程被强杀）会被自动标成失败并写明原因；
+- 运行期间每 60s 巡检：工作线程已死但状态没落 → 判失败；连续 **45 分钟无任何进度更新** → 判卡死、**强制终止运行中的子进程**并记录。
+
+> **看门狗「真终止」修复（2026-11-04）**：早期版本看门狗只把 `status` 改成 `error` 就 `continue`，**不杀 worker 线程、也不杀它正在跑的 `subprocess`**。于是出现"任务列表显示失败、但底层 pipeline 仍在持续调用外部 API"的诡异现象（典型如任务 `680307e7` 被标 error 后，其 worker 仍在反复请求 `free-llm-gateway` / 本机 8787）。现改为：
+> - `run()` 每步开头检查取消标志；`subprocess.run` 改为 `subprocess.Popen`，把子进程句柄挂到 `job["_proc"]`（不落盘，避免 JSON 序列化报错）；
+> - 看门狗卡死分支现在会设 `job["_cancel"]=True` 并 `terminate()`/`kill()` 当前卡住的子进程（即正在对外部 API 的调用），真正中断运行；
+> - `run_job` 收尾加护栏：已被看门狗判 `_stalled` 的任务保持 `error`，不会被 worker 收尾逻辑覆盖成 `done`/`cancelled`。
+> 效果：任务判卡死后，对应 LLM / 图片 / 视频引擎的调用立即停止，不再有"假死但仍烧资源"的情况。
+
+#### 13.6 失败分级：致命 vs 告警
+
+以前任何一处非致命失败（单个角色卡出图失败、某集视频段超时）都会把整个任务判「失败」，但 90% 产物其实是好的。现在分开：
+
+- **errors（致命）**：缺大纲、④剧本完全失败 —— 任务判失败；
+- **warnings（告警）**：单角色卡失败、③b 缺图、某段视频超时等 —— 任务照常 **完成**，告警数量和明细显示在结果卡片与任务详情里。
+
+#### 13.7 三端编排一致性自检（`scripts/check_parity.py`）
+
+同一套流水线有三份编排（`.ps1` / `.sh` / `webapp`）。历史上「改一处忘两处」造成过多起事故（.sh 缺 `--resolution`、.sh 缺 ⑪ 合集、新开关只在 webapp 生效）。
+
+现在每次任务开始会自动跑一次 `⓪编排自检`：把 `.sh` 的 `--seg-duration` 转成驼峰与 `.ps1` 的 `-SegDuration` 比对，并检查 ①~⑪ 步骤是否三端齐全；有差异记 warn 并列出具体项。手动执行：
+
+```bash
+python scripts/check_parity.py            # 人读报告，有差异 exit 1
+python scripts/check_parity.py --json     # 机器可读
+```
+
+> 本轮就靠它抓到 `.sh` 缺 `--seg-duration` 与 `--skip-scene-props`，以及 `.sh` 根本没有 ③b 场景出图步骤——都已补齐。
+
+---
+
+## 各技能详细说明
+
+### ① novel-outline（改编大纲）
+
+输入：小说原文 + 目标参数（集数×时长、题材）
+输出：`outline.json` + Markdown
+
+核心产出：
+- **人物表**：主角/重要配角/功能性角色分档，下游 cast 直接拿来用
+- **爽点表**：每集爆发点，下游 script 用来对账
+- **分集梗概**：叙述体，不是剧本台词
+- **资产清单**：自动汇总，给 art 用
+
+质量门：14 道（角色上限、爽点间隔≤3集、主场景上限随集数动态计算……）
+
+### ② novel-characters（角色设定）
+
+输入：outline.json（seed）+ 小说原文
+输出：`cast.json` + HTML 报告
+
+核心产出：
+- **人物画像**：每层的 en/text 双语描述
+- **形象提示词**：左半身像 + 右全身三视图 + 细节条（**这是 character-refs 的前置，但不产出十视图卡**）
+- **音色提示词**：供 TTS 用
+
+边界：**只产提示词，不出图**。出图是 `character-refs` 的活。
+
+### ③ novel-art（美术设定）
+
+输入：outline.json（seed）+ cast.json
+输出：`art.json` + HTML 报告
+
+核心产出：
+- **一致性锚点**（每景 3-5 个）：观众靠它认场景，QC 靠它核对生成帧
+- **光照时段变体**：每个状态落成完整提示词
+- **空景出图提示词**：无人物，纯环境
+- **道具白底无手**：可抠图，带尺度短语
+
+边界：不做分镜、不写剧本、不管角色。
+
+### ④ novel-script（剧本）
+
+输入：outline.json（seed）+ art.json（可选，对账光照/道具）
+输出：`script.json` + HTML 报告
+
+核心产出：
+- **逐集时长预算**：台词按语速折算 + 动作按节拍估时
+- **节拍流**：动作 ⇄ 台词交替，结构化数据（非散文）
+- **开场钩子 + 结尾悬念**：`hookBeat` 认领冷开场，每集前 3 拍内兑现
+- **爽点认领**：大纲说有爆点，剧本必须有戏认领
+
+边界：**不分镜头、无镜号、不写生成提示词**。分镜是下游的活。
+
+### ⑤ novel-staging（开场站位）
+
+输入：script.json + art.json（认场景图）
+输出：`staging.json` + HTML 交互报告
+
+核心产出：
+- **场景图家具识别**（4-20 件东西）：站位只落在图上真有的东西旁
+- **俯视平面**：透视难说清，摆平一目了然
+- **开场走位句**：程序按站位写，一字不差交给分镜的 blocking 字段
+
+边界：只管开场那一刻，中途走动是分镜的事。
+
+### ⑥ novel-storyboard（分镜编排）★ 改造点
+
+输入：script.json + staging.json + art.json（可选）+ cast.json（可选）
+输出：`board.json` + HTML 报告（中文/英文界面）
+
+核心产出：
+- **分镜段切分**：一段一次生成，≤15s，自动算段数和切点
+- **H3 / Seedance 双协议提示词**：按官方格式逐字拼好
+- **走位句透传**：blocking 字段来自 staging.json
+- **配音对齐单**：按切点精确到帧，台词对镜头
+
+★ **改造内容**：
+- 第 19 道质量门：`char-refs` 圣经卡对账
+- `--char-refs` 参数：扫描十视图卡并注入 Seedance 提示词
+- `tvChips`：批次单显示 `角色名·圣经卡✓/✗`
+
+质量门：19 道（含 12 道剧本对账 + 7 道分镜格式）
+
+### ⑦ character-refs（角色参考图）★ 改造点
+
+输入：角色描述（intake JSON）+ 画风预设
+输出：`asset.json` + PNG 图片集 + HTML 报告
+
+核心产出：
+- **锚点式出图**：一张正面全身锚点，其余只参考这张
+- **分档出图**：tier 1（锚点）→ tier 2（大头+侧面+背面）→ tier 3（细节）→ tier 4（45°）
+- ★ **十视图圣经卡**：单张合成卡（左脸特写+中三身站姿+右六格表情+底部配饰拆解带）
+- ★ **全风格画质库**：47 个预设，A~J 10 家族
+
+★ **改造内容**：
+- 新增 `ten-view` 视图类型（tier 5，ratio 21:13，kind 'bible'）
+- `looks.mjs` 补全 A~J 10 家族 47 个预设
+- gates 跳过 bible 卡的纯白校验（允许画风中性底）
+- ★ **成功逻辑版 `gen-studio`**（项目实战打磨方案通用化）：分格生成 + 代码拼贴 + 锚图驱动；
+  右区六格 = 统一正面、同人、只换表情（平静/微笑/严肃/愤怒/悲伤/思索），背面图不镜像正面装饰，
+  微距道具脱离人体。实现见 `scripts/studio_tenview.py` + `studio_tenview_spec.py`。
+  **多引擎支持**：出图引擎由 `config/models.json` 的 `image_profile` 决定（默认 agnes），
+  支持 `agnes` / `ark`(火山方舟 Seedream) / `openai` / `comfyui_local`；
+  不同引擎的参考图传参协议不同（agnes 用 `extra_body.image`，ark/openai 用顶层 `image`），
+  脚本自动按 profile 分流，调用方无需关心。CLI 可用 `--profile` 显式覆盖。
+  与旧 `gen ten-view` / `compose` 并行不互斥。
+
+质量门：11 道（尺寸、格式、过期标记、画风一致性……）
+
+### ⑧ character-qc（漂移检测）★ 新增技能
+
+输入：生成帧 + 角色圣经卡目录
+输出：`results.json` + HTML 报告
+
+核心产出：
+- **八维度漂移打分**：脸型/五官/发型/服装/**配饰(2x权重)** /肤色/气质/体态
+- **双做后端**：视觉 API 主力 + OmniStudio 本地视觉兜底
+- **容忍解析**：VLM 夹带废话/markdown 围栏都能处理
+- **2026-11-04 加固**：单次请求 120s 超时 + 失败重试 2 次（抗 SSL 抖动）；scan 支持
+  `--concurrency N`（默认 1，兼容旧行为）与 `--manifest-only`（跳过 `*_thumb.webp` 缩略图与
+  manifest 外的图）；API 后端从 `CQ_API_BASE/CQ_API_MODEL/CQ_API_KEY` 读，缺省回落
+  `AGNES_API_KEY`（`agnes-2.5-flash` 已验证可做 vision 比对）
+
+★ **这是全新技能**，2.x 没有
+
+结论阈值：全≤1=pass / 最高2=warn / 任一≥4或配饰≥3=fail
+
+### ⑨ canvas（无限画布）★ 新增应用
+
+输入：board.json + cast.json
+输出：可视化画布（浏览器版 / Electrobun 桌面版）
+
+核心功能：平移/缩放、拖拽节点、连线镜头顺序、角色贴纸、左侧栏定位、右侧检视器
+
+★ **这是全新应用**，2.x 没有（原来只有 novel-staging 的单场站位 HTML）
+
+---
+
+## 关键依赖关系
+
+```
+outline.json ──→ cast.json ──→ character-refs (gen ten-view)
+     │                │
+     └──────────→ art.json ──→ character-refs (--look 画风)
+                          │
+                          └──────────→ staging.json
+                                        │
+                                   script.json
+                                        │
+                 ┌──────────────────────┼──────────────────────┐
+                 │                      │                      │
+           novel-storyboard      character-refs        character-qc
+           (--char-refs 连接)    (生成分镜报告)         (检测漂移)
+                 │                      │                      │
+                 └──────────→ board.json ────────────────────────┘
+                                  │
+                            canvas (可视化)
+```
+
+---
+
+## 多模型配置中心
+
+项目通过 `config/models.json` 统一管理对话(llm)/图片/video/profile，所有出图/出视频步骤都跟随当前 profile 走：
+
+```bash
+# 查看当前默认 profile
+python webapp/model-config.py get image    # 输出当前 image_profile 及 key 状态
+python webapp/model-config.py get video    # 输出当前 video_profile 及 key 状态
+python webapp/model-config.py list         # 列出所有已配置 profile
+
+# 切换默认 profile
+python webapp/model-config.py set image ark    # 图片切到火山方舟
+python webapp/model-config.py set video ark    # 视频切到火山方舟
+
+# 设置 API Key（支持多 key 池）
+python webapp/model-config.py credentials ark "sk-volc-xxx"
+
+# 测试连接
+python webapp/model-config.py test image
+python webapp/model-config.py test video
+```
+
+**支持的 profile**：
+
+| profile | 图片 | 视频 | LLM | 说明 |
+|---|---|---|---|---|
+| `agnes` | ✓ | ✓ | ✓ | 默认，Agnes AI（需 AGNES_API_KEY） |
+| `ark` | ✓ | ✓ | ✗ | 火山方舟 豆包 Seedream/Seedance（需 ARK_API_KEY） |
+| `openai` | ✓ | ✗ | ✓ | OpenAI GPT Image（需 OPENAI_API_KEY） |
+| `deepseek` | ✗ | ✗ | ✓ | DeepSeek 对话（需 DEEPSEEK_API_KEY） |
+| `seedance` | ✗ | ✓ | ✗ | fal.ai Seedance（需 FAL_KEY） |
+| `minimax_h3` | ✗ | ✓ | ✗ | MiniMax H3（需 MINIMAX_API_KEY） |
+| `comfyui_local` | ✓ | ✓ | ✗ | ComfyUI 本地工作流（无需 key，需在界面预加载模型） |
+
+**参考图协议差异**（十视图 expr2-6 用到）：
+- `agnes`：参考图走 `extra_body.image`（Agnes 私有协议）
+- `ark`：参考图走顶层 `image`（火山方舟官方协议）
+- `openai`：参考图走顶层 `image`
+- `comfyui_local`：不支持参考图，降级为纯文生图
+
+### 故障转移（配置页可编排）
+
+主模型异常时自动切到下一个可用模型，这套能力现在**可在配置页直接开关与排序，无需改代码**：
+
+- 配置页「模型选择」卡片下方有「🔀 故障转移」卡片：**总开关**（默认开）+ 对话 / 图片 / 视频 三类各一条**可拖拽 ▲▼ 的优先级列表** + 「恢复自动」+「💾 保存故障转移设置」。
+- 保存即写入 `config/models.json` 的 `failover` 块（`enabled` / `<type>_order`，例 `image_order`）；后端接口 `POST /api/models/failover` 负责写回，读取经 `GET /api/models` 返回当前配置。
+- 调用引擎 `server.py::get_fallback_chain()` 已原生支持该排序：
+  - **未配置 `failover.<type>_order`（自动模式）**：`[默认 profile] + 其余「支持该类型且有可用 key / 环境变量」的 profile`；
+  - **已显式排序**：按你拖出来的顺序调用，**不做 key 校验**——因此 `comfyui_local` 这类「真·无 key」引擎也能被排进链（运行时由 `provider_gen.py` 直接调本地/内网服务，详见下文 `scripts/README.md`）；
+  - `failover.enabled=false` 时只走默认 profile，不做转移。
+- LLM 链另有总预算上限 `llm_total_budget`（默认 900s）：所有模型都超时则提前停止并报「已尝试 N 个模型」，防假死。
+
+---
+
+## 故障排查
+
+| 问题 | 原因 | 解决 |
+|------|------|------|
+| `EISDIR: illegal operation on a directory, read` | `--char-refs` 指向文件而非目录 | 确认路径是目录 |
+| 质量门 19 报错「缺圣经卡」 | 角色没出 ten-view 图 | 先跑 `character-refs gen <asset> ten-view` |
+| 漂移检测 fetch failed | 无 API key | 用 `--dry-run` 或配置 `config.local.json` |
+| 画布白屏 | GPU 与 WebView2 不兼容 | 加 `--use-gl=swiftshader` 启动参数 |
+| Seedance 提示词缺圣经卡 | `--char-refs` 路径不对或角色无十视图 | 检查路径和 `ten-view.v<N>.png` 是否存在 |
+| `gen-studio` 报「缺少 API Key」 | 当前 image_profile 无 key | 检查 `config/models.json` 的 `defaults.image_profile` 对应 profile 是否配 key |
+| 火山 Ark 出图返回错误 | ARK_API_KEY 未设或模型 ID 拼错 | `ARK_API_KEY` 写环境变量，或用 `model-config.py test image` 验证 |
+| ComfyUI 十视图参考图失效 | ComfyUI 不支持 ref 节点 | 降级为纯文生图，expr2-6 一致性下降；建议改用 agnes/ark 出十视图 |
+| 点「📄 报告」完全没反应 | ①桌面版 Electron 旧版 `setWindowOpenHandler` 把站内 `target=_blank` 一律 deny；②关掉桌面时 8765 服务被一起清掉，页面只是缓存 | 现版桌面会为站内报告开独立子窗口；服务掉线时任务列表顶部显示红字提示，重新双击 `start-desktop.bat` 或 `start-webapp.bat` 即可 |
+| 任务数比 `output/` 里的文件夹多 / 两条任务详情看着一模一样 | 六步向导单步重跑、重启续跑都会**沿用原 run 目录**，每次运行生成一条新任务记录；报告/合集是产出目录级共享文件，不同任务打开的是同一份 | 现按「主任务 → 子任务」缩进分组：主任务显示「含 N 个子任务」并可折叠，子任务标 `↳ 分步任务`/`↳ 续跑任务` 与本次阶段；详情弹窗画出父子关系、可点 id 跳转，并说明报告共享。不需要的记录用卡片 🗑 单独删，删主任务时最早的子任务会自动升为主 |
+| 详情弹窗不显示「打开报告」按钮 / 产出目录显示 `—` | `GET /api/job/<id>` 只返回 `output_rel`，前端读的是 `output` | 接口已补 `output` 别名 + `report_ready`/`storyboard_report_ready`/`episodes_ready`，刷新页面即可 |
+| SQLite 里任务缺 `parent_id` 等层级字段 / 写库像没生效 | `jobdb.py` 的 `_SCHEMA` 曾在老库补列**之前**建 `idx_jobs_parent(parent_id)`，`executescript` 整段抛 `no such column`，`JobDB.ok=False` 后所有 upsert 被静默吞掉；`JobDB.delete_job()` 又对 jobs 表误用 `WHERE job_id=?`（主键实为 `id`） | 索引已移到补列之后逐个容错创建，删除改用 `id=?`；现已是 SQLite 单源，启动从 DB 加载，不再有「JSON 写了、DB 没写」的分叉。另修了 `FALLBACK_COOLDOWN_SEC` 被上一行注释吞掉导致看门狗 `NameError` 的隐患 |
+| 🧩 运行环境里「✗ 输出目录可写」但提示让我挂载 `/app/output` | 该项只是往 `output/` 写 `.write_probe` 临时文件再删掉来验证写权限；旧版把 Docker 的修复文案套在所有环境上，且异常原因被吞掉，Windows 裸机上看着像路径错了 | 与流水线无关，不会阻断已生成的产物；现在 `error` 会显示具体异常（如 `PermissionError: ...`），hint 按容器/裸机分别给。裸机常见原因是服务进程被沙箱限制写盘、目录只读/ACL、磁盘满或安全软件拦截；点「🔄 复检」或重启 8765 服务即可 |
+| 美术报告「✗ 参考图无人：反向提示词禁人」「✗ 出图提示词全部英文」 | `novel-art` 的确定性门禁查 `image.negativePrompt` 是否含 `people/human/figure/character/crowd`（缺就 4 个场景全挂），以及 `image.prompt / negativePrompt / sheet / lighting.prompt / states.prompt / tags` 是否含中日韩字符。本次 `art.json` 的反向词只列了现代物件、S02/S03 的 prompt 混了中文；另外 `lighting` 被写成中文字符串数组（规范是 `{state, prompt}` 对象、prompt 必须英文），旧门禁只读 `l.prompt` 反而漏检 | 2026-11-06 已修：反向词补禁人词 + `Absolutely no people anywhere`，prompt 去中文，lighting 改成 `{state(中文标签), prompt(英文)}` 对象数组（报告光照面板也因此不再空白）；门禁新增 `machineText()` 兼容字符串数组兜底。用 `node skills/novel-art/scripts/novel-art.mjs checkup <art.json>` 复查，改完数据需重跑 ⑧报告 或按 `_render_run_reports` 的命令重渲染，报告才会转绿 |
+| 子任务点「🔄 重启」跑成了全流程 | `_do_restart()` 只从脱敏后的 `config` 恢复参数，而 `stage_plan` 被 `_sanitize_cfg` 白名单剔除、只存在 job 顶层，门控因此全开 | 现从 `job.stage_plan` 单独恢复：分步子任务只重跑点名阶段，主任务/续跑才是全量断点续跑；REST 回 `scope`，前端确认框写明范围 |
+
+---
+
+## 相关文件
+
+- `INTEGRATION.md` — Phase 1-3 改动清单
+- `skills/*/SKILL.md` — 各技能详细步骤
+- `examples/尘镜归墟/` — 仙侠短剧样板（已走完 outline→cast→board）
+- `apps/canvas/README.md` — 画布详细文档
+- `webapp/` — Web UI（浏览器界面，纯 stdlib，零依赖）
+  - `server.py` — HTTP 服务器，端口 8765
+  - `start-webapp.bat` / `start-webapp.sh` — 一键启动脚本
+  - 访问 http://127.0.0.1:8765
+  - **单集重跑视频（后台任务，2026-11-06 修复）**：任务详情（👁 详情）底部有各集「▶ 第N集」按钮，改完走位占位后只重切（⑦分镜）+ 重出该集（⑨视频）+ 重新合集（⑪），`POST /api/regen-episode`（入参 `output_dir`/`episode`/`parent_jid`），不碰其他集；重切依赖已配置的对话模型
+    - **修复①（无反馈 → 后台任务）**：点击不再卡死无反应——改为后台线程执行，HTTP 立即返回任务 id，切镜/出视频/合集步骤实时写入「任务列表 / 详情」可随时查看进度
+    - **修复②（每段10秒=1切 → 段内多切）**：`每段时长（秒）` 现在只作「段长」（≤15s），单切（cut）锁定 2–5 秒自动切成多镜（此前误把段长当单切长，导致「每段10秒=1切」且质量门报「每个分镜 2–5 秒——E01-01#1 10 秒」）
+    - **修复③（同框缺拆解说明 → 自动补）**：分镜生成 prompt 已要求模型输出 `note`，`_fix_cut` 回写、`_assemble_episode` 对 >3 人同框自动合成拆解说明，质量门「同框≤3人需带拆解说明」不再漏报
+    - **修复④（台词装不进分镜 → 通用根治）**：旧 `_assign_seconds` 把带台词的 cut 硬压进 `hi=5` 秒，长台词（6–10 秒）必然装不下、质量门 dialogue-fit 100% 失败。现改为「装得下」语义——`d≤5` 守 2–5 秒、`d>5` 放宽到 `min(dialogue_ceiling=10, ceil(d+0.3))`；`novel-storyboard.mjs` 的 cut-length 门同步豁免长台词 cut（上限 10 秒）。纯画面 cut 仍守 2–5 秒。任意小说都不再需要手动调短台词或放宽阈值。
+  - **手动摆位保护**：全量重跑时 ⑤ 站位若已含手动摆位则自动跳过重新生成，编辑不会被覆盖
+    （需强制重建站位时在 `/api/run` 传 `force_restage`）
+  - **报告自动挂图**：⑧ 一次渲染**四份报告**（report.html 分镜 / characters/characters-report.html
+    角色卡 / art/art-report.html 美术 / staging/staging-report.html 站位），关键帧按 `E01-01/f1.png`
+    或 `E01/s01/f01.png` 两种布局查找，场景图回落 `frames/scenes/<场景名>.png`，
+    角色卡自动取 `cast/<角色>/default/ten-view.v<N>.png` **最新版本**（迭代修复产生的多版本图只显示
+    版号最高的钦定版）；图存在才挂、缺图显示占位；⑨ 出图完成后自动补渲染全部报告，
+    「未生成」占位换成真图
+
+## Web 控制台功能（http://127.0.0.1:8765）
+
+以上「相关文件」列的是 webapp 的基础能力；下面是近期加的控制台功能速览，全部向后兼容。
+
+### 画廊与缩略图体系
+
+- 任务详情底部三组画廊：**🖼 关键帧** / **🏞 场景** / **🎬 道具**，均可一键「生成缩略图」「只看失败」。
+- 缩略图协议：每张 png 旁伴随 `<name>_thumb.webp`（400px webp q82）；页面 `src` 用缩略图、`data-full` 存原图，点击灯箱看 1080p 原图——报告页不再被几十张全尺寸图拖卡。
+- `⑧关键帧` 步骤内置 `make-thumbs`：流水线跑完缩略图自动就位，无需手动回填。
+
+### 🛡️ 兜底守护 与 ✂ 重试失败镜头（任务详情）
+
+- **兜底守护**（任务级开关）：任务列表和详情里点「🛡️ 兜底」开启后，任务**失败/被取消时自动重启续跑**（只对该任务生效，从断点接着来，不重头跑）。
+- **批量勾选（☑ 全选 / 🗑 删除选中）**：只勾选非运行中任务（运行中请用「⏹ 停止」）；列表每 2s 轮询一次，勾选状态与滚动位置都会跨重绘保留，中途新完成的任务**不会**被自动勾上（避免误删），需要再点一次全选。
+- **固定操作行 + 列表独立滚动**：顶部「📋 全部任务 / 🚀 新建任务 / ☑ 全选 / 🗑 删除选中 / 🧹 清空 / 🔄 刷新」这一行常驻不动，只有下方任务卡片区滚动。实现是 `switchPage('jobs')` 给 `.content` 加 `.jobs-mode`（flex 列 + 禁止整页滚动），`#jobsList` 独占剩余高度并 `overflow-y:auto`；滚到任意位置都能直接点全选/删除/清空，不用滚回顶部。
+- **重试失败镜头**：`⑧关键帧` 生成时每镜头的成败都记进任务库（`agnes_keyframes.py --jobdb`，含错误与重试次数）；任务结束后点「✂ 重试失败镜头」只重跑 tasks 表里 failed 的镜头，按集分组、每集一次调用（`--cut` 多值），不浪费已成功的帧。
+- 出图引擎自动降级：`agnes_keyframes.py --fallback-profiles`（默认 `agnes`，带多 key 池自动轮询）——主 profile 失败时自动切备用，无需人工干预。
+
+### 模型能力一览（配置页）
+
+「📋 模型能力一览」卡片列出全部 profile 的能力与密钥状态；「⚡ 全部探测」只测网关连通（GET api_base、3 秒超时、不发生成请求），★ 标当前默认。数据源 `POST /api/models/probe`。
+
+### 📝 Skill 编辑（导航独立页）
+
+- 在线编辑各技能的 `SKILL.md`（提示词源头），**保存即生效**（下次运行直接用新提示词，无需重启服务）。
+- 保存前自动快照（保留 20 份，存 `.snapshots/`）；恢复快照前还会再备份 `*-pre-restore.md`——改坏了随时回滚。
+- 编辑器不经过 i18n 翻译（保持原文）；skill 名有路径穿越防护。
+
+### 六步向导（任务详情 → 🧭 六步向导）
+
+| 步骤 | 内部阶段 | 依赖 |
+| --- | --- | --- |
+| ① 项目 | `project`（①大纲/大纲锚/⓪自检） | 无 |
+| ④ 剧本 | `script` | 需要 ① 的 outline.json |
+| ②③⑥ 素材 | `assets`（②角色 ③美术 ⑥圣经卡） | 需要 ④ 剧本/角色产物 |
+| ⑤⑦ 分镜 | `storyboard` | 需要素材与场景图 |
+| ⑧⑨ 生成 | `generate`（⑧关键帧 ⑨视频） | 需要 board.json 与圣经卡 |
+| ⑩⑪ 拼接 | `assembly`（⑩QC ⑪合集 + 报告） | 需要关键帧/视频与 manifest |
+
+- **点 ▶ 只跑该一步，不连带后续**：`POST /api/run {output_dir, stage_plan:["<step>"]}`，未列出的阶段在步骤列表里记为 `(阶段跳过)`；⑧报告 每次都会刷新。
+- **每次阶段运行都是挂在主任务下的一个新子任务**（产物落同一 run 目录，旧任务保持不变）。因此「任务列表里 2 条记录、`output/` 里只有 1 个文件夹」是正常现象：全流程主任务 + 在该目录上做单步重跑/续跑的子任务共用一份产物。列表按「主任务 → 子任务」缩进分组并显示可折叠的子任务数；不需要的旧记录可单独 🗑 删除，删除不会动产物目录，删主任务时最早的子任务会自动升为主。
+- **实时进度就在弹窗里**：点 ▶ 后弹窗底部出现「阶段任务 + 状态行 + 逐步骤列表（✓/⟳/⊘/✗）+ 完成后的错误/告警摘要」，每 2s 刷新；按钮右上角的完成度点会合并同一 run 目录下所有任务的步骤（● 完成 ◉ 运行中 ✕ 失败 ◐ 跳过 ○ 未跑）。
+- 依赖缺失时该步会报错（不会自动帮你补跑前置），按左→右顺序补跑即可。
+- **⏹ 中途可停**（2026-11-05 新增）：阶段运行中，进度面板底部有「⏹ 停止本阶段」——立即终止正在执行的子进程（出图/视频等分钟级步骤不必干等），进程内的 LLM 填充循环（②角色档案/③美术设定/④剧本逐集生成）也会在「下一次调用前」响应取消；已完成的产物保留，结束后面板出现「🔄 重启续跑」。主流程「🚀 开始制作」同样在「📊 运行进度」卡片右上角有「⏹ 停止任务」按钮，状态翻成「已取消」后自动收尾。
+
+### 两种运行模式：一键成片（auto）与 步进手动（step）（2026-11-07）
+
+新建任务面板顶部有两个互斥单选：**一键成片** 与 **步进手动**。两种模式共用同一套流水线（`run_pipeline`），区别只在"推进节奏"由谁掌控。
+
+- **模式 A · 一键成片（auto，默认）**：选好素材后点「🚀 开始制作」，后端一次性把 ①大纲 → ②角色 → ③美术 → ④剧本 → ⑤⑦分镜 → ⑧⑨生成 → ⑩⑪拼接/QC → ⑫成片 全跑到底，中途不暂停，结束时直接给成品短片（含配音+字幕）。适合"喂素材→要成片"的直出场景。
+- **模式 B · 步进手动（step）**：点「🚀 开始制作」后，后端**只先建目录 + 跑 ①大纲**，然后暂停，进度面板切成细粒度 12 节点步进器（project → characters → art → assets_chars → script → storyboard_pre → storyboard → keyframes → videos → qc → concat → finalize）。每一步完成后：
+  - 面板展示该步的**成果链接**（大纲/角色卡/美术设定/分镜板/关键帧报告/合集视频/成片播放页等），可立即点开检查；
+  - 底部三个动作：**✅ 确认，继续下一步 ▶**（只跑下一个节点）、**✏️ 重跑本步**（重做当前节点，沿用其余产物）、**⏩ 从此步起转全自动**（把剩余节点一次性跑完，等价于从 B 切回 A）。
+  - 每一步都是挂在主任务下的独立子任务（同 `output/` 目录、`run_kind=stage`），断点续跑与父子层级照常生效；`mode` 字段随任务落库（`jobs` 表新列），刷新页面/轮询后仍能正确渲染步进器。
+
+> 两种模式的核心差异：auto 由后端一口气推完、用户只在最后看片；step 由用户每步"确认/改/重跑"后再推进。step 不会取代 auto——「⏩ 转全自动」可在任意节点一键回到 auto 的体验。
+
+**⑫ 成片（finalize，两种模式共用）**：⑪ 合集只做无声 ffmpeg 拼接，⑫ 在其后补"配音 + 字幕"产出真正可发布的成片（`<run>/final/E0x_final.mp4` + 播放页 `final/episodes.html`）。TTS 引擎可插拔、可配置：
+- `edge-tts`（默认，免费免密钥，最稳）、`agnes`（apihub 网关）、`gateway`（本机 TTS 网关）、`none`（仅烧录字幕、不出声）。
+- 配置项：`tts_engine`（默认 `edge-tts`）、`tts_voice`（音色）、`tts_key`（agnes/gateway 用）、`skip_finalize_audio`（只出字幕版）。
+- 字幕按集时长均分、从 `script.json` 抽取对白自动生成 ASS；任意环节失败均**优雅降级**（无 TTS→仅字幕；无对白→透传；单集失败→跳过该集），不会让整片作废。
+
+### 主任务 / 子任务层级 与 任务存储（2026-11-06）
+
+**为什么「任务数 > 文件夹数」**：完整流水线新建一个 `output/run-<ts>/`；六步向导单步重跑、失败后重启续跑都**沿用**这个目录，只是各自新建一条任务记录。旧版把记录平级铺开，看起来像重复任务，详情里的产出目录和报告还完全一样。
+
+**数据模型**（`jobs.db` → `jobs` 表，唯一持久源）：
+
+| 字段 | 含义 |
+| --- | --- |
+| `parent_id` | 主任务 id；空串表示自己是主任务 |
+| `run_kind` | `main` 全流程主任务 / `stage` 六步向导分步 / `restart` 续跑重跑 |
+| `stage_plan` | 分步任务本次只跑的阶段（如 `["generate"]`） |
+| `mode` | `auto` 一键成片 / `step` 步进手动；步进模式每跑完一步暂停、展示成果、用户确认后再继续 |
+
+- 新建任务时 `_resolve_parent()` 按产出目录找主记录，找不到就自己当主任务；启动服务时 `_backfill_job_tree()` 按目录归组、幂等回填历史任务（老记录的 `stage_plan` 被脱敏白名单过滤掉了，用步骤里的 `(阶段跳过)` 反推是否为分步任务）。
+- 列表按主任务分组、子任务缩进，主任务上有「▾ 收起 / ▸ 展开 N 个子任务」；折叠只切 `display`，子任务 DOM 仍在，勾选状态不会被折叠清掉，但隐藏项**不参与全选 / 删除选中**（避免误删看不见的子任务，取消全选会把它们一并清空）；父记录已删的孤儿仍按顶层显示。
+- **概览「📋 最近任务」与列表共用同一套渲染**（`buildJobGroups()` + `renderJobGroupedHtml()` + `jobCardHtml()`）：同样的主/子徽标、缩进、折叠、产出目录、最新步骤，以及报告 / 合集 / 兜底 / 重启 / 停止 / 详情 / 删除按钮；差别只是概览不显示批量勾选框，且只显示「最近 5 组」（按组内最近活动排序，老主任务今天单步重跑也会带着子任务一起出现），顶部有「查看全部任务」入口。折叠状态两处共享；异常链（父记录本身又是子任务）会沿 `parent_id` 回溯到根主任务挂靠，不会被拆成独立顶层。概览 5s 轮询、列表 2s 轮询且切页互斥，增删改后 `refreshJobs()` 会强制同步两处。
+- **重启范围（2026-11-06 修）**：点「🔄 重启」是**原地重启这一条任务记录**（`steps` 清空重写、`started_at` 重置，不新建子任务、不改父子关系），复用它的 `output_dir` + `config`。主任务 / 续跑任务 → 全流水线 ①~⑪ 从断点续跑；六步向导分步子任务 → 只重跑它 `stage_plan` 点名的阶段（其余记为 `(阶段跳过)`）。旧版 `_do_restart()` 只从脱敏后的 `config` 恢复参数，而 `stage_plan` 被 `_PIPELINE_CFG_KEYS` 白名单剔除、只存在 job 顶层，导致子任务重启时门控全开、跑成全量（和主任务没区别）；现从 `job.stage_plan` 单独恢复，REST 返回 `scope=stage|full`，前端确认框与 toast 按范围显示。
+- **详情范围**：`GET /api/job/<id>` 的「步骤」是**这一条任务本次执行**的步骤，`config / errors / warnings / result` 也都是它自己的；`parent` 是直接父，`children` 是递归收集的整棵子树（带 `depth` / `parent_id`，BFS、防环、深度上限 8），详情弹窗按层级缩进列出，多个子任务或子任务下又挂子任务都能看见；`sibling_count` 说明同层兄弟数。报告 / 合集是产出目录级共享文件，六步向导圆点是同目录所有任务合并后的完成度——这就是不同任务详情看着一样、但步骤数不同的原因。
+- 详情弹窗显示主/子徽标、父任务或子任务列表（点 id 可跳转），并写明「报告/合集是产出目录级共享文件」——这就是两条任务详情看着一样的原因。
+- 删除主任务时 `_reparent_children()` 把最早的子任务升为主、其余改挂到它下面；批量删除会排除本次一并删掉的 id，不产生幽灵主任务。
+
+**任务存储（2026-11-07 起：SQLite 主 + JSON 镜像双保险）**
+
+| 层 | 角色 |
+| --- | --- |
+| `webapp/.jobs/jobs.db` → `jobs` 表 | **主权威**：状态、配置、步骤、错误、主子层级、`archived` 全在这里；`projects`/`episodes`/`characters`/`shots`/`assets`/`tasks` 供 `/api/tasks` 与失败镜头记账，`meta` 存一次性迁移标记 |
+| `server.jobs`（`JobStore`） | 运行态缓存：`MutableMapping` 代理，赋值/删除立即落库；`_thread`/`_cancel`/`_proc` 这类不可序列化字段只留在内存，不入库 |
+| `webapp/.jobs/<jid>.json` | **双保险镜像**：每次落库与 `jobs.db` 同步写入（原子写：临时文件 + `os.replace`），SQLite 静默失败或彻底损坏时作为唯一可恢复数据源，启动时双向对账 |
+
+- `_save_job()` 与 `JobStore.__setitem__` 改为 **SQLite + JSON 镜像双写**，任一成功即不丢；SQLite 写失败时打印告警并回退 JSON 镜像，**不再静默 `except pass` 吞掉写库异常**（这正是「JobStore 写库失败静默丢状态」的旧坑）。
+- `_load_jobs()` 启动双保险：SQLite 可用 → `jobs.reload()` 加载后调 `_sync_job_mirrors()` **双向对账**（JSON 比 SQLite 新的记录——曾静默丢写的——补回 SQLite；SQLite 新的则修齐 JSON）；**SQLite 不可用**（`JOBDB.ok=False`，如 schema 初始化失败）→ `_load_from_json_mirrors()` 从 JSON 镜像全量恢复内存，**绝不空库启动**。
+- `config` 里的 `api_key`/`api_keys` 入库前由 `_persist_safe()` 按流水线参数白名单脱敏；`JobDB` 全部读写加 `RLock` 串行化（HTTP/worker/看门狗共用一个连接）。
+- 删除任务：SQLite 删行 + 删对应 `<jid>.json` 镜像，两份同步清理，避免分叉。
+- **一次性收敛**（2026-11-06）：旧架构「JSON 权威 + DB 并行镜像」已漂移（DB 28 条 vs JSON 2 条），切换时把所有 DB 记录标 `archived=1`、再用 JSON 里 2 条覆盖出 active；`meta.json_consolidated=1` 保证只跑一次，26 条历史镜像一条没删（`GET /api/jobs/archived` 可查）。改动前快照在 `webapp/.jobs/jobs.db.bak-pre-sqlite-only`。
+- 想换机器/备份：优先拷 `jobs.db`（含 WAL 需先 checkpoint 或 `sqlite3.Connection.backup()`）；`.jobs/<jid>.json` 镜像作兜底恢复。
+
+### 界面中英切换（i18n）
+
+- 顶部右上角 `🌐 English / 🌐 中文` 按钮切换，选择存 `localStorage.uiLang`（默认中文，向后兼容）。
+- 实现：`webapp/static/i18n.js` 在 DOM 层做中→英替换（精确词典 + 动态串正则 + MutationObserver 补译），**不改页面里成百上千处中文调用点**；`TEXTAREA/PRE/CODE` 与 `[data-no-i18n]` 不翻译（SKILL.md 编辑器、脚本预览保持原文）。
+- 新增中文文案若想被翻译：在 `i18n.js` 的 `EN` 里加 `'中文原文': 'English'`，或加前缀/正则规则。
+
+### 桌面版（可选）
+
+```bash
+webapp\start-desktop.bat      # 首次会自动 npm install electron（npmmirror 镜像）
+```
+
+- 8765 已有服务 → **复用**（但若不是本桌面拉起的进程，关窗时也会一并清理，避免旧 server 残留导致下次又复用旧代码）；没有 → 自动用 `python server.py --port 8765` 拉起，退出时连带清理。
+- **报告/分镜报告/合集链接开独立报告窗口**（2026-11-06 修复）：Electron 的 `setWindowOpenHandler` 对 `target="_blank"` 返回 `deny` 就是「什么都不发生」，旧版只把外链交给系统浏览器、站内链接全 deny，于是点「📄 报告」没有任何反应。现 `routeWindowOpen()` 把 `http://127.0.0.1:8765/...` 交给 `openAuxWindow()` 开子窗口（子窗口自身的外链仍走系统浏览器），关主窗口时一并关闭所有报告窗口；日志新增 `[AUX]` 频道。
+- 关掉桌面时 8765 也会被清理，若浏览器里还开着旧页面，列表是缓存、报告链接必然打不开。现任务列表顶部会在连续 2 次轮询失败后显示红字提示，说明需要重新启动服务。
+- 解释器锁定：`startServer()` 优先用已验证的 `C:\Users\mayuh\.workbuddy\binaries\python\versions\3.13.12.old.29728\python.exe`，PATH 上的 Python 3.14 仅作兜底（避免 3.14 起不来导致 40s 超时）。
+- 控制台日志带**实例标识 + 角色频道**：每行形如 `[shuohao-electron shuohao-studio-next@5664#a1b2c3] [MAIN] …` / `[SERVER pid=12345] …`；`[MAIN]`=主进程、`[SERVER]`=python 服务、`[REUSE]`=复用外部服务、`[RENDERER]`=网页窗口。多桌面/多 electron 同时跑时靠 PID+SID 区分谁是谁。完整日志落 `E:\mayuh\AI\.electron-logs\run-<ts>.log`（不占 C 盘）。
+- 缓存/用户数据全部落 `E:/mayuh/AI/`（不写 C 盘）；`ELECTRON_RUN_AS_NODE` 会被启动器清除。
+- **启动器行为（2026-11-05 修正）**：双击 `start-desktop.bat` 后，bat 通过 `webapp/launch-desktop.vbs`（`WScript.Shell.Run(..., 1, False)` —— **正常显示窗口** + 异步不等待）**独立**拉起 electron。bat 的 cmd 控制台**会立即自动消失**（bat 末尾直接 `exit`，与窗口样式无关），之后没有任何 cmd 窗口残留；electron 的父进程由系统接管（不是 cmd），因此**关闭任何 cmd/控制台窗口都绝不会影响已弹出的桌面**。应用层日志统一写 `E:\mayuh\AI\.electron-logs\run-<ts>.log`（已带 UTF-8 BOM，记事本/VS Code 打开中文正常），不再依赖 cmd 控制台输出。
+  - ⚠️ **坑（2026-11-05 二次修复）**：VBS 的 `Run` 窗口样式**绝不能用 `0`（SW_HIDE）**——那会把 electron 主窗口也一起隐藏，表现为「cmd 闪退、桌面却不弹」（进程活着、日志也说已显示，但窗口被隐藏）。必须用 `1`（SW_NORMAL）。electron 是 GUI 程序，要给它可见窗口样式。
+
+> **2026-11-05 修复速览**（详见 [INTEGRATION.md Phase 6](INTEGRATION.md)）：
+> - **④剧本校验现在跑全量质量门 + 通用化自愈（2026-11-06 续修 4）**：此前 webapp 调 `novel-script validate` 漏传 `--outline`/`--art`，只查了时长，把"角色引用对账 / 爽点逐集认领 / 场景·光照·道具对账"整块静默跳过（顶栏显示 △ 警告"没给 --outline"）。现已补传，这些检查如实执行，且**在 ④ 校验前由流水线确定性自愈**——`_fix_script_gates()` 在生成剧本后自动：① 把 outline 要求的爽点 `type` 并入 `ep.beatsClaimed`（爽点逐集认领）；② 清理 scene.characters 里未在 outline 登记的角色、未登记说话人改标 `VO`（角色引用对账）；③ 剧本用到的光照补登进 `art.scenes[].lighting`、未登记 props 移除并回写 `art.json`（场景·光照·道具对账）；④ 晚钩子（落点超出前 3 拍）把 `hookBeat` 拨回 `[1,1]`（钩子具象）。这 4 类违规**对任意小说导入都会自动对齐**，不再需要手动调短台词或放宽阈值。`hookBeat` 按**本集内**拍序算 `pos`（旧文案误写"全集第 N 拍"已修正）。它们只报 △ 警告、**不会让任务判失败**。
+> - **填充期间顶栏不再误报「启动中…」**：④/②/③ 的 LLM 填充调用前会先把对应 step 标记为"运行中"，结束后翻 ok/warn，UI 顶栏会显示"正在执行：④剧本(LLM填充)"等。
+> - **重启桌面才能真正换代码**：关窗时新逻辑会清理复用来的 8765 进程，重开即拉全新 server.py（含上述修复）。
+> - **cmd 控制台自动关闭 + 中文乱码修复**：旧版 bat 用 `start "" electron --enable-logging=stderr` 启动，electron 会**反向 attach 父控制台**，导致「cmd 关不掉 / 一关 cmd 桌面跟着死 / 控制台中文乱码（UTF-8 被 GBK 误解）」。现改为 `launch-desktop.vbs` 异步独立启动（窗口样式 `1`/SW_NORMAL，去掉 `--enable-logging`）：cmd 自动消失、桌面与 cmd 完全解耦、窗口正常弹出；日志文件再补 UTF-8 BOM 保证中文正常。文件 `run-<ts>.log` 经核实头字节为 `EF BB BF`，中文显示正常。
+> - **「cmd 闪退但桌面不弹」二次修复**：上一版 VBS 误用窗口样式 `0`（SW_HIDE），把 electron 主窗口也隐藏了（日志仍报"已显示"但窗口不可见）。已改回 `1`（SW_NORMAL），桌面正常弹出。旧 `launch-hidden.vbs` / `start-desktop.vbs` 均已删除。
+> - **★ ⑥角色出图全线 401 根因修复（Key 池串了）**：`server.py` 把 `llm_spec["pool"]`（当前默认对话模型是本机 8787 免 Key 网关 `free-llm-gateway`，池里只有占位串 `local`）注入 `AGNES_API_KEY` 给所有子脚本；而 ⑥ 的 `custom:agnes` 适配器 `agnes_charrefs_adapter.py` **直连官方 apihub.agnes-ai.com**，拿 `local` 当 Bearer → `HTTP 401 Invalid token`，于是 `front-full` 锚图出不来 → `face-front` 报「还没有锚点」→ 十视图补跑空转 931s 全 skip。现改为 `agnes_pool = resolve_profile_keys("agnes")`（credentials.json 里 2 个加密 Key 实测均 200），缺则回退 config/env；LLM 网关的 `local` 不再外泄给官方 API 子脚本。注意 **不要把 `local` 加进 `PLACEHOLDER_KEYS`**：本地网关正是靠它让 `_llm_spec()` 非空。
+> - **③b 场景出图超时**：旧版沿用 `run()` 默认 300s，4 张场景图（每张约 50~60s + 重试）必然被打满 → 子进程被 kill、只落 2 张，再报「(缺图)」。现按待出图数量动态给 `max(600, n×150)` 秒。
+> - **★ ③b「✗ + ⊘(缺图) 跳过」三层全挂根因与诊断（2026-11-06 续修 7）**：出图链是「8788 本地媒体网关 → 云端 agnes → 本地 ComfyUI(8188)」三层故障转移。实测一次三层全挂：① 网关 `HTTP 429 所有图片上游均不可用`（`/v1/models` 列出 40+ 模型名只是**路由表**，实际可用上游池可能只剩一个已挂的 `local-comfyui::stable-diffusion-v1-5`，换 `flux`/`cogview` 仍 429）；② agnes 直连 `HTTP 401`（凭据失效）；③ ComfyUI `HTTP 400` —— **代码 bug**：工作流写死占位符 `your_image_model.safetensors`，而界面真实加载的是 `sd_xl_base_1.0.safetensors`，换成真实名 POST `/prompt` 立刻 200。现 `provider_gen.py` 加 `_comfy_ckpt()` 运行时从 `/object_info/CheckpointLoaderSimple` 探测真实 checkpoint（20s 超时 + 3 次重试，避免 SDXL 推理期间被误判不可用），图/视频两个 provider 都不再用占位符；顺带修了 `size="1280x720"` 被解成 `height=1280,width=720` 竖版的尺寸颠倒。另修三个通用缺陷：① ③b 告警以前只写「出图接口失败或提示词为空」，把 429/401/400 全埋了 —— 现透传子进程完整 stderr + `_diagnose_img_failure()` 按错误类型给「该配哪个 key / 该起哪个服务」的可操作提示；② `gen_images_from_art` 以前是「全或无」，S01 一挂后面 9 张一张都不试 —— 现逐张容错、部分成功也回填 `image.sheet`，连续 2 张全链失败则提前止损不空转；③ `_gen_with_fallback` 以前只抛最后一个模型错误（400），前两个 429/401 全丢 —— 现抛汇总（列出每个模型失败原因），空 `model_id` 也不再显示成空白。**注意：修 key/网关属环境侧**，本项目代码只能做到让 ComfyUI 兜底层真正可用 + 让原因可见；配好 `webapp/credentials.json` 的 agnes key 或修复 8788 网关上游后，单步重跑 ③b 即可补图，不用整本重跑。
+> - **十视图不再假成功**：`studio_tenview.py` 旧版无论 `fail` 多少都退出 0，`ok=0 skip=13 fail=2 素材未齐跳过拼贴` 也被上层标 ✓；现有失败格返回 2（`strict=False` 只记 △ 警告，不把任务判失败），`character-refs.mjs` 的错误文案也改成中性。
+> - **错误信息不再被截断**：`models.mjs` 旧版把 `{out}` 当字面量打印、且只取 stderr 前 300 字，重试日志把 `HTTP 401` 响应体挤掉，前端又只显示前 60 字 → 用户只看到「HTTP 40」。现取 stderr 尾部并打印真实输出路径；步骤列表完整错误挂 `title`（悬停可见），`skip` 图标由误导性的 ✗ 改为 ⊘。
+> - **任务列表勾选不再秒变未选中（全选框 + 单个任务复选框）**：`pollJobsPage` 每 2s 调 `renderJobs()` 整体重建 `#jobsList` 的 `innerHTML`，所有 checkbox 被换成未勾选的新节点（且 `mousedown→mouseup` 之间 DOM 被换掉会让 click 直接丢失），`syncJobSelection()` 随即把全选框反算成 false、禁用「删除选中」。现在：① 勾选状态存 `_selectedJobIds` Set、重绘时按任务 id 恢复；② `jobsListSignature()` 让列表数据未变时不重绘；③ 列表内 `pointerdown`/`change` 后 1.2s 冻结自动重绘（交互保护）；④ 重绘前后保存/恢复 `scrollTop`，否则每次刷新都被弹回顶部。删除/清空成功后同步清理 Set。
+> - **任务列表操作行常驻 + 卡片区滚动**：`.content.jobs-mode` 把任务页切成 flex 列，`#jobsToolbar` 固定（另加 `position:sticky` 兜底）、`#jobsList` 独占剩余高度滚动；细滚动条按暗色主题着色。滚到任意一行都能直接全选/删除选中/清空/刷新。
+> - **列表页补上「🚀 新建任务」按钮（2026-11-05）**：翻查会话记录里的历次前端改动，任务列表工具栏从 **2026-10-22 20:49** 最早版本起就只有「🔄 刷新」，**2026-10-24 晚**加「全选 / 删除选中 / 清空」，2026-11-04 的 i18n 页面文本清单仍是这 5 项 —— 列表页**从来没有**放过「新建任务」按钮，不是被拿掉的。原有入口是左侧导航「🚀 新建任务」与「概览 → 🚀 快速开始」卡片按钮（两处都还在）。现把它作为常驻操作行的首个按钮加回（`switchPage('newjob')`），滚到任意位置都能直接新建；i18n 字典原本就有 `'🚀 新建任务': '🚀 New job'`，无需改动。
+> - **单集时长统一按秒（2026-11-05）**：新建任务页「单集时长（分钟）」改为「单集时长（秒）」（默认 120）。为防「只改一处、下游仍按分钟」，全链路一起改：① 新增 `default_episode_seconds` 作唯一真相源，`server.py::_episode_seconds()` 统一解析（新秒字段 > 大纲 `params.secondsPerEpisode` > 大纲 `params.minutesPerEpisode×60` > 极老根级分钟 > 旧 `default_duration×60` > 120）；② ①大纲 prompt 与 `params` 同时写秒和分钟双字段，上传 outline.json 时把 UI 的秒写回 `params`；③ ④剧本 `_target` 直接取秒——顺带修了旧代码读 `outline["minutesPerEpisode"]`（根级）而字段实际在 `params` 里、导致换算恒回退到 cfg 的 BUG；④ `novel-script.mjs` 的 seed 优先读 `secondsPerEpisode`，避免 95 秒 → 1.583333 分钟 → 浮点误差；⑤ 任务详情（旧任务按 `分钟×60` 兼容展示）、i18n、脚本预览命令、CLI 两端（`-EpisodeSeconds` / `--episode-seconds`，旧 `-Duration` 分钟参数自动 ×60 兼容）全部同步。`run-full-pipeline.ps1` 末尾把耗时变量从 `$Duration` 改名 `$Elapsed`，不再覆盖同名参数。
+> - **六步向导/主流程支持中途停止**：① 阶段运行中弹窗底部新增「⏹ 停止本阶段」、主流程进度卡新增「⏹ 停止任务」；② 后端停止时**立即 terminate 正在跑的子进程**（原来只置 `_cancel`，要等分钟级步骤自然跑完）；③ 进程内的 LLM 填充循环（②/③/④）在每次调用前检查取消信号，`_PipelineCancelled` 异常中断且任务落「已取消」而非「失败」；④ 顺带修复：批量删除里停止运行中任务时旧代码把任务 `pop` 出列表，worker 的取消检测失效、**后台会把剩余步骤全部跑完**——现在保留在列表里（与单任务停止一致）。
+> - **⑧报告四处渲染断链修复（2026-11-05，任务 b6c2282f 实测）**：① 合成总报告里点角色头像整块空白——`report.mjs::scopeHtml()` 只给 `id` 加了 `characters--` 前缀、漏了 `data-target`，`a.id === btn.dataset.target` 永远 false；现按「值确实指向本面板 id」条件同步改写引用型 `data-*`，并补 4 条回归断言（合成器自测 94→98 项）。② 左栏/关系图谱里没有十视图的角色（如「青阳宗弟子群」只有 `front-full.v1.png`）缩略图空白——`novel-characters.mjs` 加 `front-half → front-full → face-front` 回落，单图用 `cover + 顶部对齐` 裁出半身。③ 美术页 4 个场景只显示 3 张——`server.py` ③c 场景图归位直接拿场景名当文件名，S04「青阳城上空**/**失衡虚空」的斜杠让 `copyfile` 抛异常且**整批循环当场中断**；现按与 `slug()` 同规则清洗文件名并逐张容错，`novel-art.mjs` 另加 slug 名 / id / `scene-props/` 直查回落（历史 run **只重渲染报告**即可补图，无需重跑流水线）。④ 分镜页 90 处「主分镜图 · 未生成」——分镜渲染器只认 `frames/E01-01/f1.png` 与 `E01/s01/f01.png`，而 ⑨关键帧实际写 `frames/E01/E01-01-c1.png`；现 `ctx.image('frame')` 逐套回落并加目录宽松扫描；同时把独立分镜报告的 `cwd` 改到 `storyboard/`（否则 src 写成 `frames/…` 而报告在子目录，全断）。顺带把 `_render_run_reports` 的 step 名带上产物文件名，日志里 5 条同名「⑧报告」不再像重复执行。静态 HTML 不会自愈：新任务自动生效，历史 run 需重渲染报告。
+> - **「已停止却还在生成视频」根因修复（2026-11-05，任务 b6c2282f 实测）**：22:28 点停止后任务立刻显示 `cancelled`，但 ⑨ 视频仍一段接一段跑到 23:20（71 段 × 300s 超时）。三个叠加原因：① `DELETE /api/job/<id>` 只 `terminate(job["_proc"])`，而 `_proc` 只在 `run_pipeline` 内层 `run()` 里挂过；`generate_videos_for_board` / `_generate_keyframes` / `_render_run_reports` 等模块级函数各自用 `subprocess.run`，既不登记句柄，循环里也不查 `_cancel`；② 前端 `pollJob` 一看到 `cancelled` 就停轮询并隐藏「停止」，造成"假停止"；③ 再点一次停止时状态已是 `cancelled`，后端走「删除已结束任务」分支把内存记录 `pop` 掉，worker 的取消检测彻底失效。
+>   现新增统一取消层：`run_checked()`（启动前查取消 + 全局 `_ACTIVE_PROCS` 登记 + 运行期每 0.3s 查取消 + `taskkill /T /F` 杀整个进程树）、`_cancel_job_runtime()`、`_check_cancelled()`、`_job_worker_alive()`、`_set_current_job()`（线程上下文，让没显式传 job_id 的老函数也能被取消）；`server.py` 内全部长耗时 `subprocess.run` / `Popen` 收敛到 `run_checked`，⑨视频 / ⑨关键帧循环加检查点，⑪合集 / ⑩QC 前也加；DELETE 单任务、批量删除、看门狗、🔄重启统一走 `_cancel_job_runtime`；**状态已 cancelled 但 worker 线程仍活着的任务一律走取消分支、绝不 pop**；前端在 `cancelled` 且 steps 仍有 `running` 时继续轮询并保留「⏹ 强制停止」，`stopMainJob` 也允许再次发 DELETE。
+>   验证：正常返回 / 用户取消 / 超时 / HTTP 二次停止 四项实测通过（子进程 PID 确认被杀），`py_compile` + HTML 内联 JS `new Function` 全过。**改的是 `server.py`，必须重启桌面（或后端服务）才生效；只刷新页面不够。**
+>   附带发现：该 run 的 90 段视频**全部失败**（19 段卡满 300s 超时 + 71 段被终止），`frames/*.mp4` 产出 0。日志显示视频模型 `限流 429`（30s/45s 各重试一次），且 seedance / ark / minimax_h3 都「无可用 key」，兜底链实际只有 agnes 一路 —— 属于视频 Key 配额问题，与停止逻辑无关。
+
+> - **视频兜底链 / 429 重试全链路排查（2026-11-05，任务 b6c2282f 续查）**：90 段视频产出 0 个 mp4，逐层核对后确认不是单个任务的数据问题，而是五层叠加：
+>   ① **上游只剩一条且几乎全忙**：`E:/mayuh/AI/gateways/video/video-config.json` 中 `zhipu-video` / `novai-video` 两组 `enabled: false`，agnes 付费成员 `agnes-video-2.5` 也 `enabled: false`，实际只剩 `agnes-video-2.5-flash` 一把免费 key；`video-key-stats.json` 记录 1108 次调用仅 8 次成功、1081 次 `queue_full`（97.6%）。
+>   ② **故障转移链是空的**：`failover.video_order` 写了 6 个，但 `seedance` 凭据是占位 `fal-test`、`ark`/`minimax_h3` 未配置（日志三行「跳过 xxx（无可用 key）」），`agnes` 官方直连与 8789 网关是**同一个上游同一个队列**，`comfyui_local` 本机 8188 未启动。
+>   ③ **重试预算远大于单段 300s 硬超时**：网关 `queue_full_retry=3 × 30s` + 提交最长 240s、客户端 429 退避 15/30/45/60s、异步轮询上限 800s；第一个 provider 就吃满 300s，后面的备用模型从未被走到。
+>   ④ **网关把「冷却中」误判成「配额耗尽」**：`_submit()` 的 cooldown 分支没给 attempt 打 `transient` 标记 → `all_congested=False` → 120s 冷却被回成 `429 insufficient_quota「所有视频上游均不可用 (已尝试 0 个)」`。
+>   ⑤ **无熔断**：前 20 段已全部失败，仍串行跑完 90 段，白烧约 100 分钟。
+>   修复：`video-gateway.py` 冷却标记 transient 并回 `503 upstream_cooling + retry_after_sec`；`scripts/provider_gen.py` 新增 `--max-wait` 总预算（429 `insufficient_quota` 立即切下一个模型、尊重服务端冷却时长、轮询与备用模型共享预算）；`webapp/server.py` ⑨ 每段传 `--max-wait 240`（300s 硬超时只作兜底）、连续 5 段失败即熔断并写明确告警、新增 `profile_usable()` 按「是否真能调用」过滤兜底链（兼容免 key 网关，不再靠 `"local"` 占位串侥幸判 True）。
+>   验证：`py_compile`×3 + AST 结构断言；provider_gen 6 项实测（配额耗尽 0.17s 快速失败 / 冷却 120s 超预算立即放弃 / 服务端 1s 冷却按 1s 重试 / 请求超时被预算压缩 / 轮询预算 / 不限预算）；server 桩测试 10 段只跑 5 段即熔断；故障转移链由 6 个收敛到 3 个真实可用（`media-gateway-video` / `agnes` / `comfyui_local`）。
+>   **生效方式**：`video-gateway.py` 要重启 8789 网关（当前进程 18:56 启动，仍是旧代码）、`server.py` 要重启桌面/后端；`provider_gen.py` 是子进程每次加载，即时生效。
+>   **仍需你决策（本次未改配置/密钥）**：给 agnes 付费视频充值并启用 `agnes-video-2.5`；或启用智谱 / NovAI 组（历史 429 率 84% / 79%，需评估）；或先勾「跳过视频生成」只出关键帧，等上游恢复再用「单集重跑」补视频。
+
+> - **桌面启动「cmd 先报错 + 等一会才弹窗」修复（2026-11-06）**：双击 `webapp/start-desktop.bat` 时控制台固定打印 3 行假报错
+>   （`'?electron' 不是内部或外部命令` / `'ach' 不是内部或外部命令` / `系统找不到指定的文件`），随后十几秒没有窗口。根因不在 Electron：
+>   ① bat 里的中文 `rem` 注释是 UTF-8，cmd 按 GBK 解码成乱码；注释又含 `run-<ts>.log` 的尖括号、圆括号等元字符，
+>      cmd **会解析 rem 文本里的重定向符** → `<ts>` 被当输入重定向（找不到文件），乱码片段被当命令执行（假报错）。
+>   ② 窗口原本要等「8765 健康检查通过（~5s）」+「BrowserWindow ready-to-show（本机软件渲染 ~14s）」才 show，合计约 19s 黑屏。
+>   修复：`start-desktop.bat` 注释全部改纯 ASCII 且不含元字符、trace 用 `%DATE:~0,10%` 去掉中文星期；`launch-desktop.vbs` 注释同样 ASCII 化；
+>   `electron/main.js` 改为 `bootstrap()` 开头就 `createWindow()`（`show:true` + data URL 启动页），服务就绪后 `loadApp()` 再切 8765 主页；
+>   冒烟判定从 `ready-to-show` 挪到主页面 `did-finish-load`。实测 bat 控制台 stderr **3 行 → 0 字节**，窗口可见 ~7s、启动页 ~10s、主页 ~13s（原 ~19s），
+>   主页 `did-finish-load http://127.0.0.1:8765/` 成功。剩余 ~7s 是 Electron + SwiftShader 软件渲染冷启动（本机 Pascal GPU 兼容限制），不再叠加服务等待。
+> - **视频三上游低耗探测（2026-11-06，每个上游仅 1 次提交请求）**：密钥取自 `gateways/shared/env.local.bat`，直连上游、不轮询、不改配置。
+>   `zhipu-video` → **429「该模型当前访问量过大」**（1.25s，凌晨仍限流，历史 250 次仅 40 次成功）；
+>   `agnes-video-2.5-flash` → **503 video_queue_full**（43s，历史 1108 次仅 8 次成功、97.6% 队列满）；
+>   `novai-video` → **200 queued**（59s，当时唯一能提交成功的上游，但配置里 `enabled:false`）。
+>   `novai-daily.json` 按 `time.localtime()` 计日，记录 `day=2026-11-05, video=5/5`，跨到 11-06 后网关调用会自动清零。
+>   结论：**值得把 `novai-video` 组启用为兜底**，但它只有 5 次/天免费额度且单次提交 ~60s，只够验通/补几段，撑不起 90 段；
+>   智谱维持关闭（限流率 84%）、agnes 免费队列别再空等。正式出片仍需 agnes 付费额度，或先勾「跳过视频生成」只出关键帧。
+
+### 运行时依赖与运行环境预检
+
+统一解析器：`scripts/runtime_deps.py`（仅标准库，裸机 / 容器共用一套逻辑）。
+
+```bash
+python scripts/runtime_deps.py check          # 人类可读预检（缺项给修复建议，退出码 0/1 可用于 CI）
+python scripts/runtime_deps.py check --json   # 机器可读，webapp 的 /api/system/deps 就是它
+python scripts/runtime_deps.py which ffmpeg   # 只看解析到的路径与来源
+python scripts/runtime_deps.py env            # 环境画像（平台/容器判定/项目根）
+```
+
+**ffmpeg / ffprobe 查找顺序**（先命中先用，`_find_ffmpeg()` 与 CLI 流水线都走这里）：
+
+1. 环境变量 `FFMPEG_BIN` / `FFMPEG_PATH`（ffprobe 用 `FFPROBE_BIN` / `FFPROBE_PATH`）
+2. 项目自带 `vendor/ffmpeg/`、`tools/ffmpeg/` —— **免安装分发的最省事做法：把 ffmpeg.exe 丢进去就行**
+3. 本地 npm 的 `ffmpeg-static`
+4. 系统 `PATH`（Docker 里 `apt install ffmpeg` 的 `/usr/bin/ffmpeg` 走这条）
+5. Windows 历史安装落点兜底（兼容老环境，不影响新机器）
+
+字体同理：`runtime_deps.find_font()` 依次找 `FONT_PATH` 环境变量 → Windows msyh/simhei → macOS PingFang → Linux Noto CJK / 文泉驿。
+
+**Web 端「🧩 运行环境」卡片**：概览页顶部，展示 Python / Node / ffmpeg / ffprobe / Pillow / 输出目录可写六项，带版本、来源标签（env / project / PATH / pip / fs）与修复提示，点「🔄 复检」刷新（60 秒内复用上次结果，不拖慢概览）。数据源就是 `GET /api/system/deps`。
+
+**「输出目录可写」到底在测什么**：`scripts/runtime_deps.py::_writable()` 往 `output/` 写一个 `.write_probe_<pid>_<tid>` 临时文件再删掉，能写能删才算通过。它**不是流水线报错**，路径显示的本机 `E:\...\output` 就是正确目录。失败时 `error` 字段给出具体异常（如 `PermissionError` / 磁盘满），`hint` 按环境区分：容器内才提示挂载 `/app/output`；裸机提示检查只读属性/ACL、磁盘空间、安全软件，以及「服务进程被沙箱限制写盘」。旧版把 Docker 文案套在 Windows 上，且吞掉异常、同一轮探测跑两次，容易误判，已修正。
+
+### Docker 部署（可选）
+
+**本机没有安装 Docker，也不需要装。** 仓库里的 `Dockerfile` / `docker-compose.yml` / `.dockerignore` /
+`.env.docker.example` / `requirements.txt` 纯属定义文件，只在「搬到服务器 / NAS / 另一台机器」时才有用；
+日常继续双击 `webapp\start-webapp.bat` 即可，两者互不影响。
+
+```bash
+cp .env.docker.example .env.docker    # 填 AGNES_API_KEY（该文件不进镜像）
+docker compose up -d --build          # 需在已装 Docker 的机器上执行
+docker compose exec studio python scripts/runtime_deps.py check   # 进容器先自检
+```
+
+详见 `docker/README.md`：卷挂载策略（`output` 绑定挂载、任务库用命名卷避开 Windows SQLite 锁表）、
+健康检查、代理/时区/权限排查，以及「刻意不放进容器」的两类东西（Electron 壳、绑定特定 run 的历史脚本）。
+
+### config.json 配置开关速查（webapp/config.json）
+
+所有开关都写在 `webapp/config.json`（界面「🌐 代理设置 / ⚙️ 配置」可改其中一部分），未列出的键走默认值。
+
+**流水线开关**
+
+> **单位约定（2026-11-05 起）**：单集时长一律按**秒**，唯一真相源是 `default_episode_seconds`（新建任务页默认 120 秒）。
+> 旧字段 `default_duration`（分钟）只作兼容输入，不参与计算；`default_duration_seconds` 是「每段视频/生成段」的秒数，和单集时长是两个不同的量。
+> 所有换算集中在 `server.py::_episode_seconds()`，下游一律直接拿秒，不再自行 ×60。
+
+| 键 | 默认 | 作用 |
+| --- | --- | --- |
+| `default_episodes` | 5 | 总集数 |
+| `default_episode_seconds` | 120 | **单集时长（秒）**——全链路唯一口径：UI → outline → 剧本 `targetSeconds` → 分镜 → 视频 |
+| `default_duration` | 2 | 遗留兼容：单集时长（分钟）。仅旧任务/旧 CLI 读取；新任务由前端写成 `秒/60` |
+| `default_duration_seconds` | 10 | **每段（生成段/单镜）时长（秒）**；与单集时长无关 |
+| `default_genre` / `default_look` / `default_resolution` | 仙侠古风 / xianxia-cinematic / 720P | 题材、画风、分辨率 |
+| `skip_scene_props` | false | 跳过 ③b 场景/道具出图（只出角色卡时用，省时间） |
+| `skip_video_generation` | false | 跳过 ⑨ 视频，只出关键帧 |
+| `skip_drift_qc` | false | 跳过 ⑩ 漂移检测（省掉 vision 调用） |
+| `force_restage` | false | ⑤站位已有人工摆位时仍强制重建（默认保留编辑） |
+| `video_grade` / `episode_grade` | true / true | ⑨单段 / ⑪成片 是否叠加电影质感重编码（每段 +10~20s） |
+| `video_first_frame` | false | ⑨视频是否以 ③b 场景图作首帧（image-to-video） |
+| `character_full_turn_views` | false | 是否多出 `side-full` / `back-full` 转身图（十视图不依赖它们，默认省 2 次出图） |
+| `ten_view_refs` | both | 十视图参考图模式：`both` / `face` / `front` |
+| `https_proxy` | 空（直连） | 出站代理。**只在代理此刻真的在跑时才填**——保存时后端会探测，不通会自动改直连并告警 |
+
+**⑩ 漂移检测（QC）预算**
+
+| 键 | 默认 | 作用 |
+| --- | --- | --- |
+| `drift_qc_concurrency` | 3 | 并发比对数（越大越快，也越吃并发配额） |
+| `drift_qc_per_check_timeout` | 60 | 单组「帧×角色」比对的超时秒数 |
+| `drift_qc_timeout` | 按规模动态算 | 整步超时；不填则按 `组数 ÷ 并发 × 单组超时 + 300` 计算 |
+| `drift_qc_api_base` / `drift_qc_model` | 跟随当前 llm_profile | 覆盖 QC 用的 vision 端点与模型 |
+
+**LLM 调用（大纲 / 剧本 / 切镜 / 补拍裁剪都走这套）**
+
+| 键 | 默认 | 作用 |
+| --- | --- | --- |
+| `llm_timeout` | 180 | 单次请求超时秒数 |
+| `llm_tries` | 3 | 每个模型的重试次数 |
+| `llm_total_budget` | 900 | 整条故障转移链的**总预算**秒数；耗尽即放弃剩余模型（防「N 模型 × M 重试 × 单次超时」把步骤拖成几十分钟假死） |
+| `fallback_max_restarts` | 100 | 兜底守护单任务自动续跑次数上限（上游持续故障时防无限重启循环） |
+
+> 故障转移链按 `config/models.json` 的 `failover.<type>_order`（对话=`llm_order` / 图片=`image_order` / 视频=`video_order`）排序；**未配置该 order 时**退化为「默认 profile → 其余有可用 key/环境变量的 profile」。
+> 显式 `order` 会覆盖自动派生，且**不校验 key**——因此 `comfyui_local` 等免 key 引擎也能排入顺序（运行时若被设为主模型或排进 fallback，由 `provider_gen.py` 用占位池放行并直接调用本地/内网服务）。
+> 主模型超时/失败会自动切下一个；每个模型内部还会轮换 key 池。
+
+
+### 重启后看不到执行进度（已修，2026-11-06 续修 8）
+
+现象：点「🔄 重启」后任务变成「⟳ 运行中...」，但列表里不显示任何步骤，看起来像卡住 / 没在跑。
+
+原因：`/api/jobs` 默认不返回 `steps`（只有 `/api/jobs?with_steps=1` 才返回，原为六步向导设计），而任务卡片与列表重绘签名都依赖 `j.steps` → 卡片上的「最新步骤」永远渲染不出来，轮询签名也不随步骤变化。重启链路本身没问题，任务在后台正常跑。
+
+已修：任务列表页 / 概览页统一请求 `with_steps=1`；卡片显示「正在执行: <步骤> ⟳ · 共 N 步」，步骤为空时显示「等待首个步骤回传…」；重启成功后自动打开详情弹窗看实时步骤流（六步向导仍用自己的进度面板）。
+
+**注意**：改动在 `webapp/static/index.html`，服务端无需重启。若页面是改动前打开的，需**刷新一次页面（Ctrl+F5）** 才会加载新版 JS；静态页本身是 `no-store`，刷新即生效，不会打断正在跑的任务。
+
+#### 进度是增量静默更新的（续修 9）
+
+进度**不需要刷新页面**：任务列表卡片与详情弹窗每 2s 只把变化的那一小段文字 patch 进去，数据没变时一个 DOM 节点都不动，不会闪、不会丢勾选 / 滚动位置 / hover 的错误详情。
+
+- 列表/概览卡片：`data-progress-for` 定点更新「正在执行 / 最新: <步骤> · 共 N 步」。
+- 详情弹窗步骤流：按序号逐条比对，只替换状态变化的一条、只 append 新步骤；重启清空步骤时才整体重置一次。
+- 卡片结构（状态、按钮、层级）变化才整块重绘，步骤推进不会。
+- 前端代码升级后，已打开的页面会在空闲时**自动静默同步一次**并回到原页签，无需手动 Ctrl+F5；这只在代码版本变化时发生，与进度更新无关。
+
+> 维护提示：以后修改 `webapp/static/index.html`，必须同时 bump `index.html` 里的 `APP_BUILD` 常量和 `webapp/static/app-build.json` 的 `build`（两者保持一致），否则已打开的页面检测不到新版本。
+
+### 质量门出现 ⊘「未检」而不是 ✓（2026-11-07 续修 10）
+
+`art/art-report.html` 与总报告里的「提示词不含角色名」以前显示 `✓ 未提供 cast.json，本门跳过（视为通过）`——那是**假通过**：`report.mjs` 其实已经把 `--cast` 传给 art 面板，但 `novel-art.mjs render` 分支从不解析它，`gateReport` 永远拿不到角色名。
+
+现在：
+- 独立报告由 `server.py` 补传 `--cast`，总报告由 `report.mjs` 按 `needs` 传，门会**真的检查**角色名，命中即 `✗`。
+- 确实没给 `--cast` 时，该门显示 `⊘ 未检`，**不计入通过数与分母**，徽章追加「· 未检 1」，`checkup` CLI 同样显示 `⊘`。
+- 维护提示：新增依赖外部输入的门，务必给 `gateReport` 传 `skipped` 标记，别再用「跳过（视为通过）」冒充 ✓。
+
+### 角色性别、群演与十视图画面的常见坑（续修 10）
+
+- **角色性别以大纲为准**：`outline.json` 的 `characters[].from` 里写「女主 / 男主」是结构化事实，②角色档案会直接采用，并在 LLM 输出后由 `_fix_cast_gender()` 二次自愈。若发现角色被画成相反性别，先查 `characters/cast.json` 的 `persona.gender` 与 `cast/<角色>/asset.json` 的 `layers.identity.gender`，改对后重跑 ②→⑥。
+- **微距格只放配饰道具**：`outfit.details` 里 `slot:feet` 的鞋靴会被自动排除，不会在十视图底部画出皮鞋/布鞋；不足 6 格用织物微距循环补齐。
+- **群演成员表 `mob-sheet.v1.png`**：只占 1 张参考图额度。若发现六宫格全是灰格，说明成员图没落盘；新版会在生成后校验每格像素方差，坏表自动作废重拼并给出明确 warn，不再静默登记假成功。
+- **⑥ 圣经卡报「缺英文（en）」**：清中文后会自动补英文兜底；若仍失败，后续 gen/十视图会连环 ENOENT，属正常连锁，先看 `intake-check` 的第一条报错。
+
+### 多任务并发隔离（2026-11-07 全链路自检）
+
+同时跑好几个不同任务是受支持的，隔离靠三层锁，不需要手动排队：
+
+1. **每个任务独占产出目录**：`/api/run` 不带 `output_dir` 时自动生成 `output/run-<时间戳>-<jid>`（秒级时间戳后加 jid，杜绝同秒碰撞）。六步向导、重启、单集重跑、失败镜头重跑这些「按设计复用同一目录」的动作会先抢目录占用锁；**若目录正被别的任务占用，接口返回 409 + 占用者任务 id**，前端直接显示原因，绝不静默串数据。
+2. **跨进程文件锁**：产出目录内 `.run.lock` 是文件句柄级独占锁（Windows `msvcrt.locking` / POSIX `flock`），进程被强杀会自动释放，不会留下永久锁文件。
+3. **服务单实例锁**：`webapp/.jobs/server.lock` 保证同一套 `jobs.db` 只有一个 server 进程。第二个 `server.py` 会在打开数据库、加载任务**之前**就打印提示并退出，避免把主服务正在跑的任务标成 `error` 或双写状态。
+
+配套隔离：
+- `config.json` / `config/models.json` / `credentials.json` / `master_key.json` / `cast-intakes/_aliases.json` 的读改写全部加锁并走原子替换（同目录临时文件 + `os.replace`），不会读到半截 JSON，也不会互相丢别名映射。
+- 质检门日志 `.gates.jsonl` 由 `SHUOHAO_GATE_LOG_DIR` 指到各自 run 目录；异常堆栈写各自 run 的 `.pipeline_err.log`，全局日志只留一行带 jid 的索引。
+- 临时文件 `_reseed_tmp-*.json` / `_mob_tmp-*` 带 job_id + 随机后缀，不会互相覆盖或在 `finally` 里被误删。
+- `/api/jobs` 的磁盘探测移到锁外；`steps` 进度回调改深拷贝，避免与轮询线程共享可变 dict。
+- 前端版本静默同步在**有任务在跑时一律推迟**，不会刷新页面丢掉进度轮询。
+- 所有 worker（全链路 / 重启 / 单集重跑 / 失败镜头重跑）都登记 `_thread` 并在 `finally` 里释放目录占用；重启前会确认旧 worker 已死亡，不再用「join 8 秒后无条件放行」制造新旧两路并发。
+
+> 维护提示：新增任何会写产出目录的后台动作，启动时必须 `acquire_run(output_dir, jid, label)`，并在 worker 的 `finally` 里 `release_run(output_dir, jid)`。同一 jid 的内部动作可重入（引用计数），不同 jid 一律拒绝。
+
+> **本次改动需要重启 8765 服务才生效**（旧进程加载的是修复前的代码）。重启前确认任务列表里没有 running 任务；若启动日志出现「已有一个 Web 服务实例在运行」，说明旧进程还没退出，先停干净再启动。
+
+自检还顺带修掉几处历史错位（详见 `INTEGRATION.md` 续修 11）：`character-refs` 细节图曾把裁剪参考登记成不存在的 `hair-cropped` 伪视图，导致 `check` 永远报「已过期」；ComfyUI 参考图上传同名覆盖会让两个任务串脸；`character-refs` 自测里 9 处断言停留在旧设计，现已全部对齐（242 项全过）。

@@ -1,0 +1,50 @@
+# Shuohao Studio —— 可选 docker compose 定义
+#
+# ⚠️ 本机未安装 Docker，此文件不会自动生效，也不影响日常 Windows 直跑。
+#    需要时在已装 Docker 的机器上：
+#       cp .env.docker.example .env.docker   # 填 key
+#       docker compose up -d --build
+#
+# 与 Dockerfile 的分工：Dockerfile 管「镜像里有什么」，本文件管
+# 「卷挂哪里、端口开哪、环境变量怎么传」。
+
+services:
+  studio:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    image: shuohao-studio:latest
+    container_name: shuohao-studio
+    restart: unless-stopped
+    ports:
+      # 只监听本机回环，避免把控制台暴露到局域网（要外网访问再改成 "8765:8765"）
+      - "127.0.0.1:8765:8765"
+    environment:
+      TZ: Asia/Shanghai
+      # 生成类接口的密钥：从 .env.docker 读，不写进镜像
+      AGNES_API_KEY: ${AGNES_API_KEY:-}
+      # ⑩ 漂移检测（character-qc）的 vision 后端；留空则 QC 会跳过可用性判断
+      CQ_API_BASE: ${CQ_API_BASE:-https://apihub.agnes-ai.com/v1}
+      CQ_API_MODEL: ${CQ_API_MODEL:-agnes-2.5-flash}
+      CQ_API_KEY: ${CQ_API_KEY:-}
+      # 需要代理出网时填（容器内默认无代理）
+      HTTPS_PROXY: ${HTTPS_PROXY:-}
+      HTTP_PROXY: ${HTTP_PROXY:-}
+    volumes:
+      # 产物必须落到宿主机，否则容器删了视频就没了
+      - ./output:/app/output
+      # 配置与凭据（config.json / credentials.json / master_key.json）
+      - ./webapp/config.json:/app/webapp/config.json
+      - ./webapp/credentials.json:/app/webapp/credentials.json
+      - ./webapp/master_key.json:/app/webapp/master_key.json
+      # 任务库用命名卷：SQLite 在 Windows 绑定挂载上容易锁表
+      - studio-jobs:/app/webapp/.jobs
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request,sys; sys.exit(0 if urllib.request.urlopen('http://127.0.0.1:8765/api/jobs', timeout=5).status == 200 else 1)"]
+      interval: 30s
+      timeout: 6s
+      start_period: 20s
+      retries: 3
+
+volumes:
+  studio-jobs:

@@ -1,0 +1,35 @@
+{
+  "source": "尘镜归墟 · 集成样板",
+  "aspectRatio": "16:9",
+  "episodes": [
+    {
+      "ep": 1,
+      "segments": [
+        {
+          "id": "E01-01",
+          "sceneIndex": 1,
+          "blocking": "沈砚立于浓雾栈桥，腰间石刀与火纹河石随呼吸轻晃",
+          "soundscape": "水声、远处橹声",
+          "music": "",
+          "h3Prompt": "雾中栈桥，沈砚青衫独立，镜头正面中景。",
+          "cuts": [
+            { "beats": [1, 1], "seconds": 5, "size": "medium", "camera": "Static Shot", "characters": ["沈砚"], "props": [], "frame": "雾中栈桥全景", "shot": "正面中景定格", "lens": "35mm", "cameraPosition": "正面平视", "composition": "中心构图", "eyeline": "前方雾中", "focus": "沈砚", "stability": "stable" },
+            { "beats": [2, 2], "seconds": 5, "size": "close", "camera": "Push In", "characters": ["沈砚"], "props": [], "frame": "推近腰间石刀与河石", "shot": "推近特写", "lens": "50mm", "cameraPosition": "正面", "composition": "中心", "eyeline": "镜头", "focus": "石刀与河石", "stability": "stable" }
+          ]
+        },
+        {
+          "id": "E01-02",
+          "sceneIndex": 2,
+          "blocking": "苏泠自雾里走出，颈间素玉小坠微光",
+          "soundscape": "",
+          "music": "",
+          "h3Prompt": "苏泠现身，颈间玉坠。",
+          "cuts": [
+            { "beats": [1, 1], "seconds": 5, "size": "medium", "camera": "Tracking Shot", "characters": ["苏泠"], "props": [], "frame": "苏泠素蓝纱袍自雾中行来", "shot": "侧跟中景", "lens": "35mm", "cameraPosition": "侧面跟随", "composition": "三分法", "eyeline": "沈砚方向", "focus": "苏泠", "stability": "stable" },
+            { "beats": [2, 2], "seconds": 5, "size": "close", "camera": "Static Shot", "characters": ["沈砚", "苏泠"], "props": [], "frame": "两人对视，玉坠与石刀同框", "shot": "双人近景", "lens": "50mm", "cameraPosition": "正面", "composition": "中心", "eyeline": "彼此", "focus": "两人", "stability": "stable" }
+          ]
+        }
+      ]
+    }
+  ]
+}

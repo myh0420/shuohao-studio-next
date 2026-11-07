@@ -1,0 +1,48 @@
+    case 'ten-view': {
+      // 【方案 A2：纯视觉核心卡】横版 16:9，只保留模型能稳定出的视觉元素，不把任何文字/标签烤进图里，
+      // 也不在单图里重复同一张脸多份（agnes-image-2.5-flash 在「单图重复同脸多姿态」上会五官漂移）。
+      // 因此只保留：左侧大特写 + 右侧三视图（正/90°侧/背）+ 最下方一排配饰/材质静物微距（无脸、无文字、绝不含人物肖像）。
+      // 表情若需要，后续可单独出图；文字信息（姓名/年龄/身份/主色等）留在 asset.json 由 UI 文本面板展示。
+      // 语言按模型是否国产切换；视觉渲染风格由项目 look 统一，与 front-full/face-front 一致。
+      const lang = isDomesticModel(modelId) ? 'zh' : 'en';
+      const pick = (o) => {
+        if (o == null) return '';
+        if (typeof o === 'string') return o;
+        return lang === 'zh' ? (o.text || o.en || '') : (o.en || o.text || '');
+      };
+      const pickBare = (o) => bare(pick(o)).trim();
+      const pcDesc = pick(outfit.primaryColor) ? pickBare(outfit.primaryColor) : (lang === 'zh' ? '角色主色' : 'the character primary color');
+      const acDesc = pick(outfit.accentColor) ? pickBare(outfit.accentColor) : (lang === 'zh' ? '角色点缀色' : 'the character accent color');
+      const accLines = (L.details || []).length
+        ? (L.details).map((d) => pickBare(d)).join('、')
+        : (lang === 'zh' ? '无额外配饰' : 'no extra accessories');
+      const skinT = (L.skin && L.skin.text) ? pickBare(L.skin) : (lang === 'zh' ? '真实自然肤色（随画风）' : 'natural realistic skin (follows the look)');
+      const buildT = L.build ? pickBare(L.build) : (lang === 'zh' ? '剧本未提及，可自定义' : 'unspecified, customizable');
+      const clothSummary = `${pickBare(L.top)}、${pickBare(L.bottom)}`;
+      const materialZh = '真实布料与皮革质感，随画风统一';
+      const materialEn = 'real fabric and leather texture, consistent with the look';
+
+      if (lang === 'zh') {
+        text = [
+          `横版 16:9 单张角色设定图（纯视觉、画面内无任何文字、无标签、无字母、无人物肖像）。整体优雅杂志排版，8K 超高清，电影级质感，真实皮肤材质，精细发丝，高精度布料模拟，柔和侧光，细腻轮廓光，面部曝光精准，饰品不过曝，背景高级简洁（色调随所选画风，无杂物）。`,
+          `【上区｜左】头部+半身大特写：正对镜头的正面大头至半身特写，发丝与发饰完整入框至画面上沿，裁至胸口，神态自然放松、眼神清晰锐利；服装、领口、发饰与参考图完全一致；发冠样式也与右侧三视图一致。`,
+          `【上区｜右】标准三视图：三个全身站立像并排于同一水平线，脚与地板投影完整入框，头脚同高、同站姿、同机位、同焦段、同光线。左=正面（正对镜头）；中=严格 90° 侧面（面朝画面左缘，只露一侧脸与一只眼，绝不可是第二张正面或四分之三视图）；右=背面（背对镜头，脸部完全隐藏）。三视图的服装、发型、发冠、腰饰、配饰、鞋靴完全一致；侧面与背面不得省略发冠与标志性腰饰，不得简化服装。`,
+          `【下区｜最下方一排】配饰与材质静物微距（纯静物：无文字、无人脸、无人体任何部位、绝不含任何人物肖像）：每个标志配饰各一格微距特写，加上主配色（${pcDesc}）织物色卡微距、点缀色（${acDesc}）织物色卡微距、以及材质特写（${materialZh}）。这是一条独立的静物带，与上区用清晰分隔线隔开，带内只允许布料/配饰/色卡的物件特写，严禁出现人脸、头部、身体或人物。所有物件与人物服装的配饰、材质、颜色完全一致，无文字无字母。`,
+          `强制校验：左侧大特写与右侧三视图描绘同一人——同一张脸、同一骨相、同一发际、同一发型与发冠；侧面与背面也须与此一致，不得漂移。三视图机位光照站姿完全统一。`,
+          `硬性约束：不要额外脑补剧本不存在的纹样、道具；无畸形，五官完整，手部结构正常，构图完整，无裁剪；下区静物带不得混入任何人物。`,
+          `${look.style} ${look.clean}`,
+        ].join(' ');
+      } else {
+        text = [
+          `Landscape 16:9 single character design sheet (purely visual, absolutely no text, no labels, no letters, no portrait of any person inside the image). Elegant magazine layout, 8K ultra-HD, cinematic quality, realistic skin material, fine hair strands, high-precision cloth simulation, soft side light, delicate rim light, precise facial exposure, accessories not overexposed, premium clean background (tone follows the chosen look, no clutter).`,
+          `[Top-left] head-and-shoulders large close-up: frontal head-to-bust close-up facing the camera, hair and hair accessory fully in frame to the top edge, cropped at the chest, relaxed natural expression, eyes sharp and in focus; costume, collar and accessories exactly as the reference; the hair accessory/crown also matches the right three-view.`,
+          `[Top-right] standard three-view: three full-body standing figures side by side on one horizontal line, feet and floor shadow fully in frame, identical height, identical stance, identical camera, identical focal length, identical lighting. Left = front view (square to camera); middle = strict 90-degree side profile facing the left edge (only one side of the face and one eye visible, must NOT be a second front view or a three-quarter view); right = back view (back to camera, face completely hidden). All three share identical costume, hairstyle, hair crown, waist accessory, accessories and shoes; the side and back views must NOT drop the hair crown or the signature waist accessory and must NOT simplify the costume.`,
+          `[Bottom-most row] accessory and material still-life close-ups (pure still life: no text, no face, no body part, absolutely no portrait of any person): one macro close-up per signature accessory, plus a fabric color swatch macro of the primary color (${pcDesc}), a fabric color swatch macro of the accent color (${acDesc}), and a material close-up (${materialEn}). This is a separate still-life band, separated from the top region by a clear divider line; the band may contain ONLY object close-ups of fabric/accessories/color chips - faces, heads, bodies or people are strictly forbidden. All objects match the figure's accessories, material and color exactly; no text, no letters.`,
+          `Mandatory check: the left close-up and the right three-view depict one single person - one identical face, bone structure, hairline, hairstyle and hair crown; the side and back views must also match, with no drift. The three-view share identical camera, lighting and stance.`,
+          `Hard constraints: do not invent patterns or props absent from the source; no deformities, complete facial features, normal hands, complete composition, no cropping; the bottom still-life band must not contain any person.`,
+          `${look.style} ${look.clean}`,
+        ].join(' ');
+      }
+      negative = `${look.neg}, text, letters, words, watermark, logo, UI overlay, labels, different people, extra characters, strangers, deformed hands, extra limbs, broken face, unfocused eyes, missing ears, inconsistent face across zones, simplified hairstyle, missing hair accessory, missing waist accessory, costume clipping, missing accessory, middle figure facing the camera, duplicated front pose, two frontal figures in the center zone, middle figure in three-quarter view, a face in the bottom band, a portrait in the bottom band, a body part in the bottom band, any person in the bottom still-life band, objects overlapping into the figure zones`;
+      break;
+    }

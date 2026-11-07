@@ -1,0 +1,224 @@
+#!/usr/bin/env node
+// character-qc —— 生成后角色漂移自动检测（双做后端：视觉 API 主力 + OmniStudio 本地兜底）
+//
+// 用法：
+//   dims                                             列出漂移维度
+//   check <帧图> --char <角色名> --char-refs <cast目录> [--backend auto|api|local] [--dry-run]
+//   scan  <帧图目录> --char-refs <cast目录> [--manifest 映射.json] [--manifest-only] [--concurrency N]
+//         [--backend ...] [--dry-run] [--out 结果.json]
+//   report <结果.json> [--out 报告.html]
+//
+// 比对基准 = character-refs 出的「十视图身份圣经卡」；比对对象 = 任意生成帧。
+// 不调模型也能跑：--dry-run 只构造发给 VLM 的请求并打印，不联网。
+
+import { readdirSync, existsSync, readFileSync, writeFileSync, statSync } from 'node:fs';
+import { join, resolve, basename, extname } from 'node:path';
+import { pathToFileURL } from 'node:url';
+import { DRIFT_DIMS, DIM_BY_ID, loadBibleCards } from './core.mjs';
+import { runQC } from './backends.mjs';
+
+const IMG_EXT = new Set(['.png', '.jpg', '.jpeg', '.webp', '.bmp']);
+
+function parseArgs(argv) {
+  const pos = [];
+  const opt = {};
+  for (let i = 0; i < argv.length; i++) {
+    const a = argv[i];
+    if (a.startsWith('--')) {
+      const k = a.slice(2);
+      const nxt = argv[i + 1];
+      if (nxt && !nxt.startsWith('--')) { opt[k] = nxt; i++; }
+      else opt[k] = true;
+    } else pos.push(a);
+  }
+  return { pos, opt };
+}
+
+function listFrames(dir) {
+  const out = [];
+  const walk = (d) => {
+    for (const e of readdirSync(d, { withFileTypes: true })) {
+      const p = join(d, e.name);
+      if (e.isDirectory()) walk(p);
+      else if (IMG_EXT.has(extname(e.name).toLowerCase())) {
+        // 缩略图只是原图的 400px 副本，扫它们=白烧一倍 API 且不在 manifest 里会退化为全角色比对
+        if (/_thumb\.webp$/i.test(e.name)) continue;
+        out.push(p);
+      }
+    }
+  };
+  walk(dir);
+  return out.sort();
+}
+
+function bad(msg) { console.error('✗ ' + msg); process.exit(1); }
+
+export function cmdDims() {
+  console.log('漂移维度（逐维 0–5 打分，配饰权重最高）：\n');
+  for (const d of DRIFT_DIMS) {
+    console.log(`  ${d.zh.padEnd(6)} ${d.en.padEnd(34)} w=${d.weight}  ${d.ask}`);
+  }
+}
+
+export async function cmdCheck(args) {
+  const { pos, opt } = parseArgs(args);
+  const frame = resolve(pos[0]);
+  if (!existsSync(frame)) bad('帧图不存在：' + pos[0]);
+  if (!opt.char) bad('缺 --char <角色名>');
+  if (!opt['char-refs']) bad('缺 --char-refs <cast目录>');
+  const cards = loadBibleCards(opt['char-refs']);
+  const card = cards.get(opt.char);
+  if (!card) bad(`cast 里没有角色「${opt.char}」`);
+  if (!card.bible) bad(`角色「${opt.char}」还没出十视图圣经卡（先去 character-refs 出图）`);
+  const bible = join(resolve(opt['char-refs']), card.bible);
+  const r = await runQC({ mode: opt.backend || 'auto', frame, bible, charName: opt.char, dryRun: !!opt['dry-run'] });
+  if (r.dryRun) {
+    console.log(`[dry-run] 将用后端 ${r.backend} 发送比对请求：`);
+    console.log(`  baseUrl = ${r.request.baseUrl}\n  model   = ${r.request.model}\n  圣经卡  = ${bible}\n  待检帧  = ${frame}`);
+    console.log(`  messages 消息数 = ${r.request.messages.length}`);
+    return;
+  }
+  if (r.error) bad(r.error);
+  printResult(r);
+}
+
+export async function cmdScan(args) {
+  const { pos, opt } = parseArgs(args);
+  const framesDir = resolve(pos[0]);
+  if (!existsSync(framesDir)) bad('帧图目录不存在：' + pos[0]);
+  if (!opt['char-refs']) bad('缺 --char-refs <cast目录>');
+  const cards = loadBibleCards(opt['char-refs']);
+  if (cards.size === 0) bad('cast 目录里没有任何角色圣经卡');
+  const bibleOf = (name) => {
+    const c = cards.get(name);
+    return c && c.bible ? join(resolve(opt['char-refs']), c.bible) : null;
+  };
+  const frames = listFrames(framesDir);
+  if (frames.length === 0) bad('帧图目录里没有图片');
+
+  // 帧→角色映射：有 manifest 用 manifest，否则每帧对全部角色（用户自行筛）
+  let manifest = null;
+  if (opt.manifest) {
+    try { manifest = JSON.parse(readFileSync(resolve(opt.manifest), 'utf8')); }
+    catch (e) { bad('manifest 解析失败：' + e.message); }
+  }
+  const manifestOnly = !!opt['manifest-only']; // 有 manifest 时：只检 manifest 里列出的帧（跳过 scenes 等无角色帧）
+  const dryRun = !!opt['dry-run'];
+  const backend = opt.backend || 'auto';
+  const concurrency = Math.max(1, parseInt(opt.concurrency || '1', 10)); // 默认 1 = 旧行为串行
+
+  // 先把全部 (frame × char) 任务铺平，保序执行/输出
+  const tasks = [];
+  let skippedNoManifest = 0;
+  for (const frame of frames) {
+    const name = basename(frame);
+    let chars = manifest?.[name] || manifest?.[basename(frame, extname(frame))];
+    if (manifest && !chars) {
+      if (manifestOnly) { skippedNoManifest++; continue; }
+      chars = [...cards.keys()]; // 旧行为：无 manifest 条目退化为全角色比对
+    }
+    for (const cn of chars) {
+      const bible = bibleOf(cn);
+      if (!bible) { console.warn(`  ⚠ ${name}：角色「${cn}」无圣经卡，跳过`); continue; }
+      tasks.push({ frame, name, cn, bible });
+    }
+  }
+  if (skippedNoManifest) console.log(`  （--manifest-only：${skippedNoManifest} 张不在 manifest 的图片已跳过，如场景图/缩略图）`);
+  if (tasks.length === 0) bad('没有可检任务（帧/角色映射为空）');
+
+  const results = new Array(tasks.length);
+  let done = 0;
+  const worker = async () => {
+    while (tasks.length) {
+      const t = tasks.shift();
+      const idx = t._idx;
+      done++;
+      process.stdout.write(`  [${done}] ${t.name} × ${t.cn} … `);
+      const r = await runQC({ mode: backend, frame: t.frame, bible: t.bible, charName: t.cn, dryRun });
+      if (r.dryRun) { console.log(`[dry-run ${r.backend}]`); results[idx] = { frame: t.name, charName: t.cn, dryRun: true, backend: r.backend }; continue; }
+      if (r.error) { console.log('失败：' + r.error); results[idx] = { frame: t.name, charName: t.cn, error: r.error }; continue; }
+      const v = r.parsed?.verdict;
+      console.log(`${v ? v.level : '?'}${v ? ' (max ' + v.max + ')' : ''}`);
+      results[idx] = {
+        frame: t.name, charName: t.cn, backend: r.backend,
+        level: v?.level, max: v?.max, reasons: v?.reasons || [],
+        scores: r.parsed?.scores, summary: r.parsed?.summary || '',
+      };
+    }
+  };
+  tasks.forEach((t, i) => { t._idx = i; });
+  await Promise.all(Array.from({ length: Math.min(concurrency, tasks.length) }, worker));
+  const out = opt.out || join(process.cwd(), 'character-qc-results.json');
+  writeFileSync(out, JSON.stringify(results, null, 2));
+  console.log(`\n✓ ${results.length} 条结果 → ${out}`);
+}
+
+function printResult(r) {
+  const v = r.parsed?.verdict;
+  console.log(`角色：${r.charName}  后端：${r.backend}  结论：${v?.level?.toUpperCase() ?? '?'}`);
+  if (v) console.log(`最高漂移：${v.max}/5`);
+  for (const d of DRIFT_DIMS) {
+    const s = r.parsed?.scores?.[d.id];
+    if (!s) continue;
+    console.log(`  ${d.zh.padEnd(6)} ${s.score}/5  ${s.note}`);
+  }
+  if (v?.reasons?.length) { console.log('问题：'); for (const x of v.reasons) console.log('  - ' + x); }
+  if (r.parsed?.summary) console.log('结论：' + r.parsed.summary);
+}
+
+function esc(s) { return String(s).replace(/[&<>]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;' }[c])); }
+
+export function cmdReport(args) {
+  const { pos, opt } = parseArgs(args);
+  const file = resolve(pos[0]);
+  if (!existsSync(file)) bad('结果文件不存在：' + pos[0]);
+  const results = JSON.parse(readFileSync(file, 'utf8'));
+  const rows = results.map((r, i) => {
+    const badge = r.dryRun ? '<span class="b warn">DRY-RUN</span>'
+      : r.error ? `<span class="b fail">ERR</span> <small>${esc(r.error)}</small>`
+      : `<span class="b ${r.level}">${esc((r.level || '?').toUpperCase())}</span> <b>max ${r.max}/5</b>`;
+    const reasons = (r.reasons || []).map((x) => `<li>${esc(x)}</li>`).join('');
+    const scoreRows = DRIFT_DIMS.map((d) => {
+      const s = r.scores?.[d.id];
+      if (!s) return '';
+      return `<tr><td>${esc(d.zh)}</td><td class="s${s.score}">${s.score}/5</td><td>${esc(s.note)}</td></tr>`;
+    }).join('');
+    const summary = r.summary ? `<p class="sum">${esc(r.summary)}</p>` : '';
+    return `<tr><td rowspan="${DRIFT_DIMS.length + 1}"><b>${esc(r.frame)}</b><br><span class="c">${esc(r.charName)}</span></td>
+      <td rowspan="${DRIFT_DIMS.length + 1}">${badge}</td>${scoreRows}</tr>
+      ${reasons ? `<tr><td colspan="3" class="reasons"><ul>${reasons}</ul></td></tr>` : ''}${summary ? `<tr><td colspan="3">${summary}</td></tr>` : ''}`;
+  }).join('');
+  const html = `<!doctype html><html lang="zh-CN"><head><meta charset="utf-8">
+<title>角色漂移检测报告</title><style>
+body{font-family:system-ui,'Microsoft YaHei',sans-serif;margin:24px;background:#fafafa;color:#222}
+h1{font-size:18px}h2{font-size:14px;color:#666}
+table{border-collapse:collapse;width:100%;margin:12px 0;background:#fff}
+td,th{border:1px solid #e3e3e3;padding:6px 8px;font-size:13px;vertical-align:top}
+td{border-top:none;border-bottom:none}
+.b{display:inline-block;padding:1px 8px;border-radius:10px;font-size:12px;font-weight:700;color:#fff}
+.pass{background:#2e9e4f}.warn{background:#c08a00}.fail{background:#c0392b}
+.s0{background:#eaf7ee}.s1{background:#e7f4ea}.s2{background:#fff6e0}.s3{background:#ffe9cc}.s4{background:#ffd9cc}.s5{background:#ffccc0}
+.c{color:#888;font-size:12px}.reasons{color:#b03}.sum{color:#555;font-style:italic}
+</style></head><body>
+<h1>角色漂移检测报告</h1>
+<h2>比对基准：character-refs 十视图身份圣经卡 · 双做后端（视觉 API 主力 + OmniStudio 本地兜底）</h2>
+<table><tr><th>帧</th><th>结论</th><th>维度</th><th>分</th><th>证据</th></tr>
+${rows}
+</table></body></html>`;
+  const out = opt.out || join(process.cwd(), 'character-qc-report.html');
+  writeFileSync(out, html);
+  console.log('✓ 报告 → ' + out);
+}
+
+async function main() {
+  const [cmd, ...rest] = process.argv.slice(2);
+  if (!cmd) { console.log('子命令：dims | check | scan | report（--help 看上面注释）'); process.exit(0); }
+  if (cmd === 'dims') return cmdDims();
+  if (cmd === 'check') return cmdCheck(rest);
+  if (cmd === 'scan') return await cmdScan(rest);
+  if (cmd === 'report') return cmdReport(rest);
+  bad('未知子命令：' + cmd);
+}
+
+const __invoked = process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href;
+if (__invoked) main().catch((e) => { console.error(e); process.exit(1); });

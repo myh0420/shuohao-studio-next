@@ -1,0 +1,551 @@
+<!doctype html>
+<html lang="zh"><head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>尘镜归墟 · 集成样板 · 分镜（第 1 集）</title>
+<style>
+:root{
+  --paper:#eceded; --panel:#f5f6f5; --side:#e4e6e3; --ink:#191d21; --ink-2:#5b636a; --ink-3:#8c9298;
+  --rule:#d2d5d0; --rule-2:#c2c6bf; --seal:#8a3324; --seal-2:#c56a4e; --seal-soft:#8a332412; --ok:#3d6b4f;
+  --serif:"Songti SC","STSong","Source Han Serif SC","Noto Serif CJK SC",Georgia,serif;
+  --sans:"PingFang SC","Hiragino Sans GB","Microsoft YaHei",system-ui,-apple-system,sans-serif;
+  --mono:ui-monospace,"SF Mono",Menlo,Consolas,monospace;
+}
+*{box-sizing:border-box}
+body{margin:0;background:var(--paper);color:var(--ink);font:14px/1.7 var(--sans);-webkit-font-smoothing:antialiased}
+.page{max-width:1600px;margin:0 auto;padding:24px 32px 90px}
+h1,h2,h3{margin:0;font-weight:400}
+
+.hd{display:flex;align-items:baseline;gap:14px;flex-wrap:wrap;border-bottom:2px solid var(--ink);padding-bottom:12px}
+.hd h1{font:400 28px/1.1 var(--serif);letter-spacing:.06em}
+.hd .sub{font-size:13px;color:var(--ink-2)}
+.hd .right{margin-left:auto;display:flex;align-items:center;gap:10px}
+.gatepill{display:inline-flex;align-items:center;gap:6px;font:500 12px/1 var(--sans);border-radius:99px;padding:6px 12px}
+.gatepill.pass{color:var(--ok);border:1px solid var(--ok)}
+.gatepill.fail{color:var(--seal);border:1px solid var(--seal);background:var(--seal-soft)}
+.expo{font:500 11px/1 var(--sans);color:var(--ink-2);background:var(--panel);
+  border:1px solid var(--rule-2);border-radius:2px;padding:7px 11px;cursor:pointer;transition:.15s}
+.expo:hover{border-color:var(--seal);color:var(--seal)}
+.expo:focus-visible{outline:2px solid var(--seal);outline-offset:2px}
+
+.kpis{display:grid;grid-template-columns:repeat(5,1fr);gap:12px;margin:18px 0 6px}
+@media(max-width:980px){.kpis{grid-template-columns:repeat(2,1fr)}}
+.kpi{background:var(--panel);border:1px solid var(--rule);border-radius:2px;padding:11px 14px 9px}
+.kpi .l{font:500 10px/1 var(--sans);letter-spacing:.18em;color:var(--ink-3)}
+.kpi .v{font:400 28px/1.15 var(--serif);margin-top:5px}
+.kpi .v small{font:400 14px var(--serif);color:var(--ink-2)}
+.kpi .d{font-size:11px;color:var(--ink-2);margin-top:1px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.kpi.accent{border-top:2px solid var(--seal)}
+.galert{margin:14px 0 0;border:1px solid var(--seal);background:var(--seal-soft);border-radius:2px;
+  padding:10px 14px;font-size:13px}
+.galert b{color:var(--seal)}
+.galert span{display:block;font-size:12px;color:var(--ink-2)}
+
+section.top-sec{margin-top:34px}
+.sec-h{display:flex;align-items:baseline;gap:12px;border-bottom:1px solid var(--rule-2);padding-bottom:8px;margin-bottom:16px}
+.sec-h .no{font:500 12px/1 var(--mono);color:var(--seal)}
+.sec-h h2{font:400 20px/1.2 var(--serif);letter-spacing:.05em}
+.sec-h .note{margin-left:auto;font-size:12px;color:var(--ink-3)}
+
+/* 01 cut rhythm strip */
+.rhythm{background:var(--panel);border:1px solid var(--rule);border-radius:2px;padding:16px 20px 10px}
+.rrow{display:grid;grid-template-columns:44px minmax(0,1fr) 150px;gap:12px;align-items:center;padding:5px 0}
+.rep{font:500 12px/1 var(--mono);color:var(--ink-2)}
+.rtrack{display:flex;height:22px;border:1px solid var(--rule);border-radius:2px;overflow:hidden;background:var(--paper)}
+.rseg{display:flex;border-right:2px solid var(--ink-2)}
+.rseg:last-child{border-right:0}
+.seg{display:block;border-right:1px solid var(--panel)}
+.rseg .seg:last-child{border-right:0}
+.seg:hover{outline:2px solid var(--ink);outline-offset:-2px}
+.rval{font:500 12px/1.5 var(--sans);color:var(--ink-2)}
+.legend{display:flex;gap:16px;font-size:12px;color:var(--ink-2);margin:8px 0 2px;flex-wrap:wrap}
+.legend i{font-style:normal;display:inline-flex;align-items:center;gap:6px}
+.sw{display:inline-block;width:10px;height:10px;border-radius:2px}
+
+/* 02 segment cards */
+.ep{background:var(--panel);border:1px solid var(--rule);border-radius:2px;padding:18px 22px;margin-bottom:16px}
+.ep-h{display:flex;align-items:baseline;gap:12px;flex-wrap:wrap;border-bottom:1px solid var(--rule-2);padding-bottom:10px;margin-bottom:14px}
+.ep-n{font:400 22px/1 var(--serif);letter-spacing:.04em;color:var(--seal)}
+.ep-est{font-size:12.5px;color:var(--ink-2)}
+.shots{position:relative}
+.shots.clip{max-height:760px;overflow:hidden}
+.shots.clip::after{content:'';position:absolute;left:0;right:0;bottom:0;height:80px;
+  background:linear-gradient(180deg,transparent,var(--panel));pointer-events:none}
+.shmore{display:block;width:100%;margin-top:8px;font:500 11.5px/1 var(--sans);letter-spacing:.06em;
+  color:var(--ink-2);background:var(--paper);border:1px solid var(--rule-2);border-radius:2px;
+  padding:7px 0;cursor:pointer;transition:.15s}
+.shmore:hover{border-color:var(--seal);color:var(--seal)}
+.shmore:focus-visible{outline:2px solid var(--seal);outline-offset:2px}
+.seggrid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:14px;align-items:start}
+@media(max-width:1100px){.seggrid{grid-template-columns:minmax(0,1fr)}}
+.segcard{background:var(--paper);border:1px solid var(--rule);border-radius:2px;padding:12px 14px;display:flex;flex-direction:column;gap:8px}
+.seg-h{display:flex;align-items:baseline;gap:8px;flex-wrap:wrap}
+.seg-h b{font:500 14px/1 var(--mono);color:var(--seal)}
+.sec-badge{font:500 11px/1 var(--mono);border:1px solid var(--seal);color:var(--seal);border-radius:99px;padding:2px 8px}
+.beatsref{margin-left:auto;font-size:10.5px;color:var(--ink-3)}
+.frame{width:100%;aspect-ratio:16/9;object-fit:cover;border:1px solid var(--rule-2);border-radius:2px;
+  cursor:zoom-in;display:block;background:var(--side)}
+.frame.ph{display:flex;flex-direction:column;gap:6px;padding:10px 12px;cursor:default;overflow:hidden}
+.frame.ph b{font:500 10px/1 var(--sans);letter-spacing:.14em;color:var(--ink-3)}
+.frame.ph span{font:400 10.5px/1.55 var(--mono);color:var(--ink-2);overflow:hidden;display:-webkit-box;
+  -webkit-line-clamp:5;-webkit-box-orient:vertical}
+.subs{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:6px}
+.fquad{display:grid;grid-template-columns:1fr;gap:10px;margin:10px 0}
+.fquad .frame.ph{aspect-ratio:auto}
+.fquad .fcell{margin:0;min-height:0}
+.fcell-h{display:flex;align-items:center;justify-content:space-between;gap:8px;margin-bottom:4px}
+.fcell-h .copy.mini{margin:0;flex:none}
+.frame.ph .fprompt{font:400 10.5px/1.4 var(--mono);color:var(--ink-2);white-space:pre-wrap;word-break:break-word;display:block;
+  -webkit-line-clamp:none;-webkit-box-orient:vertical;overflow:visible}
+.subf{width:100%;aspect-ratio:16/9;object-fit:cover;border:1px solid var(--rule-2);border-radius:2px;
+  cursor:zoom-in;display:block;background:var(--side)}
+.subf.ph{display:flex;align-items:center;justify-content:center;cursor:default;
+  font:500 10px/1 var(--sans);color:var(--ink-3);letter-spacing:.08em}
+.duo{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px;align-items:start;border-top:1px solid var(--rule);padding-top:4px}
+@media(max-width:900px){.duo{grid-template-columns:minmax(0,1fr)}}
+.ppanel{border:1px solid var(--rule);border-radius:2px;background:var(--panel);margin-top:7px}
+.pp-h{display:flex;align-items:center;gap:6px;padding:7px 10px;border-bottom:1px solid var(--rule)}
+.pp{display:none;margin:0;padding:9px 12px;font:400 12px/1.8 var(--sans);color:var(--ink);
+  white-space:pre-wrap;word-break:break-word;max-height:400px;overflow-y:auto;
+  scrollbar-width:thin;scrollbar-color:var(--rule-2) transparent}
+.pp.on{display:block}
+.pp::-webkit-scrollbar{width:6px}
+.pp::-webkit-scrollbar-thumb{background:var(--rule-2);border-radius:3px}
+.cuts{margin:0;padding:0;list-style:none}
+.cut{padding:7px 0;border-bottom:1px solid var(--rule)}
+.cut:first-child{padding-top:11px}
+.cut:last-child{border-bottom:0}
+.cut-h{display:flex;align-items:baseline;gap:8px;flex-wrap:wrap}
+.cut-h b{font:500 12px/1 var(--mono);color:var(--seal)}
+.cut-t{font:500 10.5px/1.6 var(--mono);color:var(--ink-3)}
+.cut-sc{font-size:11.5px;color:var(--ink-2)}
+.cut-rc{font:400 10.5px/1.6 var(--mono);border:1px dashed var(--rule-2);border-radius:2px;padding:0 6px;color:var(--ink-2)}
+.cut-rc sup{color:var(--seal-2);font-weight:700;cursor:help;margin-left:2px}
+.cut-h .copy{margin-left:auto;opacity:0;transition:.15s}
+.cut:hover .copy{opacity:1}
+.cut p{margin:3px 0 0;font-size:12px;line-height:1.6}
+.sact{color:var(--ink-2)}
+.sline{font-family:var(--serif)}
+.sline b{font-weight:500;margin-right:6px;color:var(--seal)}
+.chip{font:400 10.5px/1.6 var(--mono);border:1px solid var(--rule-2);border-radius:2px;
+  padding:0 6px;background:var(--panel);color:var(--ink-2);text-decoration:none}
+.chip.lite{border-color:var(--seal-2);color:var(--seal-2)}
+.chip.prop{border-color:var(--seal);color:var(--seal)}
+.chip.mono{font-family:var(--mono)}
+a.chip:hover{border-color:var(--seal);color:var(--seal)}
+.prompts{display:flex;gap:6px}
+.seg-note{margin:0;font-size:11px;color:var(--ink-3)}
+.seg-block{margin:0;font-size:11.5px;line-height:1.7;color:var(--ink-2)}
+.seg-block b{font:500 10.5px/1 var(--sans);letter-spacing:.08em;color:var(--seal);margin-right:8px}
+.cut p.scomp{font:400 10.5px/1.6 var(--sans);color:var(--ink-3)}
+.ptabs{display:flex;gap:2px;margin-right:auto}
+.ptab{font:500 11px/1 var(--sans);letter-spacing:.08em;color:var(--ink-3);background:none;border:0;
+  border-bottom:1.5px solid transparent;padding:4px 6px;cursor:pointer}
+.ptab.on{color:var(--ink);border-bottom-color:var(--seal)}
+.ptab:focus-visible{outline:2px solid var(--seal);outline-offset:2px}
+
+/* 03 generation batches */
+.batches{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:14px;align-items:start}
+@media(max-width:1100px){.batches{grid-template-columns:minmax(0,1fr)}}
+.batch{background:var(--panel);border:1px solid var(--rule);border-radius:2px;padding:14px 18px}
+.bimg{width:100%;aspect-ratio:16/9;object-fit:cover;border:1px solid var(--rule-2);border-radius:2px;
+  cursor:zoom-in;display:block;margin-bottom:10px}
+.batch-h{display:flex;align-items:baseline;gap:8px;flex-wrap:wrap}
+.batch-h b{font:500 13px var(--serif);letter-spacing:.06em}
+.batch-shots{display:flex;flex-wrap:wrap;gap:5px;margin-top:8px}
+.batch-need{margin:8px 0 0;font-size:12px;color:var(--ink-2)}
+
+/* 04 audio alignment */
+table{width:100%;border-collapse:collapse;background:var(--panel);border:1px solid var(--rule);font-size:13px}
+th,td{padding:8px 12px;border-bottom:1px solid var(--rule);text-align:left;vertical-align:top}
+th{font:500 11px/1 var(--sans);letter-spacing:.1em;color:var(--ink-3);background:var(--side)}
+tr:last-child td{border-bottom:0}
+td:first-child{font-family:var(--mono);font-size:12px;white-space:nowrap}
+td a{color:var(--seal);text-decoration:none}
+td.serif{font-family:var(--serif)}
+
+.copy{flex:none;font:500 11px/1 var(--sans);color:var(--ink-2);background:var(--panel);
+  border:1px solid var(--rule-2);border-radius:2px;padding:5px 10px;cursor:pointer;transition:.15s}
+.copy:hover{border-color:var(--seal);color:var(--seal)}
+.copy:focus-visible{outline:2px solid var(--seal);outline-offset:2px}
+.copy[data-done]{border-color:var(--seal);color:var(--seal)}
+.copy.mini{padding:3px 7px;font-size:10px}
+.copy.h3{border-color:var(--seal-2);color:var(--seal-2);width:100%}
+.copy.h3:hover,.copy.h3[data-done]{border-color:var(--seal);color:var(--seal)}
+
+.gate{list-style:none;margin:0;padding:0;display:grid;grid-template-columns:1fr 1fr;gap:2px 28px}
+@media(max-width:900px){.gate{grid-template-columns:1fr}}
+.gate li{display:flex;gap:8px;padding:5px 0;font-size:12.5px;line-height:1.55}
+.gate .m{flex:none;font-weight:700}
+.gate li.ok .m{color:var(--ok)}
+.gate li.bad .m{color:var(--seal)}
+.gate li.bad{background:var(--seal-soft);border-radius:2px;padding-left:6px}
+.gate small{display:block;color:var(--ink-3)}
+.gsum{margin:10px 0 0;font-size:12px;color:var(--ink-2)}
+.gsum b{color:var(--seal)}
+
+.lightbox{position:fixed;inset:0;background:rgba(20,22,24,.88);display:none;align-items:center;
+  justify-content:center;z-index:9;cursor:zoom-out;padding:32px}
+.lightbox.on{display:flex}
+.lightbox img{max-width:96%;max-height:96%;border:1px solid #555;border-radius:2px}
+
+.foot{margin-top:40px;font-size:11px;color:var(--ink-3);border-top:1px solid var(--rule);padding-top:14px}
+@media(prefers-reduced-motion:reduce){*{animation:none!important;transition:none!important}}
+@media print{
+  .expo,.copy,.shmore{display:none!important}
+  .pp{max-height:none;overflow:visible}
+  .duo{grid-template-columns:minmax(0,1fr)}
+  .shots.clip{max-height:none}
+  .shots.clip::after{display:none}
+  .seggrid,.batches{grid-template-columns:minmax(0,1fr)}
+  .page{max-width:none;padding:0}
+  section.top-sec,.segcard,.batch{page-break-inside:avoid}
+  body{background:#fff}
+}
+</style></head><body>
+<div class="page">
+
+<header class="hd">
+  <h1>尘镜归墟 · 集成样板</h1>
+  <span class="sub">分镜 · 第 1 集</span>
+  <span class="right">
+    <span class="gatepill fail">✗ 质量门 11 / 19</span>
+    <button class="expo" data-name="尘镜归墟-集成样板-storyboard.json">导出 JSON</button>
+  </span>
+</header>
+
+<div class="kpis">
+  <div class="kpi accent"><div class="l">生成段</div><div class="v">2 <small>段</small></div><div class="d">一段一次调用，上限 15 秒</div></div>
+  <div class="kpi"><div class="l">分镜</div><div class="v">4 <small>切</small></div><div class="d">平均 5 秒一切</div></div>
+  <div class="kpi"><div class="l">预估总时长</div><div class="v">0 分 20 秒</div><div class="d">目标 2 分 0 秒</div></div>
+  <div class="kpi"><div class="l">生成批次</div><div class="v">2</div><div class="d">同场景同光照共用环境参考图</div></div>
+  <div class="kpi"><div class="l">台词段</div><div class="v">1 <small>段</small></div><div class="d">其余是纯画面段</div></div>
+</div>
+<div class="galert"><b>✗ 8 项未过</b><span>剧本节拍被恰好一次、按顺序、连续认领（分镜级） — E01 第 1 场第 3–13 拍没人认领；E01 第 2 场第 3–22 拍没人认领</span><span>每集总时长在剧本目标 ±15% 内 — E01 欠 82 秒（20s / 目标 120s）</span><span>景别中文词写进分镜图提示词 — E01-01#1 分镜图提示词缺景别词「中景」；E01-01#2 分镜图提示词缺景别词「特写」；E01-02#1 分镜图提示词缺景别词「中景」；E01-02#2 分镜图提示词缺景别词「特写」</span><span>运镜用 H3 官方词表，且出现在自己的 [Shot k] 段落里 — E01-01#1 在 h3Prompt 里找不到对应的 [Shot 1] 段落；E01-01#2 在 h3Prompt 里找不到对应的 [Shot 2] 段落；E01-02#1 在 h3Prompt 里找不到对应的 [Shot 1] 段落；E01-02#2 在 h3Prompt 里找不到对应的 [Shot 2] 段落</span><span>H3 首行对齐指令由分镜结构推导逐字对账，切点时刻逐个对 — E01-01 首行对齐指令和分镜结构对不上（promptLang=en）；E01-02 首行对齐指令和分镜结构对不上（promptLang=en）</span><span>认领节拍的台词逐字进 H3 提示词的 &lt;d&gt; 块 — E01-02 的 h3Prompt 缺台词「姑娘头回走这条水路吧？我…」的 &lt;d&gt; 块</span><span>H3 提示词语言与设定一致（promptLang=en，正文全英文、骨架 token 官方英文格式） — E01-01 的 h3Prompt 设定英文却在 &lt;d&gt; 台词之外混入了中文；E01-02 的 h3Prompt 设定英文却在 &lt;d&gt; 台词之外混入了中文</span><span>场次／人物／道具对账剧本 — E01-01#1 的 沈砚 不在剧本该场人物里；E01-01#2 的 沈砚 不在剧本该场人物里；E01-02#1 的 苏泠 不在剧本该场人物里；E01-02#2 的 沈砚 不在剧本该场人物里；E01-02#2 的 苏泠 不在剧本该场人物里</span></div>
+
+<section class="top-sec" id="sec-rhythm">
+  <div class="sec-h"><span class="no">01</span><h2>分镜节奏带</h2><span class="note">粗分隔 = 生成段边界 · 段宽 = 分镜时长占比 · 颜色越深景别越近</span></div>
+  <div class="rhythm">
+    <div class="legend"><i><span class="sw" style="background:rgba(138,51,36,0.25)"></span>大远景</i><i><span class="sw" style="background:rgba(138,51,36,0.4)"></span>全景</i><i><span class="sw" style="background:rgba(138,51,36,0.58)"></span>中景</i><i><span class="sw" style="background:rgba(138,51,36,0.78)"></span>特写</i><i><span class="sw" style="background:rgba(138,51,36,1)"></span>大特写</i></div>
+<div class="rrow"><span class="rep">E01</span><div class="rtrack"><span class="rseg" style="width:50%"><a class="seg" href="#seg-E01-01" style="width:25%;background:rgba(138,51,36,0.58)" title="E01-01#1 · 5s · 中景 · Static Shot"></a><a class="seg" href="#seg-E01-01" style="width:25%;background:rgba(138,51,36,0.78)" title="E01-01#2 · 5s · 特写 · Push In"></a></span><span class="rseg" style="width:50%"><a class="seg" href="#seg-E01-02" style="width:25%;background:rgba(138,51,36,0.58)" title="E01-02#1 · 5s · 中景 · Tracking Shot"></a><a class="seg" href="#seg-E01-02" style="width:25%;background:rgba(138,51,36,0.78)" title="E01-02#2 · 5s · 特写 · Static Shot"></a></span></div><span class="rval">2 段 4 切 · 20s</span></div>
+  </div>
+</section>
+
+<section class="top-sec" id="sec-segments">
+  <div class="sec-h"><span class="no">02</span><h2>分集分镜表</h2><span class="note">一段 = 一次生成：主分镜图钉 0.00 秒，子分镜图钉各自切点</span></div>
+<section class="ep" id="ep-1">
+  <header class="ep-h">
+    <span class="ep-n">E01</span>
+    <span class="ep-est">2 段 4 切 · 共 20 秒 / 目标 120 秒</span>
+  </header>
+  <div class="shots clip">
+    <div class="seggrid">
+<article class="segcard" id="seg-E01-01">
+  <header class="seg-h">
+    <b>E01-01</b>
+    <span class="sec-badge">10s · 2 切</span>
+    <span class="chip">S02 S02</span>
+    <span class="chip lite">浓雾清晨</span>
+    <span class="beatsref">第 1 场 第 1–2 拍</span>
+  </header>
+  <div class="fquad"><div class="frame ph fcell"><div class="fcell-h"><b>主分镜图 · #1 未生成</b><button class="copy mini" data-copy="雾中栈桥全景">复制</button></div><span class="fprompt">雾中栈桥全景</span></div>
+<div class="frame ph fcell"><div class="fcell-h"><b>子分镜 2 · #2 未生成</b><button class="copy mini" data-copy="推近腰间石刀与河石">复制</button></div><span class="fprompt">推近腰间石刀与河石</span></div></div>
+  
+  <p class="seg-block"><b>走位</b>沈砚立于浓雾栈桥，腰间石刀与火纹河石随呼吸轻晃</p>
+  <div class="duo">
+    <ol class="cuts">
+<li class="cut">
+  <div class="cut-h">
+    <b>#1</b>
+    <span class="cut-t">0.00s 起 · 5s</span>
+    <span class="cut-sc">中景 · Static Shot</span>
+    
+    <span class="chip">沈砚</span>
+    
+    <button class="copy mini" data-copy="雾中栈桥全景">分镜图提示词</button>
+  </div>
+  <p class="scomp">35mm · 正面平视 · 中心构图 · 视线 前方雾中 · 焦点 沈砚 · 稳定</p>
+  <p class="sact">冷开场：一个年轻女人抱着旧皮箱，在雾里的河岸土路上跑，鞋底踏得水洼直响，箱子搂得死紧。雾把她的背影吞掉。</p>
+</li>
+<li class="cut">
+  <div class="cut-h">
+    <b>#2</b>
+    <span class="cut-t">5.00s 起 · 5s</span>
+    <span class="cut-sc">特写 · Push In</span>
+    
+    <span class="chip">沈砚</span>
+    
+    <button class="copy mini" data-copy="推近腰间石刀与河石">分镜图提示词</button>
+  </div>
+  <p class="scomp">50mm · 正面 · 中心 · 视线 镜头 · 焦点 石刀与河石 · 稳定</p>
+  <p class="sact">跑到头，雾里才露出栈桥，只剩三步能见。老周把篙靠在船帮上，蹲在船头吧嗒旱烟，梆子声闷得像隔了层棉絮。</p>
+</li>
+    </ol>
+    <div class="ppanel">
+      <div class="pp-h">
+        <span class="ptabs"><button class="ptab on" data-i="0">H3 提示词</button><button class="ptab" data-i="1">Seedance 提示词</button></span>
+        <button class="copy" data-copy="雾中栈桥，沈砚青衫独立，镜头正面中景。">复制</button>
+      </div>
+      <pre class="pp on">雾中栈桥，沈砚青衫独立，镜头正面中景。</pre>
+      <pre class="pp">@[图片1] = S02
+@[图片2] = 沈砚
+
+【人物关系与构图逻辑】
+沈砚立于浓雾栈桥，腰间石刀与火纹河石随呼吸轻晃
+
+【镜头1】
+焦距：35mm
+机位：正面平视
+构图：中心构图
+运镜：固定镜头
+景别：中景
+画面：正面中景定格
+台词：{}
+视线落点：前方雾中
+焦点：沈砚
+稳定性：稳定
+
+【镜头2】
+焦距：50mm
+机位：正面
+构图：中心
+运镜：推镜
+景别：特写
+画面：推近特写
+台词：{}
+视线落点：镜头
+焦点：石刀与河石
+稳定性：稳定
+
+&lt;水声、远处橹声&gt;
+
+【约束】
+1. 保持无字幕，避免生成任何文字或字幕</pre>
+    </div>
+  </div>
+  
+</article>
+<article class="segcard" id="seg-E01-02">
+  <header class="seg-h">
+    <b>E01-02</b>
+    <span class="sec-badge">10s · 2 切</span>
+    <span class="chip">S01 S01</span>
+    <span class="chip lite">晨雾</span>
+    <span class="beatsref">第 2 场 第 1–2 拍</span>
+  </header>
+  <div class="fquad"><div class="frame ph fcell"><div class="fcell-h"><b>主分镜图 · #1 未生成</b><button class="copy mini" data-copy="苏泠素蓝纱袍自雾中行来">复制</button></div><span class="fprompt">苏泠素蓝纱袍自雾中行来</span></div>
+<div class="frame ph fcell"><div class="fcell-h"><b>子分镜 2 · #2 未生成</b><button class="copy mini" data-copy="两人对视，玉坠与石刀同框">复制</button></div><span class="fprompt">两人对视，玉坠与石刀同框</span></div></div>
+  
+  <p class="seg-block"><b>走位</b>苏泠自雾里走出，颈间素玉小坠微光</p>
+  <div class="duo">
+    <ol class="cuts">
+<li class="cut">
+  <div class="cut-h">
+    <b>#1</b>
+    <span class="cut-t">0.00s 起 · 5s</span>
+    <span class="cut-sc">中景 · Tracking Shot</span>
+    
+    <span class="chip">苏泠</span>
+    
+    <button class="copy mini" data-copy="苏泠素蓝纱袍自雾中行来">分镜图提示词</button>
+  </div>
+  <p class="scomp">35mm · 侧面跟随 · 三分法 · 视线 沈砚方向 · 焦点 苏泠 · 稳定</p>
+  <p class="sact">舱里坐着两个人。胡二爷的货担占了半条长凳，陆行远靠着舱壁，右手揣在大衣口袋里没动过。</p>
+</li>
+<li class="cut">
+  <div class="cut-h">
+    <b>#2</b>
+    <span class="cut-t">5.00s 起 · 5s</span>
+    <span class="cut-sc">特写 · Static Shot</span>
+    
+    <span class="chip">沈砚</span><span class="chip">苏泠</span>
+    
+    <button class="copy mini" data-copy="两人对视，玉坠与石刀同框">分镜图提示词</button>
+  </div>
+  <p class="scomp">50mm · 正面 · 中心 · 视线 彼此 · 焦点 两人 · 稳定</p>
+  <p class="sline"><b>C04</b>姑娘头回走这条水路吧？我一看一个准。</p>
+</li>
+    </ol>
+    <div class="ppanel">
+      <div class="pp-h">
+        <span class="ptabs"><button class="ptab on" data-i="0">H3 提示词</button><button class="ptab" data-i="1">Seedance 提示词</button></span>
+        <button class="copy" data-copy="苏泠现身，颈间玉坠。">复制</button>
+      </div>
+      <pre class="pp on">苏泠现身，颈间玉坠。</pre>
+      <pre class="pp">@[图片1] = S01
+@[图片2] = 苏泠
+@[图片3] = 沈砚
+
+【人物关系与构图逻辑】
+苏泠自雾里走出，颈间素玉小坠微光
+
+【镜头1】
+焦距：35mm
+机位：侧面跟随
+构图：三分法
+运镜：跟拍
+景别：中景
+画面：侧跟中景
+台词：{}
+视线落点：沈砚方向
+焦点：苏泠
+稳定性：稳定
+
+【镜头2】
+焦距：50mm
+机位：正面
+构图：中心
+运镜：固定镜头
+景别：特写
+画面：双人近景
+台词：{姑娘头回走这条水路吧？我一看一个准。}
+视线落点：彼此
+焦点：两人
+稳定性：稳定
+
+【约束】
+1. 保持无字幕，避免生成任何文字或字幕
+2. 视频全程禁止出现外形、着装、配饰完全一致的人物</pre>
+    </div>
+  </div>
+  
+</article>
+    </div>
+  </div>
+  <button class="shmore">▾ 展开全部段</button>
+</section>
+</section>
+
+<section class="top-sec" id="sec-batches">
+  <div class="sec-h"><span class="no">03</span><h2>生成批次单</h2><span class="note">自动汇总 · 同批段共用同一张环境参考图</span></div>
+  <div class="batches">
+<article class="batch">
+  
+  <header class="batch-h"><b>批次 01</b><span class="chip">S02 S02</span><span class="chip lite">浓雾清晨</span></header>
+  <div class="batch-shots"><a class="chip mono" href="#seg-E01-01">E01-01</a></div>
+  <div class="batch-tv"><span class="chip ok">沈砚·圣经卡✓</span></div>
+  <p class="batch-need">需要：沈砚 的角色设定图</p>
+</article>
+<article class="batch">
+  
+  <header class="batch-h"><b>批次 02</b><span class="chip">S01 S01</span><span class="chip lite">晨雾</span></header>
+  <div class="batch-shots"><a class="chip mono" href="#seg-E01-02">E01-02</a></div>
+  <div class="batch-tv"><span class="chip ok">苏泠·圣经卡✓</span><span class="chip ok">沈砚·圣经卡✓</span></div>
+  <p class="batch-need">需要：苏泠、沈砚 的角色设定图</p>
+</article>
+  </div>
+</section>
+
+<section class="top-sec" id="sec-dialogue">
+  <div class="sec-h"><span class="no">04</span><h2>配音对齐单</h2><span class="note">自动汇总 · TTS 音频对到哪一段的第几切</span></div>
+  <table><thead><tr><th>段 · 切</th><th>说话人</th><th>台词</th><th>台词秒数</th></tr></thead>
+  <tbody>
+<tr><td><a href="#seg-E01-02">E01-02</a> #2</td><td>C04</td><td class="serif">姑娘头回走这条水路吧？我一看一个准。</td><td>4</td></tr>
+  </tbody></table>
+</section>
+
+<section class="top-sec" id="sec-gates">
+  <div class="sec-h"><span class="no">05</span><h2>质量门</h2></div>
+  <ul class="gate">
+  <li class="bad"><span class="m">✗</span><span>剧本节拍被恰好一次、按顺序、连续认领（分镜级）<small>E01 第 1 场第 3–13 拍没人认领；E01 第 2 场第 3–22 拍没人认领</small></span></li>
+  <li class="ok"><span class="m">✓</span><span>每段 0 &lt; 总秒数 ≤ 15（一次生成的上限）</span></li>
+  <li class="ok"><span class="m">✓</span><span>每个分镜 2–5 秒——短剧的注意力节奏</span></li>
+  <li class="ok"><span class="m">✓</span><span>认领节拍的台词装得进分镜秒数</span></li>
+  <li class="bad"><span class="m">✗</span><span>每集总时长在剧本目标 ±15% 内<small>E01 欠 82 秒（20s / 目标 120s）</small></span></li>
+  <li class="ok"><span class="m">✓</span><span>单个分镜同框 ≤ 3 人，超了必须带拆解说明</span></li>
+  <li class="ok"><span class="m">✓</span><span>段号 E01-01 格式、按顺序连号</span></li>
+  <li class="bad"><span class="m">✗</span><span>景别中文词写进分镜图提示词<small>E01-01#1 分镜图提示词缺景别词「中景」；E01-01#2 分镜图提示词缺景别词「特写」；E01-02#1 分镜图提示词缺景别词「中景」；E01-02#2 分镜图提示词缺景别词「特写」</small></span></li>
+  <li class="bad"><span class="m">✗</span><span>运镜用 H3 官方词表，且出现在自己的 [Shot k] 段落里<small>E01-01#1 在 h3Prompt 里找不到对应的 [Shot 1] 段落；E01-01#2 在 h3Prompt 里找不到对应的 [Shot 2] 段落；E01-02#1 在 h3Prompt 里找不到对应的 [Shot 1] 段落；E01-02#2 在 h3Prompt 里找不到对应的 [Shot 2] 段落</small></span></li>
+  <li class="bad"><span class="m">✗</span><span>H3 首行对齐指令由分镜结构推导逐字对账，切点时刻逐个对<small>E01-01 首行对齐指令和分镜结构对不上（promptLang=en）；E01-02 首行对齐指令和分镜结构对不上（promptLang=en）</small></span></li>
+  <li class="bad"><span class="m">✗</span><span>认领节拍的台词逐字进 H3 提示词的 &lt;d&gt; 块<small>E01-02 的 h3Prompt 缺台词「姑娘头回走这条水路吧？我…」的 &lt;d&gt; 块</small></span></li>
+  <li class="bad"><span class="m">✗</span><span>H3 提示词语言与设定一致（promptLang=en，正文全英文、骨架 token 官方英文格式）<small>E01-01 的 h3Prompt 设定英文却在 &lt;d&gt; 台词之外混入了中文；E01-02 的 h3Prompt 设定英文却在 &lt;d&gt; 台词之外混入了中文</small></span></li>
+  <li class="ok"><span class="m">✓</span><span>分镜图提示词中文且非空</span></li>
+  <li class="ok"><span class="m">✓</span><span>视频提示词不含角色名（H3 正文与 Seedance 镜头正文；分镜图提示词直呼其名放行）<small>未提供 outline/cast，本门跳过（视为通过）</small></span></li>
+  <li class="ok"><span class="m">✓</span><span>构图量化字段齐全（每段 blocking；每镜焦距／机位／构图／视线落点／焦点／稳定性）</span></li>
+  <li class="ok"><span class="m">✓</span><span>Seedance 镜头正文中文非空，不写时间、镜头编号、图片引用和协议符号</span></li>
+  <li class="bad"><span class="m">✗</span><span>场次／人物／道具对账剧本<small>E01-01#1 的 沈砚 不在剧本该场人物里；E01-01#2 的 沈砚 不在剧本该场人物里；E01-02#1 的 苏泠 不在剧本该场人物里；E01-02#2 的 沈砚 不在剧本该场人物里；E01-02#2 的 苏泠 不在剧本该场人物里</small></span></li>
+  <li class="ok"><span class="m">✓</span><span>引用的配方存在、必备短语进了分镜图提示词、多格配方连排够格数<small>未挂载配方卡库（--shots &lt;卡片目录&gt;），本门跳过（视为通过）</small></span></li>
+  <li class="ok"><span class="m">✓</span><span>含人镜头的角色已生成十视图身份圣经卡（--char-refs）</span></li>
+</ul>
+  <p class="gsum"><b>8 项未过</b></p>
+</section>
+
+<p class="foot">分镜由模型依据剧本切分：段 = 一次生成（≤15 秒），分镜 = 段内 2–5 秒的剪切，每个分镜一张关键帧图。对齐指令、切点时刻、台词、提示词纪律全部由脚本确定性对账。分镜图出图走 codex，环境与角色设定图当参考图。</p>
+</div>
+
+<div class="lightbox" id="lightbox"><img alt=""></div>
+
+<script type="application/json" id="storyboard-data">{"source":"尘镜归墟 · 集成样板","aspectRatio":"16:9","episodes":[{"ep":1,"segments":[{"id":"E01-01","sceneIndex":1,"blocking":"沈砚立于浓雾栈桥，腰间石刀与火纹河石随呼吸轻晃","soundscape":"水声、远处橹声","music":"","h3Prompt":"雾中栈桥，沈砚青衫独立，镜头正面中景。","cuts":[{"beats":[1,1],"seconds":5,"size":"medium","camera":"Static Shot","characters":["沈砚"],"props":[],"frame":"雾中栈桥全景","shot":"正面中景定格","lens":"35mm","cameraPosition":"正面平视","composition":"中心构图","eyeline":"前方雾中","focus":"沈砚","stability":"stable"},{"beats":[2,2],"seconds":5,"size":"close","camera":"Push In","characters":["沈砚"],"props":[],"frame":"推近腰间石刀与河石","shot":"推近特写","lens":"50mm","cameraPosition":"正面","composition":"中心","eyeline":"镜头","focus":"石刀与河石","stability":"stable"}]},{"id":"E01-02","sceneIndex":2,"blocking":"苏泠自雾里走出，颈间素玉小坠微光","soundscape":"","music":"","h3Prompt":"苏泠现身，颈间玉坠。","cuts":[{"beats":[1,1],"seconds":5,"size":"medium","camera":"Tracking Shot","characters":["苏泠"],"props":[],"frame":"苏泠素蓝纱袍自雾中行来","shot":"侧跟中景","lens":"35mm","cameraPosition":"侧面跟随","composition":"三分法","eyeline":"沈砚方向","focus":"苏泠","stability":"stable"},{"beats":[2,2],"seconds":5,"size":"close","camera":"Static Shot","characters":["沈砚","苏泠"],"props":[],"frame":"两人对视，玉坠与石刀同框","shot":"双人近景","lens":"50mm","cameraPosition":"正面","composition":"中心","eyeline":"彼此","focus":"两人","stability":"stable"}]}]}]}</script>
+<script>
+const L = {"copied":"已复制","failed":"复制失败","show":"▾ 展开全部段","hide":"▴ 收起"};
+
+// 分集分镜表：段卡区默认最多 760px。不超高的集直接放开；超高的集点开/收起
+document.querySelectorAll('.shmore').forEach((btn) => {
+  const zone = btn.previousElementSibling;
+  if (zone.scrollHeight <= 780) {
+    zone.classList.remove('clip');
+    btn.remove();
+    return;
+  }
+  btn.addEventListener('click', () => {
+    const clipped = zone.classList.toggle('clip');
+    btn.textContent = clipped ? L.show : L.hide;
+    if (clipped) zone.closest('.ep').scrollIntoView({ block: 'nearest' });
+  });
+});
+
+// 点图放大（主分镜图 / 子分镜图 / 批次场景图）
+const lb = document.getElementById('lightbox');
+document.addEventListener('click', (e) => {
+  const img = e.target.closest('img.frame, img.subf, img.bimg');
+  if (img) {
+    lb.querySelector('img').src = img.src;
+    lb.classList.add('on');
+    return;
+  }
+  if (e.target.closest('#lightbox')) lb.classList.remove('on');
+});
+document.addEventListener('keydown', (e) => {
+  if (e.key === 'Escape') lb.classList.remove('on');
+});
+
+// 提示词面板：H3 / Seedance 页签，复制键复制当前激活的那一份
+document.addEventListener('click', (e) => {
+  const tab = e.target.closest('.ptab');
+  if (!tab) return;
+  const panel = tab.closest('.ppanel');
+  const i = Number(tab.dataset.i);
+  panel.querySelectorAll('.ptab').forEach((b, k) => b.classList.toggle('on', k === i));
+  panel.querySelectorAll('.pp').forEach((pre, k) => pre.classList.toggle('on', k === i));
+  panel.querySelector('.pp-h .copy').dataset.copy = panel.querySelectorAll('.pp')[i].textContent;
+});
+
+// 复制提示词
+document.addEventListener('click', async (e) => {
+  const btn = e.target.closest('.copy');
+  if (!btn) return;
+  e.preventDefault();
+  const label = btn.textContent;
+  try {
+    await navigator.clipboard.writeText(btn.dataset.copy);
+    btn.textContent = L.copied;
+    btn.dataset.done = '1';
+  } catch {
+    btn.textContent = L.failed;
+  }
+  setTimeout(() => { btn.textContent = label; delete btn.dataset.done; }, 1600);
+});
+
+// 导出：报告自己带着完整的 storyboard.json，下载的是它原样
+document.querySelector('.expo').addEventListener('click', (e) => {
+  const btn = e.currentTarget;
+  const url = URL.createObjectURL(
+    new Blob([document.getElementById('storyboard-data').textContent], { type: 'application/json' }),
+  );
+  const a = Object.assign(document.createElement('a'), { href: url, download: btn.dataset.name });
+  a.click();
+  // 别立刻回收——Safari 会抢在下载读完之前撤掉 blob
+  setTimeout(() => URL.revokeObjectURL(url), 10000);
+});
+</script>
+</body></html>

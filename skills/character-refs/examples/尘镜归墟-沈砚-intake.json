@@ -1,0 +1,70 @@
+{
+  "name": "沈砚",
+  "lang": "zh",
+  "source": "尘镜归墟 · 男主",
+  "identity": {
+    "age": 24,
+    "gender": "male",
+    "en": "A slender young man of about twenty-four, an immortal-cultivator hiding in a mortal town, East-Asian, with a calm and guarded bearing",
+    "text": "二十四岁上下的清瘦青年，隐于凡镇的修士，东亚人，气质沉静而带着戒备",
+    "source": "stated"
+  },
+  "face": {
+    "en": "A narrow, clean-shaven face with a defined jaw, high cheekbones, almond-shaped dark eyes that read as distant, straight black brows, a straight narrow nose, thin lips usually pressed in a line; a faint old scar at the left temple",
+    "text": "瘦长净脸，下颌线分明，颧骨偏高，杏仁形黑眼带着疏离，平直黑眉，鼻梁挺直偏细，薄唇常抿成一线；左额角一道旧疤淡得几乎看不见",
+    "source": "inferred"
+  },
+  "hair": {
+    "en": "Long straight black hair, tied back low with a plain wooden hairpin, a few loose strands at the temples",
+    "text": "黑色直发及肩，以素木簪低低束起，鬓角垂落几缕散发",
+    "source": "inferred"
+  },
+  "build": {
+    "en": "Slim but wiry, stands straight with a restrained posture",
+    "text": "清瘦但筋骨紧实，身姿挺拔而克制",
+    "source": "inferred"
+  },
+  "skin": {
+    "en": "Fair, smooth skin with little sun exposure, no obvious flaws",
+    "text": "白皙少晒，皮肤平滑",
+    "source": "inferred"
+  },
+  "outfit": {
+    "id": "default",
+    "label": "常态 · 青衫",
+    "top": {
+      "en": "a loose slate-grey linen robe with crossed collar and a cloth sash at the waist, a single dark horn button at the throat; at his waist hangs a short stone knife in a worn leather sheath and a single fire-striped river pebble tied by a thin cord",
+      "text": "宽松石板灰麻布直襟长衫，腰间布带束腰，喉下一颗深色角扣；腰间挂一柄短石刀（旧皮鞘）与一枚带细绳的火纹河石",
+      "source": "stated"
+    },
+    "bottom": {
+      "en": "loose dark trousers tucked into soft cloth boots",
+      "text": "深色宽裤，扎进软布靴",
+      "source": "inferred"
+    },
+    "details": [
+      {
+        "slot": "neck",
+        "en": "the crossed linen collar and the single dark horn button at his throat",
+        "text": "直襟交领与喉下那颗深色角扣",
+        "source": "stated"
+      },
+      {
+        "slot": "custom",
+        "id": "stone-knife",
+        "part": "waist",
+        "en": "the short stone knife in its worn leather sheath at his waist, blade edge unpolished, handle bound with dark cord",
+        "text": "腰间短石刀与旧皮鞘，刃口未抛光，柄缠深色绳",
+        "source": "stated"
+      },
+      {
+        "slot": "custom",
+        "id": "river-pebble",
+        "part": "waist",
+        "en": "the single fire-striped river pebble tied by a thin cord at his waist, matte grey stone with thin red veins",
+        "text": "腰间那枚火纹河石，灰哑石身带细红丝纹，细绳系着",
+        "source": "stated"
+      }
+    ]
+  }
+}

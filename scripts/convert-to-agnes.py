@@ -1,0 +1,316 @@
+#!/usr/bin/env python3
+# -*- coding: utf-8 -*-
+"""
+convert-to-agnes.py —— 把 storyboard 的 Seedance/H3 提示词转成 Agnes 自然语言格式。
+
+转换规则：
+  1. 去掉所有协议符号（@[图片N] = ...、【镜头k】、<音效>、（BGM））
+  2. 把结构化字段合并成一段连贯画面描述
+  3. 保留关键信息：景别 / 运镜 / 画面内容 / 台词 / 光影 / 镜头语言
+  4. 参考图引用保留为 "参考图: ..." 行（供 generate-video.py 读取附件）
+  5. 多镜头段落拆成多个 prompt（每个一段，供分段生成或串联）
+
+用法：
+  python convert-to-agnes.py --seedance <seedance.md> [--out <prompt.txt>]
+  python convert-to-agnes.py --h3-dir <E01-01/> [--out <prompt.txt>]
+
+依赖：标准库。AGNES_API_KEY 只在 generate-video.py 里用。
+"""
+import sys
+import os
+import re
+import json
+import argparse
+
+
+def parse_seedance(raw):
+    """解析 Seedance 提示词文本，返回结构化数据。"""
+    lines = raw.strip().split('\n')
+    refs = {}  # @图片N -> label
+    shots = []
+    soundscape = ""
+    music = ""
+    blocking = ""
+    current_shot = None
+
+    ref_pattern = re.compile(r'^@\[图片(\d+)\]\s*=\s*(.+)$')
+    shot_pattern = re.compile(r'^【镜头(\d+)】$')
+    section_pattern = re.compile(r'^【(.+?)】$')
+    field_pattern = re.compile(r'^(焦距|机位|构图|运镜|景别|画面|光影|台词|视线落点|焦点|稳定性|音效)\s*[：:]\s*(.+)$')
+    angle_pattern = re.compile(r'^<(.+)>$')  # 音效
+    music_pattern = re.compile(r'^（(.+)）\s*$')  # BGM（注意中文括号）
+    music_pattern2 = re.compile(r'^\(.*music.*\)$', re.I)
+
+    i = 0
+    while i < len(lines):
+        line = lines[i].strip()
+        if not line:
+            i += 1
+            continue
+
+        m = ref_pattern.match(line)
+        if m:
+            refs[m.group(1)] = m.group(2)
+            i += 1
+            continue
+
+        m = shot_pattern.match(line)
+        if m:
+            if current_shot:
+                shots.append(current_shot)
+            current_shot = {
+                'index': int(m.group(1)),
+                'fields': {},
+                'frame': '',
+                'dialogue': '',
+                'notes': []
+            }
+            i += 1
+            continue
+
+        m = section_pattern.match(line)
+        if m:
+            tag = m.group(1)
+            if tag == '人物关系与构图逻辑':
+                # 读下一行作为 blocking
+                if i + 1 < len(lines):
+                    blocking = lines[i + 1].strip()
+                    i += 2
+                    continue
+            i += 1
+            continue
+
+        m = field_pattern.match(line)
+        if m and current_shot:
+            key, val = m.group(1), m.group(2)
+            current_shot['fields'][key] = val
+            i += 1
+            continue
+
+        m = angle_pattern.match(line)
+        if m:
+            soundscape = m.group(1)
+            i += 1
+            continue
+
+        m = music_pattern.match(line) or music_pattern2.match(line)
+        if m:
+            music = m.group(1)
+            i += 1
+            continue
+
+        # 其他行（可能是自由文本）
+        if current_shot:
+            current_shot['notes'].append(line)
+        i += 1
+
+    if current_shot:
+        shots.append(current_shot)
+
+    return {
+        'refs': refs,
+        'shots': shots,
+        'blocking': blocking,
+        'soundscape': soundscape,
+        'music': music,
+    }
+
+
+def to_agnes_prompt(parsed, segment_id=''):
+    """把解析后的结构转成 Agnes 自然语言提示词。"""
+    parts = []
+
+    # 风格前缀
+    style = "真人电影感，古装仙侠，写实画质，电影级调色，16:9 横画幅，"
+    parts.append(style)
+
+    # 场景与氛围
+    if parsed['blocking']:
+        parts.append(parsed['blocking'])
+    if parsed['soundscape']:
+        parts.append(f"环境音效：{parsed['soundscape']}")
+    if parsed['music']:
+        parts.append(f"背景音乐：{parsed['music']}")
+
+    # 镜头描述
+    for shot in parsed['shots']:
+        fields = shot.get('fields', {})
+        shot_parts = []
+
+        # 景别
+        size = fields.get('景别', '')
+        if size:
+            shot_parts.append(f"{'镜头' if len(parsed['shots']) > 1 else ''}【{size}】")
+
+        # 运镜
+        move = fields.get('运镜', '')
+        if move:
+            shot_parts.append(move)
+
+        # 画面内容
+        frame = fields.get('画面', '') or '\n'.join(shot.get('notes', []))
+        if frame:
+            shot_parts.append(frame)
+
+        # 台词
+        dialogue = fields.get('台词', '').strip('{}')
+        if dialogue and dialogue != '{}':
+            shot_parts.append(f"台词：「{dialogue}」")
+
+        # 镜头语言
+        lens = fields.get('焦距', '')
+        camera = fields.get('机位', '')
+        composition = fields.get('构图', '')
+        lighting = fields.get('光影', '')
+        lang_parts = []
+        if lens: lang_parts.append(f"焦距{lens}")
+        if camera: lang_parts.append(f"机位{camera}")
+        if composition: lang_parts.append(f"构图{composition}")
+        if lighting: lang_parts.append(f"光影{lighting}")
+        if lang_parts:
+            shot_parts.append("、".join(lang_parts))
+
+        if shot_parts:
+            parts.append("；".join(shot_parts) + "。")
+
+    return "\n".join(parts)
+
+
+def to_agnes_with_refs(parsed, segment_id=''):
+    """转成 Agnes 格式，附带参考图列表（供 generate-video.py 使用）。"""
+    prompt = to_agnes_prompt(parsed, segment_id)
+    refs = parsed['refs']
+    return {
+        'prompt': prompt,
+        'refs': refs,  # {图片N: label}
+    }
+
+
+# ── 结构化分镜 → Agnes 自然语言提示词 ──────────────────────────────
+# 供流水线⑦分镜内联生成，免去单独跑 CLI 再回读；逻辑完全复用上面的
+# parse_seedance / to_agnes_prompt，保证与「seedance.md → CLI」路径输出一致。
+SHOT_SIZES_ZH = {
+    'extreme-wide': '大远景', 'wide': '全景', 'medium': '中景',
+    'close': '特写', 'extreme-close': '大特写',
+}
+SEEDANCE_CAMERA = {'Static Shot': '固定镜头', 'Push In': '推镜', 'Pull Out': '拉镜'}
+CAMERA_MOVES_ZH = {
+    'Static Shot': '固定', 'Push In': '推', 'Pull Out': '拉', 'Zoom In': '变焦推',
+    'Zoom Out': '变焦拉', 'Pan Left': '左摇', 'Pan Right': '右摇', 'Truck Left': '左移',
+    'Truck Right': '右移', 'Tilt Up': '仰摇', 'Tilt Down': '俯摇', 'Pedestal Up': '升',
+    'Pedestal Down': '降', 'Arc Shot': '环绕', 'Tracking Shot': '跟拍',
+    'Shake Slightly': '轻微晃动', 'Shake Strongly': '强烈晃动', 'POV': '主观视角',
+    'Roll Clockwise': '顺旋', 'Roll Counterclockwise': '逆旋',
+}
+STABILITY_ZH = {'stable': '稳定', 'slight-shake': '微晃', 'handheld': '手持'}
+
+
+def _agnes_int_pair(v):
+    try:
+        return (int(v[0]), int(v[1]))
+    except Exception:
+        return (0, 0)
+
+
+def build_seedance_markdown(seg, scene=None):
+    """把结构化分镜段（与 novel-storyboard 的 board.json 同构）拼成 Seedance markdown，
+    以便复用下面的 parse_seedance / to_agnes_prompt。"""
+    out = []
+    blocking = (seg.get('blocking') or '').strip()
+    if blocking:
+        out.append('【人物关系与构图逻辑】')
+        out.append(blocking)
+        out.append('')
+    beats_by_index = {}
+    if isinstance(scene, dict):
+        for b in (scene.get('beats') or []):
+            if isinstance(b, dict) and b.get('n') is not None:
+                beats_by_index[b['n']] = b
+    for ci, cut in enumerate(seg.get('cuts') or []):
+        out.append(f'【镜头{ci + 1}】')
+
+        def line(k, v):
+            v = (v or '').strip()
+            if v:
+                out.append(f'{k}：{v}')
+
+        line('焦距', cut.get('lens'))
+        line('机位', cut.get('cameraPosition'))
+        line('构图', cut.get('composition'))
+        cam = cut.get('camera')
+        mv = SEEDANCE_CAMERA.get(cam) or CAMERA_MOVES_ZH.get(cam) or ''
+        if mv:
+            out.append(f'运镜：{mv}')
+        sz = SHOT_SIZES_ZH.get(cut.get('size'), '')
+        if sz:
+            out.append(f'景别：{sz}')
+        shot = (cut.get('shot') or '').strip()
+        if shot:
+            out.append(f'画面：{shot}')
+        line('光影', cut.get('lighting'))
+        frm, to = _agnes_int_pair(cut.get('beats'))
+        dlg = '{}'
+        if frm and to and beats_by_index:
+            spoken = [beats_by_index[b] for b in range(frm, to + 1) if b in beats_by_index]
+            spoken = [b for b in spoken if b.get('kind') == 'line']
+            if spoken:
+                dlg = ' '.join((('以画外音说' if b.get('speaker') == 'VO' else '') + '{' + (b.get('text') or '') + '}') for b in spoken)
+        out.append(f'台词：{dlg}')
+        line('视线落点', cut.get('eyeline'))
+        line('焦点', cut.get('focus'))
+        stab = STABILITY_ZH.get(cut.get('stability'), cut.get('stability') or '')
+        if stab:
+            out.append(f'稳定性：{stab}')
+        out.append('')
+    soundscape = (seg.get('soundscape') or '').strip()
+    music = (seg.get('music') or '').strip()
+    if soundscape:
+        out.append(f'<{soundscape}>')
+    if music:
+        out.append(f'（{music}）')
+    return '\n'.join(out)
+
+
+def agnes_prompt_from_segment(seg, scene=None):
+    """直接对结构化分镜段生成 Agnes 自然语言提示词（无需先落盘 seedance.md 再 CLI 转换）。"""
+    md = build_seedance_markdown(seg, scene)
+    return to_agnes_prompt(parse_seedance(md))
+
+
+def main():
+    ap = argparse.ArgumentParser(description='把 Seedance/H3 提示词转成 Agnes 格式')
+    ap.add_argument('--seedance', help='Seedance 提示词文件路径（seedance.md）')
+    ap.add_argument('--h3-dir', help='H3 提示词目录（段文件夹，含 prompt.md）')
+    ap.add_argument('--out', help='输出文件路径（默认 stdout）')
+    args = ap.parse_args()
+
+    if args.seedance:
+        with open(args.seedance, encoding='utf-8') as f:
+            raw = f.read()
+        parsed = parse_seedance(raw)
+        result = to_agnes_with_refs(parsed, os.path.basename(args.seedance))
+    elif args.h3_dir:
+        prompt_file = os.path.join(args.h3_dir, 'prompt.md')
+        if not os.path.exists(prompt_file):
+            print(f"错误：{prompt_file} 不存在", file=sys.stderr)
+            sys.exit(1)
+        with open(prompt_file, encoding='utf-8') as f:
+            raw = f.read()
+        # H3 格式与 Seedance 类似，也走同一解析器
+        parsed = parse_seedance(raw)
+        result = to_agnes_with_refs(parsed, os.path.basename(args.h3_dir))
+    else:
+        print("错误：必须指定 --seedance 或 --h3-dir", file=sys.stderr)
+        sys.exit(1)
+
+    output = json.dumps(result, ensure_ascii=False, indent=2)
+    if args.out:
+        with open(args.out, 'w', encoding='utf-8') as f:
+            f.write(output)
+        print(f"✓ 已写入 {args.out}", file=sys.stderr)
+    else:
+        print(output)
+
+
+if __name__ == '__main__':
+    main()

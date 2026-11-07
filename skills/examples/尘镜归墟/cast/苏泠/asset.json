@@ -1,0 +1,74 @@
+{
+  "name": "苏泠",
+  "source": "尘镜归墟 · 女主",
+  "lang": "zh",
+  "layers": {
+    "identity": {
+      "age": 21,
+      "gender": "female",
+      "en": "A young woman of about twenty-one, an immortal-cultivator, East-Asian, gentle in manner but with hidden resolve",
+      "text": "二十一岁上下的年轻女子，修士，东亚人，温婉之下藏着决断",
+      "source": "stated"
+    },
+    "face": {
+      "en": "An oval face with soft contours, large clear dark eyes, slender arched brows, a small straight nose, naturally pale lips, a faint beauty mark at the right corner of the mouth",
+      "text": "鹅蛋脸，轮廓柔和，清亮大眼，纤细弯眉，鼻小挺直，唇色偏淡，右嘴角一粒淡痣",
+      "source": "inferred"
+    },
+    "hair": {
+      "en": "Long straight black hair parted in the middle, half pinned up with a silver hairpin, the rest falling past the shoulders",
+      "text": "黑色直发中分，半绾起以银簪固定，余发垂过肩",
+      "source": "inferred"
+    },
+    "build": {
+      "en": "Slim and graceful, with a quiet upright posture",
+      "text": "苗条婀娜，身姿安静而端正",
+      "source": "inferred"
+    },
+    "skin": {
+      "en": "Pale, smooth, fair skin, no obvious flaws",
+      "text": "白皙细腻，少瑕疵",
+      "source": "inferred"
+    }
+  },
+  "outfits": {
+    "default": {
+      "label": "常态 · 素裙",
+      "top": {
+        "en": "a flowing pale-blue gauze robe with crossed collar, a slender silver chain at the neck bearing a small plain jade pendant that rests at the collarbone",
+        "text": "飘逸淡蓝纱袍，交领，颈间一条细银链坠着一枚素玉小坠，停在锁骨",
+        "source": "stated"
+      },
+      "bottom": {
+        "en": "a long pale skirt with a soft train, soft cloth slippers",
+        "text": "淡色长裙带轻曳裙摆，软布鞋",
+        "source": "inferred"
+      },
+      "details": [
+        {
+          "slot": "custom",
+          "id": "jade-pendant",
+          "part": "neck",
+          "en": "the slender silver chain at the neck and the small plain jade pendant resting at the collarbone, matte white jade, no carving",
+          "text": "颈间细银链与锁骨处那枚素玉小坠，哑光白玉，无雕工",
+          "source": "stated"
+        }
+      ],
+      "overrides": {},
+      "look": {
+        "id": "xianxia-cinematic",
+        "label": {
+          "zh": "仙侠古风真人电影感",
+          "en": "Xianxia costume drama",
+          "ja": "仙侠時代劇"
+        },
+        "medium": "photo",
+        "style": "A real photograph with a xianxia costume-drama cinematic look: gufeng makeup and hairpiece, intricate fabric with dark patterns and real weave, jade with soft translucency; filmic grade, gentle grain, motivated soft key.",
+        "clean": "Plain pale neutral backdrop (rice-white / soft grey), evenly lit. Exactly one person in gufeng costume, no extra props, no text, no watermark.",
+        "neg": "CGI, 3D render, digital painting, illustration, anime, manga, cartoon, 2d, drawing, sketch, airbrushed skin, smooth plastic skin, waxy skin, doll face, beauty filter, overly symmetrical face, oversharpened, HDR, glossy, over-saturated, flat lighting, porcelain skin, big anime eyes, watercolor, oil painting"
+      },
+      "views": {},
+      "upgrades": []
+    }
+  }
+}

@@ -1,0 +1,738 @@
+#!/usr/bin/env python3
+# -*- coding: utf-8 -*-
+"""
+⑧ 第三分支：分镜关键帧出图器（agnes-image-2.5-flash，多参考图合成）。
+
+把 storyboard.json 里每个 cut 落成一张关键帧：
+  - 参考图 1：场景图（scene-props/S0x.png）
+  - 参考图 2..n：该 cut 出场角色的定妆图（close 用 face-front，其余用 front-full）
+  - 提示词由 cut 的 frame / shot / lens / cameraPosition / composition / eyeline / focus
+    拼装，并注入角色卡的外貌与服装描述，保证同一套画风与人物。
+
+用法：
+  python agnes_keyframes.py --storyboard <storyboard.json> --refs <character-refs> \
+      --scenes <scene-props> --outdir <keyframes/ep1> --ep 1 [--cut E01-01:2] [--force]
+
+依赖：标准库 + AGNES_API_KEY + HTTPS_PROXY。
+"""
+import sys
+import os
+import re
+import json
+import time
+import base64
+import hashlib
+import argparse
+import urllib.request
+import urllib.error
+from pathlib import Path
+from PIL import Image
+
+
+# ── @角色名 精确注入 ─────────────────────────────────────
+# 提示词里写「@沈砚 持刀立于廊下」，后端解析出角色名 → 只注入该角色的圣经卡/参考图。
+# 比整目录 --refs 注入精确：每镜只带出场角色的参考图，避免多角色参考图互相干扰导致
+# 角色外观偏移。无 @ 时回退到 cut.characters + 名称匹配（向后兼容）。
+def parse_at_names(text):
+    """从提示词抽取 @角色名 标记，返回去重后的名字列表（不含 @）。"""
+    if not text:
+        return []
+    toks = re.findall(r"@([^\s@，。、；：！？,.;:!?（）()\[\]【】\"'“”‘’/\\]+)", text)
+    out = []
+    for t in toks:
+        t = t.strip()
+        if t and t not in out:
+            out.append(t)
+    return out
+
+
+def _name_hit(tok, nm):
+    if not tok or not nm:
+        return False
+    return tok == nm or tok in nm or nm in tok
+
+
+class KeyframeTaskRecorder:
+    """可选：把每镜头生成记录写入 SQLite tasks 表（失败静默，不依赖也能跑）。"""
+    def __init__(self, db_path, job_id):
+        self.conn = None
+        if db_path and job_id:
+            try:
+                import sqlite3
+                self.conn = sqlite3.connect(db_path)
+                self.conn.execute("PRAGMA journal_mode=WAL")
+                self.job_id = job_id
+            except Exception:
+                self.conn = None
+
+    def record(self, shot_key, action, status, error=None, retries=0, output_path=None):
+        if self.conn is None:
+            return
+        try:
+            now = time.time()
+            cur = self.conn.execute(
+                "SELECT id,retries FROM tasks WHERE job_id=? AND shot_key=? AND action=?",
+                (self.job_id, shot_key, action))
+            row = cur.fetchone()
+            if row:
+                tid, prev = row
+                self.conn.execute(
+                    "UPDATE tasks SET status=?,error=?,retries=?,output_path=?,updated_at=? WHERE id=?",
+                    (status, error, max(int(prev or 0), retries), output_path, now, tid))
+            else:
+                self.conn.execute(
+                    "INSERT INTO tasks(job_id,shot_key,action,status,error,retries,output_path,created_at,updated_at) "
+                    "VALUES(?,?,?,?,?,?,?,?,?)",
+                    (self.job_id, shot_key, action, status, error, retries, output_path, now, now))
+            self.conn.commit()
+        except Exception:
+            pass
+
+    def close(self):
+        try:
+            if self.conn:
+                self.conn.close()
+        except Exception:
+            pass
+
+# ── 配置驱动：复用 provider_gen 的 profile + 多 key 池 + 故障转移机制 ──
+# 这样关键帧就不再是「硬编码直连 agnes」，而是：
+#   1) 读 config/models.json 的 defaults.image_profile（默认，当前=media-gateway-image 即本机 8788 免 key 网关）；
+#   2) 主模型失败自动切到备用 profile（默认 agnes，带多 key 池 → 自动轮询）。
+# 参考图协议按引擎分流：agnes / media-gateway → extra_body.image；ark / openai → 顶层 image。
+THIS_FILE = Path(__file__).resolve()
+CHARREFS_DIR = THIS_FILE.parent            # skills/character-refs/scripts
+SKILLS_DIR_KF = CHARREFS_DIR.parent       # skills/character-refs
+PROJ_ROOT_KF = SKILLS_DIR_KF.parent.parent # shuohao-studio-next
+SCRIPTS_KF = PROJ_ROOT_KF / "scripts"
+if str(SCRIPTS_KF) not in sys.path:
+    sys.path.insert(0, str(SCRIPTS_KF))
+from provider_gen import (build_provider, KeyPool, load_pool_for_profile,
+                          PLACEHOLDER_KEYS, _extract_image_bytes, is_reachable)
+
+MODELS_FILE_KF = PROJ_ROOT_KF / "config" / "models.json"
+MODEL = "agnes-image-2.5-flash"
+
+SIZE_CN = {"wide": "远景", "medium": "中景", "close": "特写"}
+
+# 景别强制指令：参考图容易把构图拉回全景，必须用文字把景别钉死
+FRAMING = {
+    "wide": "景别＝远景／全景：先交代完整环境，环境占画面主体，人物全身或大半个身子入画，可偏小；不要特写。",
+    "medium": "景别＝中景：镜头推到人物腰部以上，人物占据画面高度三分之二以上，只拍上半身与手部；不要全身，不要远景，不要让环境占主体，不要把人物拍小。",
+    "close": "景别＝特写：只拍人物面部与肩颈，头部占据画面高度的三分之二以上，眼睛与表情是画面重点，背景强烈虚化只剩色块与光斑；不要中景，不要全身，不要远景。",
+}
+
+# 画面文本里的泛称 → 角色 id（分镜常写「少女」「少年」而不写姓名）
+# 注意：不放「宗主」→C03，因为「青阳宗主殿」含「宗主」会误注入玄衡叟；
+#       玄衡叟改用其本名匹配（name loop 已覆盖），避免主殿镜头被错加人物。
+# 泛称 → 角色 id 的映射**不能写死**：旧版把「少女→C02(如意)」「弟子→C06」硬编码，
+# 换一本小说后这些 id 指向别人，画面就会凭空多出不相干角色。
+# 现在留空表，改为「角色名前 2 字命中」动态匹配（见 pick_cids），跨题材通用。
+ALIAS = []
+
+# 角色 id -> 角色名（与 character-refs 目录名一致）
+CID_NAME = {
+    "C01": "平安",
+    "C02": "如意",
+    "C03": "玄衡叟",
+    "C04": "执法长老",
+    "C05": "夺念死士",
+    "C06": "青阳宗弟子群",
+    "C07": "长老堂",
+}
+
+NEG = (
+    "拼贴, 分屏, 多格漫画, 多画面, 白底, 纯白背景, 影棚背景, 灰色背景, 背景留白, "
+    "文字, 字幕, 台词, 水印, logo, 边框, 签名, "
+    "重复人物, 同一个人出现两次, 双胞胎, 克隆人, 镜像人物, "
+    "第三人, 第三个人, 额外人物, 多余人物, 旁观者, 路人, 路人甲乙, "
+    "额外老者, 额外年轻人, 额外深蓝色衣袍的人, 凭空出现的人物, 画外多余人物, "
+    "群体里多出来的人, 分身, 重复脸, 两个相同的人, 两个长得一样的人, "
+    "多余肢体, 畸形手指, 六指, 断肢, "
+    "卡通, 动漫, 插画, 3D渲染, CG感, 塑料皮肤, 磨皮, 网红脸, "
+    "过曝, 过饱和, 低质量, 模糊, 噪点"
+)
+
+# 空镜专用否定（仅 n==0 镜头追加，避免误禁正常镜头里的人物）
+EMPTY_NEG = "人物, 人影, 人形, 人形剪影, 雕像人物, 远处身影, 任何人, 人群"
+
+# 角色级硬约束（覆盖分镜 frame 文本里与定妆照冲突或会带偏的措辞）
+CHAR_OVERRIDE = {
+    "C01": "服装必须为灰蓝粗布长衫（绝非灰白、纯白或浅灰）；黑发低束的青年，绝非老者、光头或中年人；为正常人类，无利爪、兽爪或妖化特征。",
+    "C06": "群像：同框数名年轻男弟子，明确为「一名白衣弟子 + 数名深蓝/玄色弟子服弟子」的组合，白衣者立于人群之中；不得全员同色或只出现单一种颜色。",
+}
+
+
+def _load_models_kf():
+    try:
+        return json.loads(MODELS_FILE_KF.read_text(encoding="utf-8"))
+    except Exception:
+        return {}
+
+
+def _resolve_key_pool_kf(name):
+    """agnes 等需 key 的 profile：优先 credentials.json（解密），其次 AGNES_API_KEY 环境变量（排除 local 占位）。"""
+    try:
+        pool = load_pool_for_profile(name)
+    except Exception:
+        pool = None
+    if pool:
+        return pool
+    envk = os.environ.get("AGNES_API_KEY", "")
+    if envk and envk != "local" and envk not in PLACEHOLDER_KEYS:
+        return KeyPool([envk])
+    return None
+
+
+def build_keyframe_providers(profile_arg, fallback_arg):
+    """构造关键帧出图的 provider 链（故障转移顺序）。
+
+    顺序 = [主 profile] + [备用 profile]。
+    主 profile 默认读 config/models.json 的 defaults.image_profile（当前=media-gateway-image，本机 8788 免 key）；
+    备用默认 agnes（带多 key 池，自动轮询）。
+    注意：本地网关（media-gateway）做一次连通性探针，挂了直接跳过，不浪费每帧重试。
+    """
+    models = _load_models_kf()
+    profiles = (models.get("profiles") or {})
+    defaults = (models.get("defaults") or {})
+    primary = profile_arg or defaults.get("image_profile") or "agnes"
+    fo = (models.get("failover") or {})
+    explicit = fo.get("image_order") or []
+    if explicit:
+        fallbacks = [f for f in explicit if f and f != primary]
+    else:
+        fb = [f.strip() for f in (fallback_arg or "").split(",") if f.strip()]
+        fallbacks = fb if fb else ["agnes"]
+    chain = []
+    seen = set()
+    for name in [primary] + fallbacks:
+        if not name or name in seen:
+            continue
+        seen.add(name)
+        p = profiles.get(name)
+        if not p or not p.get("image"):
+            sys.stderr.write("  [provider] 跳过 %s（无 image 配置）\n" % name)
+            continue
+        prov = p.get("provider", name)
+        if prov == "media-gateway":
+            # 本地网关免 key；先探针，挂了直接跳过（避免每帧 80s 重试浪费）
+            base = (p.get("api_base") or "").rstrip("/")
+            if not is_reachable(base, timeout=3):
+                sys.stderr.write("  [provider] 跳过 %s（网关 %s 不可达）\n" % (name, base))
+                continue
+            pool = KeyPool(["__local_gateway__"])
+        else:
+            pool = _resolve_key_pool_kf(name)
+            if not pool:
+                sys.stderr.write("  [provider] 跳过 %s（无可用 key）\n" % name)
+                continue
+        try:
+            chain.append(build_provider(name, "image", models, pool, None))
+        except Exception as e:
+            sys.stderr.write("  [provider] 跳过 %s：%s\n" % (name, e))
+    return chain
+
+
+def gen_with_fallback(providers, dead, prompt, neg, size, refs_b64):
+    """对 providers 逐个尝试；主模型失败（含网关不可达）自动切下一个，不干等。
+    dead 集合跨帧共享：某 provider 一旦失败就标记，后续帧直接跳过，省时间。"""
+    last = None
+    for idx, prov in enumerate(providers):
+        if idx in dead:
+            continue
+        try:
+            sys.stderr.write("  模型[%d/%d]: %s\n" % (idx + 1, len(providers), type(prov).__name__))
+            return prov.generate_with_refs(prompt, neg, size, refs_b64)
+        except Exception as e:
+            last = e
+            sys.stderr.write("  [failover] %s 失败：%s；切换下一个\n" % (type(prov).__name__, str(e)[:160]))
+            dead.add(idx)
+    raise last or RuntimeError("所有图片模型均失败")
+
+
+def b64_file(path):
+    with open(path, "rb") as f:
+        return base64.b64encode(f.read()).decode()
+
+
+def load_cid_map(refs_dir):
+    """从产物目录动态构建 角色id → 角色名 的映射。
+
+    旧版把本题材的角色（C01=平安、C02=如意…）写死在 CID_NAME 里，
+    换一本小说跑时 id 会全部错位：分镜说 C01，脚本却去挂「平安」的定妆图，
+    于是画面里出现的是上一部戏的人。这里优先读 Web 端产出的 characters/cast.json。
+    """
+    root = os.path.dirname(os.path.abspath(refs_dir.rstrip("/\\")))
+    for cand in (os.path.join(root, "characters", "cast.json"),
+                 os.path.join(refs_dir, "cast.json")):
+        if not os.path.exists(cand):
+            continue
+        try:
+            d = json.load(open(cand, encoding="utf-8"))
+            m = {}
+            for c in (d.get("characters") or []):
+                cid, nm = c.get("id"), c.get("name")
+                if cid and nm and os.path.isdir(os.path.join(refs_dir, nm)):
+                    m[cid] = nm
+            if m:
+                return m
+        except Exception:
+            pass
+    # 兜底：按目录名排序编号（至少不会把别人挂错成主角）
+    try:
+        names = sorted(d for d in os.listdir(refs_dir)
+                       if os.path.isdir(os.path.join(refs_dir, d)))
+        return {"C%02d" % (i + 1): n for i, n in enumerate(names)}
+    except OSError:
+        return dict(CID_NAME)
+
+
+def load_char_meta(refs_dir):
+    """读每个角色 asset.json，抽取外貌/服装描述（与出定妆图时的措辞保持一致）。"""
+    meta = {}
+    for cid, name in CID_NAME.items():
+        ap = os.path.join(refs_dir, name, "asset.json")
+        if not os.path.exists(ap):
+            continue
+        a = json.load(open(ap, encoding="utf-8"))
+        layers = a.get("layers") or {}
+        outfit = (a.get("outfits") or {}).get("default") or {}
+        meta[cid] = {
+            "name": name,
+            "cid": cid,
+            "dir": os.path.join(refs_dir, name),
+            "identity": (layers.get("identity") or {}).get("en", ""),
+            "face": (layers.get("face") or {}).get("en", ""),
+            "hair": (layers.get("hair") or {}).get("en", ""),
+            "build": (layers.get("build") or {}).get("en", ""),
+            "skin": (layers.get("skin") or {}).get("en", ""),
+            "top": (outfit.get("top") or {}).get("en", ""),
+            "bottom": (outfit.get("bottom") or {}).get("en", ""),
+            "details": [d.get("en", "") for d in (outfit.get("details") or []) if d.get("en")],
+        }
+    return meta
+
+
+def char_block(m):
+    bits = [b for b in (m["identity"], m["face"], m["hair"], m["build"], m["skin"]) if b]
+    cloth = "；".join([b for b in (m["top"], m["bottom"]) if b])
+    det = "，".join([d for d in m["details"] if d])
+    s = "- %s：%s。" % (m["name"], "，".join(bits))
+    if cloth:
+        s += "着装：%s。" % cloth
+    if det:
+        s += "细节：%s。" % det
+    return s
+
+
+def _is_mob(m):
+    """群体角色判定：资产里有 mob-sheet 成员表，或 member-01..N 成员视图，或 intake.group 标记为群体。"""
+    try:
+        a = json.load(open(os.path.join(m["dir"], "asset.json"), encoding="utf-8"))
+        views = (a.get("outfits") or {}).get("default", {}).get("views") or {}
+        if "mob-sheet" in views:
+            return True
+        if any(k.startswith("member-") for k in views):
+            return True
+        return bool((a.get("intake") or {}).get("group"))
+    except Exception:
+        return False
+
+
+def pick_char_ref(m, size, key=None):
+    """特写用 face-front 锁脸；中景/远景用 front-full 锁全身服装。
+    返回 (参考图路径, meta) 元组；meta 可能含 mob/focal/n（群体角色专用）。
+    群体角色优先返回合成单张成员表 mob-sheet（仅占 1 张参考图额度）；
+    key 非空时按 key 哈希算出「本镜以第 k 张脸为主」的 focal 索引，供出图提示词注入，
+    让同一群演在不同镜头呈现不同面貌，解决「一堆人一个模子刻出来」的一眼假。"""
+    order = ["face-front", "front-full"] if size == "close" else ["front-full", "face-front"]
+    ap = os.path.join(m["dir"], "asset.json")
+    a = json.load(open(ap, encoding="utf-8"))
+    views = (a.get("outfits") or {}).get("default", {}).get("views") or {}
+    # 群体角色：优先用合成单张成员表（只占 1 张参考图额度）
+    sheet = views.get("mob-sheet")
+    if sheet:
+        vers = sheet.get("versions") or []
+        fp = os.path.join(m["dir"], vers[-1].get("file", "")) if vers else None
+        if fp and os.path.exists(fp):
+            n = int((a.get("mob") or {}).get("sheetCount", 0) or 0)
+            focal = None
+            if n and key is not None:
+                focal = int(hashlib.md5(str(key).encode("utf-8")).hexdigest(), 16) % n
+            return fp, {"mob": True, "focal": focal, "n": n}
+    # 兼容旧逻辑：member-* 视图存在时仍按 key 轮选不同成员参考图
+    member_keys = sorted(k for k in views if k.startswith("member-"))
+    if member_keys and key is not None:
+        idx = int(hashlib.md5(str(key).encode("utf-8")).hexdigest(), 16) % len(member_keys)
+        for v in [member_keys[idx], *order]:
+            slot = views.get(v) or {}
+            vers = slot.get("versions") or []
+            if not vers:
+                continue
+            fp = os.path.join(m["dir"], vers[-1].get("file", ""))
+            if os.path.exists(fp):
+                return fp, {}
+    for v in order:
+        slot = views.get(v) or {}
+        vers = slot.get("versions") or []
+        if not vers:
+            continue
+        cur = slot.get("current")
+        chosen = None
+        for item in vers:
+            if cur is not None and item.get("v") == cur:
+                chosen = item
+                break
+        chosen = chosen or vers[-1]
+        fp = os.path.join(m["dir"], chosen.get("file", ""))
+        if os.path.exists(fp):
+            return fp, {}
+    return None, {}
+
+
+def char_roster(m):
+    """逐人特征描述，帮模型区分不同角色、防止克隆/幻觉。"""
+    bits = []
+    if m.get("identity"):
+        bits.append(m["identity"])
+    if m.get("face"):
+        bits.append("面容：" + m["face"])
+    if m.get("hair"):
+        bits.append("发型：" + m["hair"])
+    if m.get("build"):
+        bits.append(m["build"])
+    cloth = "；".join([b for b in (m.get("top"), m.get("bottom")) if b])
+    if cloth:
+        bits.append("着装：" + cloth)
+    return "- %s：%s。" % (m["name"], " ".join(bits))
+
+
+def build_prompt(cut, seg, scene_name, lighting, chars, ref_notes, has_scene=True, extra_neg=""):
+    lines = []
+    size = cut.get("size", "medium")
+    lines.append("写实电影感剧照，真人实拍质感，电影级调色，16:9 横画幅。")
+    lines.append("【景别（必须严格遵守）】" + FRAMING.get(size, FRAMING["medium"]))
+    lines.append("【画面】%s" % cut.get("frame", ""))
+    lines.append(
+        "【镜头语言】%s；%s；%s；%s；视线 %s；对焦 %s；稳定度 %s。"
+        % (
+            cut.get("camera", ""),
+            cut.get("lens", ""),
+            cut.get("cameraPosition", ""),
+            cut.get("composition", ""),
+            cut.get("eyeline", ""),
+            cut.get("focus", ""),
+            cut.get("stability", ""),
+        )
+    )
+    if has_scene:
+        lines.append(
+            "【场景】%s（%s）。环境严格参考场景参考图，保留其建筑结构、材质、光位方向与整体色调。"
+            % (scene_name, lighting)
+        )
+    else:
+        lines.append(
+            "【场景】%s（%s）。背景为该场景的强烈虚化版本，只保留其色调、光位方与建筑轮廓，不要出现白底或影棚灰底。"
+            % (scene_name, lighting)
+        )
+    if ref_notes:
+        lines.append("【参考图对应】" + "；".join(ref_notes) + "。")
+    n = len(chars)
+    if n == 0:
+        lines.append("【人物数量】本镜头画面中恰好有 0 个人物。")
+        lines.append(
+            "【人物】本镜头为纯环境空镜，画面中绝对空无一人，没有任何人物、人影、人形剪影、"
+            "雕像人物或远处身影；只呈现场景空间、建筑结构与光影氛围。"
+        )
+    else:
+        lines.append("【人物数量】本镜头画面中恰好有 %d 个人物，绝不多于也不少于此数，"
+                     "不含任何旁观者、路人、额外老者或额外年轻人。" % n)
+        lines.append("【人物（长相、年龄、发型、服装必须与各自参考图 100%% 一致，不得换脸换装）】")
+        for m in chars:
+            lines.append(char_roster(m))
+            ov = CHAR_OVERRIDE.get(m.get("cid"))
+            if ov:
+                lines.append("  · 锁定：%s" % ov)
+        if n == 1:
+            only = chars[0]["name"]
+            lines.append("画面中只有「%s」一人，绝不可出现第二张脸、第二个人物、克隆或分身；"
+                         "除「%s」外画面里不得有任何其他人。" % (only, only))
+            if chars[0].get("cid") != "C05":
+                lines.append("「%s」为正常人类，双手是普通人类双手，画面中严禁出现利爪、兽爪、妖化或非人特征。" % only)
+        else:
+            names = "、".join(m["name"] for m in chars)
+            lines.append("画面中恰好是上述 %d 人（%s），每人各出现一次，一一对应，"
+                         "不得重复、不得克隆、不得凭空多出第三人（尤其不得多出深蓝色衣袍的老者或年轻人）。" % (n, names))
+    lines.append(
+        "【服装锁定】所有人物服装颜色与款式以各自参考定妆照为准；"
+        "若画面描述文字与定妆照服装有冲突，一律以定妆照为准，忽略描述文字里的服装措辞。"
+    )
+    lines.append(
+        "【光影】电影级布光，贴合场景光源方向；浅景深；真实皮肤质感与布料褶皱；空气中有细微尘埃与光晕。"
+    )
+    lines.append(
+        "【再次强调景别】这一帧必须是「%s」——%s"
+        % (SIZE_CN.get(size, size), FRAMING.get(size, FRAMING["medium"]).split("：", 1)[-1])
+    )
+    lines.append(
+        "【硬性要求】单幅完整画面，不是拼贴、不是分屏、不是多格；背景必须是场景实景，"
+        "绝对不要纯白或影棚灰底；人物解剖完整、无多余肢体；画面内无任何字幕、文字、水印、边框、logo；"
+        "人物数量严格等于上述【人物数量】，多一人少一人都算错误。"
+    )
+    out = "\n".join(lines)
+    if extra_neg:
+        out += "\n【额外避免（本镜头专用）】" + extra_neg + "。"
+    return out
+
+
+def normalize_16x9(path, tw=1280, th=720):
+    im = Image.open(path).convert("RGB")
+    w, h = im.size
+    tgt = tw / th
+    if w / h > tgt:
+        nw = int(round(h * tgt))
+        x = (w - nw) // 2
+        im = im.crop((x, 0, x + nw, h))
+    else:
+        nh = int(round(w / tgt))
+        y = (h - nh) // 2
+        im = im.crop((0, y, w, y + nh))
+    im = im.resize((tw, th), Image.LANCZOS)
+    im.save(path, optimize=True)
+
+
+def make_thumb(src, dst, max_w=400):
+    """生成 400px 宽缩略图（webp）。已存在则跳过。失败静默返回 False。"""
+    if os.path.exists(dst):
+        return True
+    try:
+        im = Image.open(src).convert("RGB")
+        w, h = im.size
+        if w <= max_w:
+            im.save(dst, "WEBP", quality=82)
+            return True
+        nh = int(round(h * max_w / w))
+        im = im.resize((max_w, nh), Image.LANCZOS)
+        im.save(dst, "WEBP", quality=82)
+        return True
+    except Exception as e:
+        sys.stderr.write("  缩略图生成失败 %s: %s\n" % (os.path.basename(dst), e))
+        return False
+
+
+def main():
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--storyboard", required=True)
+    ap.add_argument("--refs", required=True)
+    ap.add_argument("--scenes", required=True)
+    ap.add_argument("--outdir", required=True)
+    ap.add_argument("--ep", type=int, default=1)
+    ap.add_argument("--cut", nargs="+", default=None, help="只出指定 cut，如 E01-01:2；可多个，支持 --cut E01-01:1 E01-02:3")
+    ap.add_argument("--force", action="store_true")
+    ap.add_argument("--size", default="1280x720")
+    ap.add_argument("--gap", type=float, default=4.0, help="每张之间间隔秒数，降低队列压力")
+    ap.add_argument("--profile", default=None,
+                    help="图片 profile（默认读 config/models.json 的 defaults.image_profile；当前=media-gateway-image 即本机 8788 免 key 网关）")
+    ap.add_argument("--fallback-profiles", default="",
+                    help="备用 profile（逗号分隔），主模型失败自动切换；默认 agnes（带多 key 池，自动轮询）")
+    ap.add_argument("--jobdb", default=None,
+                    help="可选：SQLite 任务库路径，写入每镜头 task 记录（pending/running/failed/success + 错误 + 重试次数 + 产出路径），供「重试失败」使用")
+    ap.add_argument("--job-id", default=None, help="可选：任务 ID（与 --jobdb 配合）")
+    args = ap.parse_args()
+    rec = KeyframeTaskRecorder(args.jobdb, args.job_id)
+
+    # 配置驱动的 provider 链：默认 profile 在前（当前=8788 免 key），agnes 在后（带 key 自动轮询）。
+    providers = build_keyframe_providers(args.profile, args.fallback_profiles)
+    if not providers:
+        sys.stderr.write("无任何可用图片模型（默认 profile 与 agnes 均不可用）\n")
+        sys.exit(2)
+    sys.stderr.write("关键帧出图链：%s\n" % " → ".join(type(p).__name__ for p in providers))
+    dead = set()  # 跨帧共享：失败过的 provider 后续帧直接跳过
+
+    sb = json.load(open(args.storyboard, encoding="utf-8"))
+    ep = None
+    for e in sb.get("episodes", []):
+        if e.get("ep") == args.ep:
+            ep = e
+            break
+    if not ep:
+        sys.stderr.write("找不到第 %d 集\n" % args.ep)
+        sys.exit(2)
+
+    # sceneIndex -> scene 元信息
+    scene_meta = {}
+    for s in ep.get("seedScenes", []):
+        scene_meta[s["sceneIndex"]] = {"sceneId": s.get("sceneId"), "lighting": s.get("lighting", "")}
+    # 场景中文名从 art-seed 取
+    scene_names = {}
+    art_p = os.path.join(os.path.dirname(args.scenes.rstrip("/\\")), "art", "art-seed.json")
+    if os.path.exists(art_p):
+        art = json.load(open(art_p, encoding="utf-8"))
+        scene_names = {s["id"]: s.get("name", s["id"]) for s in art.get("scenes", [])}
+
+    global CID_NAME
+    CID_NAME = load_cid_map(args.refs)
+    meta = load_char_meta(args.refs)
+    os.makedirs(args.outdir, exist_ok=True)
+    manifest_path = os.path.join(args.outdir, "manifest.json")
+    manifest = {}
+    if os.path.exists(manifest_path):
+        manifest = json.load(open(manifest_path, encoding="utf-8"))
+
+    only_cuts = []  # list of (seg_id, idx|None)
+    if args.cut:
+        for c in args.cut:
+            sp, _, ip = c.partition(":")
+            only_cuts.append((sp.strip(), int(ip) if ip.strip() else None))
+
+    def _cut_selected(seg_id, ci):
+        if not only_cuts:
+            return True
+        for s, i in only_cuts:
+            if s == seg_id and (i is None or i == ci):
+                return True
+        return False
+
+    total, done, skipped, failed = 0, 0, 0, 0
+    for seg in ep.get("segments", []):
+        if only_cuts and not any(s == seg["id"] for s, _ in only_cuts):
+            continue
+        sm = scene_meta.get(seg.get("sceneIndex"), {})
+        scene_id = sm.get("sceneId")
+        lighting = sm.get("lighting", "")
+        scene_name = scene_names.get(scene_id, scene_id or "")
+        scene_img = os.path.join(args.scenes, "%s.png" % scene_id) if scene_id else None
+
+        for ci, cut in enumerate(seg.get("cuts", []), start=1):
+            if not _cut_selected(seg["id"], ci):
+                continue
+            total += 1
+            key = "%s-c%d" % (seg["id"], ci)
+            out_png = os.path.join(args.outdir, key + ".png")
+            if os.path.exists(out_png) and not args.force:
+                skipped += 1
+                rec.record(key, "keyframe_gen", "success", output_path=out_png)
+                make_thumb(out_png, out_png[:-4] + "_thumb.webp")
+                print("· 跳过已存在 %s" % key, flush=True)
+                continue
+
+            cids = [c for c in (cut.get("characters") or []) if c in meta]
+            # 从画面描述里补出未列入 characters 但确实在场的人物（保证服装/长相锁定）
+            # 【硬约束】所有补充进来的 cid 必须真的在 meta 里有资产：
+            # ⑥ 若某角色 intake-check 失败（如 cast/执法长老/asset.json 从未生成），
+            # CID_NAME 仍会有它，旧版补进来后 chars=[meta[c]...] 直接 KeyError 崩掉整集。
+            frame_txt = cut.get("frame") or ""
+            for cid, nm in CID_NAME.items():
+                if len(cids) >= 2:
+                    break
+                if cid in cids or cid not in meta:
+                    continue
+                # 全长命中，或名字前 2 字命中（画面常写「沈砚」而 cast 里是「沈砚之」）
+                if nm and (nm in frame_txt or (len(nm) > 2 and nm[:2] in frame_txt)):
+                    cids.append(cid)
+            for word, cid in ALIAS:
+                if len(cids) >= 2:
+                    break
+                if cid not in meta:
+                    continue
+                if cid not in cids and word in frame_txt:
+                    cids.append(cid)
+            # @角色名 精确注入：提示词含 @名 时，只注入这些角色的参考图（避免多角色互相干扰）
+            at_names = parse_at_names("%s %s %s" % (frame_txt, cut.get("shot") or "", cut.get("dlg") or ""))
+            if at_names:
+                matched = [cid for cid, nm in CID_NAME.items()
+                           if cid in meta and nm and any(_name_hit(t, nm) for t in at_names)]
+                if matched:
+                    cids = matched
+                    sys.stderr.write("  @角色名 命中：%s\n" % "、".join(CID_NAME[c] for c in matched))
+            chars = [meta[c] for c in cids]
+            # 群体角色判定：用于注入「人群脸各异」指令 + 按镜头轮选不同成员参考图
+            has_mob = any(_is_mob(m) for m in chars)
+
+            ref_imgs, ref_notes = [], []
+            # 特写不喂场景图：场景图会把构图拉回全景，特写背景本就强虚化
+            has_scene = cut.get("size") != "close" and bool(scene_img) and os.path.exists(scene_img or "")
+            if has_scene:
+                ref_imgs.append(scene_img)
+                ref_notes.append("图1 = 场景「%s」" % scene_name)
+            focal_hints = []
+            for m in chars:
+                # 【变量名切勿改成 meta】meta 是 main() 里 load_char_meta() 返回的
+                # 「cid → 角色资产」字典，下一个 cut 还要用；早前写成 `fp, meta = ...`
+                # 会把角色字典覆盖成 pick_char_ref 的 focal 信息，第二张帧立刻
+                # KeyError: 'C02'，E01-E10 十集关键帧全挂（实测 9499f21f）。
+                fp, ref_meta = pick_char_ref(m, cut.get("size", "medium"), key)
+                if fp:
+                    ref_imgs.append(fp)
+                    ref_notes.append("图%d = 人物「%s」定妆照" % (len(ref_imgs) + 1, m["name"]))
+                    if ref_meta.get("focal") is not None:
+                        focal_hints.append((m["name"], ref_meta["focal"], ref_meta["n"]))
+
+            prompt = build_prompt(cut, seg, scene_name, lighting, chars, ref_notes, has_scene,
+                                  extra_neg=(EMPTY_NEG if not chars else ""))
+            # 群体镜头：明确告诉出图模型背景人群由多名面貌/年龄/身材各异的群众组成，
+            # 避免「一堆人一个模子刻出来」的一眼假（与 pick_char_ref 的成员轮选互为表里）。
+            if has_mob:
+                prompt += ("；背景人群由多名面貌、年龄、身材各异的群众组成，每人长相、发型、神态各不相同，"
+                           "切勿让画面中多人共用同一张脸或同一五官")
+                if focal_hints:
+                    bits = []
+                    for nm, f, nn in focal_hints:
+                        bits.append("「%s」以参考图里的第 %d 张面孔为主（共 %d 张各异面孔，编号见参考图）"
+                                    % (nm, f + 1, nn))
+                    prompt += "；" + "，".join(bits)
+            # 参考图转 base64（provider 按引擎决定放 extra_body.image 还是顶层 image）
+            refs_b64 = [b64_file(p) for p in ref_imgs] if ref_imgs else []
+            full_prompt = prompt + " | Avoid: " + NEG
+
+            print("→ %s [%s/%s] %s chars=%s refs=%d" % (
+                key, seg["id"], cut.get("size"), cut.get("shot", "")[:40],
+                ",".join(m["name"] for m in chars) or "空镜", len(ref_imgs)), flush=True)
+            t0 = time.time()
+            rec.record(key, "keyframe_gen", "running")
+            try:
+                raw = gen_with_fallback(providers, dead, full_prompt, "", args.size, refs_b64)
+                with open(out_png, "wb") as f:
+                    f.write(raw)
+                normalize_16x9(out_png)
+                make_thumb(out_png, out_png[:-4] + "_thumb.webp")
+                dt = time.time() - t0
+                done += 1
+                rec.record(key, "keyframe_gen", "success", output_path=out_png)
+                print("  ✓ %s %.0fs %d bytes" % (key, dt, os.path.getsize(out_png)), flush=True)
+                manifest[key] = {
+                    "key": key,
+                    "seg": seg["id"],
+                    "cut": ci,
+                    "sceneId": scene_id,
+                    "sceneName": scene_name,
+                    "lighting": lighting,
+                    "size": cut.get("size"),
+                    "camera": cut.get("camera"),
+                    "lens": cut.get("lens"),
+                    "cameraPosition": cut.get("cameraPosition"),
+                    "composition": cut.get("composition"),
+                    "focus": cut.get("focus"),
+                    "characters": [m["name"] for m in chars],
+                    "frame": cut.get("frame"),
+                    "shot": cut.get("shot"),
+                    "bears": cut.get("beats"),
+                    "refs": [os.path.relpath(p, args.outdir).replace("\\", "/") for p in ref_imgs],
+                    "file": os.path.basename(out_png),
+                    "prompt": prompt,
+                    "seconds": cut.get("seconds"),
+                }
+                json.dump(manifest, open(manifest_path, "w", encoding="utf-8"), ensure_ascii=False, indent=2)
+            except Exception as e:
+                failed += 1
+                rec.record(key, "keyframe_gen", "failed", error=str(e)[:500])
+                print("  ✗ %s 失败：%s" % (key, e), flush=True)
+            time.sleep(args.gap)
+
+    rec.close()
+    print("\n=== 完成：成功 %d，跳过 %d，失败 %d（共 %d）===" % (done, skipped, failed, total))
+    print("manifest: %s" % manifest_path)
+
+
+if __name__ == "__main__":
+    main()

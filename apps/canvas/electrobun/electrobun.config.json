@@ -1,0 +1,20 @@
+{
+  "appName": "shuohao-canvas",
+  "productName": "分镜画布",
+  "version": "1.0.0",
+  "identifier": "ai.shuohao.studio.canvas",
+  "windows": [
+    {
+      "name": "main",
+      "title": "分镜画布 · Toonflow 式无限画布",
+      "width": 1280,
+      "height": 800,
+      "minWidth": 800,
+      "minHeight": 600,
+      "entry": "app/window.tsx",
+      "preload": "app/preload.ts",
+      "backgroundColor": "#1f2430"
+    }
+  ],
+  "build": { "outDir": "dist", "icon": "app/icon.png" }
+}

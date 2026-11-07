@@ -1,0 +1,1031 @@
+#!/usr/bin/env python3
+# -*- coding: utf-8 -*-
+"""
+provider_gen.py —— 统一的图片/视频生成层，支持多模型 profile + 多 key 随机分配。
+
+设计要点：
+  * 从 config/models.json 取 profile 的 api_base / endpoint / model_id；
+  * 从 webapp/credentials.json 取该 profile 的多 key 池（enc: 密文自动解密）；
+  * 每次「生成一张图 / 一个视频」都随机挑一个 key（KeyPool.pick()），
+    因此同一批生成里每张图、每个视频可能用不同 key；
+  * provider 适配：agnes(图+视频) / openai(图) / seedance(视频,fal) / minimax(视频) / comfyui(无key,本地)。
+
+用法：
+  # 图片：读 art.json 的场景/道具，逐个出图并写回 image.sheet
+  python3 provider_gen.py image --profile openai --art art.json --outdir scene-props
+
+  # 视频：给定提示词文本生成视频
+  python3 provider_gen.py video --profile seedance --prompt "..." --out video.mp4 --duration 6
+
+  # 也可显式传参（绕过 profile）：
+  python3 provider_gen.py image --api-base https://api.openai.com/v1 \
+      --endpoint /v1/images/generations --model gpt-image-2 --api-key sk-xxx \
+      --art art.json --outdir out
+
+密文算法与服务端 server.py 完全一致（SHA-256-CTR，纯标准库）。
+"""
+import sys
+import os
+import json
+import time
+import base64
+import hashlib
+import random
+import argparse
+import urllib.request
+import urllib.error
+import urllib.parse
+from pathlib import Path
+
+# ── 路径 ──────────────────────────────────────────────
+HERE = Path(__file__).resolve().parent
+PROJECT_ROOT = HERE.parent
+MODELS_FILE = PROJECT_ROOT / "config" / "models.json"
+CREDENTIALS_FILE = PROJECT_ROOT / "webapp" / "credentials.json"
+
+# ── 密文(key 存储) ───────────────────────────────────
+PLACEHOLDER_KEYS = {"", "test", "sk-test123", "fal-test"}
+MASTER_KEY_ENV = "SHUOHAO_MASTER_KEY"
+
+# 免 key 即可用的引擎（本地/内网服务，出图/出视频不依赖外部 key 池）。
+# 这些 provider 的适配器根本不发送 Authorization 头，因此空 key 池（拟造一个非空占位池）
+# 即可让其进入故障转移链并被真实调用。
+KEYLESS_PROVIDERS = ("media-gateway", "comfyui_local")
+KEYLESS_PLACEHOLDER = "__keyless__"
+
+# ── 单次生成的总时限预算 ────────────────────────────────
+# 历史上「网关队列重试 262s + 客户端 429 退避 150s + 异步轮询 800s」
+# 全都串在一个 provider 里，而 server.py 每段只给 300s → 第一个模型就把
+# 整段预算吃光，后面所有 fallback 从来没被走到，90 段视频全军覆没。
+# 现在由 CLI --max-wait 设一个绝对 deadline，所有 provider 与等待共享，
+# 超预算立即失败并让 fallback 有机会切换（server 的 timeout 只作兜底）。
+_DEADLINE = None
+NON_RETRYABLE_429 = {
+    "insufficient_quota", "insufficient_user_quota", "quota_exhausted",
+    "no_capacity", "billing_hard_limit_reached", "all_upstream_unavailable",
+}
+
+
+class QuotaExhausted(RuntimeError):
+    """上游明确「配额耗尽 / 无可用上游」：重试无意义，应立即切下一个模型或熔断。"""
+
+
+def _remaining():
+    if _DEADLINE is None:
+        return float("inf")
+    return _DEADLINE - time.time()
+
+
+def _budget_sleep(sec):
+    """轮询等待也要扣预算；不够等就直接失败，别把整段时间烧光。"""
+    rem = _remaining()
+    if rem <= sec:
+        raise RuntimeError("生成预算耗尽（还需等待 %ds，仅剩 %.0fs）" % (sec, max(0, rem)))
+    time.sleep(sec)
+
+
+def _keymaterial(master, salt, length):
+    out = b""
+    i = 0
+    while len(out) < length:
+        out += hashlib.sha256(master.encode("utf-8") + salt + i.to_bytes(4, "big")).digest()
+        i += 1
+    return out[:length]
+
+
+def encrypt_secret(plaintext, master):
+    import os as _os
+    salt = _os.urandom(16)
+    data = plaintext.encode("utf-8")
+    ks = _keymaterial(master, salt, len(data))
+    ct = bytes(a ^ b for a, b in zip(data, ks))
+    return "enc:" + base64.b64encode(salt + ct).decode("ascii")
+
+
+def decrypt_secret(token, master):
+    blob = base64.b64decode(token[4:])
+    salt, ct = blob[:16], blob[16:]
+    ks = _keymaterial(master, salt, len(ct))
+    return bytes(a ^ b for a, b in zip(ct, ks)).decode("utf-8")
+
+
+def resolve_key(raw):
+    if not raw:
+        return ""
+    if isinstance(raw, str) and raw.startswith("enc:"):
+        master = os.environ.get(MASTER_KEY_ENV, "") or ""
+        if not master:
+            return ""
+        try:
+            return decrypt_secret(raw, master)
+        except Exception:
+            return ""
+    return raw
+
+
+class KeyPool:
+    def __init__(self, keys):
+        self._keys = [k for k in keys if k]
+
+    def pick(self):
+        if not self._keys:
+            return ""
+        if len(self._keys) == 1:
+            return self._keys[0]
+        return random.choice(self._keys)
+
+    def __bool__(self):
+        return bool(self._keys)
+
+    def __len__(self):
+        return len(self._keys)
+
+
+# ── HTTP 工具 ────────────────────────────────────────
+def _http(method, url, payload=None, headers=None, timeout=300, tries=4):
+    import ssl
+    last = None
+    for i in range(tries):
+        rem = _remaining()
+        if rem <= 0:
+            raise RuntimeError("生成预算耗尽（max-wait），停止重试")
+        # 单次请求也受预算约束，避免 urlopen 自己挂满 300s 把 fallback 机会吃光
+        req_timeout = max(1, min(timeout, rem))
+        data = json.dumps(payload).encode("utf-8") if payload is not None else None
+        req = urllib.request.Request(url, data=data, headers=headers or {}, method=method)
+        try:
+            with urllib.request.urlopen(req, timeout=req_timeout) as resp:
+                raw = resp.read()
+                try:
+                    return json.loads(raw.decode("utf-8"))
+                except Exception:
+                    return {"_raw": raw}
+        except urllib.error.HTTPError as e:
+            body = e.read().decode("utf-8", "replace")
+            last = "HTTP %s: %s" % (e.code, body[:300])
+            etype = ""
+            retry_after = 0
+            try:
+                err = json.loads(body).get("error") or {}
+                etype = str(err.get("type") or "")
+                retry_after = int(err.get("retry_after_sec") or 0)
+            except Exception:
+                pass
+            # 网关在「配额耗尽 / 无可用上游」时返回的 429 是终态，退避重试只会白等；
+            # 立即抛专用异常，让故障转移链切到下一个模型（或让上层熔断）。
+            if e.code == 429 and etype in NON_RETRYABLE_429:
+                raise QuotaExhausted(last)
+            if e.code in (429, 503):
+                wait = min(15 * (i + 1), 150)
+                # 网关会在 503 里给出精确的 key 冷却剩余（retry_after_sec）。
+                # 服务端已明确说「1s 后再来」时别按 15s 退避下限硬等；
+                # 说「冷却 120s」时也别 15s 就去撞墙。以服务端值为准，封顶 150s。
+                if retry_after > 0:
+                    wait = min(retry_after, 150)
+                if wait >= _remaining():
+                    raise RuntimeError("需等待 %ds 才能重试，预算仅剩 %.0fs，停止等待"
+                                       % (wait, max(0, _remaining())))
+                sys.stderr.write("  限流 %s，%ds 后重试(%d/%d)\n" % (e.code, wait, i + 1, tries))
+                time.sleep(wait)
+                continue
+            raise
+        except Exception as e:
+            last = str(e)
+            w = 8 * (i + 1)
+            if w >= _remaining():
+                raise RuntimeError("网络错误后需等待 %ds，预算不足：%s" % (w, last))
+            time.sleep(w)
+    raise RuntimeError("HTTP 重试耗尽: %s" % last)
+
+
+def _download(url, headers, timeout=600):
+    req = urllib.request.Request(url, headers=headers or {})
+    with urllib.request.urlopen(req, timeout=timeout) as resp:
+        return resp.read()
+
+
+def _extract_image_bytes(resp, headers):
+    """从生成响应里取出图片字节：b64_json → url → saved.local_path → 顶层 url。"""
+    resp = resp or {}
+    items = resp.get("data") or []
+    if items and items[0].get("b64_json"):
+        return base64.b64decode(items[0]["b64_json"])
+    if items and items[0].get("url"):
+        return _download(items[0]["url"], headers)
+    saved = resp.get("saved") or []
+    if saved and saved[0].get("local_path"):
+        fp = Path(saved[0]["local_path"])
+        if fp.exists():
+            return fp.read_bytes()
+    top = resp.get("url")
+    if top:
+        return _download(top, headers)
+    raise RuntimeError("图片接口返回无图像: %s" % json.dumps(resp, ensure_ascii=False)[:300])
+
+
+# ── provider 适配器 ──────────────────────────────────
+class ImageProvider:
+    """图片生成基类。子类实现 _post(prompt, neg, size) -> bytes。"""
+    kind = "image"
+
+    def __init__(self, api_base, model_id, endpoint, pool):
+        self.api_base = api_base.rstrip("/")
+        self.model_id = model_id
+        self.endpoint = endpoint
+        self.pool = pool
+
+    def generate(self, prompt, neg, size):
+        key = self.pool.pick()
+        return self._generate_with_key(key, prompt, neg, size)
+
+    def _generate_with_key(self, key, prompt, neg, size):
+        raise NotImplementedError
+
+
+class AgnesImageProvider(ImageProvider):
+    def _generate_with_key(self, key, prompt, neg, size):
+        url = self.api_base + "/" + self.endpoint.lstrip("/")
+        full = prompt + ((" | Avoid: " + neg) if neg else "")
+        # 不要强制 response_format=b64_json：agnes 图片接口在该模型上强制内联会返回
+        # 空的 b64_json（同时也不给 url）。不传该字段时 agnes 会返回可用的 url，下面走 url 分支下载。
+        payload = {"model": self.model_id, "prompt": full, "size": size, "n": 1}
+        headers = {"Authorization": "Bearer " + key, "Content-Type": "application/json"}
+        resp = _http("POST", url, payload, headers, timeout=180)
+        return _extract_image_bytes(resp, headers)
+
+    def generate_with_refs(self, prompt, neg, size, refs_b64):
+        """带参考图生成（关键帧用）。agnes 参考图走 extra_body.image；强制 b64_json 直接拿字节。"""
+        url = self.api_base + "/" + self.endpoint.lstrip("/")
+        full = prompt + ((" | Avoid: " + neg) if neg else "")
+        payload = {"model": self.model_id, "prompt": full, "size": size, "n": 1,
+                   "response_format": "b64_json"}
+        if refs_b64:
+            payload["extra_body"] = {"image": refs_b64}
+        key = self.pool.pick()
+        headers = {"Authorization": "Bearer " + key, "Content-Type": "application/json"}
+        resp = _http("POST", url, payload, headers, timeout=180)
+        return _extract_image_bytes(resp, headers)
+
+
+class OpenAIImageProvider(ImageProvider):
+    def _generate_with_key(self, key, prompt, neg, size):
+        url = self.api_base + "/" + self.endpoint.lstrip("/")
+        full = prompt + ((" | Avoid: " + neg) if neg else "")
+        payload = {"model": self.model_id, "prompt": full, "size": size, "n": 1, "response_format": "b64_json"}
+        headers = {"Authorization": "Bearer " + key, "Content-Type": "application/json"}
+        resp = _http("POST", url, payload, headers, timeout=180)
+        return _extract_image_bytes(resp, headers)
+
+    def generate_with_refs(self, prompt, neg, size, refs_b64):
+        """OpenAI 兼容：参考图放顶层 image（数组）。"""
+        url = self.api_base + "/" + self.endpoint.lstrip("/")
+        full = prompt + ((" | Avoid: " + neg) if neg else "")
+        payload = {"model": self.model_id, "prompt": full, "size": size, "n": 1, "response_format": "b64_json"}
+        if refs_b64:
+            payload["image"] = refs_b64
+        key = self.pool.pick()
+        headers = {"Authorization": "Bearer " + key, "Content-Type": "application/json"}
+        resp = _http("POST", url, payload, headers, timeout=180)
+        return _extract_image_bytes(resp, headers)
+
+class ArkImageProvider(ImageProvider):
+    """火山方舟 豆包 Seedream 系列。图生图参考图放顶层 image（URL/base64 数组）；
+    文生图用 size 字段（2K/1024x1024 等）。本适配器用于场景/道具出图（纯文生图，不带参考图）。"""
+    def _generate_with_key(self, key, prompt, neg, size):
+        url = self.api_base + "/" + self.endpoint.lstrip("/")
+        full = prompt + ((" | Avoid: " + neg) if neg else "")
+        sz = size or "2K"
+        if sz not in ("2K", "4K") and not sz.startswith("2048") and not sz.startswith("1024"):
+            sz = "2K"
+        payload = {"model": self.model_id, "prompt": full, "n": 1, "size": sz, "response_format": "url"}
+        headers = {"Authorization": "Bearer " + key, "Content-Type": "application/json"}
+        resp = _http("POST", url, payload, headers, timeout=180)
+        return _extract_image_bytes(resp, headers)
+
+    def generate_with_refs(self, prompt, neg, size, refs_b64):
+        """火山 Seedream：参考图放顶层 image（数组）。"""
+        url = self.api_base + "/" + self.endpoint.lstrip("/")
+        full = prompt + ((" | Avoid: " + neg) if neg else "")
+        sz = size or "2K"
+        if sz not in ("2K", "4K") and not sz.startswith("2048") and not sz.startswith("1024"):
+            sz = "2K"
+        payload = {"model": self.model_id, "prompt": full, "n": 1, "size": sz, "response_format": "url"}
+        if refs_b64:
+            payload["image"] = refs_b64
+        key = self.pool.pick()
+        headers = {"Authorization": "Bearer " + key, "Content-Type": "application/json"}
+        resp = _http("POST", url, payload, headers, timeout=180)
+        return _extract_image_bytes(resp, headers)
+
+
+class MediaGatewayImageProvider(ImageProvider):
+    """本地 media-gateway 图片服务（8788）。OpenAI/Agnes 兼容 /v1/images/generations。
+
+    关键差异（与视频网关不同）：8788 会把入站 Authorization 头**原样转发**给上游
+    （智谱/agnes/pollinations）。若转发的是一个失效/任意 key，上游直接 401。只有「请求不带
+    Authorization 头」时，网关才会回落到自身配置的上游 key 出图。因此本适配器**永远不发送
+    Authorization 头**——这与 MediaGatewayVideoProvider（任意非空 key 即可）的策略相反。
+
+    响应可能含：data[].url / data[].b64_json / saved[].local_path / 顶层 url。
+    """
+    def _generate_with_key(self, key, prompt, neg, size):
+        url = self.api_base + "/" + self.endpoint.lstrip("/")
+        full = prompt + ((" | Avoid: " + neg) if neg else "")
+        payload = {"model": self.model_id, "prompt": full, "size": size, "n": 1}
+        # 关键：本地网关免 key，不带 Authorization 头，由网关自身上游 key 出图
+        headers = {"Content-Type": "application/json"}
+        resp = _http("POST", url, payload, headers, timeout=180)
+        return _extract_image_bytes(resp, headers)
+
+    def generate_with_refs(self, prompt, neg, size, refs_b64):
+        """本地网关带参考图：8788 默认转发到 agnes（agnes-image-2.5-flash），参考图走 extra_body.image。"""
+        url = self.api_base + "/" + self.endpoint.lstrip("/")
+        full = prompt + ((" | Avoid: " + neg) if neg else "")
+        payload = {"model": self.model_id, "prompt": full, "size": size, "n": 1,
+                   "response_format": "b64_json"}
+        if refs_b64:
+            payload["extra_body"] = {"image": refs_b64}
+        headers = {"Content-Type": "application/json"}
+        resp = _http("POST", url, payload, headers, timeout=180)
+        return _extract_image_bytes(resp, headers)
+
+
+def is_reachable(base_url, timeout=3):
+    """轻量连通性检查：网关挂了就不浪费每帧重试。返回 True/False。"""
+    try:
+        req = urllib.request.Request(base_url, method="GET")
+        with urllib.request.urlopen(req, timeout=timeout) as _:
+            return True
+    except Exception:
+        return False
+
+
+# ── ComfyUI 动态 checkpoint ──────────────────────────
+# ComfyUI 是工作流引擎，没有「某个模型 id」的概念：用户在界面里加载的 checkpoint
+# 才决定能出什么图。历史代码把 ckpt_name 写死成 your_image_model.safetensors /
+# your_video_model.safetensors 占位符，导致 /prompt 必然 400 —— 本机实测 ComfyUI
+# 真实加载的是 sd_xl_base_1.0.safetensors，换成它 POST 立刻 200。
+# 运行时探测真实列表并缓存（每次 ③b/⑨ 都是新进程，不会读到过期状态）。
+_COMFY_CKPT_CACHE = {}
+
+
+def _comfy_ckpt(api_base):
+    """返回 ComfyUI 当前已加载的第一个 checkpoint 名；未启动/未加载时抛可读错误。
+
+    ComfyUI 在 SDXL 推理期间 /object_info 也会明显变慢甚至超时（本机 6GB 卡实测），
+    所以给 20s 超时 + 3 次退避重试，避免「服务明明活着、只是忙」被误判成不可用。
+    """
+    base = api_base.rstrip("/")
+    if base in _COMFY_CKPT_CACHE:
+        return _COMFY_CKPT_CACHE[base]
+    last = None
+    for attempt in range(3):
+        try:
+            req = urllib.request.Request(base + "/object_info/CheckpointLoaderSimple", method="GET")
+            with urllib.request.urlopen(req, timeout=20) as r:
+                d = json.load(r)
+            node = (d.get("CheckpointLoaderSimple") or {}).get("input") or {}
+            opts = (node.get("required") or {}).get("ckpt_name") or []
+            cps = [c for c in (opts[0] if opts and isinstance(opts[0], list) else [])
+                   if isinstance(c, str) and c.strip()]
+            if not cps:
+                raise RuntimeError("ComfyUI 未加载任何 checkpoint（/object_info 返回空 ckpt_name）")
+            pick = cps[0]
+            sys.stderr.write("  [comfyui] 使用已加载 checkpoint: %s（共 %d 个）\n" % (pick, len(cps)))
+            _COMFY_CKPT_CACHE[base] = pick
+            return pick
+        except RuntimeError:
+            raise
+        except Exception as e:
+            last = e
+            if attempt < 2:
+                sys.stderr.write("  [comfyui] /object_info 第 %d 次超时（可能正在推理），2s 后重试\n" % (attempt + 1))
+                time.sleep(2)
+    raise RuntimeError("ComfyUI 未启动、未加载模型或正忙无法读取 checkpoint（%s）；"
+                       "可稍后单步重跑 ③b" % str(last)[:160])
+
+
+class ComfyUIImageProvider(ImageProvider):
+    """ComfyUI 是本地工作流引擎，无 key。checkpoint 名运行时从 /object_info 探测。"""
+    def _generate_with_key(self, key, prompt, neg, size):
+        url = self.api_base.rstrip("/") + "/prompt"
+        # size 形如 "1280x720" = 宽x高。旧代码写成 h,w = split() 再 height=h/width=w，
+        # 把宽当高、高当宽，场景图会变成 720x1280 竖版 —— 必须按 w,h 解。
+        w, h = (size.split("x") + ["1024", "1024"])[:2]
+        ckpt = _comfy_ckpt(self.api_base)  # 占位符会 400；用界面里真实加载的模型
+        workflow = {
+            "3": {"class_type": "KSampler", "inputs": {"seed": int(time.time()) % 1_000_000_000, "steps": 20, "cfg": 7.0, "sampler_name": "euler", "scheduler": "normal", "denoise": 1.0, "model": ["5", 0], "positive": ["6", 0], "negative": ["7", 0], "latent_image": ["10", 0]}},
+            "5": {"class_type": "CheckpointLoaderSimple", "inputs": {"ckpt_name": ckpt}},
+            "6": {"class_type": "CLIPTextEncode", "inputs": {"text": prompt, "clip": ["5", 1]}},
+            "7": {"class_type": "CLIPTextEncode", "inputs": {"text": neg or "worst quality, low quality", "clip": ["5", 1]}},
+            "10": {"class_type": "EmptyLatentImage", "inputs": {"batch_size": 1, "height": int(h), "width": int(w)}},
+            "11": {"class_type": "VAEDecode", "inputs": {"samples": ["3", 0], "vae": ["5", 2]}},
+            "12": {"class_type": "SaveImage", "inputs": {"images": ["11", 0]}},
+        }
+        resp = _http("POST", url, {"prompt": workflow}, {}, timeout=300)
+        pid = resp.get("prompt_id")
+        if not pid:
+            raise RuntimeError("ComfyUI 无 prompt_id: %s" % json.dumps(resp)[:300])
+        # 轮询历史
+        for _ in range(60):
+            hist = _http("GET", self.api_base.rstrip("/") + "/history/" + pid, None, {}, timeout=30)
+            if pid in hist:
+                outs = hist[pid].get("outputs", {})
+                for node in outs.values():
+                    if "images" in node:
+                        im = node["images"][0]
+                        view = "%s/view?filename=%s&subfolder=%s&type=%s" % (
+                            self.api_base.rstrip("/"), im.get("filename"), im.get("subfolder", ""), im.get("type", "output"))
+                        return _download(view, {})
+            _budget_sleep(3)
+        raise RuntimeError("ComfyUI 轮询超时")
+
+
+class VideoProvider:
+    kind = "video"
+
+    def __init__(self, api_base, model_id, endpoint, pool):
+        self.api_base = api_base.rstrip("/")
+        self.model_id = model_id
+        self.endpoint = endpoint
+        self.pool = pool
+        # 首帧参考图（data URL）。None = 纯文生视频。
+        # 用途：把 ③b 出的场景图作为首帧，锁住同一场景在不同分镜里的空间与光比，
+        # 否则「同一座演武台」在十段视频里会长出十种样子。
+        self.ref_image = None
+
+    def set_ref_image(self, path):
+        """载入首帧参考图；文件不存在就静默保持纯文本模式。"""
+        if not path:
+            return False
+        try:
+            fp = Path(path)
+            if not fp.exists() or not fp.is_file():
+                return False
+            ext = (fp.suffix.lower().lstrip(".") or "png")
+            if ext == "jpg":
+                ext = "jpeg"
+            b64 = base64.b64encode(fp.read_bytes()).decode("ascii")
+            self.ref_image = "data:image/%s;base64,%s" % (ext, b64)
+            return True
+        except Exception:
+            self.ref_image = None
+            return False
+
+    def generate(self, prompt, duration, resolution, aspect):
+        key = self.pool.pick()
+        if self.ref_image:
+            try:
+                return self._generate_with_key(key, prompt, duration, resolution, aspect)
+            except QuotaExhausted:
+                # 配额耗尽是终态，换一种入参再打一次只会白烧预算
+                raise
+            except Exception as e:
+                # 首帧模式失败（部分模型/账号不支持 image 模式）→ 自动回落纯文本，
+                # 不让「一张参考图不被接受」把整段视频作废。
+                print("[warn] 首帧模式失败，回落文生视频：%s" % str(e)[:200], file=sys.stderr)
+                self.ref_image = None
+        return self._generate_with_key(key, prompt, duration, resolution, aspect)
+
+    def _generate_with_key(self, key, prompt, duration, resolution, aspect):
+        raise NotImplementedError
+
+
+class AgnesVideoProvider(VideoProvider):
+    def _generate_with_key(self, key, prompt, duration, resolution, aspect):
+        url = self.api_base + "/v1/videos"
+        payload = {"model": self.model_id, "prompt": prompt, "mode": "text",
+                   "seconds": str(max(4, min(12, duration))), "size": resolution, "aspect_ratio": aspect}
+        if getattr(self, "ref_image", None):
+            payload["mode"] = "image"
+            payload["image"] = [self.ref_image]
+        headers = {"Authorization": "Bearer " + key, "Content-Type": "application/json"}
+        resp = _http("POST", url, payload, headers, timeout=300)
+        vid = (resp.get("video_id") or resp.get("id") or (resp.get("data") or [{}])[0].get("id"))
+        direct = (resp.get("url") or (resp.get("data") or [{}])[0].get("url"))
+        if direct:
+            return _download(direct, headers)
+        if not vid:
+            raise RuntimeError("agnes 视频无 video_id: %s" % json.dumps(resp)[:300])
+        poll = self.api_base + "/agnesapi"
+        for _ in range(60):
+            q = urllib.parse.urlencode({"video_id": vid, "model_name": self.model_id})
+            r2 = _http("GET", poll + "?" + q, None, headers, timeout=60)
+            vurl = (r2.get("video_url") or r2.get("output_url") or r2.get("url"))
+            if vurl:
+                return _download(vurl, headers)
+            if r2.get("status") == "failed":
+                raise RuntimeError("agnes 视频失败: %s" % r2.get("error", ""))
+            _budget_sleep(10)
+        raise RuntimeError("agnes 视频轮询超时")
+
+
+class SeedanceVideoProvider(VideoProvider):
+    """fal.ai Seedance。auth: Key <key>；异步队列：POST 返回 status_url 后轮询。"""
+    def _generate_with_key(self, key, prompt, duration, resolution, aspect):
+        url = self.api_base + "/" + self.endpoint.lstrip("/")
+        payload = {"prompt": prompt, "duration": max(4, min(12, duration)), "resolution": resolution}
+        headers = {"Authorization": "Key " + key, "Content-Type": "application/json"}
+        resp = _http("POST", url, payload, headers, timeout=300)
+        # fal：可能直接给 video.url，或给 status_url 轮询
+        if isinstance(resp, dict):
+            if resp.get("video") and resp["video"].get("url"):
+                return _download(resp["video"]["url"], headers)
+            if resp.get("url"):
+                return _download(resp["url"], headers)
+            status_url = resp.get("status_url") or (resp.get("request_id") and (self.api_base + "/requests/" + resp["request_id"] + "/status"))
+            if status_url:
+                for _ in range(60):
+                    r2 = _http("GET", status_url, None, headers, timeout=60)
+                    out = (r2.get("output") or r2)
+                    if isinstance(out, dict) and out.get("video") and out["video"].get("url"):
+                        return _download(out["video"]["url"], headers)
+                    if r2.get("status") in ("COMPLETED",) and r2.get("output", {}).get("video", {}).get("url"):
+                        return _download(r2["output"]["video"]["url"], headers)
+                    if r2.get("status") == "FAILED":
+                        raise RuntimeError("seedance 失败: %s" % json.dumps(r2)[:300])
+                    _budget_sleep(10)
+                raise RuntimeError("seedance 轮询超时")
+        raise RuntimeError("seedance 返回无法解析: %s" % json.dumps(resp, ensure_ascii=False)[:300])
+
+
+class MinimaxVideoProvider(VideoProvider):
+    """MiniMax H3。auth: Bearer <key>；POST 拿 task_id 后 retrieve 轮询。"""
+    def _generate_with_key(self, key, prompt, duration, resolution, aspect):
+        url = self.api_base + "/" + self.endpoint.lstrip("/")
+        payload = {"model": self.model_id, "prompt": prompt, "duration": max(4, min(12, duration))}
+        headers = {"Authorization": "Bearer " + key, "Content-Type": "application/json"}
+        resp = _http("POST", url, payload, headers, timeout=300)
+        task_id = (resp.get("task_id") or resp.get("id") or (resp.get("data") or {}).get("task_id"))
+        if not task_id:
+            # 某些实现直接返回 url
+            if resp.get("video_url") or resp.get("url"):
+                return _download(resp.get("video_url") or resp.get("url"), headers)
+            raise RuntimeError("minimax 无 task_id: %s" % json.dumps(resp)[:300])
+        # 轮询
+        for _ in range(60):
+            q = urllib.parse.urlencode({"task_id": task_id})
+            r2 = _http("GET", self.api_base.rstrip("/") + "/v1/video/generation/retrieve?" + q, None, headers, timeout=60)
+            status = (r2.get("status") or (r2.get("data") or {}).get("status"))
+            if status == "SUCCEEDED" or status == "completed":
+                vurl = ((r2.get("video_url") or r2.get("url")) or (r2.get("data") or {}).get("video_url"))
+                if vurl:
+                    return _download(vurl, headers)
+            if status == "FAILED":
+                raise RuntimeError("minimax 失败: %s" % json.dumps(r2)[:300])
+            _budget_sleep(10)
+        raise RuntimeError("minimax 轮询超时")
+
+
+class MediaGatewayVideoProvider(VideoProvider):
+    """本地 media-gateway 视频服务（8789）。OpenAI 兼容 /v1/videos：
+    异步提交立即拿 id，再 GET /v1/videos/<id> 轮询结果（网关也支持 ?wait= 同步模式兜底）。
+    key 不校验，传任意非空串即可。结果含 local_url / url / local_path。"""
+    def _generate_with_key(self, key, prompt, duration, resolution, aspect):
+        base = self.api_base.rstrip("/")
+        url = base + "/v1/videos"
+        payload = {
+            "model": self.model_id,
+            "prompt": prompt,
+            "seconds": str(max(4, min(12, duration))),
+            "size": resolution or "720P",
+            "aspect_ratio": aspect or "16:9",
+        }
+        if getattr(self, "ref_image", None):
+            payload["image"] = [self.ref_image]
+        headers = {"Authorization": "Bearer " + key, "Content-Type": "application/json"}
+        # 异步提交（网关立即返回 id）
+        submit = _http("POST", url, payload, headers, timeout=60, tries=3)
+        vid = (submit or {}).get("id") or (submit or {}).get("video_id") \
+              or ((submit or {}).get("data") or [{}])[0].get("id")
+        if not vid:
+            # 退化：同步等待模式（一次调用拿最终结果）
+            sync = _http("POST", url + "?wait=600", payload, headers, timeout=600, tries=1)
+            return self._to_bytes(sync, headers)
+        # 轮询直到完成
+        final = None
+        for _ in range(100):
+            try:
+                r = _http("GET", "%s/v1/videos/%s" % (base, vid), None, headers, timeout=30, tries=1)
+            except Exception:
+                r = None
+            if r:
+                st = str(r.get("status") or "").lower()
+                if st in ("completed", "success", "succeeded"):
+                    final = r
+                    break
+                if st in ("failed",):
+                    raise RuntimeError("媒体网关视频失败: %s" % r.get("error", ""))
+            _budget_sleep(8)
+        if not final:
+            raise RuntimeError("媒体网关视频轮询超时: %s" % vid)
+        return self._to_bytes(final, headers)
+
+    def _to_bytes(self, resp, headers):
+        if not resp:
+            raise RuntimeError("媒体网关视频无响应")
+        vurl = (resp.get("local_url") or resp.get("url") or resp.get("local_path"))
+        if not vurl:
+            raise RuntimeError("媒体网关视频无结果: %s" % json.dumps(resp, ensure_ascii=False)[:300])
+        if str(vurl).startswith("http"):
+            return _download(vurl, headers)
+        fp = Path(vurl)
+        if fp.exists():
+            return fp.read_bytes()
+        raise RuntimeError("媒体网关视频结果不可达: %s" % str(vurl)[:200])
+
+
+class ComfyUIVideoProvider(VideoProvider):
+    def _generate_with_key(self, key, prompt, duration, resolution, aspect):
+        url = self.api_base.rstrip("/") + "/prompt"
+        h, w = 544, 960
+        if resolution == "720P":
+            h, w = 720, 1280
+        ckpt = _comfy_ckpt(self.api_base)  # 同上：占位符必然 400
+        workflow = {
+            "3": {"class_type": "KSampler", "inputs": {"seed": int(time.time()) % 1_000_000_000, "steps": 20, "cfg": 2.5, "sampler_name": "euler", "scheduler": "normal", "denoise": 1.0, "model": ["5", 0], "positive": ["6", 0], "negative": ["7", 0], "latent_image": ["10", 0]}},
+            "5": {"class_type": "CheckpointLoaderSimple", "inputs": {"ckpt_name": ckpt}},
+            "6": {"class_type": "CLIPTextEncode", "inputs": {"text": prompt, "clip": ["5", 1]}},
+            "7": {"class_type": "CLIPTextEncode", "inputs": {"text": "worst quality, low quality", "clip": ["5", 1]}},
+            "10": {"class_type": "EmptySDVideoLatentImage", "inputs": {"batch_size": 1, "height": h, "width": w, "frames": duration * 8}},
+            "11": {"class_type": "VAEDecode", "inputs": {"samples": ["3", 0], "vae": ["5", 2]}},
+            "12": {"class_type": "SaveVideo", "inputs": {"frames": ["11", 0], "filename_prefix": "shuohao"}},
+        }
+        resp = _http("POST", url, {"prompt": workflow}, {}, timeout=300)
+        pid = resp.get("prompt_id")
+        if not pid:
+            raise RuntimeError("ComfyUI 无 prompt_id")
+        for _ in range(60):
+            hist = _http("GET", self.api_base.rstrip("/") + "/history/" + pid, None, {}, timeout=30)
+            if pid in hist:
+                for node in hist[pid].get("outputs", {}).values():
+                    if "videos" in node:
+                        v = node["videos"][0]
+                        view = "%s/view?filename=%s&subfolder=%s&type=%s" % (
+                            self.api_base.rstrip("/"), v.get("filename"), v.get("subfolder", ""), v.get("type", "output"))
+                        return _download(view, {})
+            _budget_sleep(5)
+        raise RuntimeError("ComfyUI 视频轮询超时")
+
+
+class ArkVideoProvider(VideoProvider):
+    """火山方舟 豆包 Seedance 视频。走 /content/generation（异步 task 制）：
+    POST 建任务拿 task_id，再轮询 /content/tasks/{task_id} 直到 COMPLETED 取 video.url。"""
+    def _generate_with_key(self, key, prompt, duration, resolution, aspect):
+        base = self.api_base.rstrip("/")
+        create_url = base + "/" + (self.endpoint or "content/generation").lstrip("/")
+        content = [{"type": "text", "text": prompt}]
+        if getattr(self, "ref_image", None):
+            content.append({"type": "image_url", "image_url": {"url": self.ref_image}})
+        payload = {
+            "model": self.model_id,
+            "content": content,
+            "duration": str(max(4, min(12, duration))),
+            "resolution": resolution or "720P",
+        }
+        headers = {"Authorization": "Bearer " + key, "Content-Type": "application/json"}
+        resp = _http("POST", create_url, payload, headers, timeout=300)
+        task = (resp.get("task") or resp)
+        task_id = task.get("task_id") or task.get("id") or resp.get("task_id") or resp.get("id")
+        if not task_id:
+            raise RuntimeError("ark 视频无 task_id: %s" % json.dumps(resp, ensure_ascii=False)[:300])
+        poll = base + "/content/tasks/" + task_id
+        for _ in range(120):
+            r2 = _http("GET", poll, None, headers, timeout=60)
+            t2 = (r2.get("task") or r2)
+            status = (t2.get("status") or "").upper()
+            if status in ("COMPLETED", "SUCCEEDED", "SUCCESS"):
+                out = t2.get("content") or t2.get("output") or {}
+                vurl = out.get("video_url") or out.get("url") or (out.get("video") or {}).get("url")
+                if not vurl:
+                    raise RuntimeError("ark 视频完成但无 url: %s" % json.dumps(r2, ensure_ascii=False)[:300])
+                return _download(vurl, headers)
+            if status in ("FAILED", "ERROR"):
+                raise RuntimeError("ark 视频失败: %s" % json.dumps(r2, ensure_ascii=False)[:300])
+            _budget_sleep(10)
+        raise RuntimeError("ark 视频轮询超时")
+
+
+# ── provider 工厂 ────────────────────────────────────
+def build_provider(profile_name, model_type, models_cfg, pool, explicit=None):
+    """根据 profile + 类型构造 provider。explicit 为显式覆盖字典。"""
+    if explicit:
+        base = explicit["api_base"]
+        ep = explicit["endpoint"]
+        mid = explicit["model_id"]
+        prov = explicit.get("provider", profile_name)
+    else:
+        profiles = models_cfg.get("profiles", {})
+        if profile_name not in profiles:
+            raise RuntimeError("profile 不存在: %s" % profile_name)
+        p = profiles[profile_name]
+        mc = p.get(model_type)
+        if not mc:
+            raise RuntimeError("profile %s 不支持 %s" % (profile_name, model_type))
+        base = p.get("api_base", "")
+        ep = mc.get("endpoint", "")
+        mid = mc.get("model_id", "")
+        # 新增加的 profile 可能以任意名字命名，用 profile 内自带的 provider 字段
+        # 决定底层 engine（agnes/openai/ark/minimax_h3/seedance/comfyui_local）。
+        prov = p.get("provider", profile_name)
+    if model_type == "image":
+        mapping = {
+            "agnes": AgnesImageProvider,
+            "openai": OpenAIImageProvider,
+            "ark": ArkImageProvider,
+            "volc": ArkImageProvider,
+            "comfyui_local": ComfyUIImageProvider,
+            "media-gateway": MediaGatewayImageProvider,
+        }
+        cls = mapping.get(prov, AgnesImageProvider)
+        return cls(base, mid, ep, pool)
+    else:
+        mapping = {
+            "agnes": AgnesVideoProvider,
+            "seedance": SeedanceVideoProvider,
+            "minimax_h3": MinimaxVideoProvider,
+            "ark": ArkVideoProvider,
+            "volc": ArkVideoProvider,
+            "media-gateway": MediaGatewayVideoProvider,
+            "comfyui_local": ComfyUIVideoProvider,
+        }
+        cls = mapping.get(prov, AgnesVideoProvider)
+        return cls(base, mid, ep, pool)
+
+
+def load_pool_for_profile(profile):
+    creds = {}
+    if CREDENTIALS_FILE.exists():
+        try:
+            creds = json.loads(CREDENTIALS_FILE.read_text(encoding="utf-8"))
+        except Exception:
+            pass
+    raw = creds.get(profile)
+    if isinstance(raw, str):
+        raw = [raw]
+    if not isinstance(raw, list):
+        raw = []
+    keys = []
+    for r in raw:
+        k = resolve_key(r)
+        if k and k not in PLACEHOLDER_KEYS:
+            keys.append(k)
+    return KeyPool(keys)
+
+
+# ── 图片：art.json 场景/道具出图（移植自 agnes_sceneprops 的遍历逻辑）──
+def gen_images_from_art(gen_func, art_file, outdir, scene_size="1280x720", prop_size="1024x1024"):
+    """gen_func(prompt, neg, size) -> bytes（内部已含故障转移：主模型失败自动切下一个）。
+
+    早期版本这里直接吃一个 provider；改为吃生成函数，便于在调用方做多模型故障转移。
+    """
+    art = json.load(open(art_file, encoding="utf-8"))
+    os.makedirs(outdir, exist_ok=True)
+    failed = []       # [(kind, sid, 原因)]
+    succeeded = []
+    consecutive_fail = 0
+    aborted = False
+
+    def walk(group, kind, size):
+        nonlocal consecutive_fail, aborted
+        for item in art.get(group, []):
+            if aborted:
+                break
+            sid = item.get("id")
+            img = item.get("image", {})
+            prompt = (img.get("prompt") or "").strip()
+            if not prompt:
+                sys.stderr.write("%s %s 无提示词，跳过\n" % (kind, sid))
+                continue
+            out = os.path.join(outdir, "%s.png" % sid)
+            print("→ %s %s (%s) ..." % (kind, sid, item.get("name", "")), flush=True)
+            try:
+                png = gen_func(prompt, img.get("negativePrompt", "").strip(), size)
+                with open(out, "wb") as f:
+                    f.write(png)
+                rel = os.path.relpath(out, os.path.dirname(os.path.abspath(art_file)))
+                img["sheet"] = rel.replace("\\", "/")
+                succeeded.append(sid)
+                consecutive_fail = 0     # 中途成功 → 说明只是偶发抖动，继续出完
+                print("  ✓ %s -> %s (%d bytes)\n" % (sid, img["sheet"], len(png)), flush=True)
+            except Exception as e:
+                # 单张失败不中断整批：以前 S01 一挂，后面 9 张一张都不试（全或无）。
+                failed.append((kind, sid, str(e)[:200]))
+                consecutive_fail += 1
+                sys.stderr.write("  ✗ %s %s 失败：%s\n" % (kind, sid, str(e)[:200]))
+                print("  ✗ %s 失败，继续下一张\n" % sid, flush=True)
+                if consecutive_fail >= 2:
+                    # 整条 fallback 链都挂（429/401/400 全灭）时别再空转 10×3 次请求。
+                    aborted = True
+                    sys.stderr.write("  连续 %d 张全链失败，判定出图服务整体不可用，提前止损\n"
+                                     % consecutive_fail)
+
+    walk("scenes", "场景", scene_size)
+    walk("props", "道具", prop_size)
+    # 部分成功也要回填 image.sheet，别让已出的图白费
+    json.dump(art, open(art_file, "w", encoding="utf-8"), ensure_ascii=False, indent=2)
+    print("=== 出图结束：成功 %d 张，失败 %d 张，已回填 image.sheet 到 %s ===\n"
+          % (len(succeeded), len(failed), art_file), flush=True)
+    if failed:
+        sys.stderr.write("出图失败清单：%s\n" % "；".join("%s/%s: %s" % f for f in failed))
+        if not succeeded:
+            raise RuntimeError("全部 %d 张出图失败：%s" % (len(failed), failed[0][2]))
+
+
+# ── CLI ──────────────────────────────────────────────
+def main():
+    global _DEADLINE
+    ap = argparse.ArgumentParser(description="统一图片/视频生成层（多 profile + 多 key 随机）")
+    sub = ap.add_subparsers(dest="cmd", required=True)
+
+    pi = sub.add_parser("image", help="图片生成（读 art.json）")
+    pi.add_argument("--profile", help="models.json 中的 profile 名")
+    pi.add_argument("--art", required=True, help="art seed JSON")
+    pi.add_argument("--outdir", required=True)
+    pi.add_argument("--scene-size", default="1280x720")
+    pi.add_argument("--prop-size", default="1024x1024")
+    # 显式覆盖
+    pi.add_argument("--api-base")
+    pi.add_argument("--endpoint")
+    pi.add_argument("--model")
+    pi.add_argument("--api-key", help="单 key（绕过 credentials 池）")
+    pi.add_argument("--fallback-profiles", default="",
+                    help="故障转移：逗号分隔的备用 profile 名；主模型超时/503/排队时按序自动切换")
+    pi.add_argument("--max-wait", type=int, default=0,
+                    help="总时限秒数（0=不限）；图片是一次进程批量出多张，默认不设预算")
+
+    pv = sub.add_parser("video", help="视频生成（给定提示词）")
+    pv.add_argument("--profile", help="models.json 中的 profile 名")
+    pv.add_argument("--prompt", required=True)
+    pv.add_argument("--out", required=True)
+    pv.add_argument("--duration", type=int, default=6)
+    pv.add_argument("--resolution", default="720P")
+    pv.add_argument("--aspect", default="16:9")
+    pv.add_argument("--api-base")
+    pv.add_argument("--endpoint")
+    pv.add_argument("--model")
+    pv.add_argument("--api-key", help="单 key（绕过 credentials 池）")
+    pv.add_argument("--fallback-profiles", default="",
+                    help="故障转移：逗号分隔的备用 profile 名；主模型超时/503/排队时按序自动切换")
+    pv.add_argument("--max-wait", type=int, default=0,
+                    help="单段视频总时限秒数（0=不限）：网关重试/429 退避/轮询/备用模型共享")
+    pv.add_argument("--ref-image", default=None,
+                    help="首帧参考图路径（场景图）。模型不支持时自动回落文生视频")
+
+    args = ap.parse_args()
+
+    # 总预算：server.py 每段只给 timeout 秒（默认 300s），这里主动留 60s 余量，
+    # 让进程能在硬 kill 之前自行收尾、并把机会让给后面的备用模型。
+    # 0 表示不设预算（图片是单进程批量出多张，不能按「单张」给预算）。
+    _mw = int(getattr(args, "max_wait", 0) or 0)
+    if _mw > 0:
+        _max_wait = max(30, _mw)
+        _DEADLINE = time.time() + _max_wait
+        sys.stderr.write("  生成预算 %ds（含全部重试与备用模型）\n" % _max_wait)
+    else:
+        _DEADLINE = None
+
+    # 显式 key 池
+    if getattr(args, "api_key", None):
+        pool = KeyPool([args.api_key])
+        explicit = None
+        if args.api_base and args.endpoint and args.model:
+            explicit = {"api_base": args.api_base, "endpoint": args.endpoint, "model_id": args.model, "provider": args.profile or "agnes"}
+        else:
+            if not args.profile:
+                sys.stderr.write("错误：需 --profile 或 --api-base/--endpoint/--model\n")
+                sys.exit(2)
+    else:
+        if not args.profile:
+            sys.stderr.write("错误：需 --profile 或 --api-key\n")
+            sys.exit(2)
+        pool = load_pool_for_profile(args.profile)
+        explicit = None
+
+    models_cfg = {}
+    if MODELS_FILE.exists():
+        try:
+            models_cfg = json.loads(MODELS_FILE.read_text(encoding="utf-8"))
+        except Exception:
+            pass
+
+    # 免 key 引擎（本地网关/ComfyUI 等）无需外部 key：用占位池通过空池校验，
+    # 适配器内部不发 Authorization 头，直接调用本地/内网服务。
+    if not args.api_key:
+        _pcfg = models_cfg.get("profiles", {}).get(args.profile or "", {})
+        _prov = _pcfg.get("provider") or (args.profile or "")
+        if (not pool) and _prov in KEYLESS_PROVIDERS:
+            pool = KeyPool([KEYLESS_PLACEHOLDER])
+
+    if not pool:
+        sys.stderr.write("错误：profile %s 无可用 key（请在 credentials.json 配置或传 --api-key）\n" % args.profile)
+        sys.exit(2)
+
+    mtype = "image" if args.cmd == "image" else "video"
+    # 故障转移链：主 profile（或显式覆盖）在前，--fallback-profiles 里的备用在后。
+    fb_list = [p.strip() for p in (args.fallback_profiles or "").split(",") if p.strip()]
+    # 构造 provider 列表：第一个用显式覆盖或主 profile，其余用 fallback 名
+    providers = []
+    if explicit:
+        providers.append(build_provider(None, mtype, models_cfg, pool, explicit))
+    else:
+        try:
+            providers.append(build_provider(args.profile, mtype, models_cfg, pool, None))
+        except Exception as e:
+            sys.stderr.write("主 profile %s 不可用：%s\n" % (args.profile, e))
+    for fp in fb_list:
+        if fp == (args.profile if not explicit else explicit.get("provider")):
+            continue
+        try:
+            _fp_cfg = models_cfg.get("profiles", {}).get(fp, {})
+            _fp_prov = _fp_cfg.get("provider") or fp
+            if not explicit and _fp_prov in KEYLESS_PROVIDERS:
+                fb_pool = KeyPool([KEYLESS_PLACEHOLDER])  # 免 key 引擎（本地网关/ComfyUI）直接可用
+            else:
+                fb_pool = load_pool_for_profile(fp) if not explicit else pool
+            if not fb_pool:
+                sys.stderr.write("  [fallback] 跳过 %s（无可用 key）\n" % fp)
+                continue
+            providers.append(build_provider(fp, mtype, models_cfg, fb_pool, None))
+        except Exception as e:
+            sys.stderr.write("  [fallback] 跳过 %s（%s）\n" % (fp, e))
+
+    if not providers:
+        sys.stderr.write("错误：没有任何可用模型（主模型或备用模型均不可用）\n")
+        sys.exit(2)
+
+    def _gen_with_fallback(gen_fn, *gen_args):
+        """对 providers 逐个尝试；主模型失败（超时/503/队列）自动切下一个，不干等。
+
+        所有模型共享 _DEADLINE：第一个模型若把预算吃满，后面就不再空转，
+        直接抛出带预算信息的错误，让上层能区分「模型全挂」和「上游配额耗尽」。
+        全部失败时抛「汇总错误」（列出每个模型的失败原因），而不是只抛最后一个 —
+        否则 ③b 日志只剩 HTTP 400，前面的 429 配额耗尽 / 401 凭据失效全被吞掉，
+        用户根本不知道要去配哪个 key。
+        """
+        last = None
+        failures = []
+        for idx, prov in enumerate(providers):
+            rem = _remaining()
+            if rem <= 5:
+                raise RuntimeError("生成预算耗尽（剩 %.0fs），未再尝试余下 %d 个备用模型"
+                                   % (max(0, rem), len(providers) - idx))
+            label = prov.model_id or ("<无model_id:%s>" % type(prov).__name__)
+            try:
+                sys.stderr.write("  使用模型[%d/%d]: %s (%s)\n"
+                                 % (idx + 1, len(providers), label, type(prov).__name__))
+                return gen_fn(prov, *gen_args)
+            except Exception as e:
+                last = e
+                why = "上游配额耗尽" if isinstance(e, QuotaExhausted) else "失败"
+                msg = str(e)[:160]
+                failures.append("%s %s：%s" % (label, why, msg))
+                sys.stderr.write("  [fallback] 模型 %s %s：%s；尝试下一个\n" % (label, why, msg))
+        if failures:
+            raise RuntimeError("所有出图模型均失败（%d/%d）｜ " % (len(failures), len(providers))
+                               + " ｜ ".join(failures)) from last
+        raise RuntimeError("没有可用出图模型")
+
+    try:
+        if args.cmd == "image":
+            def _img_gen(prompt, neg, size):
+                return _gen_with_fallback(lambda p: p.generate(prompt, neg, size))
+            gen_images_from_art(_img_gen, args.art, args.outdir, args.scene_size, args.prop_size)
+        else:
+            # 视频：把首帧参考图应用到每个 provider（不支持时该 provider 内部会自动回落文生视频）
+            ref = getattr(args, "ref_image", None)
+
+            def _vid_gen(prompt, duration, resolution, aspect):
+                def _call(p):
+                    if ref:
+                        try:
+                            p.set_ref_image(ref)
+                        except Exception:
+                            pass
+                    return p.generate(prompt, duration, resolution, aspect)
+                return _gen_with_fallback(_call)
+            data = _vid_gen(args.prompt, args.duration, args.resolution, args.aspect)
+            with open(args.out, "wb") as f:
+                f.write(data)
+            print("✓ 视频已保存: %s (%d bytes)" % (args.out, len(data)))
+    except Exception as e:
+        sys.stderr.write("生成失败: %s\n" % e)
+        # 按错误类型给出可操作提示：以前只有一句 HTTP 400/429，用户不知道该配哪个 key、
+        # 还是该起哪个服务。这里把「该做什么」直接写进日志（③b 告警会透传这段）。
+        _msg = str(e)
+        _hints = []
+        if "401" in _msg or "Unauthorized" in _msg:
+            _hints.append("凭据失效(401) → 在 webapp/credentials.json 更新 agnes / 对应 profile 的 API key")
+        if "429" in _msg or "配额" in _msg or "QuotaExhausted" in _msg or "上游" in _msg:
+            _hints.append("网关上游配额耗尽(429) → 8788 网关当前无可用图片上游，需配上游 key 或启动 local-comfyui")
+        if "400" in _msg or "checkpoint" in _msg or "Bad Request" in _msg:
+            _hints.append("工作流被拒(400) → 确认 ComfyUI 已加载 checkpoint 且 /object_info 可读")
+        if "comfyui" in _msg.lower() or "ComfyUI" in _msg:
+            _hints.append("ComfyUI 兜底 → 需本机 8188 已启动并在界面加载过模型")
+        for _h in _hints:
+            sys.stderr.write("  → 排查提示: %s\n" % _h)
+        sys.exit(1)
+
+
+if __name__ == "__main__":
+    main()

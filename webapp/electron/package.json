@@ -1,0 +1,14 @@
+{
+  "name": "shuohao-studio-desktop",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Electron shell for Shuohao Studio webapp - reuse server on :8765 if present, otherwise spawn python server.py",
+  "main": "main.js",
+  "scripts": {
+    "start": "electron .",
+    "smoke": "electron . --smoke"
+  },
+  "devDependencies": {
+    "electron": "^33.2.0"
+  }
+}
