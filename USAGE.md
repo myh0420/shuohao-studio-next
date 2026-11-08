@@ -157,7 +157,6 @@ node novel-art.mjs seed "$WORK/outline/outline.json" > "$WORK/art/art.json"
 ```bash
 # 设置环境变量（按所选 profile，示例为 Agnes）
 export AGNES_API_KEY="你的密钥"
-export HTTPS_PROXY="http://127.0.0.1:61613"
 
 # 批量生成场景和道具图（按 profile 自动走对应引擎）
 python ../character-refs/scripts/agnes_sceneprops.py \
@@ -267,7 +266,6 @@ export AGNES_API_KEY="Agnes 密钥"
 export ARK_API_KEY="火山方舟密钥"   # 可选：选 ark 时用
 export FAL_KEY="fal.ai 密钥"        # 可选：选 seedance(fal) 时用
 export MINIMAX_API_KEY="MiniMax 密钥" # 可选
-export HTTPS_PROXY="http://127.0.0.1:61613"
 
 # 方法 A：全自动（用 run-full-pipeline.ps1/sh，自动走当前 video_profile）
 cd ../../../scripts

@@ -980,7 +980,12 @@ def _compose_mob_sheet(member_paths, sheet_path, n):
     canvas = Image.new("RGB", (canvas_w, canvas_h), (238, 238, 238))
     draw = ImageDraw.Draw(canvas)
     font = None
-    for _fp in ("C:/Windows/Fonts/arial.ttf", "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf"):
+    # 字体候选：Windows 字体目录从 %SystemRoot% 推导（不写死 C:，Windows 装其他盘也能找到）
+    _win_fonts = _os.path.join(_os.environ.get("SystemRoot", r"C:\Windows"), "Fonts")
+    for _fp in (
+        _os.path.join(_win_fonts, "arial.ttf"),
+        "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",
+    ):
         if _os.path.exists(_fp):
             try:
                 font = ImageFont.truetype(_fp, 20)

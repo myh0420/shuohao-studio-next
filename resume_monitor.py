@@ -13,7 +13,9 @@ run-1793416215 续跑守护：
 """
 import urllib.request, json, time, subprocess, sys, os
 
-API = "http://127.0.0.1:8765"
+_PORT = int(os.environ.get("SHUOHAO_PORT", "8765"))
+_HOST = os.environ.get("SHUOHAO_HOST", "127.0.0.1")
+API = "http://%s:%d" % (_HOST, _PORT)
 JID = "4a37ae78"
 WEBAPP_DIR = REPO_ROOT / "webapp"
 WEBAPP_LOG = REPO_ROOT / "webapp_run.log"
@@ -58,7 +60,7 @@ def ensure_webapp():
     log("webapp 不可达，尝试拉起...")
     try:
         subprocess.Popen(
-            ["python", "-u", "server.py", "--port", "8765"],
+            ["python", "-u", "server.py", "--port", str(_PORT)],
             cwd=WEBAPP_DIR,
             stdout=open(WEBAPP_LOG, "ab"),
             stderr=subprocess.STDOUT,

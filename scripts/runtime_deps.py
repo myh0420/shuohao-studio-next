@@ -120,10 +120,12 @@ def find_ffprobe() -> str | None:
 
 
 # 跨平台字体候选：Windows / macOS / Linux(Docker 里靠 fonts-noto-cjk)
+# Windows 字体目录从 %SystemRoot% 推导，不写死 C:（Windows 装在其他盘也能找到）
+_WIN_FONTS = os.path.join(os.environ.get("SystemRoot", r"C:\Windows"), "Fonts")
 _FONT_CANDIDATES = [
-    r"C:/Windows/Fonts/msyh.ttc",
-    r"C:/Windows/Fonts/msyhbd.ttc",
-    r"C:/Windows/Fonts/simhei.ttf",
+    os.path.join(_WIN_FONTS, "msyh.ttc"),
+    os.path.join(_WIN_FONTS, "msyhbd.ttc"),
+    os.path.join(_WIN_FONTS, "simhei.ttf"),
     "/System/Library/Fonts/PingFang.ttc",
     "/System/Library/Fonts/STHeiti Medium.ttc",
     "/usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc",
