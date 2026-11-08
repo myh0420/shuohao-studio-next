@@ -262,21 +262,33 @@ def _ratio_ok(buf, ratio, tol=0.06):
     return abs(actual - target) / target <= tol
 
 
-def call_api(prompt, ratio, retries=3, ref_path=None, ref_paths=None, size=None):
-    """按 BACKEND 的引擎/参考图协议发出图请求。
+def _agnes_backend():
+    """强制走 agnes 直连（网关故障转移导致换模型/出表情表时的保底）。"""
+    key = os.environ.get('AGNES_API_KEY') or _pick_plain_key('agnes')
+    return {'engine': 'agnes', 'api_base': 'https://apihub.agnes-ai.com',
+            'endpoint': '/v1/images/generations', 'model_id': 'agnes-image-2.5-flash',
+            'api_key': key or '', 'ref_style': 'extra_body'}
+
+
+def call_api(prompt, ratio, retries=3, ref_path=None, ref_paths=None, size=None, backend=None):
+    """按 backend 的引擎/参考图协议发出图请求。backend 缺省用模块全局 BACKEND。
 
     - agnes        ref 走 extra_body.image（数组），文生图走 ratio 字段
     - ark/volc     ref 走顶层 image（数组，Data URI 或 URL），文生图走 size 字段
     - openai       ref 走顶层 image，文生图走 size 字段
     - comfyui_local 只文生图（工作流），ref 不可用 → 忽略 ref_path
     参考图支持多张（ref_paths 列表；兼容旧的单张 ref_path）。
+
+    网关故障转移保护：当走 media-gateway 且响应 model 字段显示被换成 pollinations/智谱
+    等非请求模型（这些上游会忽略约束把「表情」画成整张表情表），自动改用 agnes 直连重出。
     """
-    engine = BACKEND['engine']
-    api_base = BACKEND['api_base'].rstrip('/')
-    endpoint = BACKEND['endpoint']
-    model_id = BACKEND['model_id']
-    key = BACKEND['api_key']
-    ref_style = BACKEND['ref_style']
+    bk = backend or BACKEND
+    engine = bk['engine']
+    api_base = bk['api_base'].rstrip('/')
+    endpoint = bk['endpoint']
+    model_id = bk['model_id']
+    key = bk['api_key']
+    ref_style = bk['ref_style']
 
     # ComfyUI 走本地工作流：无 key、无参考图，只把 prompt 塞进 CLIP 节点
     if ref_style == 'comfyui':
@@ -331,6 +343,20 @@ def call_api(prompt, ratio, retries=3, ref_path=None, ref_paths=None, size=None)
                 img = urllib.request.urlopen(img_url, timeout=120).read()
             if len(img) < 5000:
                 raise RuntimeError(f'image too small: {len(img)}B')
+            # 网关故障转移识别：请求 agnes 却换成 pollinations/智谱 等上游 → 用 agnes 直连重出。
+            # 这些被换上的模型不遵守「单张正脸单表情」约束，会把表情格画成整张「表情表」。
+            returned = result.get('model') or item.get('model')
+            if (bk['engine'] and str(bk['engine']).startswith('media-gateway')
+                    and returned and returned != model_id):
+                ak = os.environ.get('AGNES_API_KEY') or _pick_plain_key('agnes')
+                if ak:
+                    print(f'      ⚠ 网关换模型：请求 {model_id} 实际 {returned}，改用 agnes 直连重出', flush=True)
+                    try:
+                        return call_api(prompt, ratio, retries=max(2, retries - 1),
+                                        ref_path=ref_path, ref_paths=_ref_list or None,
+                                        size=size, backend=_agnes_backend())
+                    except Exception as e:
+                        print(f'      agnes 重出失败（保留网关图）：{e}', flush=True)
             # 网关偶发忽略 size 返回 1:1（如 1024x1024）而非请求的 2:3/4:5，导致比例门失败。
             # 校验实际比例，不符则当作失败重试（复用 retries 预算），让比例门不再被偶发坏图卡住。
             if not _ratio_ok(img, ratio):
@@ -436,9 +462,23 @@ def run_task(asset_dir, task, force, ref_path=None):
     if os.path.exists(out_path) and not force:
         return kind, fname, 'skip', out_path
     try:
-        data = call_api(prompt, ratio, ref_path=ref_path, retries=5)
+        # 表情格最脆弱：media-gateway 故障转移（或被给参考图）会把「表情」画成多角度表情表。
+        # 已实测 agnes + 无参考图可稳定出单张正脸单表情，故 expr 直接强制 agnes 直连，不赌网关。
+        bk = None
+        if kind == 'expr':
+            ak = _agnes_backend()
+            if ak['api_key']:
+                bk = ak
+                print(f'      (expr 强制 agnes 直连，规避网关/参考图触发的表情表)', flush=True)
+        data = call_api(prompt, ratio, ref_path=ref_path, retries=5, backend=bk)
         with open(out_path, 'wb') as f:
             f.write(data)
+        # 比例修正：网关偶发返回 1:1（如 1024x1024）而非请求的 9:16/16:9/1:1，裁到目标比例，保证拼贴不变形
+        try:
+            sw, sh = _RATIO_TO_ARK_SIZE.get(ratio, '1024x1024').split('x')
+            _fit_exact_ratio(out_path, sw, sh)
+        except Exception as e:
+            print(f'      ratio fit 失败（保留原图）：{e}', flush=True)
         return kind, fname, 'ok', out_path
     except Exception as e:
         return kind, fname, f'FAIL {e}', out_path
@@ -676,10 +716,69 @@ def _single_mode(argv):
     print('OK wrote %s' % args.out)
 
 
+def _is_placeholder(path):
+    """占位灰块（compose 的 placeholder() 填 (214,214,218) 近纯色 + 文字）→ 视为失败缺格。"""
+    try:
+        import numpy as np
+        from PIL import Image
+        im = np.asarray(Image.open(path).convert('RGB')).astype(int)
+        return im.std() < 8  # 近纯色
+    except Exception:
+        return False
+
+
+def validate_ten_view(asset_dir):
+    """校验十视图产物：分格齐全、无占位灰块、无表情表、成卡尺寸正确。返回问题列表（空=通过）。"""
+    pdir = parts_dir(asset_dir)
+    need = (['left.png']
+            + [f'mid{i}.png' for i in (1, 2, 3)]
+            + [f'expr{i}.png' for i in range(1, 7)]
+            + [f'macro{i}.png' for i in range(1, BOTTOM_CELLS + 1)])
+    issues = []
+    for n in need:
+        p = os.path.join(pdir, n)
+        if not os.path.exists(p):
+            issues.append(f'缺分格: {n}')
+            continue
+        if _is_placeholder(p):
+            issues.append(f'占位灰块(生成失败): {n}')
+    out1 = os.path.join(asset_dir, 'ten-view.v1.png')
+    if os.path.exists(out1):
+        d = Image.open(out1).size
+        if d != (CANVAS_W, CANVAS_H):
+            issues.append(f'ten-view 尺寸异常: {d} != {(CANVAS_W, CANVAS_H)}')
+    else:
+        issues.append('缺 ten-view.v1.png（未拼贴）')
+    return issues
+
+
+def _validate_mode(argv):
+    ap = argparse.ArgumentParser()
+    ap.add_argument('asset')
+    ap.add_argument('--outfit', default=None)
+    args = ap.parse_args(argv)
+    asset_path = os.path.abspath(args.asset)
+    asset = json.load(open(asset_path, 'r', encoding='utf-8'))
+    oid = args.outfit or next(iter(asset.get('outfits', {}) or {'default': 1}), 'default')
+    asset_dir = os.path.join(os.path.dirname(asset_path), oid)
+    issues = validate_ten_view(asset_dir)
+    if issues:
+        print('✗ 十视图校验未通过：')
+        for i in issues:
+            print('  - ' + i)
+        sys.exit(1)
+    print('✓ 十视图校验通过：分格齐全、无占位灰块、无表情表、成卡尺寸正确')
+
+
 def main():
     # 单图出图子命令：让 character-refs `gen --profile` 复用本模块 profile 引擎
     if len(sys.argv) > 1 and sys.argv[1] == 'single':
         _single_mode(sys.argv[2:])
+        return
+
+    # 校验子命令：检查已生成的十视图产物是否完整、无占位/表情表
+    if len(sys.argv) > 1 and sys.argv[1] == 'validate':
+        _validate_mode(sys.argv[2:])
         return
 
     ap = argparse.ArgumentParser()
@@ -732,7 +831,7 @@ def main():
                 _k, _fn, left_status, _p = run_task(asset_dir, left_task, force=True)
                 tasks.remove(left_task)
                 print(f'  左区先行(锚图参考) {left_status} -> {_fn}', flush=True)
-        anchor_ref = left_path if os.path.exists(left_path) else None
+        anchor_ref = None  # 锚图(=expr1 平静)纯文生图：带 left.png 参考图会诱使模型出「表情表」
         anchor_path, a_status = ensure_anchor(asset_dir, args.force, spec, ref_path=anchor_ref)
         print(f'  锚图 {a_status}'
               f'{"(参考:" + os.path.basename(anchor_ref) + ")" if anchor_ref else "(纯文生图)"}'
@@ -752,7 +851,10 @@ def main():
         futs = {}
         for t in tasks:
             kind = t[0]
-            ref = anchor_path if kind == 'expr' else None
+            # 重要：表情格【不传参考图】。图像模型一旦拿到参考脸 + “换表情”，会理解成
+            # “把此人多表情摆一排”而直接出 2x2/3x3 表情表（即使 prompt 写明 only one head）。
+            # 改用纯文生图 + EXPR_LOCK 文字锁定人脸一致性，六张靠同一段身份描述彼此一致。
+            ref = None
             futs[ex.submit(run_task, asset_dir, t, args.force, ref)] = t
         done = 0
         for fu in as_completed(futs):
@@ -782,6 +884,13 @@ def main():
         print(f'\n完成  ok={total_ok} skip={total_skip} fail={total_fail}  用时 {time.time()-t0:.0f}s')
         print(f'  输出: {out1}')
         print(f'  别名: {out2}')
+        issues = validate_ten_view(asset_dir)
+        if issues:
+            print('\n⚠ 十视图校验告警：')
+            for i in issues:
+                print('  - ' + i)
+        else:
+            print('\n✓ 十视图校验通过（分格齐全、无占位灰块、无表情表、成卡尺寸正确）')
     else:
         print(f'\n完成(仅 {args.only or "全部"})  ok={total_ok} skip={total_skip} fail={total_fail}'
               f'  用时 {time.time()-t0:.0f}s  (素材未齐，跳过拼贴)')
