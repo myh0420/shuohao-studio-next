@@ -799,7 +799,16 @@ def _S9_cast(ctx):
                     _ensure_en_text(intake)
                     intake_file.write_text(json.dumps(intake, ensure_ascii=False, indent=2), encoding="utf-8")
                     env["AGNES_API_KEY"] = agnes_pool.pick()
-                    run(f"⑥圣经卡-{char_name}", [NODE, str(SKILLS_DIR / "character-refs" / "scripts" / "character-refs.mjs"), "new", str(intake_file), "--out", str(cast_dir), "--look", look], strict=False)
+                    # ⑥圣经卡 = 用 intake 建/更新 asset.json（图的元数据来源）。
+                    # 显式重跑 ⑥（assets_chars 被点名）时传 --force：用新 intake 重建元数据，
+                    # 让改动后的设定（服化道校验/权威设定/LLM 推断）真正进 asset.json，
+                    # 下游 gen 用新提示词重出图 → 解决「改了设定重跑图片不变」。
+                    # 普通重启顺带跑到的（stage 未被点名）则不强制，保留已有资产与手动编辑。
+                    _new_args = [NODE, str(SKILLS_DIR / "character-refs" / "scripts" / "character-refs.mjs"),
+                                 "new", str(intake_file), "--out", str(cast_dir), "--look", look]
+                    if _stage_requested("assets_chars"):
+                        _new_args.append("--force")
+                    run(f"⑥圣经卡-{char_name}", _new_args, strict=False)
                     # 出图：先生成锚点+第二档（front-full/face-front/side-full/back-full），
                     # 十视图圣经卡依赖锚点，必须在锚点就绪后再出，否则会报“还没有锚点”。
                     # 出图逐视图分步跑：一次 gen 出 4 张时，任一视图卡住（或 agnes 排队重试）

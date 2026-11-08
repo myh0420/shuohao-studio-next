@@ -346,8 +346,9 @@ const USAGE = `character-refs.mjs —— 角色参考图
          [--custom 名字=命令模板]
   intake-template                          打印一次性输入的模板（给模型填）
   intake-check <intake.json>               校验并打印确认表；有问题 exit 1
-  new <intake.json> --out <目录> [--look 画风]   建角色资产 <目录>/<角色名>/asset.json
+  new <intake.json> --out <目录> [--look 画风] [--force]   建角色资产 <目录>/<角色名>/asset.json
                                            画风：预设名（写实 / realistic / 动漫 / anime），或自定义的 look.json；默认写实
+                                           --force：资产已存在时按新 intake 重建元数据（保留已生成的视图）
   looks                                    列出画风预设
   look-template [预设]                     打印一个预设的画风层，改完存成文件用 --look 传入
   restyle <asset.json> --look 画风 [--outfit id]   给已有角色换画风；已有的图全部标过期
@@ -507,7 +508,8 @@ async function main(argv) {
   if (cmd === 'new') {
     const [p] = posArgs(rest);
     const out = flag(rest, '--out');
-    if (!p || !out) throw new Error('用法：new <intake.json> --out <目录> [--look 预设名或 look.json]');
+    const force = rest.includes('--force');
+    if (!p || !out) throw new Error('用法：new <intake.json> --out <目录> [--look 预设名或 look.json] [--force]');
     const x = readJson(p);
     const probs = intakeProblems(x);
     if (probs.length) throw new Error(`输入没过校验，先跑 intake-check：\n${probs.join('\n')}`);
@@ -515,10 +517,22 @@ async function main(argv) {
     const dir = join(resolve(out), safeName(x.name));
     const path = join(dir, 'asset.json');
     if (existsSync(path)) {
-      // 重跑/resume 时资产已存在：直接跳过（不报错），符合复用语义；
-      // 真正要改设定就编辑该 asset.json 或删掉重出。旧的「抛错」会让所有重跑角色的
-      // ⑥圣经卡 标红（其实无害），现改为干净跳过。
-      console.log(`↷ ${path} 已存在，跳过（编辑该文件即可更新设定；如需重出可删除后重试）`);
+      if (!force) {
+        // 默认（重跑/resume/普通重启顺带跑到这里）：资产已存在就干净跳过，保留已有资产与手动编辑，符合复用语义。
+        // 旧的「抛错」会让所有重跑角色的 ⑥圣经卡 标红（其实无害），现改为干净跳过。
+        console.log(`↷ ${path} 已存在，跳过（编辑该文件即可更新设定；如需按新设定重出加 --force）`);
+        return;
+      }
+      // --force：用新 intake 重建元数据（身份/脸/发/服/画风），但【保留已生成的视图版本与
+      // current 指针】——不丢历史图；下游 gen 用新提示词重出时会更新对应视图（解决「改了设定重跑不变」）。
+      const old = readJson(path);
+      const fresh = assetFromIntake(x, look);
+      for (const [oid, o] of Object.entries(fresh.outfits)) {
+        const oldO = old.outfits?.[oid];
+        if (oldO?.views) { o.views = oldO.views; o.upgrades = oldO.upgrades ?? []; }
+      }
+      writeJson(path, fresh);
+      console.log(`✓ ${path}（已用新设定更新元数据，保留已生成视图；下一步重出图即生效）`);
       return;
     }
     mkdirSync(dir, { recursive: true });
