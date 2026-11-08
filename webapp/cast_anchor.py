@@ -277,7 +277,10 @@ def resolve_and_remember(spec_dir, char_name, char_id=None):
 if __name__ == "__main__":
     import tempfile
 
-    tmp = Path(tempfile.mkdtemp(prefix="castanchor_"))
+    # 自测夹具也重定向到仓库内 .tmp（E 盘），避免写 C 盘 AppData/Local/Temp
+    _tmpd = Path(__file__).resolve().parent.parent / ".tmp"
+    _tmpd.mkdir(parents=True, exist_ok=True)
+    tmp = Path(tempfile.mkdtemp(prefix="castanchor_", dir=str(_tmpd)))
     (tmp / "死士统领.json").write_text(
         json.dumps({"identity": {"en": "x"}, "aliases": ["夺念死士"], "characterId": "C05"},
                    ensure_ascii=False), encoding="utf-8")

@@ -36,6 +36,15 @@ def log(msg):
     print(line, flush=True)
 
 
+def _tmp_root():
+    """临时目录重定向到仓库内 .tmp（E 盘），避免写 C 盘 AppData/Local/Temp。"""
+    here = os.path.dirname(os.path.abspath(__file__))
+    root = os.path.dirname(here)  # scripts/ -> 仓库根
+    d = os.path.join(root, ".tmp")
+    os.makedirs(d, exist_ok=True)
+    return d
+
+
 def ffprobe_duration(path):
     try:
         out = subprocess.run(
@@ -290,7 +299,7 @@ def main():
         return 1
 
     done = 0
-    with tempfile.TemporaryDirectory() as tmp:
+    with tempfile.TemporaryDirectory(dir=_tmp_root()) as tmp:
         for ep_mp4 in ep_files:
             base = os.path.splitext(os.path.basename(ep_mp4))[0]  # E01
             epno = base.lstrip("E").split("-")[0]
