@@ -450,7 +450,13 @@ def ensure_anchor(asset_dir, force, spec, ref_path=None):
         return anchor, 'skip'
     prompt = (f"{EXPR_ANCHOR_FRAMING}Portrait of {spec['identity_face']}. "
               f"{EXPR_ANCHOR_DESC}{EXPR_STYLE}")
-    data = call_api(prompt, CELL_RATIO['expr'], ref_path=ref_path, retries=5)
+    # 锚图是全表情区的参考源，也强制 agnes 直连：网关故障转移会让锚图身份漂移，
+    # 漂移会经参考图传染给全部表情格（实测 expr5/6 走故障转移后发型/脸全变）。
+    bk = None
+    ak = _agnes_backend()
+    if ak['api_key']:
+        bk = ak
+    data = call_api(prompt, CELL_RATIO['expr'], ref_path=ref_path, retries=5, backend=bk)
     with open(anchor, 'wb') as f:
         f.write(data)
     return anchor, 'ok'
@@ -462,14 +468,14 @@ def run_task(asset_dir, task, force, ref_path=None):
     if os.path.exists(out_path) and not force:
         return kind, fname, 'skip', out_path
     try:
-        # 表情格最脆弱：media-gateway 故障转移（或被给参考图）会把「表情」画成多角度表情表。
-        # 已实测 agnes + 无参考图可稳定出单张正脸单表情，故 expr 直接强制 agnes 直连，不赌网关。
+        # 表情格强制 agnes 直连：网关故障转移（pollinations/智谱等）会丢参考图、
+        # 丢身份、加「AI生成」水印、把正面约束画成侧面（实测）。
         bk = None
         if kind == 'expr':
             ak = _agnes_backend()
             if ak['api_key']:
                 bk = ak
-                print(f'      (expr 强制 agnes 直连，规避网关/参考图触发的表情表)', flush=True)
+                print(f'      (expr 强制 agnes 直连)', flush=True)
         data = call_api(prompt, ratio, ref_path=ref_path, retries=5, backend=bk)
         with open(out_path, 'wb') as f:
             f.write(data)
@@ -831,7 +837,11 @@ def main():
                 _k, _fn, left_status, _p = run_task(asset_dir, left_task, force=True)
                 tasks.remove(left_task)
                 print(f'  左区先行(锚图参考) {left_status} -> {_fn}', flush=True)
-        anchor_ref = None  # 锚图(=expr1 平静)纯文生图：带 left.png 参考图会诱使模型出「表情表」
+        # 锚图(=expr1 平静)【纯文生图】。2026-11-09 对照实验结论：带参考图时
+        # 「表情表」是概率性触发（短prompt实验 9/9 单头，生产长 prompt 实测
+        # anchor/expr4 仍出 2x2 表），措辞清理无法根除，故生产维持纯文生图，
+        # 身份一致性靠 identity_face 文字锚（服装/发饰已注入）。
+        anchor_ref = None
         anchor_path, a_status = ensure_anchor(asset_dir, args.force, spec, ref_path=anchor_ref)
         print(f'  锚图 {a_status}'
               f'{"(参考:" + os.path.basename(anchor_ref) + ")" if anchor_ref else "(纯文生图)"}'
@@ -851,9 +861,10 @@ def main():
         futs = {}
         for t in tasks:
             kind = t[0]
-            # 重要：表情格【不传参考图】。图像模型一旦拿到参考脸 + “换表情”，会理解成
-            # “把此人多表情摆一排”而直接出 2x2/3x3 表情表（即使 prompt 写明 only one head）。
-            # 改用纯文生图 + EXPR_LOCK 文字锁定人脸一致性，六张靠同一段身份描述彼此一致。
+            # 表情格【不传参考图】（维持纯文生图）。2026-11-09 多轮对照实验：
+            # 短 prompt 下带参考图 9/9 单头，但生产长 prompt 实测 anchor/expr4
+            # 概率性出 2x2 表情表；纯文生图生产实测 10/10 单头。身份一致性靠
+            # identity_face 文字锚（服装/发饰已注入）+ expr 强制 agnes 直连。
             ref = None
             futs[ex.submit(run_task, asset_dir, t, args.force, ref)] = t
         done = 0

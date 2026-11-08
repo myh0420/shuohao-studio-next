@@ -77,7 +77,7 @@ EXPR_LOCK = (
     "Keep EXACTLY the same person as described: identical face shape, identical bone "
     "structure, identical facial feature layout, identical hairline and hairstyle, identical hair "
     "accessory, identical collar and chest accessories, identical clothing. "
-    "This is the SAME individual across all six cells - same ethnicity, same age, same gender. "
+    "This is the SAME individual - same ethnicity, same age, same gender. "
     "Do NOT invent a new person, do NOT westernize the face, do NOT change the ethnicity, age or "
     "gender, do NOT beautify or rejuvenate the face. "
     "The hair MUST stay exactly as described: do NOT switch between tied-up hair and loose "
