@@ -514,7 +514,13 @@ async function main(argv) {
     const look = resolveLookArg(flag(rest, '--look'));
     const dir = join(resolve(out), safeName(x.name));
     const path = join(dir, 'asset.json');
-    if (existsSync(path)) throw new Error(`${path} 已存在——改描述请直接编辑它（照旧描述出的图会自动标过期），或换个目录`);
+    if (existsSync(path)) {
+      // 重跑/resume 时资产已存在：直接跳过（不报错），符合复用语义；
+      // 真正要改设定就编辑该 asset.json 或删掉重出。旧的「抛错」会让所有重跑角色的
+      // ⑥圣经卡 标红（其实无害），现改为干净跳过。
+      console.log(`↷ ${path} 已存在，跳过（编辑该文件即可更新设定；如需重出可删除后重试）`);
+      return;
+    }
     mkdirSync(dir, { recursive: true });
     writeJson(path, assetFromIntake(x, look));
     console.log(`✓ ${path}（画风：${lookName(look)}）\n  下一步：gen ${path}（先出锚点，再出大头照、侧面、背面）`);

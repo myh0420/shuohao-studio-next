@@ -45,6 +45,21 @@ from cast_anchor import looks_group as _looks_group_char, resolve_and_remember a
 from pipeline import Step
 
 
+def _safe_name(s):
+    """与 character-refs skill 的 safeName 完全等价（角色目录名归一化）。
+
+    character-refs.mjs 的 `new` 命令用 safeName(name) 建角色目录（把空格/斜杠/冒号/
+    问号/引号/尖括号/竖线/中点「·」等替换成半角减号「-」），而 ⑥ 后续读取 asset.json
+    时若仍用原始角色名（含 ·）拼路径，目录名(减号)与逻辑名(点)错位 → ENOENT 批量失败。
+    故所有「cast_dir / 角色名 / ...」的磁盘路径都先过本函数，消除错位。
+    """
+    import re
+    s = str(s).strip()
+    s = re.sub(r'[\s/\\:*?"<>|·]+', '-', s)
+    s = re.sub(r'^-+|-+$', '', s)
+    return s or 'character'
+
+
 def _repair_art_gates(ctx, tag, refill=False):
     """美术质量门「确定性修补 → 复检 → 不过就阻断」。
 
@@ -674,7 +689,7 @@ def _S9_cast(ctx):
                     # 避免重做出图 —— Agnes 常 503，重跑既耗时又易再次中断
                     # 阶段重跑（六步向导点名 assets）时不跳过：用户明确要重出角色卡
                     if (resume and not _stage_requested("assets_chars")
-                            and (cast_dir / char_name / "default" / "ten-view.v1.png").exists()):
+                            and (cast_dir / _safe_name(char_name) / "default" / "ten-view.v1.png").exists()):
                         steps.append({"name": f"⑥ten-view-{char_name}", "status": "skip",
                                       "stdout": "已完成（重启续跑跳过）"})
                         _notify()
@@ -790,7 +805,7 @@ def _S9_cast(ctx):
                     # 出图逐视图分步跑：一次 gen 出 4 张时，任一视图卡住（或 agnes 排队重试）
                     # 就会把整步拖到超时，且进度完全不可见。拆开后每步一张图、独立超时预算。
                     mjs = str(SKILLS_DIR / "character-refs" / "scripts" / "character-refs.mjs")
-                    asset_path = str(cast_dir / char_name / "asset.json")
+                    asset_path = str(cast_dir / _safe_name(char_name) / "asset.json")
                     # side-full / back-full 只用于角色卡页面的「转身展示」那一排图，
                     # 分镜与视频都不消费它们（ten-view 只依赖 front-full + face-front）。
                     # 默认跳过省 2 次出图；需要时在 config.json 设 character_full_turn_views: true。
@@ -843,7 +858,7 @@ def _S9_cast(ctx):
                     _req_views = ["front-full", "face-front"] if is_group else \
                         ["front-full", "face-front", "ten-view"]
                     _missing = [v for v in _req_views
-                                if not (cast_dir / char_name / "default" / f"{v}.v1.png").exists()]
+                                if not (cast_dir / _safe_name(char_name) / "default" / f"{v}.v1.png").exists()]
                     if _missing:
                         env["AGNES_API_KEY"] = agnes_pool.pick()
                         time.sleep(30)

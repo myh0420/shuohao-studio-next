@@ -26,6 +26,18 @@ from job_runtime import _PipelineCancelled, _current_job_id, run_checked
 from story_bible import bible_block, lint_costume, apply_fixes, fallback_rewrite
 
 
+def _safe_name(s):
+    """与 character-refs skill 的 safeName 完全等价（角色目录名归一化）。
+
+    见 pipeline_steps._safe_name：⑥ 角色目录由 `new` 用 safeName(name) 建（把 · 等换成 -），
+    磁盘路径须用归一化名，否则含特殊字符的角色会 ENOENT。群体角色 mob 子目录同理。
+    """
+    s = str(s).strip()
+    s = re.sub(r'[\s/\\:*?"<>|·]+', '-', s)
+    s = re.sub(r'^-+|-+$', '', s)
+    return s or 'character'
+
+
 def _episode_seconds(cfg=None, outline=None):
     """单集时长（秒）—— 全链路唯一口径；任何调用点都不许再自己 ×60。
 
@@ -1027,7 +1039,7 @@ def _gen_mob_members(cast_dir, char_name, asset_path, mjs, agnes_pool, env, run_
     import shutil as _shutil
     from copy import deepcopy as _deepcopy
     n = max(2, int(cfg.get("mob_members", 6) or 6))
-    out_dir = cast_dir / char_name / "default"
+    out_dir = cast_dir / _safe_name(char_name) / "default"
     out_dir.mkdir(parents=True, exist_ok=True)
     sheet_path = out_dir / "mob-sheet.v1.png"
     try:
@@ -1065,7 +1077,7 @@ def _gen_mob_members(cast_dir, char_name, asset_path, mjs, agnes_pool, env, run_
     zh_hair = ["短发利落", "发髻中发", "长发束后", "寸头", "额前短刘海", "及肩发"]
     # 每任务独立临时目录：固定名 _mob_tmp 会在 finally 里 rmtree，
     # 并行任务会把对方刚写好的 member-*-asset.json 一起删掉。
-    tmp_root = cast_dir / char_name / ("_mob_tmp-%s-%s"
+    tmp_root = cast_dir / _safe_name(char_name) / ("_mob_tmp-%s-%s"
                                        % (_current_job_id() or "cli", uuid.uuid4().hex[:6]))
     tmp_root.mkdir(parents=True, exist_ok=True)
     try:
