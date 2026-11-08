@@ -233,6 +233,35 @@ BACKEND = {
 }
 
 
+def _image_dims(buf):
+    """从图片字节读 (w, h)。支持 PNG / JPEG；未知格式返回 None。"""
+    if buf[:8] == b'\x89PNG\r\n\x1a\n':
+        return int.from_bytes(buf[16:20], 'big'), int.from_bytes(buf[20:24], 'big')
+    if buf[:2] == b'\xff\xd8':  # JPEG
+        i, n = 2, len(buf)
+        while i + 9 < n:
+            if buf[i] != 0xFF:
+                break
+            marker = buf[i + 1]
+            if marker in (0xC0, 0xC1, 0xC2, 0xC3, 0xC5, 0xC6, 0xC7, 0xC9, 0xCA, 0xCB):
+                return int.from_bytes(buf[i + 7:i + 9], 'big'), int.from_bytes(buf[i + 5:i + 7], 'big')
+            seglen = int.from_bytes(buf[i + 2:i + 4], 'big')
+            i += 2 + seglen
+    return None
+
+
+def _ratio_ok(buf, ratio, tol=0.06):
+    """网关偶发忽略 size 返回 1:1（如 1024x1024）而非请求的 2:3/4:5，导致比例门失败。
+    校验实际比例是否在目标比例容差内；无法解析尺寸则放行（不阻塞）。"""
+    dims = _image_dims(buf)
+    if not dims or ':' not in ratio:
+        return True
+    w, h = dims
+    tw, th = (int(x) for x in ratio.split(':', 1))
+    target, actual = tw / th, w / h
+    return abs(actual - target) / target <= tol
+
+
 def call_api(prompt, ratio, retries=3, ref_path=None, ref_paths=None, size=None):
     """按 BACKEND 的引擎/参考图协议发出图请求。
 
@@ -302,6 +331,17 @@ def call_api(prompt, ratio, retries=3, ref_path=None, ref_paths=None, size=None)
                 img = urllib.request.urlopen(img_url, timeout=120).read()
             if len(img) < 5000:
                 raise RuntimeError(f'image too small: {len(img)}B')
+            # 网关偶发忽略 size 返回 1:1（如 1024x1024）而非请求的 2:3/4:5，导致比例门失败。
+            # 校验实际比例，不符则当作失败重试（复用 retries 预算），让比例门不再被偶发坏图卡住。
+            if not _ratio_ok(img, ratio):
+                last_err = RuntimeError(
+                    f'比例不符：请求 {ratio}，实际 {_image_dims(img)}（网关偶发忽略 size 返回 1:1），重试')
+                if attempt < retries - 1:
+                    print(f'      比例重试 {attempt+1}(3s)：{_image_dims(img)} != {ratio}', flush=True)
+                    time.sleep(3)
+                    continue
+                print(f'      ⚠ 比例重试 {retries} 次仍不符 {ratio}，保留当前图（下游比例门会报错定位）', flush=True)
+                return img
             return img
         except Exception as e:
             last_err = e
@@ -617,17 +657,18 @@ def _single_mode(argv):
     size = args.size or _RATIO_TO_ARK_SIZE.get(args.ratio, '1024x1024')
     ref_paths = [r for r in (args.ref or []) if r and os.path.exists(r)]
 
-    data = call_api(prompt, args.ratio, ref_paths=ref_paths or None, size=size)
+    data = call_api(prompt, args.ratio, retries=5, ref_paths=ref_paths or None, size=size)
     with open(args.out, 'wb') as f:
         f.write(data)
 
-    # 比例修正（agnes 对尺寸会吸附）+ 白底后处理，保证角色正面/侧脸图的质检门通过
-    if BACKEND['engine'] == 'agnes':
-        try:
-            sw, sh = size.split('x', 1)
-            _fit_exact_ratio(args.out, int(sw), int(sh))
-        except Exception as e:
-            print('ratio fit 失败（保留原图）：%s' % e)
+    # 比例修正：agnes / media-gateway / ark / openai 等网关偶发忽略 size 返回 1:1（如 1024x1024）
+    # 而非请求的 2:3 / 4:5，导致比例门失败。居中裁剪到目标比例 + 精确缩放到目标尺寸，
+    # 保证角色正面/侧脸图的质检门通过（agnes 原本就走这条路，现对所有引擎生效）。
+    try:
+        sw, sh = size.split('x', 1)
+        _fit_exact_ratio(args.out, int(sw), int(sh))
+    except Exception as e:
+        print('ratio fit 失败（保留原图）：%s' % e)
     try:
         _whiten_background(args.out)
     except Exception as e:
