@@ -74,18 +74,18 @@ EXPR_ANCHOR_DESC = (
 
 # 非平静格的统一锁定语：明确要求「除表情肌肉外一切不变」
 EXPR_LOCK = (
-    "Keep EXACTLY the same person from the reference: identical face shape, identical bone "
+    "Keep EXACTLY the same person as described: identical face shape, identical bone "
     "structure, identical facial feature layout, identical hairline and hairstyle, identical hair "
     "accessory, identical collar and chest accessories, identical clothing. "
-    "This is the SAME individual as the reference photo - same ethnicity, same age, same gender. "
+    "This is the SAME individual across all six cells - same ethnicity, same age, same gender. "
     "Do NOT invent a new person, do NOT westernize the face, do NOT change the ethnicity, age or "
     "gender, do NOT beautify or rejuvenate the face. "
-    "The hair MUST stay exactly as in the reference: do NOT switch between tied-up hair and loose "
+    "The hair MUST stay exactly as described: do NOT switch between tied-up hair and loose "
     "hair, do NOT change hair length, do NOT add or remove a hair crown, ribbon, pin or ornament, "
     "do NOT change the hairline. The collar and chest accessories stay identical. "
     "Do NOT swap in a different actor, do NOT redraw the face shape, do NOT change the nose, "
     "eyes, brows, jaw or skin tone - only the expression muscles may move. "
-    "The skin tone stays EXACTLY as in the reference: normal natural skin color - absolutely NO "
+    "The skin tone stays EXACTLY as described: normal natural skin color - absolutely NO "
     "redness, NO flushed cheeks, NO blotchy red face, NO sunburn, in every expression. "
     "Keep EXACTLY the same camera: head-on frontal view, same head-and-shoulders framing, same "
     "distance, same lighting, same neutral gray background. "
@@ -287,14 +287,38 @@ def derive_spec(asset):
 
     # —— 表情格/锚图精简身份（族裔 + 年龄性别 + 脸/发/领口，绝不出现服装下摆/袖/手/鞋；
     #     脸部描述剥离微笑词句，避免污染非微笑表情格）
+    # 抽发饰/领口配饰的具体文字，注入表情格身份锁定。
+    # 纯文生图(无参考图)下必须用文字锚定发饰/领口的「具体样式」，
+    # 否则六格之间发饰形状会漂移，且与左/中区的发饰对不上。
+    hair_acc = collar_acc = ''
+    for d in details:
+        de = _en(d)
+        if not de:
+            continue
+        slot = str(d.get('slot') or d.get('part') or '').strip().lower()
+        if slot == 'hair' and not hair_acc:
+            hair_acc = de
+        elif slot in ('neck', 'collar') and not collar_acc:
+            collar_acc = de
+
     age_band = f'{age} years old ' if isinstance(age, int) else ''
     eth = _ethnicity(asset)
     eth_prefix = f'{eth} ' if eth else ''
+    # 表情格服装覆盖对齐 left 区(上半身可见部分: top + outer + cape)，否则表情区会「少穿一件」
+    # 导致与左/中区服装对不上；下装在表情格(头肩 crop)看不见，不写。
     identity_face = (f'a {age_band}{eth_prefix}{noun} with {_strip_smile(face_en)}, '
-                     f'{hair_en}, wearing {top_en}. '
-                     f'This is ONE single individual with ONE fixed hairstyle and ONE fixed hair '
-                     f'accessory: the SAME person, SAME hair and SAME collar appear unchanged in '
-                     f'all six expression cells; only the facial expression muscles change.')
+                     f'{hair_en}'
+                     + (f', {hair_acc}' if hair_acc else '')
+                     + (f', wearing {top_en}' if top_en else ', wearing a plain robe')
+                     + (f'; over it {outer_en}' if outer_en else '')
+                     + (f'; with {cape_en}' if cape_en else '')
+                     + '. '
+                     + (f'Fixed hair accessory: {hair_acc}. ' if hair_acc else '')
+                     + (f'Fixed neck/collar accessory: {collar_acc}. ' if collar_acc else '')
+                     + f'This is ONE single individual with ONE fixed hairstyle and ONE fixed '
+                     f'accessory: the SAME person, SAME hair, SAME collar and SAME robe appear '
+                     f'unchanged in all six expression cells; only the facial expression muscles '
+                     f'change.')
 
     # —— 左区额外描述
     neck_acc = ''
