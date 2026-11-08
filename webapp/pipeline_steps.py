@@ -849,9 +849,14 @@ def _S9_cast(ctx):
                     elif _studio_tv.exists() and _img_ok:
                         # 仍保留 agnes key 兜底（studio_tenview.py 回退 agnes 时需要）
                         env["AGNES_API_KEY"] = agnes_pool.pick()
-                        run(f"⑥ten-view-{char_name}", [NODE, mjs, "gen-studio", asset_path,
-                                                        "--profile", img_profile],
-                            strict=False, timeout=2400)
+                        # 显式重跑 ⑥（assets_chars 被点名）时传 --force：重出全部十视图格子
+                        # （含表情区 expr1-6 / 左区 / 微距），解决「改了设定或旧图错，重跑 ⑥ 但
+                        # 格子已被差量跳过 → 表情区域还是原来的错图」。普通重启顺带跑到则不加，
+                        # 保留已有成卡（避免无谓重出）。
+                        _tv_args = [NODE, mjs, "gen-studio", asset_path, "--profile", img_profile]
+                        if _stage_requested("assets_chars"):
+                            _tv_args.append("--force")
+                        run(f"⑥ten-view-{char_name}", _tv_args, strict=False, timeout=2400)
                     else:
                         # 回退：直接 gen ten-view（让模型一次生成完整十视图，预算给到 1800s）
                         run(f"⑥ten-view-{char_name}", [NODE, mjs, "gen", asset_path, "ten-view"],
