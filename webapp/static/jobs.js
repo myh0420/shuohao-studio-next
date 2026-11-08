@@ -256,10 +256,16 @@ let _detailStatusHtml = null, _detailTreeHtml = null, _detailCountCache = null;
 function refreshDetail(job) {
   const box = document.getElementById('detailStepsBox');
   if (box && box !== _detailStepsBoxRef) { _detailStatusHtml = null; _detailTreeHtml = null; _detailCountCache = null; }
-  patchDetailSteps(job.steps);
-  const cnt = document.getElementById('detailStepsCount');
-  const n = (job.steps?.length || 0);
-  if (cnt && _detailCountCache !== n) { cnt.textContent = n; _detailCountCache = n; }
+  // 若弹窗里正有阶段任务（子任务）在运行，步骤列表由 _wizWatch 独占实时刷新，
+  // 这里若用父任务步骤覆盖，会把它打回旧内容，导致「运行期间看不到进度」。
+  // 运行结束后（_wizStageJob 已清空）才恢复用父任务步骤刷新。
+  const _liveStage = (typeof _wizStageJob !== 'undefined' && _wizStageJob) && document.getElementById('jobDetailModal');
+  if (!_liveStage) {
+    patchDetailSteps(job.steps);
+    const cnt = document.getElementById('detailStepsCount');
+    const n = (job.steps?.length || 0);
+    if (cnt && _detailCountCache !== n) { cnt.textContent = n; _detailCountCache = n; }
+  }
   const st = document.getElementById('detailStatusBox');
   const statusHtml = `
       <div><span style="color:var(--text2)">状态：</span>${job.status === 'done' ? '✓ 完成' : job.status === 'running' ? '⟳ 运行中' : job.status === 'cancelled' ? '⏹ 已取消' : '✗ 失败'}</div>

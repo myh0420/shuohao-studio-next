@@ -414,6 +414,15 @@ function _wizWatch(jobId, stage) {
     } catch (_) { return; }
     if (!job || job.error) return;
     _wizRenderProgress(job, stage);
+    // 详情弹窗开着时，把运行中的阶段任务实时同步进弹窗：12 节点圆点 + 步骤列表。
+    // 运行期间由本定时器独占刷新步骤列表，避免页面级轮询用父任务旧步骤覆盖它，
+    // 否则点开详情跑某一步会「看不到进度实时变化，得关掉重开才看得到」。
+    if (document.getElementById('jobDetailModal')) {
+      (_isStepJob(job) ? _wizRefreshStepDots : _wizRefreshDots)();
+      patchDetailSteps(job.steps);
+      const _cnt = document.getElementById('detailStepsCount');
+      if (_cnt) { const _n = (job.steps?.length || 0); _cnt.textContent = _n; _detailCountCache = _n; }
+    }
     if (job.status !== 'running') {
       clearInterval(_wizTimer);
       _wizTimer = null;
@@ -421,6 +430,13 @@ function _wizWatch(jobId, stage) {
       (_isStepJob(job) ? _wizRefreshStepDots : _wizRefreshDots)();
       refreshJobs();
       _wizRenderProgress(job, stage, true);
+      // 阶段结束后立刻把详情弹窗恢复成父任务（合并同 run 目录）视角，
+      // 避免还停留在刚跑完的子任务步骤上出现观感跳变。
+      const _pm = document.getElementById('jobDetailModal');
+      const _pid = (typeof _detailJid !== 'undefined' && _detailJid);
+      if (_pm && _pid) {
+        fetch(API + '/api/job/' + _pid).then(r => r.json()).then(p => { if (p && !p.error) refreshDetail(p); }).catch(() => {});
+      }
     }
   };
   tick();
