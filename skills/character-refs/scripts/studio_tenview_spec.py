@@ -107,15 +107,16 @@ EXPR_CELLS = [
               "brows drawn down and together forming a vertical crease between them, eyelids "
               "narrowed, jaw set, no smile"),
 
-    # 4 愤怒 —— 用「紧闭牙关」表现怒，避免张嘴露齿被读成大笑；
-    #    绝不写 flushed red（模型会画成猴屁股红脸），怒意靠眉/眼/咬肌/颈部线条；
-    #    「不是笑」放句首+句尾双重强调（模型对中段约束权重低，旧版两次被读成咧嘴笑）
-    ("expr4", "A FEROCIOUS ANGRY SCOWL, hostile and menacing, absolutely NOT a smile, NOT a grin, "
-              "NOT laughter: jaw tightly clenched with teeth gritted behind CLOSED lips pressed "
-              "into a hard straight line, brows crushed down and inward into a deep V furrow "
-              "between them, eyes glaring hard and narrowed, nostrils slightly flared, jaw muscles "
-              "tensed, neck cords standing out - skin tone unchanged and natural (no redness, no "
-              "flushing, no blotchy red face). This is pure rage, the opposite of a smile."),
+    # 4 愤怒 —— 2026-11-09 实验（gateways/image/outputs/expr_test/run_expr4_fix.py）确证：
+    #    带参考图 + 正向短 prompt 下，旧 desc 里的
+    #    "absolutely NOT a smile / NOT a grin / NOT laughter / opposite of a smile"
+    #    会反向激活「笑」，模型稳定画出龇牙露齿的怪脸（E0/E3 两次复现，加授权句也救不回）。
+    #    改纯正向描述（E1）后出标准深V皱眉+瞪眼+抿嘴的愤怒；加「允许改表情」授权句
+    #    反而多画一只手（E2），故不加。同理绝不写 flushed red（会画成猴屁股红脸）。
+    ("expr4", "caught MID-FURY: brows crushed down and inward into a deep V furrow between them, "
+              "eyes glaring hard and narrowed, jaw tightly clenched with the lips pressed into a "
+              "hard straight line, nostrils slightly flared, jaw muscles and neck cords tensed, "
+              "shoulders held still with controlled breathing"),
 
     # 5 悲伤 —— 情绪化悲伤：目光下垂 + 眼泪 + 嘴角颤抖下撇 + 忧楚挑眉，与思索彻底拉开
     ("expr5", "caught MID-SOBS: both mouth corners pulled down into a trembling open sob with the "
@@ -135,6 +136,29 @@ EXPR_STYLE = ("Portrait photography, neutral gray seamless background, soft even
               "head and shoulders crop, only one head, no hands, no waist, photorealistic, 8K. "
               "Negative: different person, changed face, face swap, different hairstyle, "
               "different hair accessory, different age, gender change, two people, duplicate heads.")
+
+# ---------------------------------------------------------------- 表情格：正向单输出 prompt
+# 2026-11-09 用户提示 agnes 官方 Agent（produce_visual_media → image-prompt-craft →
+# generate_image_with_selected_model）带参考图稳定出单张，其 prompt 被 skill 重写为
+# 「正向描述 + single identity source + One single output is required」，不堆否定词。
+# 本项目旧 expr prompt 是 2800+ 字符的 EXPR_LOCK（十几处 Do NOT / identical），
+# 实测把模型锁得太死：身份锁住了，但表情肌肉几乎不敢动（悲伤只出「平静+一滴泪」）。
+# 变量隔离实验（run_var_isolation.py）：同样带参考图，正向短 prompt 的 V3/V4 出
+# 清晰皱眉垂眼双泪的悲伤，生产长 prompt 的 V0/V1/V2 表情明显偏弱。
+# 另：否定词里的 grid / collage / duplicate heads 概念对扩散模型有反向激活风险，
+# 正向 prompt 完全不提这些词。
+EXPR_AGENT_PREFIX = (
+    "Use the uploaded reference image as the single identity source and keep exactly the same "
+    "person, face shape, bone structure, facial feature layout, hairline, hairstyle, hair "
+    "accessory, collar, chest accessories and clothing. Keep the same head-on frontal camera, "
+    "the same head-and-shoulders framing, the same soft even studio lighting and the same clean "
+    "neutral gray seamless background. "
+)
+EXPR_AGENT_SUFFIX = (
+    " One single output is required: one portrait of one person, one head, one expression. "
+    "Frame the shot tightly from the shoulders upward: only the head, neck and shoulders are "
+    "in view. Photorealistic cinematic portrait, 8K detail."
+)
 
 # ---------------------------------------------------------------- 左区景别锁
 # 探针结论：抽象术语 "chest-up portrait" 无效，模型照样画全身。

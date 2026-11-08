@@ -35,7 +35,7 @@ from studio_tenview_spec import (  # noqa: E402
     CANVAS_W, CANVAS_H, TOP_RATIO, BOT_RATIO, LEFT_RATIO, MID_RATIO, RIGHT_RATIO,
     MID_COLS, RIGHT_GRID, BOTTOM_CELLS, CELL_RATIO, STYLE_SUFFIX,
     MID_CELLS, EXPR_ANCHOR_FRAMING, EXPR_ANCHOR_DESC, EXPR_LOCK, EXPR_CELLS, EXPR_STYLE,
-    LEFT_FRAMING, derive_spec,
+    EXPR_AGENT_PREFIX, EXPR_AGENT_SUFFIX, LEFT_FRAMING, derive_spec,
 )
 
 # 出图后端由 config/models.json 的 image_profile 决定（默认 agnes，行为与旧版一致）。
@@ -208,13 +208,17 @@ def build_tasks(spec):
                       CELL_RATIO['mid']))
 
     # 右区六格表情：锚图驱动。expr1 = 锚图本身（不单独生成），expr2-6 以锚图为参考图。
-    # 提示词里同时显式写明身份（族裔/年龄/性别/脸型），与参考图双重锁定 ——
+    # 提示词仿 agnes 官方 Agent 的正向单输出写法（见 spec.EXPR_AGENT_PREFIX 注释）：
+    # 旧版 2800+ 字符 EXPR_LOCK 堆满 Do NOT / identical，把表情肌肉也锁死了；
+    # 正向短 prompt 实测表情明显更到位，且完全不提 grid/collage/duplicate heads。
+    # 身份仍显式写明（族裔/年龄/性别/脸型/服装/发饰），与参考图双重锁定 ——
     # 只靠参考图时模型会把脸漂成另一个人（实测：左区亚裔、表情格漂成深目高鼻）。
     for fname, desc in EXPR_CELLS:
         if desc is None:
             continue
         tasks.append(('expr', fname + '.png',
-                      f"{EXPR_LOCK}The subject is {spec['identity_face']}. {desc}. {EXPR_STYLE}",
+                      f"{EXPR_AGENT_PREFIX}The subject is {spec['identity_face']}. "
+                      f"Change ONLY the facial expression to {desc}.{EXPR_AGENT_SUFFIX}",
                       CELL_RATIO['expr']))
 
     # 底部六格物品微距（已在 spec 里处理成「脱离人体的独立物件」）
@@ -270,8 +274,13 @@ def _agnes_backend():
             'api_key': key or '', 'ref_style': 'extra_body'}
 
 
-def call_api(prompt, ratio, retries=3, ref_path=None, ref_paths=None, size=None, backend=None):
+def call_api(prompt, ratio, retries=3, ref_path=None, ref_paths=None, size=None, backend=None,
+             append_neg=True):
     """按 backend 的引擎/参考图协议发出图请求。backend 缺省用模块全局 BACKEND。
+
+    append_neg=False 时不追加模块级 NEG：表情格改用官方 Agent 风格的正向短 prompt，
+    避免 NEG 里 not a grid / not a collage / no duplicate heads 等否定词反向激活网格概念
+    （且长否定串会压住表情表达）。left/mid/macro/single 仍默认追加 NEG。
 
     - agnes        ref 走 extra_body.image（数组），文生图走 ratio 字段
     - ark/volc     ref 走顶层 image（数组，Data URI 或 URL），文生图走 size 字段
@@ -294,7 +303,7 @@ def call_api(prompt, ratio, retries=3, ref_path=None, ref_paths=None, size=None,
     if ref_style == 'comfyui':
         return _comfyui_generate(prompt, ratio, retries, key)
 
-    full = f"{prompt} {NEG}"
+    full = f"{prompt} {NEG}" if append_neg else prompt
     # 参考图：支持多张（图生图），过滤掉不存在的路径
     _ref_list = [r for r in (list(ref_paths) if ref_paths else ([ref_path] if ref_path else [])) if r and os.path.exists(r)]
     _ref_uris = []
@@ -448,15 +457,25 @@ def ensure_anchor(asset_dir, force, spec, ref_path=None):
     anchor = os.path.join(d, 'anchor.png')
     if os.path.exists(anchor) and not force:
         return anchor, 'skip'
-    prompt = (f"{EXPR_ANCHOR_FRAMING}Portrait of {spec['identity_face']}. "
-              f"{EXPR_ANCHOR_DESC}{EXPR_STYLE}")
+    # 与 expr2-6 同款正向单输出 prompt（不堆 NEG 否定词）；纯文生图时不指代
+    # 「uploaded reference image」，避免指向不存在的图。
+    _prefix = (EXPR_AGENT_PREFIX if ref_path else
+               "Use the following description as the single identity source and keep exactly the "
+               "same person, face shape, bone structure, facial feature layout, hairline, "
+               "hairstyle, hair accessory, collar and clothing. Keep the same head-on frontal "
+               "camera, head-and-shoulders framing, soft even studio lighting and clean neutral "
+               "gray seamless background. ")
+    prompt = (f"{_prefix}Portrait of {spec['identity_face']}. "
+              f"{EXPR_ANCHOR_DESC} One single output is required: one portrait of one person, "
+              f"one head, one neutral expression. Photorealistic cinematic portrait, 8K detail.")
     # 锚图是全表情区的参考源，也强制 agnes 直连：网关故障转移会让锚图身份漂移，
     # 漂移会经参考图传染给全部表情格（实测 expr5/6 走故障转移后发型/脸全变）。
     bk = None
     ak = _agnes_backend()
     if ak['api_key']:
         bk = ak
-    data = call_api(prompt, CELL_RATIO['expr'], ref_path=ref_path, retries=5, backend=bk)
+    data = call_api(prompt, CELL_RATIO['expr'], ref_path=ref_path, retries=5, backend=bk,
+                    append_neg=False)
     with open(anchor, 'wb') as f:
         f.write(data)
     return anchor, 'ok'
@@ -476,7 +495,8 @@ def run_task(asset_dir, task, force, ref_path=None):
             if ak['api_key']:
                 bk = ak
                 print(f'      (expr 强制 agnes 直连)', flush=True)
-        data = call_api(prompt, ratio, ref_path=ref_path, retries=5, backend=bk)
+        data = call_api(prompt, ratio, ref_path=ref_path, retries=5, backend=bk,
+                        append_neg=(kind != 'expr'))
         with open(out_path, 'wb') as f:
             f.write(data)
         # 比例修正：网关偶发返回 1:1（如 1024x1024）而非请求的 9:16/16:9/1:1，裁到目标比例，保证拼贴不变形
@@ -874,11 +894,13 @@ def main():
                 _k, _fn, left_status, _p = run_task(asset_dir, left_task, force=True)
                 tasks.remove(left_task)
                 print(f'  左区先行(锚图参考) {left_status} -> {_fn}', flush=True)
-        # 锚图(=expr1 平静)【纯文生图】。2026-11-09 对照实验结论：带参考图时
-        # 「表情表」是概率性触发（短prompt实验 9/9 单头，生产长 prompt 实测
-        # anchor/expr4 仍出 2x2 表），措辞清理无法根除，故生产维持纯文生图，
-        # 身份一致性靠 identity_face 文字锚（服装/发饰已注入）。
-        anchor_ref = None
+        # 锚图(=expr1 平静)以左区大头照为参考：让整个表情区与左区同一张脸、
+        # 同一套服装（带参考图实测 V0-V4 五组全为同一张脸+白玉簪+淡青外袍，
+        # 身份/服装一致性显著优于纯文生图）。
+        # 2026-11-09 变量隔离实验：出「表情表」是 agnes 概率性随机行为，与
+        # 参考图 / 否定词 / 1:1 方图 / prompt 长度均无确定性关系（5 组全单头），
+        # 故恢复参考图；概率性坏格由拼贴后的 _looks_like_grid 校验门自动重出兜底。
+        anchor_ref = left_path if os.path.exists(left_path) else None
         anchor_path, a_status = ensure_anchor(asset_dir, args.force, spec, ref_path=anchor_ref)
         print(f'  锚图 {a_status}'
               f'{"(参考:" + os.path.basename(anchor_ref) + ")" if anchor_ref else "(纯文生图)"}'
@@ -898,11 +920,10 @@ def main():
         futs = {}
         for t in tasks:
             kind = t[0]
-            # 表情格【不传参考图】（维持纯文生图）。2026-11-09 多轮对照实验：
-            # 短 prompt 下带参考图 9/9 单头，但生产长 prompt 实测 anchor/expr4
-            # 概率性出 2x2 表情表；纯文生图生产实测 10/10 单头。身份一致性靠
-            # identity_face 文字锚（服装/发饰已注入）+ expr 强制 agnes 直连。
-            ref = None
+            # 表情格以锚图为参考（跨格身份/服装与左区对齐）。出表情表是 agnes
+            # 概率性随机事件，已由拼贴后的 _looks_like_grid 校验门 + 自动重出兜底；
+            # expr 仍强制 agnes 直连，规避网关故障转移毁身份/加水印/画成侧面。
+            ref = anchor_path if kind == 'expr' else None
             futs[ex.submit(run_task, asset_dir, t, args.force, ref)] = t
         done = 0
         for fu in as_completed(futs):
@@ -964,7 +985,10 @@ def main():
                     os.remove(_p)  # 让 run_task 不再差量跳过
                 except OSError:
                     pass
-                _k, _fn, _st, _path = run_task(asset_dir, _t, True, None)
+                # 重出坏格同样要带锚图参考（与首轮一致），否则身份会漂回纯文生图
+                _fix_ref = (anchor_path or os.path.join(parts_dir(asset_dir), 'anchor.png'))
+                _k, _fn, _st, _path = run_task(
+                    asset_dir, _t, True, _fix_ref if _t[0] == 'expr' else None)
                 print(f'    重出 {_n}: {_st}', flush=True)
             composite(asset_dir, out1)
             shutil.copyfile(out1, out2)
