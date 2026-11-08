@@ -2,10 +2,10 @@
 // 每个适配器只做一件事：给定 {text, negative, ratio, refs[文件路径], seed}，返回 PNG 字节。
 // 凭据只从环境变量或配置里指定的 .env 文件读，从不打印。
 
-import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { homedir, tmpdir } from 'node:os';
+import { homedir } from 'node:os';
 import { basename, dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
@@ -23,6 +23,15 @@ export function runShell(cmd, opts = {}, platform = process.platform) {
 export const SKILL_DIR = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 /** 配置放在 skill 安装目录（install.sh 是软链，重装不会冲掉）；文件名带 .local，不进版本控制。 */
 export const CONFIG_PATH = process.env.CHARACTER_REFS_CONFIG || join(SKILL_DIR, 'config.local.json');   // 环境变量只给自测用
+
+/** 临时目录：Node 的 os.tmpdir() 在 Windows 上落在 C:\Users\...\AppData\Local\Temp，
+ * 违反「C 盘零占用」约定。统一重定向到仓库内 .tmp（E 盘）；可用环境变量 SHUOHAO_TMP_DIR 覆盖。
+ * 出图适配器（custom/codex）与自检都会经过这里，确保任何中间产物都不落 C 盘。 */
+export function tmpRoot() {
+  const root = process.env.SHUOHAO_TMP_DIR || join(SKILL_DIR, '..', '..', '.tmp');
+  try { mkdirSync(root, { recursive: true }); } catch {}
+  return root;
+}
 
 export const DEFAULT_CONFIG = {
   anchorModel: null,          // 主图（锚点）用哪个模型：qwen / codex / openai / custom:<名字>
@@ -228,7 +237,7 @@ export function codexStdin(job) {
 
 export function codexGenerate(job, cfg) {
   const bin = findCodex(cfg.models.codex.bin);
-  const dir = mkdtempSync(join(tmpdir(), 'character-refs-'));
+  const dir = mkdtempSync(join(tmpRoot(), 'character-refs-'));
   try {
     const args = ['exec', '--skip-git-repo-check', '--sandbox', 'workspace-write', ...job.refs.flatMap((f) => ['-i', resolve(f)]), '-'];
     // 父进程的 NODE_OPTIONS 会被 codex 继承，指向已删除的预加载文件时它会在启动阶段崩
@@ -325,7 +334,7 @@ export function fillTemplate(cmd, vars, platform = process.platform) {
 export function customGenerate(job, cfg, name) {
   const spec = cfg.models.custom[name];
   if (!spec?.cmd) throw new Error(`配置里没有自定义模型 ${name}（models.custom.${name}.cmd）`);
-  const dir = mkdtempSync(join(tmpdir(), 'character-refs-'));
+  const dir = mkdtempSync(join(tmpRoot(), 'character-refs-'));
   try {
     // 标准比例（2:3 / 4:5 / 1:1）走 QWEN_SIZES；其余（如十视图圣经卡 21:13）按目标比例算，并凑成 16 的倍数
     let dims = QWEN_SIZES[job.ratio];

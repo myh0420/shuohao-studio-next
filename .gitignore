@@ -1,6 +1,8 @@
 .DS_Store
 node_modules/
 *.log
+# 仓库内临时目录（角色参考图/自检等中间产物，重定向到 E 盘避免写 C 盘）
+/.tmp/
 
 # skill 的运行产物（用户在自己的输出目录里生成的）
 /report.html

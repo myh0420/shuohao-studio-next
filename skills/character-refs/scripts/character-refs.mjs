@@ -3,7 +3,6 @@
 // 零依赖，node >= 18 直接跑。出图走 models.mjs 的适配器；其余全部确定性。
 
 import { existsSync, mkdirSync, readFileSync, realpathSync, writeFileSync } from 'node:fs';
-import { tmpdir } from 'node:os';
 import { basename, dirname, join, relative, resolve, sep } from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
@@ -15,7 +14,7 @@ import { recommendLook, subjectLookDescription, STYLE_NAMES, SUBJECT_TYPES } fro
 import { BUILTIN, fmt, uiFor, uiTemplate } from './i18n.mjs';
 import { DEFAULT_LOOK_ID, LOOKS, findLook, lookName, lookProblems, lookSnapshot } from './looks.mjs';
 import { decode, flattenAlpha } from './png.mjs';
-import { CONFIG_PATH, configMissing, generate, loadConfig, maskConfig, modelKind, saveConfig } from './models.mjs';
+import { CONFIG_PATH, configMissing, generate, loadConfig, maskConfig, modelKind, saveConfig, tmpRoot } from './models.mjs';
 
 const readJson = (p) => JSON.parse(readFileSync(resolve(p), 'utf8'));
 
@@ -628,8 +627,8 @@ async function main(argv) {
     // 背景色：多数部件图（face/full 类）四边是白底，画布统一纯白最无痕；
     // 旧版 ten-view 的米灰是模型自绘画风底，拼图版不再沿用。
     const bg = [255, 255, 255];
-    const tmpSpec = join(tmpdir(), `compose-${asset.name}-${oid}.json`);
-    const tmpOut = join(tmpdir(), `compose-${asset.name}-${oid}.png`);
+    const tmpSpec = join(tmpRoot(), `compose-${asset.name}-${oid}.json`);
+    const tmpOut = join(tmpRoot(), `compose-${asset.name}-${oid}.png`);
     const usable = cells.filter((c) => fileOf(c.view));
     writeFileSync(tmpSpec, JSON.stringify({
       canvas: [CW, CH], bg, divider: [M, M + TOP_H + (G >> 1)],

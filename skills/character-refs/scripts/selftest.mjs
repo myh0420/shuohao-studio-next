@@ -7,7 +7,6 @@ import assert from 'node:assert/strict';
 import { createServer } from 'node:http';
 import { spawnSync } from 'node:child_process';
 import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
-import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { chunks, crc32, decode, flattenAlpha, pngInfo, readText, solidPng, withText } from './png.mjs';
@@ -18,7 +17,7 @@ import {
 } from './core.mjs';
 import {
   QWEN_SIZES, codexStdin, configMissing, fillTemplate, loadConfig, maskConfig, modelKind, openaiGenerate, openaiRequest,
-  parseEnv, quoteShellArg, qwenEndpoint, qwenGenerate, qwenWorkflow,
+  parseEnv, quoteShellArg, qwenEndpoint, qwenGenerate, qwenWorkflow, tmpRoot,
 } from './models.mjs';
 import { renderHtml, safeName } from './character-refs.mjs';
 import { BUILTIN, UI, fmt, uiFor, uiMissing, uiTemplate } from './i18n.mjs';
@@ -34,7 +33,7 @@ const A0 = () => assetFromIntake(INTAKE, REAL);
 let passed = 0;
 const ok = (c, label) => { assert.ok(c, label); passed++; };
 const eq = (a, b, label) => { assert.equal(a, b, `${label} — 期望 ${b}，实际 ${a}`); passed++; };
-const TMP = mkdtempSync(join(tmpdir(), 'character-refs-selftest-'));
+const TMP = mkdtempSync(join(tmpRoot(), 'character-refs-selftest-'));
 
 /* ---------------- PNG ---------------- */
 {
