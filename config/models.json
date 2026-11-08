@@ -145,7 +145,7 @@
     "image_profile": "media-gateway-image",
     "video_profile": "media-gateway-video",
     "llm_profile": "free-llm-gateway",
-    "vision_profile": "agnes"
+    "vision_profile": "free-llm-gateway"
   },
   "credentials": {
     "agnes": "",
