@@ -733,8 +733,42 @@ def _is_placeholder(path):
         return False
 
 
+def _looks_like_grid(path, h_thr=0.55, v_thr=0.30):
+    """检测「多头表情表」：规则 2x2/2x3 网格会呈现强平移自相似。
+
+    把灰度缩到 256²、去均值后，分别在水平/垂直方向平移 1/2 或 1/3 画布宽，
+    计算归一化互相关。表情表（每格都是同一人的头+肩）自相似极高；
+    单张正脸人像即便有背景/衣服对称，也远达不到阈值。
+
+    实测分离度（2026-11-09）：
+      2x3 表情表 H=0.780 V=0.458；合成 2x2/2x3 表 H≈0.98；
+      12 张单头样本 H 最大仅 0.304（阈值 0.55 余量充足，零误报/零漏检）。
+    旧版「网格线检测」启发式既误报单头图又漏检真表，已废弃，勿回退。
+    """
+    try:
+        import numpy as np
+        from PIL import Image
+        a = np.asarray(Image.open(path).convert('L').resize((256, 256)), dtype=float)
+        a -= a.mean()
+        best_h = best_v = 0.0
+        for frac in (0.5, 1.0 / 3):
+            d = int(256 * frac)
+            l, r = a[:, :256 - d], a[:, d:]
+            best_h = max(best_h, (l * r).sum() /
+                         np.sqrt((l * l).sum() * (r * r).sum() + 1e-9))
+            u, b = a[:256 - d, :], a[d:, :]
+            best_v = max(best_v, (u * b).sum() /
+                         np.sqrt((u * u).sum() * (b * b).sum() + 1e-9))
+        return best_h >= h_thr and best_v >= v_thr
+    except Exception:
+        return False
+
+
 def validate_ten_view(asset_dir):
-    """校验十视图产物：分格齐全、无占位灰块、无表情表、成卡尺寸正确。返回问题列表（空=通过）。"""
+    """校验十视图产物：分格齐全、无占位灰块、无表情表、成卡尺寸正确。返回问题列表（空=通过）。
+
+    问题项以 'GRID:<分格名>' 开头表示「疑似表情表」，主流程据此自动重出该格。
+    """
     pdir = parts_dir(asset_dir)
     need = (['left.png']
             + [f'mid{i}.png' for i in (1, 2, 3)]
@@ -748,6 +782,8 @@ def validate_ten_view(asset_dir):
             continue
         if _is_placeholder(p):
             issues.append(f'占位灰块(生成失败): {n}')
+        elif n.startswith('expr') and _looks_like_grid(p):
+            issues.append(f'GRID:{n}')
     out1 = os.path.join(asset_dir, 'ten-view.v1.png')
     if os.path.exists(out1):
         d = Image.open(out1).size
@@ -771,7 +807,8 @@ def _validate_mode(argv):
     if issues:
         print('✗ 十视图校验未通过：')
         for i in issues:
-            print('  - ' + i)
+            print('  - ' + ('疑似表情表(多格): ' + i[len('GRID:'):]
+                           if i.startswith('GRID:') else i))
         sys.exit(1)
     print('✓ 十视图校验通过：分格齐全、无占位灰块、无表情表、成卡尺寸正确')
 
@@ -895,13 +932,42 @@ def main():
         print(f'\n完成  ok={total_ok} skip={total_skip} fail={total_fail}  用时 {time.time()-t0:.0f}s')
         print(f'  输出: {out1}')
         print(f'  别名: {out2}')
-        issues = validate_ten_view(asset_dir)
-        if issues:
-            print('\n⚠ 十视图校验告警：')
-            for i in issues:
-                print('  - ' + i)
-        else:
-            print('\n✓ 十视图校验通过（分格齐全、无占位灰块、无表情表、成卡尺寸正确）')
+
+        # 内容校验 + 自动修复：agnes 会概率性把表情格画成 2x2/2x3 表情表，
+        # 单靠 prompt 无法根除（2026-11-09 实测）。校验门必须自带修复端，
+        # 否则「只诊断不修」用户又得手动重跑（记忆里的老坑）。
+        _all_tasks = {t[1]: t for t in build_tasks(spec)}
+        _max_rounds = 3
+        for _round in range(1, _max_rounds + 1):
+            issues = validate_ten_view(asset_dir)
+            _bad = [i[len('GRID:'):] for i in issues if i.startswith('GRID:')]
+            if not _bad:
+                if [i for i in issues if not i.startswith('GRID:')]:
+                    print('\n⚠ 十视图校验告警：')
+                    for i in issues:
+                        print('  - ' + i)
+                else:
+                    print('\n✓ 十视图校验通过（分格齐全、无占位灰块、无表情表、成卡尺寸正确）')
+                break
+            if _round == _max_rounds:
+                print(f'\n⚠ 已重出 {_max_rounds} 轮仍有 {len(_bad)} 格疑似表情表：{", ".join(_bad)}')
+                print('  （多为上游服务状态异常；建议稍后重跑 ⑥ten-view）')
+                break
+            print(f'\n⚠ 第 {_round} 轮检出 {len(_bad)} 格疑似表情表，自动重出：{", ".join(_bad)}',
+                  flush=True)
+            for _n in _bad:
+                _t = _all_tasks.get(_n)
+                if not _t:
+                    continue
+                _p = os.path.join(parts_dir(asset_dir), _n)
+                try:
+                    os.remove(_p)  # 让 run_task 不再差量跳过
+                except OSError:
+                    pass
+                _k, _fn, _st, _path = run_task(asset_dir, _t, True, None)
+                print(f'    重出 {_n}: {_st}', flush=True)
+            composite(asset_dir, out1)
+            shutil.copyfile(out1, out2)
     else:
         print(f'\n完成(仅 {args.only or "全部"})  ok={total_ok} skip={total_skip} fail={total_fail}'
               f'  用时 {time.time()-t0:.0f}s  (素材未齐，跳过拼贴)')

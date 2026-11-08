@@ -316,9 +316,8 @@ def derive_spec(asset):
                      + (f'Fixed hair accessory: {hair_acc}. ' if hair_acc else '')
                      + (f'Fixed neck/collar accessory: {collar_acc}. ' if collar_acc else '')
                      + f'This is ONE single individual with ONE fixed hairstyle and ONE fixed '
-                     f'accessory: the SAME person, SAME hair, SAME collar and SAME robe appear '
-                     f'unchanged in all six expression cells; only the facial expression muscles '
-                     f'change.')
+                     f'accessory: the SAME person, SAME hair, SAME collar and SAME robe stay '
+                     f'unchanged in every portrait; only the facial expression muscles change.')
 
     # —— 左区额外描述
     neck_acc = ''
