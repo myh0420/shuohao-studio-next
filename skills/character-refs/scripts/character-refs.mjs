@@ -89,7 +89,9 @@ async function genViews(assetPath, viewIds, opts) {
   let failed = 0;
   for (const view of viewIds) {
     const isAnchor = view === ANCHOR;
-    const model = opts.model ?? (isAnchor ? cfg.anchorModel : cfg.deriveModel);
+    const model = opts.profile
+      ? `profile:${opts.profile}`
+      : (opts.model ?? (isAnchor ? cfg.anchorModel : cfg.deriveModel));
     modelKind(model);
     if (!isAnchor) {
       const u = anchorUsable(asset, oid);
@@ -352,7 +354,9 @@ const USAGE = `character-refs.mjs —— 角色参考图
   prompt <asset.json> <视图> [--outfit id]  打印这张图的提示词、反向词、比例、参考图
   gen <asset.json> [<视图>... | --tier N]  出图；不给视图和档位 = 补齐默认的第二档（锚点、大头照、侧面、背面）；
                                            已有的视图再出一次就是新版本（重出）
-      [--outfit id] [--model m] [--seed n] [--reason 文字] [--no-confirm]
+      [--outfit id] [--model m] [--profile p] [--seed n] [--reason 文字] [--no-confirm]
+                                            --profile p：走 config/models.json 的 image_profile 出图引擎
+                                            （agnes / media-gateway / ark / openai）；不传则用 skill 自带配置（anchorModel/deriveModel）
   gen-studio <asset.json> [--force] [--concurrency N] [--only left|mid|expr|macro|back] [--profile agnes|ark|openai|comfyui_local]
       十视图「成功逻辑版」：分格生成+代码拼贴+锚图驱动（右区六格统一正面只换表情）；
       读 asset.json 出图，需 AGNES_API_KEY。默认推荐；与 gen ten-view / compose 并行。
@@ -549,7 +553,7 @@ async function main(argv) {
       writeJson(p, asset);
     }
     const seed = flag(rest, '--seed');
-    const failed = await genViews(p, list, { outfit: oid, model: flag(rest, '--model'), seed: seed === null ? null : Number(seed), noConfirm: rest.includes('--no-confirm') });
+    const failed = await genViews(p, list, { outfit: oid, model: flag(rest, '--model'), profile: flag(rest, '--profile'), seed: seed === null ? null : Number(seed), noConfirm: rest.includes('--no-confirm') });
     if (failed) process.exit(1);
     if (!tier && !views.length && list.length === 1 && list[0] === ANCHOR) console.log(`  确认后再运行 gen ${p}，接着出大头照、侧面、背面`);
     return;

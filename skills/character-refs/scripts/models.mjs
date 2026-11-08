@@ -82,8 +82,9 @@ export function configMissing(cfg) {
 
 export function modelKind(name) {
   if (name === 'qwen' || name === 'codex' || name === 'openai') return name;
+  if (String(name).startsWith('profile:')) return 'profile';
   if (/^custom:[\w-]+$/.test(String(name))) return 'custom';
-  throw new Error(`不认识的模型 ${name}（可用：qwen / codex / openai / custom:<名字>）`);
+  throw new Error(`不认识的模型 ${name}（可用：qwen / codex / openai / profile:<名字> / custom:<名字>）`);
 }
 
 /* ------------------------------------------------------------------ */
@@ -369,7 +370,42 @@ export async function generate(model, job, cfg) {
   if (kind === 'qwen') return qwenGenerate(job, cfg);
   if (kind === 'codex') return codexGenerate(job, cfg);
   if (kind === 'openai') return openaiGenerate(job, cfg);
+  if (kind === 'profile') return profileGenerate(job, cfg, model.slice('profile:'.length));
   return customGenerate(job, cfg, model.slice('custom:'.length));
+}
+
+/* ------------------------------------------------------------------ */
+/* profile · 复用 studio_tenview.py 的 config/models.json 出图引擎          */
+/* ------------------------------------------------------------------ */
+// 让 character-refs 的 front-full / face-front（即 ⑥ 角色正/侧脸出图）也走
+// config/models.json 里配置的 image_profile（agnes / media-gateway / ark / openai …），
+// 而不是旧 skill 配置（config.local.json 的 anchorModel=custom:agnes）硬编码直连 agnes。
+// 复用 studio_tenview.py 的 _resolve_image_backend + call_api，参考图协议、size/ratio 字段、
+// 重试逻辑与 gen-studio（十视图）完全一致；白底/比例后处理也在那边做。
+export async function profileGenerate(job, cfg, profileName) {
+  const py = process.env.PYTHON || 'python3';
+  const script = join(dirname(fileURLToPath(import.meta.url)), 'studio_tenview.py');
+  const root = tmpRoot();
+  const pf = join(root, `pr_${Date.now()}_${Math.random().toString(36).slice(2)}.txt`);
+  const nf = join(root, `neg_${Date.now()}_${Math.random().toString(36).slice(2)}.txt`);
+  const out = join(root, `out_${Date.now()}_${Math.random().toString(36).slice(2)}.png`);
+  try {
+    writeFileSync(pf, job.text);
+    writeFileSync(nf, job.negative || '');
+    const [w, h] = QWEN_SIZES[job.ratio] || [1024, 1024];
+    const args = [script, 'single', '--profile', profileName,
+      '--prompt-file', pf, '--neg-file', nf, '--ratio', job.ratio, '--out', out, '--size', `${w}x${h}`];
+    for (const r of (job.refs || [])) if (existsSync(r)) args.push('--ref', r);
+    const r = spawnSync(py, args, { encoding: 'utf8', timeout: 10 * 60_000, shell: false, env: { ...process.env } });
+    if (r.status !== 0) {
+      const se = (r.stderr || '').trim();
+      const detail = se.length > 900 ? '…(前略) ' + se.slice(-800) : se;
+      throw new Error(`profile(${profileName}) 出图失败（exit ${r.status}）：${detail}`);
+    }
+    return readFileSync(out);
+  } finally {
+    for (const f of [pf, nf, out]) { try { rmSync(f, { force: true }); } catch {} }
+  }
 }
 
 /** 展示用：密码与令牌打码。 */

@@ -13,7 +13,8 @@
       "image": {
         "model_id": "agnes-image-2.5-flash",
         "endpoint": "/v1/images/generations",
-        "env_key": "AGNES_API_KEY"
+        "env_key": "AGNES_API_KEY",
+        "ref_style": "extra_body"
       },
       "video": {
         "model_id": "agnes-video-2.5-flash",
@@ -32,7 +33,8 @@
       "image": {
         "model_id": "gpt-image-2",
         "endpoint": "/images/generations",
-        "env_key": "OPENAI_API_KEY"
+        "env_key": "OPENAI_API_KEY",
+        "ref_style": "top_image"
       },
       "video": null
     },
@@ -64,6 +66,7 @@
         "model_id": "doubao-seedream-4-5-251128",
         "endpoint": "/images/generations",
         "env_key": "ARK_API_KEY",
+        "ref_style": "top_image",
         "note": "图生图参考图放顶层 image（URL 或 base64 数组），文生图用 size 字段。doubao-seedream-3.0-t2i 不支持参考图；4.5/4.0/5.0-lite 支持单图/多图参考"
       },
       "video": {
@@ -90,6 +93,7 @@
         "endpoint": "/prompt",
         "env_key": null,
         "auth": null,
+        "ref_style": "comfyui",
         "note": "ComfyUI 是工作流引擎，不是单一模型。在 ComfyUI 界面加载的模型就是当前使用的模型。支持随时切换：Qwen Image 2.1 / Flux.1 / SDXL / Stable Diffusion 等"
       },
       "video": {
@@ -122,7 +126,8 @@
         "model_id": "agnes-image-2.5-flash",
         "endpoint": "/v1/images/generations",
         "env_key": null,
-        "note": "OpenAI 兼容本地网关，自动在智谱/agnes/pollinations 之间故障转移；客户端（provider_gen）按 media-gateway 适配器**不发 Authorization 头**，由网关自身上游 key 出图（转发失效 key 会 401）"
+        "ref_style": "top_image",
+        "note": "OpenAI 兼容本地网关，自动在智谱/agnes/pollinations 之间故障转移；参考图走顶层 image（OpenAI 标准），由网关内部翻译到具体后端的对应字段。客户端（provider_gen）按 media-gateway 适配器**不发 Authorization 头**，由网关自身上游 key 出图（转发失效 key 会 401）"
       },
       "video": null
     },

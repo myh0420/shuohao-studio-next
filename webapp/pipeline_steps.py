@@ -662,6 +662,14 @@ def _S9_cast(ctx):
                 cast_data = json.loads(cast_file.read_text(encoding="utf-8"))
                 for ch in cast_data.get("characters", []):
                     char_name = ch.get("name") or ch.get("id") or "角色"
+                    # 取消检查点：点取消后立刻停止处理后续角色（不再往后扫），避免内联的
+                    # 服化道校验/圣经卡在已取消的任务上继续跑。当前角色会走完其 run() 步
+                    # （步首 _is_cancelled 会跳过），但下一个角色从这里直接 break。
+                    if ctx.is_cancelled():
+                        steps.append({"name": "⑥角色生成已取消", "status": "cancelled",
+                                      "stdout": f"取消请求已生效，停止处理后续角色（已处理至：{char_name}）"})
+                        _notify()
+                        break
                     # 重启续跑：该角色十视图拼贴已完成（ten-view.v1.png 存在即拼贴成功）则跳过整段，
                     # 避免重做出图 —— Agnes 常 503，重跑既耗时又易再次中断
                     # 阶段重跑（六步向导点名 assets）时不跳过：用户明确要重出角色卡
@@ -752,6 +760,12 @@ def _S9_cast(ctx):
                         steps.append({"name": f"⑥群体-{char_name}", "status": "ok",
                                       "stdout": "识别为群体角色：出群像、跳过十视图（对一群人生成表情九宫格无意义）"})
                         _notify()
+                    # 取消检查点（内联校验前）：已取消则不再执行本角色的服化道校验，直接跳出循环
+                    if ctx.is_cancelled():
+                        steps.append({"name": f"⑥角色生成已取消-{char_name}", "status": "cancelled",
+                                      "stdout": "取消请求已生效，跳过本角色后续步骤"})
+                        _notify()
+                        break
                     # 服化道闸门：拦现代/西式元素（无袖紧身、系带皮靴、拉链、战术装备…）
                     try:
                         _c_ok, _c_note = _repair_intake_costume(intake, bible, cfg, llm_spec, char_name)
@@ -784,8 +798,9 @@ def _S9_cast(ctx):
                     # 也避免「运行途中改了 config.json → 同批次角色表现不一致」。
                     turn_views = ("side-full", "back-full") if cfg.get("character_full_turn_views") else ()
                     for view in ("front-full", "face-front", *turn_views):
-                        env["AGNES_API_KEY"] = agnes_pool.pick()
-                        run(f"⑥gen-{char_name}({view})", [NODE, mjs, "gen", asset_path, view],
+                        env["AGNES_API_KEY"] = agnes_pool.pick()  # 仍保留：profile=agnes 时 single 走此 key；media-gateway 等由脚本自行按 profile 解析
+                        # ⑥ 正/侧脸出图也走配置模型（image_profile）：--profile 透传，与 gen-studio（十视图）同源
+                        run(f"⑥gen-{char_name}({view})", [NODE, mjs, "gen", asset_path, view, "--profile", img_profile],
                             strict=False, timeout=900)
                     env["AGNES_API_KEY"] = agnes_pool.pick()
                     # 十视图参考图模式透传给 character-refs（TEN_VIEW_REFS 环境变量优先于 skill 自己的配置）
@@ -835,7 +850,8 @@ def _S9_cast(ctx):
                         # 先补 front-full / face-front（锚点与参照，studio 拼贴依赖它们）
                         for _v in ("front-full", "face-front"):
                             if _v in _missing:
-                                run(f"⑥补跑-{char_name}({_v})", [NODE, mjs, "gen", asset_path, _v],
+                                env["AGNES_API_KEY"] = agnes_pool.pick()
+                                run(f"⑥补跑-{char_name}({_v})", [NODE, mjs, "gen", asset_path, _v, "--profile", img_profile],
                                     strict=False, timeout=900)
                         if "ten-view" in _missing or "face-front" in _missing:
                             env["AGNES_API_KEY"] = agnes_pool.pick()

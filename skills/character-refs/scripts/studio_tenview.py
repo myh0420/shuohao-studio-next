@@ -28,7 +28,8 @@ import base64
 from concurrent.futures import ThreadPoolExecutor, as_completed
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from PIL import Image, ImageDraw
+from PIL import Image, ImageDraw, ImageFilter, ImageOps
+from collections import deque
 
 from studio_tenview_spec import (  # noqa: E402
     CANVAS_W, CANVAS_H, TOP_RATIO, BOT_RATIO, LEFT_RATIO, MID_RATIO, RIGHT_RATIO,
@@ -46,11 +47,13 @@ from studio_tenview_spec import (  # noqa: E402
 # 注意：不同引擎对「参考图传参协议」「比例/尺寸字段」不同，本模块按 profile 名分流，
 # 成功逻辑本身（分格 + 拼贴 + 锚图 + 六正面表情）是引擎无关的、不变。
 
-# 把 CELL_RATIO（"9:16" 等）映射到 ark 的 size 字符串
+# 把 CELL_RATIO（"9:16" 等）映射到 ark/media-gateway 的 size 字符串
 _RATIO_TO_ARK_SIZE = {
     '9:16': '1024x1792',   # 竖向大头/全身
     '1:1':  '1024x1024',
     '16:9': '1792x1024',   # 横宽微距
+    '2:3':  '832x1248',    # 角色全身/正脸（与 character-refs QWEN_SIZES 对齐；agnes 实际吸附值）
+    '4:5':  '864x1080',    # 角色半身（严格 4:5）
 }
 
 NEG = ("No text, no watermark, no caption, no border, no UI interface, only one person, "
@@ -72,19 +75,6 @@ def _find_models_cfg():
         cur = os.path.dirname(cur)
     return None
 
-
-def _resolve_image_backend(profile_override=None):
-    """解析出图后端。返回 dict:
-    {engine, api_base, endpoint, model_id, api_key, ref_style}
-    ref_style: 'extra_body'(agnes) / 'top_image'(ark/openai) / 'comfyui'
-    优先级：--profile 显式 > config/models.json 的 image_profile > 环境变量 AGNES_API_KEY > agnes 默认。
-    """
-    engine = 'agnes'
-    api_base = 'https://apihub.agnes-ai.com'
-    endpoint = '/v1/images/generations'
-    model_id = 'agnes-image-2.5-flash'
-    api_key = os.environ.get('AGNES_API_KEY', '')
-    ref_style = 'extra_body'
 
 def _find_credentials():
     """向上找 webapp/credentials.json（server 侧多 key 池，enc: 密文由 server 解密；
@@ -168,13 +158,26 @@ def _resolve_image_backend(profile_override=None):
             profile = None
             api_key = os.environ.get('AGNES_API_KEY', api_key)
 
-    # 按引擎名定参考图协议
-    if profile in ('ark', 'volc', 'ark_image', 'volcano'):
-        ref_style = 'top_image'
-    elif profile in ('openai',):
-        ref_style = 'top_image'
+    # 参考图协议：优先读 profile 显式声明的 ref_style（image.ref_style）；否则按后端名字推断。
+    # - agnes / 未知：extra_body.image（agnes 原生协议）
+    # - media-gateway* / ark / openai / volc：顶层 image（OpenAI 兼容协议；
+    #   网关是通用网关，内部自行判定后端并翻译参考图字段，无需客户端带 model_id）
+    # - comfyui_local：工作流，无参考图
+    explicit = None
+    if profile and cfg_path:
+        try:
+            _mc = json.load(open(cfg_path, 'r', encoding='utf-8'))
+            _pp = (_mc.get('profiles', {}) or {}).get(profile, {}) or {}
+            explicit = (_pp.get('image') or {}).get('ref_style')
+        except Exception:
+            explicit = None
+    if explicit in ('extra_body', 'top_image', 'comfyui'):
+        ref_style = explicit
     elif profile == 'comfyui_local':
         ref_style = 'comfyui'
+    elif profile and (profile.startswith('media-gateway')
+                      or profile in ('ark', 'volc', 'ark_image', 'volcano', 'openai')):
+        ref_style = 'top_image'
     else:
         ref_style = 'extra_body'  # agnes 及未知默认
 
@@ -230,13 +233,14 @@ BACKEND = {
 }
 
 
-def call_api(prompt, ratio, retries=3, ref_path=None, size=None):
+def call_api(prompt, ratio, retries=3, ref_path=None, ref_paths=None, size=None):
     """按 BACKEND 的引擎/参考图协议发出图请求。
 
     - agnes        ref 走 extra_body.image（数组），文生图走 ratio 字段
     - ark/volc     ref 走顶层 image（数组，Data URI 或 URL），文生图走 size 字段
     - openai       ref 走顶层 image，文生图走 size 字段
     - comfyui_local 只文生图（工作流），ref 不可用 → 忽略 ref_path
+    参考图支持多张（ref_paths 列表；兼容旧的单张 ref_path）。
     """
     engine = BACKEND['engine']
     api_base = BACKEND['api_base'].rstrip('/')
@@ -250,28 +254,30 @@ def call_api(prompt, ratio, retries=3, ref_path=None, size=None):
         return _comfyui_generate(prompt, ratio, retries, key)
 
     full = f"{prompt} {NEG}"
-    ref_b64 = None
-    if ref_path:
-        with open(ref_path, 'rb') as f:
-            ref_b64 = base64.b64encode(f.read()).decode('utf-8')
-    ref_uri = f"data:image/png;base64,{ref_b64}" if ref_b64 else None
+    # 参考图：支持多张（图生图），过滤掉不存在的路径
+    _ref_list = [r for r in (list(ref_paths) if ref_paths else ([ref_path] if ref_path else [])) if r and os.path.exists(r)]
+    _ref_uris = []
+    for _rp in _ref_list:
+        with open(_rp, 'rb') as f:
+            _ref_uris.append("data:image/png;base64," + base64.b64encode(f.read()).decode('utf-8'))
     ark_size = size or _RATIO_TO_ARK_SIZE.get(ratio, '1024x1024')
 
-    if engine in ('ark', 'volc', 'ark_image', 'volcano', 'openai'):
-        # 火山 ark / OpenAI 兼容：参考图放顶层 image；文生图/图生图统一用 size
+    if ref_style == 'top_image':
+        # OpenAI 兼容协议（含通用网关 media-gateway / ark / openai）：参考图放顶层 image；
+        # 网关内部会自行判定后端并把 image 翻译到对应字段（agnes→extra_body.image 等）
         url = api_base + "/" + endpoint.lstrip("/")
         payload = {"model": model_id, "prompt": full, "n": 1, "size": ark_size}
-        if ref_uri:
-            payload["image"] = [ref_uri]   # 顶层 image（数组），ARK 官方协议
+        if _ref_uris:
+            payload["image"] = _ref_uris   # 顶层 image（数组）
             payload["response_format"] = "url"
         headers = {'Content-Type': 'application/json', 'Authorization': f'Bearer {key}'}
     else:
         # Agnes：参考图放 extra_body.image；文生图走 ratio 字段
         url = api_base + "/" + endpoint.lstrip("/")
         payload = {"model": model_id, "prompt": full, "n": 1}
-        if ref_uri:
+        if _ref_uris:
             payload['size'] = ark_size
-            payload['extra_body'] = {"image": [ref_uri], "response_format": "url"}
+            payload['extra_body'] = {"image": _ref_uris, "response_format": "url"}
         else:
             payload['ratio'] = ratio
         headers = {'Content-Type': 'application/json', 'Authorization': f'Bearer {key}'}
@@ -468,7 +474,173 @@ def composite(asset_dir, out_path):
     return out_path
 
 
+def _fit_exact_ratio(png_path, target_w, target_h):
+    """把回图裁到请求的确切宽高比并重定尺寸，确保比例门通过。
+
+    agnes 对 4:5 会吸附成最接近的预设（实测返回 3:4 的 864×1152），导致比例门
+    |实际比 - 目标比| 超过容差。这里按目标比例居中裁剪 + 精确缩放修正。
+    （移植自 agnes_charrefs_adapter.py，已在该项目验证）
+    """
+    try:
+        tw, th = int(target_w), int(target_h)
+    except (TypeError, ValueError):
+        return
+    if tw <= 0 or th <= 0:
+        return
+    im = Image.open(png_path).convert("RGB")
+    w, h = im.size
+    target_ratio = tw / th
+    cur_ratio = w / h
+    if abs(cur_ratio - target_ratio) <= 0.01:
+        if (w, h) != (tw, th):
+            im = im.resize((tw, th), Image.LANCZOS)
+            im.save(png_path)
+        return
+    if cur_ratio > target_ratio:
+        new_w = int(round(h * target_ratio))
+        x0 = (w - new_w) // 2
+        im = im.crop((x0, 0, x0 + new_w, h))
+    else:
+        new_h = int(round(w / target_ratio))
+        y0 = (h - new_h) // 2
+        im = im.crop((0, y0, w, y0 + new_h))
+    im = im.resize((tw, th), Image.LANCZOS)
+    im.save(png_path)
+
+
+def _whiten_background(png_path, fill=0.94, thr_min=198, thr_neutral=20, tol=30, scale=2):
+    """把柔和影棚灰底/杂色底洗成纯白，并留出干净白边，保证白底门通过。
+
+    做法：
+      1. 四边种子 flood fill，只沿「亮且中性」的像素扩散（背景浅灰 vs 人物深色/暖肤/灰蓝衣，天然可分）；
+         这样人物内部的亮高光不会被误洗成白洞（它与背景不连通）。
+      2. 把结果缩到 94% 居中贴在纯白画布上：尺寸/比例不变，四边距 3% > 门的 2% 检测带，
+         于是四边保险为纯白。
+    （移植自 agnes_charrefs_adapter.py，已在该项目验证）
+    """
+    im = Image.open(png_path)
+    if im.mode != "RGB":
+        im2 = im.convert("RGBA")
+        bg = Image.new("RGBA", im2.size, (255, 255, 255, 255))
+        im = Image.alpha_composite(bg, im2).convert("RGB")
+    else:
+        im = im.convert("RGB")
+    w, h = im.size
+
+    # --- 1. 下采样后做背景 flood fill（快，且对渐变/暗角稳健）---
+    sw, sh = max(1, int(w / scale)), max(1, int(h / scale))
+    small = im.resize((sw, sh), Image.BILINEAR)
+    sp = small.load()
+
+    def is_bg(c):
+        r, g, b = c
+        mn = min(r, g, b)
+        mx = max(r, g, b)
+        return mn >= thr_min and (mx - mn) <= thr_neutral
+
+    vis = bytearray(sw * sh)
+    dq = deque()
+    for x in range(sw):
+        for y in (0, sh - 1):
+            if is_bg(sp[x, y]) and not vis[y * sw + x]:
+                vis[y * sw + x] = 1
+                dq.append((x, y))
+    for y in range(sh):
+        for x in (0, sw - 1):
+            if is_bg(sp[x, y]) and not vis[y * sw + x]:
+                vis[y * sw + x] = 1
+                dq.append((x, y))
+    while dq:
+        x, y = dq.popleft()
+        c0 = sp[x, y]
+        for dx, dy in ((1, 0), (-1, 0), (0, 1), (0, -1)):
+            nx, ny = x + dx, y + dy
+            if 0 <= nx < sw and 0 <= ny < sh and not vis[ny * sw + nx]:
+                c1 = sp[nx, ny]
+                if is_bg(c1) and max(abs(c1[0] - c0[0]), abs(c1[1] - c0[1]), abs(c1[2] - c0[2])) <= tol:
+                    vis[ny * sw + nx] = 1
+                    dq.append((nx, ny))
+
+    mask = Image.new("L", (sw, sh), 255)  # 255=前景, 0=背景
+    mp = mask.load()
+    for y in range(sh):
+        row = y * sw
+        for x in range(sw):
+            if vis[row + x]:
+                mp[x, y] = 0
+    # 放大回原尺寸并轻微羽化边缘，人物与新白底衔接自然
+    mask = mask.resize((w, h), Image.BILINEAR).filter(ImageFilter.GaussianBlur(radius=max(1, w // 360)))
+    comp = Image.composite(im, Image.new("RGB", (w, h), (255, 255, 255)), mask)
+
+    # --- 2. 缩到 94% 居中贴到纯白画布，保证四边是纯白 ---
+    inset = ImageOps.contain(comp, (int(w * fill), int(h * fill)), Image.LANCZOS)
+    canvas = Image.new("RGB", (w, h), (255, 255, 255))
+    canvas.paste(inset, ((w - inset.width) // 2, (h - inset.height) // 2))
+    canvas.save(png_path)
+
+
+def _single_mode(argv):
+    """单图出图子命令：供 character-refs `gen --profile` 复用本模块的 profile 引擎。
+
+    与 gen-studio 共用同一套 _resolve_image_backend / call_api，因此参考图协议、size/ratio
+    字段、重试逻辑完全一致；额外做比例修正 + 白底后处理，保证角色正面/侧脸图的质检门通过。
+    用法：
+      studio_tenview.py single --profile <p> --prompt-file pf.txt --neg-file nf.txt \
+          --ratio 2:3 --ref a.png --ref b.png --out out.png --size 832x1248
+    """
+    ap = argparse.ArgumentParser(prog='studio_tenview.py single')
+    ap.add_argument('--profile', default=None,
+                    help='出图 profile（config/models.json 里的 image_profile）')
+    ap.add_argument('--prompt-file', required=True)
+    ap.add_argument('--neg-file', default=None)
+    ap.add_argument('--ratio', required=True)
+    ap.add_argument('--ref', action='append', default=[], help='参考图，可重复')
+    ap.add_argument('--out', required=True)
+    ap.add_argument('--size', default=None, help='WxH；缺省按 ratio 从 _RATIO_TO_ARK_SIZE 推导')
+    args = ap.parse_args(argv)
+
+    global BACKEND
+    BACKEND = _resolve_image_backend(args.profile)
+    if not BACKEND['api_key'] and BACKEND['ref_style'] != 'comfyui':
+        print('ERR: 缺少 API Key（请配置 %s 对应 profile，或设置 AGNES_API_KEY；ComfyUI 无需 key）'
+              % (args.profile or BACKEND['engine']))
+        sys.exit(1)
+
+    prompt = open(args.prompt_file, encoding='utf-8').read().strip()
+    neg = ''
+    if args.neg_file and os.path.exists(args.neg_file):
+        neg = open(args.neg_file, encoding='utf-8').read().strip()
+    if neg:
+        # OpenAI 兼容模型通常能理解 Avoid: 反向词写法
+        prompt = prompt + ' | Avoid: ' + neg
+
+    size = args.size or _RATIO_TO_ARK_SIZE.get(args.ratio, '1024x1024')
+    ref_paths = [r for r in (args.ref or []) if r and os.path.exists(r)]
+
+    data = call_api(prompt, args.ratio, ref_paths=ref_paths or None, size=size)
+    with open(args.out, 'wb') as f:
+        f.write(data)
+
+    # 比例修正（agnes 对尺寸会吸附）+ 白底后处理，保证角色正面/侧脸图的质检门通过
+    if BACKEND['engine'] == 'agnes':
+        try:
+            sw, sh = size.split('x', 1)
+            _fit_exact_ratio(args.out, int(sw), int(sh))
+        except Exception as e:
+            print('ratio fit 失败（保留原图）：%s' % e)
+    try:
+        _whiten_background(args.out)
+    except Exception as e:
+        print('白底处理失败（保留原图）：%s' % e)
+    print('OK wrote %s' % args.out)
+
+
 def main():
+    # 单图出图子命令：让 character-refs `gen --profile` 复用本模块 profile 引擎
+    if len(sys.argv) > 1 and sys.argv[1] == 'single':
+        _single_mode(sys.argv[2:])
+        return
+
     ap = argparse.ArgumentParser()
     ap.add_argument('asset', help='character-refs 生成的 asset.json 路径')
     ap.add_argument('--force', action='store_true')

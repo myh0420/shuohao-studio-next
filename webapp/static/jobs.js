@@ -256,10 +256,14 @@ let _detailStatusHtml = null, _detailTreeHtml = null, _detailCountCache = null;
 function refreshDetail(job) {
   const box = document.getElementById('detailStepsBox');
   if (box && box !== _detailStepsBoxRef) { _detailStatusHtml = null; _detailTreeHtml = null; _detailCountCache = null; }
-  // 若弹窗里正有阶段任务（子任务）在运行，步骤列表由 _wizWatch 独占实时刷新，
-  // 这里若用父任务步骤覆盖，会把它打回旧内容，导致「运行期间看不到进度」。
-  // 运行结束后（_wizStageJob 已清空）才恢复用父任务步骤刷新。
-  const _liveStage = (typeof _wizStageJob !== 'undefined' && _wizStageJob) && document.getElementById('jobDetailModal');
+  // 仅当「当前打开的详情恰好是向导正在盯的阶段任务、且其看板定时器 _wizWatch 还在跑」
+  // 时才冻结本函数对步骤列表的刷新——此时由 _wizWatch 独占实时刷新，避免页面级轮询
+  // 用旧步骤覆盖它。注意：必须是 _detailJid === _wizStageJob 的精确匹配，不能用全局
+  // _wizStageJob 是否为真来一刀切——否则只要任意向导阶段在跑（或残留），打开其它任何
+  // 任务的详情都会步骤冻结（表现为「网关在跑、弹窗看不到进度」）。
+  const _liveStage = (typeof _wizStageJob !== 'undefined' && _wizStageJob === _detailJid
+                      && typeof _wizTimer !== 'undefined' && _wizTimer)
+                     && document.getElementById('jobDetailModal');
   if (!_liveStage) {
     patchDetailSteps(job.steps);
     const cnt = document.getElementById('detailStepsCount');
