@@ -552,14 +552,23 @@ function esc(s) { return String(s ?? '').replace(/&/g,'&amp;').replace(/</g,'&lt
 document.addEventListener('keydown', (e) => { if (e.key === 'Escape') closeJobDetail(); });
 
 async function deleteJob(jid) {
-  if (!confirm('删除任务 ' + jid + '?')) return;
+  // 卡片上的 🗑 与「删除选中」走同一套级联语义：删主任务会连带删掉它的分步/续跑子任务。
+  const kids = (typeof _cascadeChildIds === 'function') ? _cascadeChildIds([jid]) : [];
+  const msg = kids.length
+    ? `删除任务 ${jid}？\n将连带删除其 ${kids.length} 个分步/续跑子任务（共 ${kids.length + 1} 条记录）。\n运行中的任务只停止并保留记录。`
+    : `删除任务 ${jid}?`;
+  if (!confirm(msg)) return;
   try {
     const res = await fetch(API + '/api/job/' + jid, { method: 'DELETE' });
     const d = await res.json();
     if (!res.ok) throw new Error(d.error || '删除失败');
-    _selectedJobIds.delete(jid);
+    const parts = [];
+    if (d.deleted) parts.push(`删除 ${d.deleted} 个`);
+    if (d.cascade) parts.push(`连带删除 ${d.cascade} 个子任务`);
+    if (d.cancelled) parts.push(`停止 ${d.cancelled} 个运行中`);
+    [jid, ...kids].forEach(id => _selectedJobIds.delete(id));
     refreshJobs();
-    toast('已删除');
+    toast(parts.length ? parts.join('，') : '已删除');
   } catch (e) {
     toast('删除失败: ' + e.message, 'error');
   }

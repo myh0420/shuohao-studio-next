@@ -476,11 +476,33 @@ function toggleSelectAll(box) {
   }
   syncJobSelection();
 }
+// 选中主任务时，后端会连带删除它的整棵子任务树。确认框要提前算出实际会消失的记录数，
+// 否则用户只勾了 1 条却悄悄删掉 5 条，列表看起来还像「主任务没删干净」。
+function _cascadeChildIds(ids) {
+  const all = _lastJobsData || [];
+  const sel = new Set(ids);
+  const kids = new Set();
+  const queue = ids.slice();
+  while (queue.length) {
+    const cur = queue.shift();
+    all.forEach(j => {
+      if ((j.parent_id || '') === cur && !sel.has(j.id) && !kids.has(j.id)) {
+        kids.add(j.id);
+        queue.push(j.id);
+      }
+    });
+  }
+  return Array.from(kids);
+}
 // 删除选中的任务（运行中任务会被停止而非删除）
 async function deleteSelectedJobs() {
   const ids = visibleJobChecks().filter(c => c.checked).map(c => c.dataset.id);
   if (!ids.length) return;
-  if (!confirm(`确定删除选中的 ${ids.length} 个任务吗？`)) return;
+  const kids = _cascadeChildIds(ids);
+  const msg = kids.length
+    ? `确定删除选中的 ${ids.length} 个任务吗？\n\n选中的主任务会连带删除其 ${kids.length} 个分步/续跑子任务，共 ${ids.length + kids.length} 条记录。\n运行中的任务只停止并保留记录。`
+    : `确定删除选中的 ${ids.length} 个任务吗？`;
+  if (!confirm(msg)) return;
   try {
     const res = await fetch(API + '/api/jobs', {
       method: 'DELETE',
@@ -491,8 +513,9 @@ async function deleteSelectedJobs() {
     if (!res.ok) throw new Error(d.error || '删除失败');
     const parts = [];
     if (d.deleted) parts.push(`删除 ${d.deleted} 个`);
+    if (d.cascade) parts.push(`连带删除 ${d.cascade} 个子任务`);
     if (d.cancelled) parts.push(`停止 ${d.cancelled} 个运行中`);
-    ids.forEach(id => _selectedJobIds.delete(id));
+    [...ids, ...kids].forEach(id => _selectedJobIds.delete(id));
     toast(parts.length ? parts.join('，') : '操作成功');
     refreshJobs();
   } catch (e) {

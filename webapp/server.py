@@ -670,31 +670,141 @@ def _resolve_parent(output_rel, stage_plan=None):
     return group[0][1], ("stage" if stage_plan else "restart")
 
 
-def _reparent_children(jid, exclude=None):
-    """主任务记录被删除后，子任务不能变孤儿：最早的子任务升为主，其余挂到它下面。
+def _collect_descendants(root_ids):
+    """沿 parent_id 递归收集整棵子树（不含 root 自身），BFS + seen 防脏数据成环。
 
-    exclude：本次一并被删除的 id 集合（批量删除时别把已删记录提升成幽灵主任务）。
-    必须在 jobs_lock 内调用；_save_job 自身不加锁，不会死锁。
+    分步/续跑任务可能又挂了新的分步/续跑（列表详情里已有 8 层 BFS），只收直接一层
+    会留下孙任务孤儿。必须在 jobs_lock 内调用。
     """
-    skip = set(exclude or ())
-    kids = sorted(
-        ((str(j.get("started_at") or ""), cid, j) for cid, j in jobs.items()
-         if j.get("parent_id") == jid and cid not in skip),
-        key=lambda it: it[0],
-    )
-    if not kids:
+    out, seen = [], set(root_ids)
+    queue = [str(x) for x in root_ids]
+    while queue:
+        cur = queue.pop(0)
+        for cid, c in jobs.items():
+            if not cid or cid in seen:
+                continue
+            if (c.get("parent_id") or "") == cur:
+                seen.add(cid)
+                out.append(cid)
+                queue.append(cid)
+    return out
+
+
+def _living_ancestor(cid, deleted_ids):
+    """找该任务往上第一个仍存活的祖先 id；整条链都断了返回 ''。"""
+    seen = {cid}
+    cur = jobs.get(cid)
+    while cur:
+        pid = cur.get("parent_id") or ""
+        if not pid or pid in seen:
+            return ""
+        if pid not in deleted_ids and pid in jobs:
+            return pid
+        seen.add(pid)
+        cur = jobs.get(pid)
+    return ""
+
+
+def _reparent_orphans(deleted_ids):
+    """级联删除后，把「父已删但自己还在」的记录重新挂好，避免列表出现孤儿主任务。
+
+    正常情况下整棵子树都被删光，会走到这里的只有运行中（被取消而保留）的任务：
+    worker 仍在跑时绝不能 pop，否则 _is_cancelled() 读不到标记会一路跑完。
+    有存活祖先就挂回祖先；整条链都断了才按产出目录归组，最早的一条升为主。
+    必须在 jobs_lock 内调用。
+    """
+    if not deleted_ids:
         return 0
-    new_main = kids[0][1]
-    for idx, (_, cid, j) in enumerate(kids):
-        if idx == 0:
-            j["parent_id"] = ""
-            j["run_kind"] = "main"
-        else:
-            j["parent_id"] = new_main
+    orphans = [(cid, j) for cid, j in jobs.items()
+               if cid not in deleted_ids and (j.get("parent_id") or "") in deleted_ids]
+    if not orphans:
+        return 0
+    rootless = []
+    changed = 0
+    for cid, j in orphans:
+        anchor = _living_ancestor(cid, deleted_ids)
+        if anchor:
+            j["parent_id"] = anchor
             if j.get("run_kind") == "main":
                 j["run_kind"] = "stage" if _looks_like_stage_run(j) else "restart"
+        else:
+            rootless.append((str(j.get("started_at") or ""), cid, j))
+    groups = {}
+    for _, cid, j in rootless:
+        key = str(j.get("output_rel") or "").replace("\\", "/").rstrip("/") or cid
+        groups.setdefault(key, []).append((str(j.get("started_at") or ""), cid, j))
+    for members in groups.values():
+        members.sort(key=lambda it: (it[0], it[1]))
+        new_main = members[0][1]
+        for idx, (_, cid, j) in enumerate(members):
+            if idx == 0:
+                j["parent_id"] = ""
+                j["run_kind"] = "main"
+            else:
+                j["parent_id"] = new_main
+                if j.get("run_kind") == "main":
+                    j["run_kind"] = "stage" if _looks_like_stage_run(j) else "restart"
+    for cid, j in orphans:
         _save_job(cid, j)
-    return len(kids)
+        changed += 1
+    return changed
+
+
+def _delete_jobs_cascade(target_ids, clear_all=False):
+    """删除任务 = 删除它和它的整棵子树（分步/续跑/孙任务），不再把子任务扶正为主任务。
+
+    以前删主任务会调用 _reparent_children 把最早的子任务提升成 main，用户看到的是
+    「主任务删了、下面子任务顶上来」，观感就像根本没删。现在主任务一旦删除，同目录
+    的所有重跑记录一并删除 —— 它们共用同一份产出目录，本来也不该单独留在列表里。
+
+    例外（沿用既有语义，不能破坏运行时安全）：运行中/worker 仍活着的任务只标记取消、
+    保留记录，否则 pop 掉后 _is_cancelled() 失效，后台会把剩余步骤全跑完。
+    clear_all（清空列表）继续跳过运行中任务，只清已结束的。
+
+    必须在 jobs_lock 内调用。返回统计 dict。
+    """
+    if clear_all:
+        # 清空本身已覆盖全部任务，不需要再扩展后代
+        targets = list(jobs.keys())
+        explicit = set(targets)
+    else:
+        explicit = {str(x) for x in target_ids}
+        # 只有「会被真正删除」的任务才作为级联根：显式选中的运行中任务只是停止、
+        # 主记录还在，它的子任务不该被顺手删掉。
+        deletable_roots = []
+        for x in target_ids:
+            j = jobs.get(str(x))
+            if j and j.get("status") != "running" and not _job_worker_alive(j):
+                deletable_roots.append(str(x))
+        targets = list(dict.fromkeys(
+            [str(x) for x in target_ids] + _collect_descendants(deletable_roots)))
+    deleted = cascade = cancelled = skipped_running = 0
+    deleted_ids = set()
+    for jid in targets:
+        job = jobs.get(jid)
+        if not job:
+            continue
+        if job.get("status") == "running" or _job_worker_alive(job):
+            if clear_all:
+                # 清空只清理已结束的任务，绝不顺手杀掉正在产出中间产物的任务
+                skipped_running += 1
+                continue
+            job["status"] = "cancelled"
+            job["finished_at"] = time.strftime("%Y-%m-%d %H:%M:%S")
+            _cancel_job_runtime(jid, job)
+            _save_job(jid, job)
+            cancelled += 1
+            continue
+        jobs.pop(jid, None)       # 从 jobs.db 删除
+        _delete_job_record(jid)   # 清历史 .json 备份
+        deleted_ids.add(jid)
+        if jid in explicit:
+            deleted += 1
+        else:
+            cascade += 1
+    promoted = _reparent_orphans(deleted_ids)
+    return {"deleted": deleted, "cascade": cascade, "cancelled": cancelled,
+            "skipped_running": skipped_running, "promoted": promoted}
 
 
 def _backfill_job_tree():
@@ -2910,29 +3020,28 @@ class Handler(BaseHTTPRequestHandler):
         jid = m.group(1)
         with jobs_lock:
             job = jobs.get(jid)
-            if job:
-                # worker 仍活着就必须走取消分支，不能按「已结束」删掉内存记录：
-                # 状态可能已被上一次停止写成 cancelled，但 ⑨ 视频循环仍在跑；
-                # 一旦 pop，worker 的 _is_cancelled() 永远读不到取消标记。
-                if job.get("status") == "running" or _job_worker_alive(job):
-                    job["status"] = "cancelled"
-                    job["finished_at"] = time.strftime("%Y-%m-%d %H:%M:%S")
-                    # 一次性杀掉该 job 所有在册子进程树（⑨视频/关键帧/报告等），
-                    # 不再只 terminate 单个 _proc —— 那正是停止后视频继续生成的原因。
-                    _cancel_job_runtime(jid, job)
-                    _save_job(jid, job)
-                    self._send_json({"ok": True, "id": jid, "action": "cancelled"})
-                    return
-                # 已完成/失败的任务直接删除：JobStore.pop 会从唯一数据源
-                # jobs.db 删行；再清掉历史 .json 备份，避免两份数据重新分叉。
-                jobs.pop(jid, None)
-                _delete_job_record(jid)
-                # 删主任务后，把它的分步/续跑子任务提升，避免出现指向空父的孤儿
-                promoted = _reparent_children(jid)
-                self._send_json({"ok": True, "id": jid, "action": "deleted",
-                                 "promoted": promoted})
-            else:
+            if not job:
                 self._send_json({"error": "任务不存在"}, 404)
+                return
+            # worker 仍活着就必须走取消分支，不能按「已结束」删掉内存记录：
+            # 状态可能已被上一次停止写成 cancelled，但 ⑨ 视频循环仍在跑；
+            # 一旦 pop，worker 的 _is_cancelled() 永远读不到取消标记。
+            # 此时主记录还在，子任务当然也不连带删。
+            if job.get("status") == "running" or _job_worker_alive(job):
+                job["status"] = "cancelled"
+                job["finished_at"] = time.strftime("%Y-%m-%d %H:%M:%S")
+                # 一次性杀掉该 job 所有在册子进程树（⑨视频/关键帧/报告等），
+                # 不再只 terminate 单个 _proc —— 那正是停止后视频继续生成的原因。
+                _cancel_job_runtime(jid, job)
+                _save_job(jid, job)
+                self._send_json({"ok": True, "id": jid, "action": "cancelled",
+                                 "deleted": 0, "cascade": 0, "cancelled": 1})
+                return
+            # 主任务连同整棵子任务树一起删除；运行中后代由 cascade 安全地改为停止。
+            res = _delete_jobs_cascade([jid])
+            self._send_json({"ok": True, "id": jid, "action": "deleted",
+                             "deleted": res["deleted"], "cascade": res["cascade"],
+                             "cancelled": res["cancelled"], "promoted": res["promoted"]})
         return
 
     def _h_delete_regen_episode(self, ctx):
@@ -2942,48 +3051,17 @@ class Handler(BaseHTTPRequestHandler):
 
     def _h_delete_jobs(self, ctx):
         path, qs, data, body, content_type, m = ctx.path, ctx.qs, ctx.data, ctx.body, ctx.content_type, ctx.m
-        # 批量删除 / 清空
+        # 批量删除 / 清空：删除主任务时连带删除它的整棵分步/续跑子树。
+        # 运行中任务保留「停止而非删除」的既有语义（原因见 _delete_jobs_cascade）。
         body = data if isinstance(data, dict) else {}
         ids = body.get("ids") or []
         clear_all = bool(body.get("clear_all", False))
-        deleted, cancelled, skipped_running = 0, 0, 0
-        deleted_ids = set()
         with jobs_lock:
-            targets = list(jobs.keys()) if clear_all else ids
-            for jid in targets:
-                job = jobs.get(jid)
-                if not job:
-                    continue
-                if job.get("status") == "running" or _job_worker_alive(job):
-                    if clear_all:
-                        # 清空只清理已结束的任务；运行中任务正在产出宝贵的中间产物，
-                        # 绝不允许「清空列表」这种「顺手清理」动作把正在跑的任务整个杀掉
-                        # （这正是此前「我没取消任务，后面却整段被跳过」的根因：点了清空，
-                        # 后端对运行中任务执行了 _cancel，导致剩余步骤全部 skipped）。
-                        # 运行中任务保留在列表里继续跑；用户若真要停，用明确的「⏹ 停止」按钮。
-                        skipped_running += 1
-                        continue
-                    # 显式按 id 删除一个运行中任务 = 用户明确的停止意图 → 标记取消。
-                    # 【不要 pop】worker 的 _is_cancelled() 靠 jobs[jid]["_cancel"] 感知取消；
-                    # 旧版 pop 掉之后取消信号失效，后台会把剩余步骤全部跑完（状态却是已取消）。
-                    job["status"] = "cancelled"
-                    job["finished_at"] = time.strftime("%Y-%m-%d %H:%M:%S")
-                    _cancel_job_runtime(jid, job)
-                    _save_job(jid, job)
-                    cancelled += 1
-                    continue
-                else:
-                    jobs.pop(jid, None)       # 从 jobs.db 删除
-                    _delete_job_record(jid)   # 清历史 .json 备份
-                    deleted_ids.add(jid)
-                    deleted += 1
-            # 循环结束后统一整理父子：只针对「父已删、子仍在」的关系。
-            # 放在循环里会导致父子同时被删时把已删记录提升成幽灵主任务。
-            promoted = 0
-            for jid in deleted_ids:
-                promoted += _reparent_children(jid, exclude=deleted_ids)
-        self._send_json({"ok": True, "deleted": deleted, "cancelled": cancelled,
-                         "skipped_running": skipped_running, "promoted": promoted})
+            res = _delete_jobs_cascade(ids, clear_all=clear_all)
+        self._send_json({"ok": True, "deleted": res["deleted"],
+                         "cascade": res["cascade"], "cancelled": res["cancelled"],
+                         "skipped_running": res["skipped_running"],
+                         "promoted": res["promoted"]})
         return
 
     def do_DELETE(self):
