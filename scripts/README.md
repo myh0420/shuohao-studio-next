@@ -337,6 +337,10 @@ python webapp/model-config.py test image
 - ⑥ / ⑧ 进链前先 `comfy_local_ready()` 探 8188 的 `/system_stats`；没起就跳过，不空转重试。`studio_tenview.py` 也复用同一份 checkpoint 探测 / 工作流构造 / 上传 / 轮询，不再各写一份。
 - `profiles.comfyui_local.image.ipadapter` 是 **IP-Adapter 身份锁开关，默认 `false`**。关闭时 `build_comfy_workflow()` 产出与旧版逐字一致的 7 节点纯文生图工作流，参考图只写日志说明被忽略；开启时上传身份定妆图并追加 `20=LoadImage / 21=CLIPVisionLoader / 22=IPAdapterModelLoader / 24=IPAdapterApply`（FaceID 再加 `23=InsightFaceLoader`），把 `KSampler.model` 从 checkpoint 直连接改到 apply 输出。模型名、节点名都在 `models.json` 里，代码不写死权重文件名；开启但插件/模型未就绪会直接报错，不静默降级。启用前提与显存账见 `USAGE.md`「ComfyUI IP-Adapter」。
 
+**三网关入站契约（2026-11-09 核对 `gateways/三网关API使用示例.md`）**：⑧ 关键帧走 8788 时参考图必须放**顶层 `image` dataURI 数组**（网关用 `pack_img2img()` 翻译成上游 `extra_body.image`），⑨ 视频首帧走 8789 时 `image` 必须是**字符串且不传 `mode`**；直连 agnes 才用 `extra_body.image` / `mode="reference"`，两套协议不可混用。详见 `USAGE.md`「⑧ 关键帧 / ⑨ 视频首帧的三网关协议」。
+
+其余几个易踩点：`_extract_image_bytes()` 对 `b64_json` / `data[].url` / `saved[].local_url` / `saved[].local_path` 逐项兜底（网关拼的本地 URL 依赖 `CFG['host']`，不能只试一次就抛）；`is_reachable()` 对纯 host 优先探 `/healthz`、带具体路径则原样探；`finalize.py --tts gateway` 会先探测 8787 的 `/v1/audio/speech`，当前网关只有 chat 端点（GET 404），404 时直接跳过配音并告警，默认 `edge-tts` 不受影响。
+
 Web UI 配置页面也支持可视化切换和 Key 管理。
 
 ### API 端点

@@ -765,6 +765,17 @@ python webapp/model-config.py test video
 
 > **历史 bug（已修）**：⑧ 曾把参考图放进 `extra_body.image`（那是 agnes 直连协议），经 8788 时网关完全不读入站 `extra_body` → 271 张关键帧的场景图与角色定妆图全部被丢弃，实际是纯文生图，⑩ 漂移检测只能事后补救；⑨ 首帧曾传 `image=[dataURI]` 数组 + `mode="image"`，上游按字符串解析直接失败，被 `VideoProvider.generate()` 的「首帧失败回落文生视频」兜底静默吞掉，导致「⑨ 用 ⑩ QC 通过帧作首帧」一直没真正落地。
 
+##### 协议细节与 2026-11-09 实测结论
+
+| 项 | 结论 |
+| --- | --- |
+| `response_format` | 8788 的 `agnes-image` 组 `supports_response_format=false`，网关组装上游 `fwd` 时会剥掉该字段（实测强制 `b64_json` 还可能拿到空 `b64_json` + 有效 url）。⑧ 现在**不发**该字段；⑥ 十视图发 `"url"` 也无害 |
+| 图片响应解析 | 网关同时返回 `data[].url`、`saved[].local_path`、`saved[].local_url`。`_extract_image_bytes()` 按「`b64_json` → 各 URL → 本地路径」逐项兜底，任一 URL 下载失败不再直接抛错。原因是网关拼 `local_url` 依赖 `CFG['host']`，comfyui 分支的默认值曾写成 `127.0.0.`（少一位） |
+| 鉴权 | 8788 **不读取入站 `Authorization`**，上游 key 一律取组内成员自己的凭证；本适配器不发该头（旧注释说「原样转发、失效 key 会 401」已更正） |
+| 连通性探针 | `is_reachable()` 对纯 host 优先 `GET /healthz`（8787/8788/8789 实测均 200 且带 `service` 标识），失败回退 `/`；若调用方已给具体路径（ComfyUI `/system_stats`、网关 `/status`）则原样探测，不改写 URL |
+| **`--size 1280x720` 实测** | 直连 agnes 上游发「`extra_body.image` 数组 + dataURI + `1280x720`」，**HTTP 200 / 42.5s**，返回 1312×736 PNG（上游按 16 的倍数重对齐，比例仍约 16:9），输出与红色参考图一致。即 `image-config.json` 声明的 5 档**不是硬性拒绝条件**，无需加尺寸映射；继续依赖 `normalize_16x9()` 事后裁到 16:9，不要删 |
+| `--tts gateway` | 8787 当前**没有** `/v1/audio/speech`：GET 404，POST 被 `free_llm_gateway.py::do_POST` 当 chat 处理并返回「field messages is required」。`finalize.py` 现在合成前探一次，404 就明确告警并跳过整集配音，不再对每行对白发注定失败的 POST。默认 `edge-tts` 与 `agnes` 不受影响；将来网关补了端点会自动恢复 |
+
 #### ComfyUI IP-Adapter（代码就绪，默认关闭）
 
 IP-Adapter 是「事前」锁身份：给扩散模型加一条独立的图像特征通路，把参考人的身份向量注入每一步去噪；云端 API 的 `image` 参数只是把图塞进上下文「看一眼再重画」，身份保持是概率性的。⑩ 漂移检测是「事后」检验，两者不互斥。

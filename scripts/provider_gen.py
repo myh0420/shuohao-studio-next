@@ -207,22 +207,62 @@ def _download(url, headers, timeout=600):
 
 
 def _extract_image_bytes(resp, headers):
-    """从生成响应里取出图片字节：b64_json → url → saved.local_path → 顶层 url。"""
+    """从生成响应里取出图片字节，所有候选来源逐一兜底，任一失败不再直接抛错。
+
+    8788 会把上游图片落盘，并同时返回 data[].url、saved[].local_path、
+    saved[].local_url。旧版只试 data[0].url 一次就抛异常 —— 而网关拼 local_url
+    时依赖 CFG['host']（comfyui 分支的默认值曾写成 ``127.0.0.`` 少一位），
+    host 配错就会让整帧生成失败。现在按「内联 → 各 URL → 本地路径」逐项尝试：
+
+      b64_json → data[].url → saved[].local_url → 顶层 url → saved[].local_path
+
+    网关与本项目同机时 local_path 可直接读；跨机部署时它是相对网关 cwd 的路径，
+    读不到也无妨（前面的 URL 已经成功）。直连 agnes / openai / ark 的响应没有
+    saved 字段，成功路径与旧版逐字一致。
+    """
     resp = resp or {}
-    items = resp.get("data") or []
-    if items and items[0].get("b64_json"):
-        return base64.b64decode(items[0]["b64_json"])
-    if items and items[0].get("url"):
-        return _download(items[0]["url"], headers)
-    saved = resp.get("saved") or []
-    if saved and saved[0].get("local_path"):
-        fp = Path(saved[0]["local_path"])
-        if fp.exists():
-            return fp.read_bytes()
-    top = resp.get("url")
-    if top:
-        return _download(top, headers)
-    raise RuntimeError("图片接口返回无图像: %s" % json.dumps(resp, ensure_ascii=False)[:300])
+    items = [x for x in (resp.get("data") or []) if isinstance(x, dict)]
+    saved = [s for s in (resp.get("saved") or [])
+             if isinstance(s, dict) and s.get("ok") is not False]
+    errs = []
+
+    for it in items:
+        if it.get("b64_json"):
+            return base64.b64decode(it["b64_json"])
+
+    urls = []
+    for it in items:
+        if it.get("url"):
+            urls.append(it["url"])
+    for s in saved:
+        if s.get("local_url") and s["local_url"] not in urls:
+            urls.append(s["local_url"])
+    if resp.get("url") and resp["url"] not in urls:
+        urls.append(resp["url"])
+    for u in urls:
+        try:
+            data = _download(u, headers)
+            if data:
+                return data
+        except Exception as e:
+            errs.append("%s -> %s" % (str(u)[:120], str(e)[:100]))
+
+    for s in saved:
+        lp = s.get("local_path")
+        if not lp:
+            continue
+        try:
+            fp = Path(lp)
+            if fp.exists():
+                data = fp.read_bytes()
+                if data:
+                    return data
+        except Exception as e:
+            errs.append("%s -> %s" % (str(lp)[:120], str(e)[:100]))
+
+    raise RuntimeError("图片接口返回无图像%s: %s" % (
+        ("（候选均失败：%s）" % "; ".join(errs[:3])) if errs else "",
+        json.dumps(resp, ensure_ascii=False)[:300]))
 
 
 # ── provider 适配器 ──────────────────────────────────
@@ -355,12 +395,14 @@ def _gw_ref_uri(ref):
 class MediaGatewayImageProvider(ImageProvider):
     """本地 media-gateway 图片服务（8788）。OpenAI/Agnes 兼容 /v1/images/generations。
 
-    关键差异（与视频网关不同）：8788 会把入站 Authorization 头**原样转发**给上游
-    （智谱/agnes/pollinations）。若转发的是一个失效/任意 key，上游直接 401。只有「请求不带
-    Authorization 头」时，网关才会回落到自身配置的上游 key 出图。因此本适配器**永远不发送
-    Authorization 头**——这与 MediaGatewayVideoProvider（任意非空 key 即可）的策略相反。
+    关键差异（与视频网关不同）：8788 **不读取入站 Authorization** —— 上游 key 一律取组内
+    成员自己的凭证（image-gateway.py::handle_image 里 headers["Authorization"] 来自
+    m["_key"]）。因此本适配器不发送 Authorization 头，避免把无意义的 key 混进请求；
+    MediaGatewayVideoProvider 则需要一个非空占位 key，两者策略相反。
+    （旧注释称网关会转发入站头、失效 key 会 401，与当前实现不符，已更正。）
 
-    响应可能含：data[].url / data[].b64_json / saved[].local_path / 顶层 url。
+    响应可能含：data[].url / data[].b64_json / saved[].local_path /
+    saved[].local_url / 顶层 url，由 _extract_image_bytes 逐项兜底。
     """
     def _generate_with_key(self, key, prompt, neg, size):
         url = self.api_base + "/" + self.endpoint.lstrip("/")
@@ -384,8 +426,10 @@ class MediaGatewayImageProvider(ImageProvider):
         """
         url = self.api_base + "/" + self.endpoint.lstrip("/")
         full = prompt + ((" | Avoid: " + neg) if neg else "")
-        payload = {"model": self.model_id, "prompt": full, "size": size, "n": 1,
-                   "response_format": "b64_json"}
+        # 不发 response_format：agnes-image 组 supports_response_format=false，
+        # 网关组装上游 fwd 时会剥掉该字段；强制 b64_json 反而可能拿到空的 b64_json。
+        # ⑥ 十视图传的是 "url"，这里索性不传，让网关/上游按默认返回可用 url。
+        payload = {"model": self.model_id, "prompt": full, "size": size, "n": 1}
         if refs_b64:
             payload["image"] = [_gw_ref_uri(r) for r in refs_b64 if r]
         headers = {"Content-Type": "application/json"}
@@ -394,13 +438,27 @@ class MediaGatewayImageProvider(ImageProvider):
 
 
 def is_reachable(base_url, timeout=3):
-    """轻量连通性检查：网关挂了就不浪费每帧重试。返回 True/False。"""
-    try:
-        req = urllib.request.Request(base_url, method="GET")
-        with urllib.request.urlopen(req, timeout=timeout) as _:
-            return True
-    except Exception:
+    """轻量连通性检查：网关挂了就不浪费每帧重试。返回 True/False。
+
+    三个本地网关（8787/8788/8789）的官方健康检查都是 ``GET /healthz``，会返回
+    ``{"ok": true, "service": ...}``；``/`` 只是端点索引页。纯 host 入参时优先探
+    /healthz、失败再回退 /（兼容老版本/自建服务）。若调用方已经给了具体路径
+    （如 ComfyUI 的 /system_stats、网关的 /status），则原样探测，绝不改写 URL。
+    """
+    base = (base_url or "").rstrip("/")
+    if not base:
         return False
+    has_path = bool(urllib.parse.urlsplit(base).path.strip("/"))
+    candidates = [base] if has_path else [base + "/healthz", base + "/"]
+    for u in candidates:
+        try:
+            req = urllib.request.Request(u, method="GET")
+            with urllib.request.urlopen(req, timeout=timeout) as resp:
+                if getattr(resp, "status", 200) < 500:
+                    return True
+        except Exception:
+            continue
+    return False
 
 
 # ── ComfyUI 动态 checkpoint / IP-Adapter 身份锁 ───────

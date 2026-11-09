@@ -6,6 +6,8 @@ finalize.py — 把静音短片拼成「有声成片」。
 职责：
   1. 从 script.json 抽取每集对白/旁白（按集聚合），作为字幕 + 配音文本。
   2. 用可插拔 TTS 引擎把每行文本合成语音（edge-tts 免费免密钥默认 / agnes / 本机网关 gateway / none）。
+     ⚠️ gateway 模式依赖 8787 提供 /v1/audio/speech；当前 free-llm-gateway 只有 chat 端点，
+     实测该路径 GET 404、POST 被当成 chat 返回 400。启动时会探一次并直接跳过配音。
   3. 生成 ASS 字幕，并用 ffmpeg 烧录字幕 + 混流配音 → 输出 final/E0x_final.mp4。
 
 降级策略（保证总能出"成片"）：
@@ -147,6 +149,37 @@ def _tts_http(text, out_path, url, api_key, voice):
     return True
 
 
+_GATEWAY_TTS_CACHE = {}
+
+
+def gateway_tts_supported(gateway_base=None):
+    """8787 是否真的提供 /v1/audio/speech（一次 GET 探测 + 进程内缓存）。
+
+    实测 free-llm-gateway 的 do_POST 除 admin 路径外把**所有**路径都当 chat
+    completions 处理，GET /v1/audio/speech 直接 404 not found，POST 过去则回
+    「field messages is required」。旧版 --tts gateway 会对每行对白发一次注定
+    失败的 POST，最后静默降级成无配音。这里在合成前先判定，404 就明确告警并
+    跳过整集配音；网络异常时不擅自判定端点不存在，保留原来的逐行降级行为。
+    """
+    base = (gateway_base or os.environ.get("TTS_GATEWAY")
+            or "http://127.0.0.1:8787").rstrip("/")
+    if base in _GATEWAY_TTS_CACHE:
+        return _GATEWAY_TTS_CACHE[base]
+    import urllib.request
+    import urllib.error
+    ok = True
+    try:
+        req = urllib.request.Request(base + "/v1/audio/speech", method="GET")
+        with urllib.request.urlopen(req, timeout=5) as resp:
+            ok = getattr(resp, "status", 200) < 500
+    except urllib.error.HTTPError as e:
+        ok = e.code != 404
+    except Exception:
+        ok = True  # 网关暂时不可达 ≠ 端点不存在，交给 synth_line 原来的降级逻辑
+    _GATEWAY_TTS_CACHE[base] = ok
+    return ok
+
+
 def synth_line(text, out_path, engine, voice, api_key, gateway_base):
     try:
         if engine == "edge-tts":
@@ -169,6 +202,10 @@ def synth_line(text, out_path, engine, voice, api_key, gateway_base):
 def build_audio(cues, engine, voice, api_key, gateway_base, tmp):
     """合成所有对白为音频片段，返回片段路径列表（失败项缺失）。"""
     if engine in (None, "none", "off"):
+        return []
+    if engine == "gateway" and not gateway_tts_supported(gateway_base):
+        log("  [tts] 网关未提供 /v1/audio/speech（GET 404），--tts gateway 当前不可用；"
+            "已跳过配音，请改用 --tts edge-tts（默认）或 --tts agnes")
         return []
     clips = []
     for i, c in enumerate(cues):
