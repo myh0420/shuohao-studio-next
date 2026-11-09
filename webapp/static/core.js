@@ -4,7 +4,11 @@
 const API = '';
 let currentJobId = null;
 let pollTimer = null;
-let jobsTimer = null;     // 任务列表页轮询（实时刷新列表 + 详情弹窗步骤）
+let jobsTimer = null;     // 任务列表页轮询（只负责列表卡片，不碰详情弹窗）
+// 详情弹窗专属轮询：浮层是全局的，可从概览/任务列表/向导/重启后任意位置打开，
+// 实时刷新不能寄生在「仅 page==='jobs' 才跑」的 jobsTimer 上（否则在概览页点开
+// 就永远不更新，只能关掉重开重新 fetch 一次）。打开弹窗时启动、关闭时清除。
+let _detailTimer = null;
 let _detailJid = null;    // 当前打开详情弹窗的任务 id（用于实时刷新步骤）
 
 // ── 导航 ───────────────────────────────────────────
@@ -108,7 +112,7 @@ function previewScript() {
 // 改了 index.html 后，已打开的页面不必手动 Ctrl+F5：轮询里定期比对 app-build.json，
 // 版本不一致且页面空闲时自动静默重载一次并恢复当前页签。这只在「代码升级」时发生，
 // 与进度更新无关 —— 进度永远是增量 patch，不刷新页面。
-const APP_BUILD = '20261109-1';
+const APP_BUILD = '20261110-1';
 let _lastBuildCheck = 0;
 async function checkAppBuild() {
   if (Date.now() - _lastBuildCheck < 30000) return;   // 30s 节流，不给轮询加负担
@@ -119,18 +123,19 @@ async function checkAppBuild() {
     if (!d.build || d.build === APP_BUILD) return;
     if (sessionStorage.getItem('appSyncedBuild') === d.build) return;   // 防重复 / 防循环
     const ae = document.activeElement;
-    // ★ 有任务在跑时绝不静默重载：reload 会丢掉 currentJobId / pollJob / 停止按钮，
-    //   用户看到空白进度容易误判「任务没跑」再点一次开始 → 同一目录双跑。
-    //   等所有任务结束、页面空闲后再同步新版前端。
-    const anyRunning = (Array.isArray(_lastJobsData)
-      && _lastJobsData.some(j => j && j.status === 'running'))
-      || (typeof currentJobId !== 'undefined' && !!currentJobId);
-    const busy = anyRunning
-      || (typeof _detailModal !== 'undefined' && !!_detailModal)
+    // ★ 只挡「用户此刻正在做的 UI 交互」，绝不因「有任务在跑」而无限期推迟同步。
+    //   历史坑：旧版把 _lastJobsData 里有 running 任务、或 currentJobId 非空当作 busy，
+    //   但 currentJobId 在任务结束后从不清空、而长任务可能跑几小时 → 页面永远停在旧版
+    //   前端，连本修复都收不到（典型死锁：越是需要修的 bug 越推不下去）。
+    //   为什么现在敢在有 running 任务时重载：reload 丢的只是本页内存态（详情浮层 /
+    //   勾选 / 向导面板），任务本身在后端 jobs 里照常跑，重载后从 /api/jobs 原样恢复；
+    //   服务端还有 .run.lock 独占，不会因重载导致同目录双跑。真正不能打断的是：
+    //   详情弹窗正在看、输入框正在打字、列表正在勾选/点击——这些才推迟到下一轮。
+    const busy = (typeof _detailModal !== 'undefined' && !!_detailModal)
       || (typeof _selectedJobIds !== 'undefined' && _selectedJobIds && _selectedJobIds.size)
       || (typeof _jobsInteractUntil !== 'undefined' && Date.now() < _jobsInteractUntil)
       || /^(INPUT|TEXTAREA|SELECT)$/.test((ae && ae.tagName) || '');
-    if (busy) return;   // 用户正在操作或有任务在跑 → 推迟到下一轮，绝不打断
+    if (busy) return;   // 用户正在操作 UI → 推迟到下一轮，绝不打断
     const active = (document.querySelector('.panel.active')?.id || '').replace(/^page-/, '') || 'dashboard';
     sessionStorage.setItem('appSyncedBuild', d.build);
     sessionStorage.setItem('appResumePage', active);
@@ -150,7 +155,9 @@ async function refreshJobs() {
   } catch (e) { _jobsFetchFails += 1; updateJobsHint(null); console.error(e); }
 }
 
-// 任务列表页轮询：每 2s 刷新列表；若详情弹窗开着，同步刷新其步骤（与新建页一致，实时可见）
+// 任务列表页轮询：每 2s 只刷新列表卡片。详情弹窗的步骤刷新已独立成
+// _detailTimer（见 jobs.js::startDetailPolling）——浮层可从任意页签打开，
+// 不再依赖本定时器，避免概览页/向导打开时弹窗「开着不更新、重开才更新」。
 function startJobsPolling() {
   if (jobsTimer) return;
   jobsTimer = setInterval(pollJobsPage, 2000);
@@ -165,11 +172,6 @@ function pollJobsPage() {
     checkAppBuild();          // 前端代码版本自检（30s 节流），有新版才在空闲时静默同步
     renderJobs(jobs);   // 只有卡片结构变化才重绘：既不冲掉勾选，也不打断正在进行的点击
     updateJobsHint(jobs);
-    if (_detailJid) {
-      fetch(API + '/api/job/' + _detailJid).then(r => r.json()).then(job => {
-        if (!job.error) refreshDetail(job);
-      }).catch(() => {});
-    }
   }).catch(() => { _jobsFetchFails += 1; updateJobsHint(null); });
 }
 

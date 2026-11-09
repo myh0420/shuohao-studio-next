@@ -513,8 +513,36 @@ async function restartJob(jid, btn, opts = {}) {
 
 // ── 查看任务详情（模态框）──────────────────────────────
 let _detailModal = null;
+
+// 详情弹窗专属轮询：与「当前在哪个页签」彻底解耦。浮层是 append 到 body 的全局节点，
+// 可从概览「最近任务」、任务列表、向导面板、重启后自动打开等任意入口弹出；旧版把
+// 步骤刷新挂在仅 page==='jobs' 才跑的 jobsTimer 上，导致概览页点开就永远不更新，
+// 只能关掉重开重新 fetch 一次。现在弹窗自己起定时器，开着就一直刷新，关闭即停。
+function startDetailPolling() {
+  stopDetailPolling();
+  _detailTimer = setInterval(async () => {
+    // 浮层已被关掉 / 换任务：立刻停表，不再发请求
+    const modal = document.getElementById('jobDetailModal');
+    const jid = _detailJid;
+    if (!modal || !jid) { stopDetailPolling(); return; }
+    try {
+      const res = await fetch(API + '/api/job/' + jid);
+      const job = await res.json();
+      // fetch 期间可能已关弹窗/换了任务，回填前再校验一次，避免旧数据覆盖新弹窗
+      if (job.error || !document.getElementById('jobDetailModal') || _detailJid !== jid) return;
+      refreshDetail(job);   // 内部带 _liveStage 守卫：阶段任务在跑时交 _wizWatch 独占
+    } catch (_) { /* 单次轮询失败忽略，下一轮继续；不留僵尸定时器 */ }
+  }, 2000);
+}
+function stopDetailPolling() {
+  if (typeof _detailTimer !== 'undefined' && _detailTimer) {
+    clearInterval(_detailTimer); _detailTimer = null;
+  }
+}
+
 function closeJobDetail() {
   if (_detailModal) { _detailModal.remove(); _detailModal = null; }
+  stopDetailPolling();
   _detailJid = null;
   // 阶段进度轮询随弹窗一起停（阶段任务本身在后台继续跑，任务列表仍能看到）
   if (typeof _wizTimer !== 'undefined' && _wizTimer) { clearInterval(_wizTimer); _wizTimer = null; }
@@ -638,6 +666,8 @@ async function showJobDetail(jid) {
     renderWizard(job);
     _detailModal = overlay;
     overlay.addEventListener('click', (e) => { if (e.target === overlay) closeJobDetail(); });
+    // 弹窗已就位：启动专属步骤轮询（与页签无关，概览/向导/重启后打开同样实时刷新）
+    startDetailPolling();
   } catch (e) {
     toast('获取详情失败: ' + e.message, 'error');
   }
