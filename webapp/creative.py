@@ -11,6 +11,7 @@ import re
 import sys
 import time
 import uuid
+import threading
 import urllib.request
 import urllib.error
 from pathlib import Path
@@ -21,7 +22,8 @@ if str(_WEBAPP_DIR) not in sys.path:
 
 from app_state import NODE, PROJECT_ROOT
 from text_utils import _repair_json, _loads_llm, _sanitize_en
-from llm import _llm_chat, _llm_spec, _call_agnes_text
+from llm import (_llm_chat, _llm_spec, _call_agnes_text,
+                 llm_concurrency, parallel_map)
 from job_runtime import _PipelineCancelled, _current_job_id, run_checked
 from story_bible import bible_block, lint_costume, apply_fixes, fallback_rewrite
 
@@ -424,12 +426,19 @@ def _generate_script_agnes(outline_file, script_file, cfg, spec, should_stop=Non
             "_fallback": True,
         }
 
-    episodes_out = []
-    failed = []
-    for idx, ep_no in enumerate(ep_numbers, 1):
-        # 用户点「停止」：逐集生成一集要几十秒~几分钟，必须在集与集之间响应取消
-        if should_stop and should_stop():
-            raise _PipelineCancelled("用户取消（④剧本 LLM 填充中断）")
+    # ── 逐集 LLM 调用：集与集之间零依赖，按 llm_concurrency 并发执行 ──
+    # 单集 prompt 只吃该集大纲资料 + 静态 id 清单，不引用其它集的产出。
+    # 结果先由 worker 各自返回，主线程再按 ep_numbers 顺序组装，
+    # 保证 script.json 的 episodes 顺序与旧串行版本完全一致。
+    _conc = llm_concurrency(cfg)
+    _log_lock = threading.Lock()
+
+    def _log(msg):
+        with _log_lock:
+            sys.stderr.write(msg + "\n")
+
+    def _gen_one(ep_no):
+        """单集 worker：只碰局部变量，不写文件 / 不改 steps / 不调通知。"""
         eo = out_eps.get(ep_no) or {}
         prompt = _build_prompt(ep_no, eo)
         ep_obj, last_err = None, ""
@@ -449,16 +458,34 @@ def _generate_script_agnes(outline_file, script_file, cfg, spec, should_stop=Non
                 last_err = last_err or f"JSON 不可用（前120字符: {content[:120]}）"
             except Exception as e:
                 last_err = str(e)[:160]
-            sys.stderr.write(f"[script-gen] 第 {ep_no} 集第 {attempt + 1} 次失败: {last_err}\n")
+            _log(f"[script-gen] 第 {ep_no} 集第 {attempt + 1} 次失败: {last_err}")
             if attempt < 2:
                 time.sleep(3 * (attempt + 1))
+        return ep_obj, last_err
+
+    _log(f"[script-gen] 并发路数={_conc}，共 {total} 集")
+    _res = parallel_map(ep_numbers, _gen_one, _conc, should_stop=should_stop)
+    # 用户点「停止」：批间已停止提交新集，这里统一抛取消。已发出的 HTTP 请求
+    # 无法中断，最多多跑当前这一批，不会像旧版那样继续把剩余集全部生成完。
+    if should_stop and should_stop():
+        raise _PipelineCancelled("用户取消（④剧本 LLM 填充中断）")
+
+    episodes_out = []
+    failed = []
+    last_err = ""
+    for ep_no, r in zip(ep_numbers, _res):
+        if r is None:
+            ep_obj, err = None, "并发调度异常（worker 抛错或取消未提交）"
+        else:
+            ep_obj, err = r
         if ep_obj:
             episodes_out.append(ep_obj)
-            sys.stderr.write(f"[script-gen] 第 {ep_no}/{total} 集 ✓（{len(ep_obj['scenes'])} 场）\n")
+            _log(f"[script-gen] 第 {ep_no}/{total} 集 ✓（{len(ep_obj['scenes'])} 场）")
         else:
             failed.append(ep_no)
-            episodes_out.append(_fallback_episode(eo, ep_no))
-            sys.stderr.write(f"[script-gen] 第 {ep_no}/{total} 集 ✗ 用骨架顶替: {last_err}\n")
+            episodes_out.append(_fallback_episode(out_eps.get(ep_no) or {}, ep_no))
+            last_err = err or last_err
+            _log(f"[script-gen] 第 {ep_no}/{total} 集 ✗ 用骨架顶替: {err}")
 
     script = {
         "source": skeleton.get("source") or outline.get("source") or "",

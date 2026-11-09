@@ -14,6 +14,7 @@ import subprocess
 import sys
 import time
 import uuid
+import threading
 from pathlib import Path
 
 _WEBAPP_DIR = Path(__file__).parent.resolve()
@@ -25,7 +26,7 @@ from app_state import NODE, PROJECT_ROOT, SCRIPTS_DIR, SKILLS_DIR, JOBS_DIR
 # _llm_chat / _loads_llm，generate_videos_for_board 用 time.strftime 记步骤时间；
 # P4 搬运时漏了这三个 import（只在特定分支运行时才 NameError）。
 from text_utils import _loads_llm
-from llm import _llm_chat
+from llm import _llm_chat, llm_concurrency, parallel_map
 
 # grade_concat 在 scripts/ 下；server.py 启动时插过，独立 import 时这里补上。
 if str(SCRIPTS_DIR) not in sys.path:
@@ -708,19 +709,23 @@ def _generate_storyboard_agnes(script_file, outline_file, cast_file, art_file, b
             return ep_warnings.get(epno) or []
 
     def _cut_episode(epno, sbep):
+        """单集切镜 worker：只碰局部变量，返回 (segments, error)。
+
+        并发下不能在这里 append steps / 调 _notify —— 那两个是主线程独占的
+        共享状态；失败信息由主线程统一汇总成一条告警。
+        """
         N = _ep_cut_count(sbep, avg_sec=seg_duration)
         prompt = _creative_prompt(epno, sbep["scenes"], N, cast_info, art_info, _warn_of(epno))
         try:
             content = _llm_chat(prompt, cfg, llm_spec, max_tokens=12000, temperature=0.7, tries=3)
         except Exception as e:
-            steps.append({"name": "⑦分镜(切镜)", "status": "warn", "stderr": f"LLM 调用失败：{e}"})
-            _notify(); return None
+            return None, f"E{epno:02d} LLM 调用失败：{e}"
         creative = _loads_llm(content)
         if isinstance(creative, dict):
             creative = creative.get("cuts") or creative.get("cuts_flat") or []
         if not isinstance(creative, list):
             creative = []
-        return _assemble_episode(epno, sbep, creative, cast_info, line_beats, art_info, banned, seg_sec=seg_duration)
+        return _assemble_episode(epno, sbep, creative, cast_info, line_beats, art_info, banned, seg_sec=seg_duration), ""
 
     last_problems = None
 
@@ -729,12 +734,12 @@ def _generate_storyboard_agnes(script_file, outline_file, cast_file, art_file, b
         all_segments = {ep.get("ep"): ep.get("segments") or [] for ep in board.get("episodes") or []}
         target = next((e for e in board.get("episodes") or [] if e.get("ep") == only_ep), None)
         if target and sb.get(only_ep):
-            segs = _cut_episode(only_ep, sb[only_ep])
+            segs, cut_err = _cut_episode(only_ep, sb[only_ep])
             if segs is not None:
                 all_segments[only_ep] = segs
             else:
                 steps.append({"name": f"⑦分镜(单集重切 E{only_ep:02d})", "status": "warn",
-                              "stderr": "LLM 切镜失败，保留原 segments"})
+                              "stderr": cut_err or "LLM 切镜失败，保留原 segments"})
         else:
             steps.append({"name": f"⑦分镜(单集重切 E{only_ep:02d})", "status": "warn",
                           "stderr": "board 无该集或剧本无对应场景，跳过"})
@@ -754,15 +759,35 @@ def _generate_storyboard_agnes(script_file, outline_file, cast_file, art_file, b
         _notify()
         return
 
+    _conc = llm_concurrency(cfg)
     for attempt in range(3):
         all_segments = {}
+        # 各集切镜互不依赖（单集 prompt 只吃该集剧本场景 + 静态角色/美术字典），
+        # 按 llm_concurrency 并发；结果按集号回填，与旧串行版本顺序一致。
+        # 外层这 3 轮 validate 重试保持不变：不过校验时整批重切。
+        todo = []
         for ep in board.get("episodes") or []:
             epno = ep.get("ep")
             sbep = sb.get(epno)
             if not sbep:
                 all_segments[epno] = ep.get("segments") or []
-                continue
-            all_segments[epno] = _cut_episode(epno, sbep)
+            else:
+                todo.append((epno, sbep))
+        results = parallel_map(todo, lambda pair: _cut_episode(pair[0], pair[1]), _conc)
+        cut_errs = []
+        for (epno, _sbep), r in zip(todo, results):
+            if r is None:
+                all_segments[epno] = None
+                cut_errs.append(f"E{epno:02d} 并发调度异常")
+            else:
+                all_segments[epno] = r[0]
+                if r[1]:
+                    cut_errs.append(str(r[1])[:160])
+        # 汇总告警只由主线程写 steps / 调 _notify
+        if cut_errs:
+            steps.append({"name": "⑦分镜(切镜)", "status": "warn",
+                          "stderr": "；".join(cut_errs[:4])})
+            _notify()
 
         for ep in board.get("episodes") or []:
             ep["segments"] = all_segments.get(ep.get("ep"), ep.get("segments") or [])

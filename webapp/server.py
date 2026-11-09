@@ -316,8 +316,8 @@ _PIPELINE_CFG_KEYS = [
     # 漂移检测（⑩）预算：按规模动态算的基础上允许手动覆盖
     "drift_qc_timeout", "drift_qc_concurrency", "drift_qc_per_check_timeout",
     "drift_qc_api_base", "drift_qc_model",
-    # LLM 调用超时/重试/总预算
-    "llm_timeout", "llm_tries", "llm_total_budget",
+    # LLM 调用超时/重试/总预算；逐集并发路数（④剧本 / ⑦分镜切镜，1=串行）
+    "llm_timeout", "llm_tries", "llm_total_budget", "llm_concurrency",
 ]
 
 
@@ -1182,6 +1182,9 @@ DEFAULT_CONFIG = {
     "llm_timeout": 180,
     "llm_tries": 3,
     "llm_total_budget": 900,
+    # ④剧本 / ⑦分镜切镜的逐集 LLM 并发路数（1=完全串行，上限 6）。
+    # 集与集之间无上下文依赖；实际收益还受上游网关并发上限约束。
+    "llm_concurrency": 3,
     # 兜底守护单任务自动续跑次数上限（防上游持续故障时的无限重启循环）
     "fallback_max_restarts": 100,
 }

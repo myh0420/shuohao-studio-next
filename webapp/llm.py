@@ -327,3 +327,81 @@ def _llm_chat(prompt, cfg, spec, max_tokens=8192, temperature=0.7, tries=3):
 def _call_agnes_text(prompt, cfg, spec, max_tokens=16384):
     """调对话模型的 chat completions，返回正文文本（统一走模型配置里的 llm_profile）。"""
     return _llm_chat(prompt, cfg, spec, max_tokens=max_tokens)
+
+
+# ── 逐集 LLM 的并发调度 ────────────────────────────────────────────────
+# ④ 剧本填充 / ⑦ 分镜切镜都是「每集一次 LLM 调用，最后统一写文件」，
+# 且单集 prompt 只吃该集自身的大纲/剧本资料 + 静态 id 字典，彼此没有上下文依赖
+# （没有「承接上一集」这种引用），因此可以在不改变输出语义的前提下并发。
+# 注意：并发收益还取决于上游 —— 8787 free-llm-gateway 对未配置
+# max_concurrency 的组用 threading.Lock() 包住整个上游请求，会自行串行化。
+
+def llm_concurrency(cfg=None, default=3, cap=6):
+    """逐集 LLM 并发路数：cfg.llm_concurrency > 环境变量 > default。
+
+    设为 1 即完全退回旧的串行行为；cap 防止把上游网关/账号打挂。
+    """
+    v = None
+    if isinstance(cfg, dict):
+        v = cfg.get("llm_concurrency")
+    if v in (None, ""):
+        v = os.environ.get("SHUOHAO_LLM_CONCURRENCY")
+    try:
+        n = int(v)
+    except (TypeError, ValueError):
+        n = default
+    return max(1, min(cap, n))
+
+
+def parallel_map(items, worker, concurrency=1, should_stop=None):
+    """对「逐项互不依赖」的任务做受限并发，返回与 items 顺序一致的结果列表。
+
+    - concurrency<=1 或只有一项：直接在当前线程串行执行，不建线程池，100% 兼容旧行为。
+    - 滑动窗口：完成一个补一个，不让批内最慢的一项拖住整批。
+    - should_stop() 为真时不再提交新任务；已在途的 HTTP 请求无法中断，会等它跑完，
+      未提交的位置留 None，由调用方按「取消」处理。
+    - worker 应自行吞异常并返回结果；这里再兜一层，异常记为该位置 None 并打日志，
+      避免某一集把整批结果带崩。
+    """
+    from concurrent.futures import ThreadPoolExecutor, FIRST_COMPLETED, wait
+    items = list(items)
+    n = len(items)
+    out = [None] * n
+    if n == 0:
+        return out
+    if concurrency <= 1 or n == 1:
+        for i, item in enumerate(items):
+            if should_stop and should_stop():
+                break
+            try:
+                out[i] = worker(item)
+            except Exception as e:
+                sys.stderr.write("[llm-parallel] 任务异常: %s\n" % str(e)[:200])
+        return out
+    with ThreadPoolExecutor(max_workers=min(concurrency, n)) as ex:
+        it = iter(enumerate(items))
+        pending = {}
+
+        def _submit_next():
+            if should_stop and should_stop():
+                return False
+            try:
+                i, item = next(it)
+            except StopIteration:
+                return False
+            pending[ex.submit(worker, item)] = i
+            return True
+
+        for _ in range(min(concurrency, n)):
+            if not _submit_next():
+                break
+        while pending:
+            done, _ = wait(list(pending), return_when=FIRST_COMPLETED)
+            for fut in done:
+                i = pending.pop(fut)
+                try:
+                    out[i] = fut.result()
+                except Exception as e:
+                    sys.stderr.write("[llm-parallel] 任务异常: %s\n" % str(e)[:200])
+                _submit_next()
+    return out
