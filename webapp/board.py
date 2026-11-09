@@ -1000,6 +1000,17 @@ def _generate_keyframes(board_file, cast_dir, scene_props_dir, frames_dir, cfg, 
                 "--scenes", str(scene_props_dir),
                 "--outdir", str(outdir),
                 "--ep", str(ep)]
+        # 同一集内各 cut 互不依赖 → 并发出图。默认 4（脚本侧硬上限 8，网关有
+        # queue_full / rate_limited 冷却），设 1 即回到逐张串行。可用配置
+        # cfg.keyframe_concurrency 或环境变量 SHUOHAO_KEYFRAME_CONCURRENCY 调整。
+        # 注意：脚本默认仍是 1，只有本调用侧显式传参才开启 —— 老版本 server 进程
+        # 拉起的子进程不会突然改变行为，正在跑的任务零扰动。
+        try:
+            kf_conc = int(os.environ.get("SHUOHAO_KEYFRAME_CONCURRENCY")
+                          or (cfg or {}).get("keyframe_concurrency") or 4)
+        except (TypeError, ValueError):
+            kf_conc = 4
+        args += ["--concurrency", str(max(1, min(8, kf_conc)))]
         # 可选：把每镜头 task 记录写入 SQLite（供「重试失败」使用）。库不可用时自动跳过。
         if job_id:
             args += ["--jobdb", str(JOBS_DIR / "jobs.db"), "--job-id", str(job_id)]

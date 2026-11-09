@@ -23,8 +23,10 @@ import time
 import base64
 import hashlib
 import argparse
+import threading
 import urllib.request
 import urllib.error
+from concurrent.futures import ThreadPoolExecutor, as_completed
 from pathlib import Path
 from PIL import Image
 
@@ -53,13 +55,19 @@ def _name_hit(tok, nm):
 
 
 class KeyframeTaskRecorder:
-    """可选：把每镜头生成记录写入 SQLite tasks 表（失败静默，不依赖也能跑）。"""
+    """可选：把每镜头生成记录写入 SQLite tasks 表（失败静默，不依赖也能跑）。
+
+    并发出图时多个 worker 会同时 record()：sqlite3 默认 check_same_thread=True
+    会抛 ProgrammingError 被下面的 except 静默吞掉，记录无声丢失。故连接允许跨线程，
+    并用一把锁把「查 + 写 + commit」包成原子操作。
+    """
     def __init__(self, db_path, job_id):
         self.conn = None
+        self._lock = threading.Lock()
         if db_path and job_id:
             try:
                 import sqlite3
-                self.conn = sqlite3.connect(db_path)
+                self.conn = sqlite3.connect(db_path, check_same_thread=False)
                 self.conn.execute("PRAGMA journal_mode=WAL")
                 self.job_id = job_id
             except Exception:
@@ -68,25 +76,26 @@ class KeyframeTaskRecorder:
     def record(self, shot_key, action, status, error=None, retries=0, output_path=None):
         if self.conn is None:
             return
-        try:
-            now = time.time()
-            cur = self.conn.execute(
-                "SELECT id,retries FROM tasks WHERE job_id=? AND shot_key=? AND action=?",
-                (self.job_id, shot_key, action))
-            row = cur.fetchone()
-            if row:
-                tid, prev = row
-                self.conn.execute(
-                    "UPDATE tasks SET status=?,error=?,retries=?,output_path=?,updated_at=? WHERE id=?",
-                    (status, error, max(int(prev or 0), retries), output_path, now, tid))
-            else:
-                self.conn.execute(
-                    "INSERT INTO tasks(job_id,shot_key,action,status,error,retries,output_path,created_at,updated_at) "
-                    "VALUES(?,?,?,?,?,?,?,?,?)",
-                    (self.job_id, shot_key, action, status, error, retries, output_path, now, now))
-            self.conn.commit()
-        except Exception:
-            pass
+        with self._lock:
+            try:
+                now = time.time()
+                cur = self.conn.execute(
+                    "SELECT id,retries FROM tasks WHERE job_id=? AND shot_key=? AND action=?",
+                    (self.job_id, shot_key, action))
+                row = cur.fetchone()
+                if row:
+                    tid, prev = row
+                    self.conn.execute(
+                        "UPDATE tasks SET status=?,error=?,retries=?,output_path=?,updated_at=? WHERE id=?",
+                        (status, error, max(int(prev or 0), retries), output_path, now, tid))
+                else:
+                    self.conn.execute(
+                        "INSERT INTO tasks(job_id,shot_key,action,status,error,retries,output_path,created_at,updated_at) "
+                        "VALUES(?,?,?,?,?,?,?,?,?)",
+                        (self.job_id, shot_key, action, status, error, retries, output_path, now, now))
+                self.conn.commit()
+            except Exception:
+                pass
 
     def close(self):
         try:
@@ -531,6 +540,9 @@ def main():
     ap.add_argument("--force", action="store_true")
     ap.add_argument("--size", default="1280x720")
     ap.add_argument("--gap", type=float, default=4.0, help="每张之间间隔秒数，降低队列压力")
+    ap.add_argument("--concurrency", type=int, default=None,
+                    help="并发出图数：同一集内各镜头互不依赖，可同时请求。默认 1（串行，完全兼容旧行为）；"
+                         "可由环境变量 SHUOHAO_KEYFRAME_CONCURRENCY 覆盖，上限 8")
     ap.add_argument("--profile", default=None,
                     help="图片 profile（默认读 config/models.json 的 defaults.image_profile；当前=media-gateway-image 即本机 8788 免 key 网关）")
     ap.add_argument("--fallback-profiles", default="",
@@ -539,6 +551,14 @@ def main():
                     help="可选：SQLite 任务库路径，写入每镜头 task 记录（pending/running/failed/success + 错误 + 重试次数 + 产出路径），供「重试失败」使用")
     ap.add_argument("--job-id", default=None, help="可选：任务 ID（与 --jobdb 配合）")
     args = ap.parse_args()
+    raw_conc = args.concurrency
+    if raw_conc is None:
+        try:
+            raw_conc = int(os.environ.get("SHUOHAO_KEYFRAME_CONCURRENCY") or 1)
+        except (TypeError, ValueError):
+            raw_conc = 1
+    # 上限 8：网关有 queue_full / rate_limited 冷却，开太大只会把整批打成 503。
+    args.concurrency = max(1, min(8, int(raw_conc)))
     rec = KeyframeTaskRecorder(args.jobdb, args.job_id)
 
     # 配置驱动的 provider 链：默认 profile 在前（当前=8788 免 key），agnes 在后（带 key 自动轮询）。
@@ -547,7 +567,8 @@ def main():
         sys.stderr.write("无任何可用图片模型（默认 profile 与 agnes 均不可用）\n")
         sys.exit(2)
     sys.stderr.write("关键帧出图链：%s\n" % " → ".join(type(p).__name__ for p in providers))
-    dead = set()  # 跨帧共享：失败过的 provider 后续帧直接跳过
+    sys.stderr.write("关键帧并发：%d（gap %.1fs）\n" % (args.concurrency, args.gap))
+    dead = set()  # 串行时跨帧共享：失败过的 provider 后续帧直接跳过
 
     sb = json.load(open(args.storyboard, encoding="utf-8"))
     ep = None
@@ -594,6 +615,56 @@ def main():
         return False
 
     total, done, skipped, failed = 0, 0, 0, 0
+    tasks = []
+    _print_lock = threading.Lock()
+
+    def log(msg):
+        with _print_lock:
+            print(msg, flush=True)
+
+    def run_one(t):
+        """worker：只做「出图 + 落自己那张文件」，不碰共享 manifest / 计数器。
+
+        同一集内各 cut 互不依赖，参考图、提示词、输出路径都是构建阶段算好的独立副本，
+        因此并发是安全的；文件也是一张一文件，不会互相覆盖。
+        """
+        key = t["key"]
+        log(t["head"])
+        rec.record(key, "keyframe_gen", "running")
+        t0 = time.time()
+        try:
+            # 并发时每任务独立 dead：N 个请求同时碰到网关瞬时 queue_full，
+            # 不该把主 provider 永久拉黑、让整集都降级到备用链。串行时沿用共享 dead。
+            _dead = set() if args.concurrency > 1 else dead
+            raw = gen_with_fallback(providers, _dead, t["full_prompt"], "", args.size, t["refs_b64"])
+            with open(t["out_png"], "wb") as f:
+                f.write(raw)
+            normalize_16x9(t["out_png"])
+            make_thumb(t["out_png"], t["out_png"][:-4] + "_thumb.webp")
+            rec.record(key, "keyframe_gen", "success", output_path=t["out_png"])
+            return (key, True, "", time.time() - t0, os.path.getsize(t["out_png"]))
+        except Exception as e:
+            rec.record(key, "keyframe_gen", "failed", error=str(e)[:500])
+            return (key, False, str(e)[:300], time.time() - t0, 0)
+        finally:
+            # 节流仍保留：每个 worker 完成自己那张后各睡一次，N 路交错，
+            # 不会瞬间对网关打满 N 个请求（gap 默认 4s）。
+            if args.gap > 0:
+                time.sleep(args.gap)
+
+    def finish_one(t, key, ok, err, dt, sz):
+        """主线程串行汇总：manifest / 计数器 / 日志只在这里改，无竞态。"""
+        nonlocal done, failed
+        if ok:
+            done += 1
+            manifest[key] = t["entry"]
+            json.dump(manifest, open(manifest_path, "w", encoding="utf-8"),
+                      ensure_ascii=False, indent=2)
+            log("  ✓ %s %.0fs %d bytes" % (key, dt, sz))
+        else:
+            failed += 1
+            log("  ✗ %s 失败：%s" % (key, err))
+
     for seg in ep.get("segments", []):
         if only_cuts and not any(s == seg["id"] for s, _ in only_cuts):
             continue
@@ -685,22 +756,15 @@ def main():
             refs_b64 = [b64_file(p) for p in ref_imgs] if ref_imgs else []
             full_prompt = prompt + " | Avoid: " + NEG
 
-            print("→ %s [%s/%s] %s chars=%s refs=%d" % (
-                key, seg["id"], cut.get("size"), cut.get("shot", "")[:40],
-                ",".join(m["name"] for m in chars) or "空镜", len(ref_imgs)), flush=True)
-            t0 = time.time()
-            rec.record(key, "keyframe_gen", "running")
-            try:
-                raw = gen_with_fallback(providers, dead, full_prompt, "", args.size, refs_b64)
-                with open(out_png, "wb") as f:
-                    f.write(raw)
-                normalize_16x9(out_png)
-                make_thumb(out_png, out_png[:-4] + "_thumb.webp")
-                dt = time.time() - t0
-                done += 1
-                rec.record(key, "keyframe_gen", "success", output_path=out_png)
-                print("  ✓ %s %.0fs %d bytes" % (key, dt, os.path.getsize(out_png)), flush=True)
-                manifest[key] = {
+            tasks.append({
+                "key": key,
+                "out_png": out_png,
+                "full_prompt": full_prompt,
+                "refs_b64": refs_b64,
+                "head": "→ %s [%s/%s] %s chars=%s refs=%d" % (
+                    key, seg["id"], cut.get("size"), cut.get("shot", "")[:40],
+                    ",".join(m["name"] for m in chars) or "空镜", len(ref_imgs)),
+                "entry": {
                     "key": key,
                     "seg": seg["id"],
                     "cut": ci,
@@ -721,13 +785,20 @@ def main():
                     "file": os.path.basename(out_png),
                     "prompt": prompt,
                     "seconds": cut.get("seconds"),
-                }
-                json.dump(manifest, open(manifest_path, "w", encoding="utf-8"), ensure_ascii=False, indent=2)
-            except Exception as e:
-                failed += 1
-                rec.record(key, "keyframe_gen", "failed", error=str(e)[:500])
-                print("  ✗ %s 失败：%s" % (key, e), flush=True)
-            time.sleep(args.gap)
+                },
+            })
+
+    if tasks:
+        log("\n=== 本集待出图 %d 张，并发 %d ===" % (len(tasks), args.concurrency))
+        if args.concurrency <= 1:
+            # 完全沿用旧串行路径（含共享 dead、逐张 gap），行为与改动前一致。
+            for t in tasks:
+                finish_one(t, *run_one(t))
+        else:
+            with ThreadPoolExecutor(max_workers=args.concurrency) as ex:
+                futs = {ex.submit(run_one, t): t for t in tasks}
+                for fu in as_completed(futs):
+                    finish_one(futs[fu], *fu.result())
 
     rec.close()
     print("\n=== 完成：成功 %d，跳过 %d，失败 %d（共 %d）===" % (done, skipped, failed, total))
