@@ -750,6 +750,21 @@ python webapp/model-config.py test video
 - `openai`：参考图走顶层 `image`
 - `comfyui_local`：参考图会先 POST `/upload/image`（文件名带内容哈希前缀防串台）。`ipadapter.enabled=false` 时明确写日志并退化为纯文生图；启用时把**身份定妆图**接成 `LoadImage → CLIPVisionLoader / IPAdapterModelLoader → IPAdapterApply` 支路注入 `KSampler.model`
 
+#### ⑧ 关键帧 / ⑨ 视频首帧的三网关协议（2026-11-09 修正）
+
+上面是 ⑥ 十视图的协议；**⑧ 关键帧与 ⑨ 视频走 `scripts/provider_gen.py`，是另一套链，协议不能混用**。以 `E:\mayuh\AI\gateways\三网关API使用示例.md` 的入站契约为准：
+
+| 通道 | 端点 | 参考图 / 首帧字段 | 说明 |
+| --- | --- | --- | --- |
+| `media-gateway-image`（8788，**默认出图**） | `/v1/images/generations` | 顶层 `image`：dataURI **数组** | 网关按 `agnes-image.img2img` 用 `pack_img2img()` 从顶层 `image` / `image_url` 收集，再翻译成上游 `extra_body.image`。**入站直接写 `extra_body` 会被整段忽略** |
+| `media-gateway-video`（8789，**默认出图视频**） | `/v1/videos` | 顶层 `image`：dataURI **字符串**，且**不传 `mode`** | `normalize_video_params()` 只在未显式指定 `mode` 时推断 `mode="reference"` 并转发 `image`；显式传 `mode` 会走另一分支，反而不转发 `image` |
+| `agnes` **直连** | `/v1/images/generations` / `/v1/videos` | 图片 `extra_body.image` 数组；视频 `mode="reference"` + `image` 字符串 | 不经网关，用 Agnes 私有协议；网关那条「顶层 image」是给 8788/8789 用的 |
+| `openai` / `ark` | `/v1/images/generations` | 顶层 `image` 数组 | 保持不变 |
+
+⑧ 的 `refs_b64` 由 `agnes_keyframes.py::b64_file()` 产出，是**裸 base64**；`_gw_ref_uri()` 会规范成 `data:image/png;base64,...`，与 ⑥ 十视图及网关文档一致（已是 dataURI / URL / 本地路径则原样透传）。
+
+> **历史 bug（已修）**：⑧ 曾把参考图放进 `extra_body.image`（那是 agnes 直连协议），经 8788 时网关完全不读入站 `extra_body` → 271 张关键帧的场景图与角色定妆图全部被丢弃，实际是纯文生图，⑩ 漂移检测只能事后补救；⑨ 首帧曾传 `image=[dataURI]` 数组 + `mode="image"`，上游按字符串解析直接失败，被 `VideoProvider.generate()` 的「首帧失败回落文生视频」兜底静默吞掉，导致「⑨ 用 ⑩ QC 通过帧作首帧」一直没真正落地。
+
 #### ComfyUI IP-Adapter（代码就绪，默认关闭）
 
 IP-Adapter 是「事前」锁身份：给扩散模型加一条独立的图像特征通路，把参考人的身份向量注入每一步去噪；云端 API 的 `image` 参数只是把图塞进上下文「看一眼再重画」，身份保持是概率性的。⑩ 漂移检测是「事后」检验，两者不互斥。

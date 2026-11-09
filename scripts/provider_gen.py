@@ -332,6 +332,26 @@ class ArkImageProvider(ImageProvider):
         return _extract_image_bytes(resp, headers)
 
 
+def _gw_ref_uri(ref):
+    """把 ⑧ 的 refs_b64（裸 base64）规范成本地媒体网关接受的 dataURI。
+
+    8788 入站契约是顶层 image / image_url，值可为 base64 字符串、URL 或本地绝对路径；
+    ⑥ 十视图一直传 ``data:image/png;base64,...``，这里与它对齐，避免上游把一长串
+    裸 base64 误判成本地路径。已是 dataURI / URL / 本地路径的原样返回，方便以后混用。
+    """
+    s = str(ref or "").strip()
+    if not s:
+        return ""
+    low = s.lower()
+    if low.startswith(("data:", "http://", "https://", "file://")):
+        return s
+    if (len(s) > 1 and s[1] == ":") or s.startswith(("/", "\\", "./", "../")):
+        return s
+    if low.endswith((".png", ".jpg", ".jpeg", ".webp", ".bmp", ".gif")):
+        return s
+    return "data:image/png;base64," + s
+
+
 class MediaGatewayImageProvider(ImageProvider):
     """本地 media-gateway 图片服务（8788）。OpenAI/Agnes 兼容 /v1/images/generations。
 
@@ -352,13 +372,22 @@ class MediaGatewayImageProvider(ImageProvider):
         return _extract_image_bytes(resp, headers)
 
     def generate_with_refs(self, prompt, neg, size, refs_b64):
-        """本地网关带参考图：8788 默认转发到 agnes（agnes-image-2.5-flash），参考图走 extra_body.image。"""
+        """本地网关带参考图：8788 的**入站**契约是顶层 image / image_url 数组。
+
+        image-config.json → agnes-image.img2img = {"field":"extra_body.image",
+        "as_array":true, "collect_from":["image","image_url"]}：网关自己调用
+        pack_img2img() 从顶层字段收集参考图，再翻译成上游 agnes 的
+        extra_body.image。旧版这里直接塞入站 extra_body（那是 **agnes 直连**
+        协议），而网关全文不读入站 extra_body → ⑧ 全部关键帧的「场景图 +
+        角色定妆图」被静默丢弃，实际退化成纯文生图。直连 agnes 的
+        AgnesImageProvider 仍走 extra_body.image，两者不能混用。
+        """
         url = self.api_base + "/" + self.endpoint.lstrip("/")
         full = prompt + ((" | Avoid: " + neg) if neg else "")
         payload = {"model": self.model_id, "prompt": full, "size": size, "n": 1,
                    "response_format": "b64_json"}
         if refs_b64:
-            payload["extra_body"] = {"image": refs_b64}
+            payload["image"] = [_gw_ref_uri(r) for r in refs_b64 if r]
         headers = {"Content-Type": "application/json"}
         resp = _http("POST", url, payload, headers, timeout=180)
         return _extract_image_bytes(resp, headers)
@@ -806,8 +835,13 @@ class AgnesVideoProvider(VideoProvider):
         payload = {"model": self.model_id, "prompt": prompt, "mode": "text",
                    "seconds": str(max(4, min(12, duration))), "size": resolution, "aspect_ratio": aspect}
         if getattr(self, "ref_image", None):
-            payload["mode"] = "image"
-            payload["image"] = [self.ref_image]
+            # Agnes 上游契约（与 8789 网关 normalize_video_params 的推断一致）：
+            # 图生视频 mode="reference"（不是 "image"），image 是 **string**
+            # （dataURI / URL / 本地路径），不是数组。旧版 mode="image" +
+            # image=[...] 会被上游拒绝，再被 VideoProvider.generate() 的兜底
+            # 静默回落成文生视频 —— ⑨ 用 QC 通过帧作首帧等于没生效。
+            payload["mode"] = "reference"
+            payload["image"] = self.ref_image
         headers = {"Authorization": "Bearer " + key, "Content-Type": "application/json"}
         resp = _http("POST", url, payload, headers, timeout=300)
         vid = (resp.get("video_id") or resp.get("id") or (resp.get("data") or [{}])[0].get("id"))
@@ -901,7 +935,11 @@ class MediaGatewayVideoProvider(VideoProvider):
             "aspect_ratio": aspect or "16:9",
         }
         if getattr(self, "ref_image", None):
-            payload["image"] = [self.ref_image]
+            # 8789 入站契约：image / image_url 是 **string**（文档「常用参数速查」）。
+            # 刻意**不传 mode**：normalize_video_params() 只在未显式指定 mode 时
+            # 才走 elif 自动推断 reference 并把 image 一并写进上游 payload；
+            # 显式传 mode 会走另一分支、反而把 image 丢掉。
+            payload["image"] = self.ref_image
         headers = {"Authorization": "Bearer " + key, "Content-Type": "application/json"}
         # 异步提交（网关立即返回 id）
         submit = _http("POST", url, payload, headers, timeout=60, tries=3)
