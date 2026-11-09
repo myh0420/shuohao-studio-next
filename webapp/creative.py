@@ -1257,6 +1257,83 @@ def _fix_cast_gender(cast, outline=None, steps=None, notify=None):
     return fixed
 
 
+def _rel_from_text(text, names=()):
+    """把「一句一条」的关系文本转成 schema.md 约定的 {name, relation} 对象。
+
+    报告渲染器和关系图谱都按对象读；字符串会被渲染成空 <dt>/<dd>，图谱 0 条边。
+    """
+    text = str(text).strip()
+    if not text:
+        return None
+    for nm in sorted((str(n) for n in names if n), key=len, reverse=True):
+        if nm in text:
+            return {"name": nm, "relation": text}
+    m = re.match(r'^([^：:—\-，,]{1,14})[：:]\s*(.+)$', text)
+    if m:
+        return {"name": m.group(1).strip(), "relation": m.group(2).strip()}
+    return {"name": "其他", "relation": text}
+
+
+VOICE_FIELDS = ("timbre", "pitch", "pace", "accent", "emotion", "prompt", "referenceHint")
+
+
+def _ensure_voice(ch):
+    """voice 七字段确定性兜底（只补空，不覆盖已有内容）。
+
+    与 novel-characters.mjs 的 deriveVoice 同口径：② 历史版本没有音色生成步骤，
+    导致报告「声音」卡片整块空白；这里按性别/年龄/性情推导一份可用的默认值。
+    """
+    p = ch.get("persona") or {}
+    v = ch.setdefault("voice", {})
+    g = str(p.get("gender") or "").lower()
+    female = ("female" in g) or ("女" in g)
+    m = re.search(r'\d+', str(p.get("ageRange") or ""))
+    yrs = int(m.group(0)) if m else 0
+    old, young = yrs >= 50, 0 < yrs <= 25
+    temper = re.split(r'[。；;]', str(p.get("temperament") or ""))[0].strip()
+    traits = "、".join([str(x) for x in (p.get("personality") or []) if str(x).strip()][:2])
+    if female:
+        timbre = "偏低沉、略带沙哑的女中音" if old else ("清亮柔和的少女音" if young else "清润平和的女中音")
+        pitch = "中偏低" if old else "中等偏高"
+        en_tone = "low, slightly husky contralto" if old else "clear, soft mezzo-soprano"
+    else:
+        timbre = "低沉沙哑、带喉音的男中低音" if old else ("清朗干净的青年男声" if young else "沉稳扎实的男中音")
+        pitch = "低" if old else "中偏低"
+        en_tone = "low, gravelly bass-baritone" if old else "steady, grounded baritone"
+    en_age = "older" if old else ("young" if young else "middle-aged")
+    derived = {
+        "timbre": timbre,
+        "pitch": pitch,
+        "pace": "偏快，句尾收得利落" if re.search(r'急|烈|躁|锐|厉', traits + temper) else "平稳舒缓，句间留有气口",
+        "accent": "标准官话，不带明显地域口音，咬字清楚",
+        "emotion": traits or (temper[:16] or "克制内敛"),
+        "referenceHint": (f"像「{re.sub(r'^如', '', temper)[:20]}」那样的人" if temper else "与人物气质相符的沉静叙述声"),
+        "prompt": (f"A {en_age} {'female' if female else 'male'} voice, {en_tone}. "
+                   "Measured pace, clear diction, restrained emotion, neutral accent, no exaggerated acting."),
+    }
+    for k in VOICE_FIELDS:
+        if not str(v.get(k) or "").strip():
+            v[k] = derived[k]
+    return v
+
+
+def _normalize_cast_existing(ch, names=()):
+    """② 重跑时对已成型角色做轻量修正（不调 LLM）：关系转对象、voice 补空。"""
+    p = ch.setdefault("persona", {})
+    rs = p.get("relationships")
+    if isinstance(rs, list) and any(isinstance(x, str) for x in rs):
+        out = []
+        for x in rs:
+            if isinstance(x, dict) and str(x.get("name") or "").strip():
+                out.append({"name": str(x["name"]).strip(), "relation": str(x.get("relation") or "").strip()})
+            else:
+                r = _rel_from_text(x, names)
+                if r:
+                    out.append(r)
+        p["relationships"] = out
+    _ensure_voice(ch)
+
+
 def _fill_cast_persona(cast_file, outline_file, bible, cfg, spec, steps, notify=None, should_stop=None):
     """②角色 的 LLM 填充步：把 cast.json 里空着的 persona 补全。
 
@@ -1282,6 +1359,9 @@ def _fill_cast_persona(cast_file, outline_file, bible, cfg, spec, steps, notify=
             raise _PipelineCancelled("用户取消（②角色档案 LLM 填充中断）")
         name = c.get("name") or c.get("id")
         p = c.setdefault("persona", {})
+        # 即使档案已齐（历史 run / 上传的 cast），也顺手修正宽格式关系与空 voice。
+        # 这一步纯确定性、不调 LLM；报告渲染层另有 normalizeCast 兜底，两层互不依赖。
+        _normalize_cast_existing(c, [str(x.get("name") or "") for x in cast.get("characters", [])])
         if (p.get("identity") or "").strip() and (p.get("appearance") or "").strip():
             continue  # 已有内容，不覆盖（可能来自上传的 cast 或人工修订）
         oc = o_chars.get(name) or {}
@@ -1311,14 +1391,21 @@ def _fill_cast_persona(cast_file, outline_file, bible, cfg, spec, steps, notify=
   "personality": ["性格关键词 3-5 个"],
   "temperament": "气质一句",
   "motivation": "动机一句",
-  "relationships": ["与主要人物的关系，一句一条"],
-  "evidence": ["来自原文/大纲的依据短句；无依据的字段写「（原文未描写，按设定锚推断）」"]
+  "relationships": [{{"name": "关系对象名，尽量用本批角色里的名字", "relation": "一句关系说明"}}],
+  "evidence": ["来自原文/大纲的依据短句；无依据的字段写「（原文未描写，按设定锚推断）」"],
+  "voice": {{
+    "timbre": "中文音色描述", "pitch": "中文音高", "pace": "中文语速",
+    "accent": "中文口音", "emotion": "中文情绪基调", "referenceHint": "中文类比",
+    "prompt": "English TTS voice design prompt, one compact line, no quoted dialogue"
+  }}
 }}
 
 硬性要求：
 - appearance 里**绝不能**出现现代/西式元素（无袖紧身、系带皮靴、拉链、战术装备、西装等），
   只能是设定锚允许的古代中国服制；刺客/死士要写成「玄色窄袖夜行劲装、交领、布靴、束发表情」
 - 原文没写外貌时，按「角色身份 + 设定锚」合理推断，并在 evidence 里注明是推断
+- relationships 必须是 {{name, relation}} 对象数组，不要写成纯字符串；报告的关系图谱靠 name 连边
+- voice 七个字段都要填：前六个中文给人读，prompt 英文喂 TTS 引擎（不写台词、不超过 400 字符）
 - 所有字段都要填，不许留空；只输出 JSON"""
 
         ok = False
@@ -1332,10 +1419,35 @@ def _fill_cast_persona(cast_file, outline_file, bible, cfg, spec, steps, notify=
                     v = data.get(k)
                     if isinstance(v, str) and v.strip():
                         p[k] = v.strip()
+                _names = [str(x.get("name") or "") for x in cast.get("characters", [])]
                 for k in ("personality", "relationships", "evidence"):
                     v = data.get(k)
-                    if isinstance(v, list) and v:
+                    if not (isinstance(v, list) and v):
+                        continue
+                    if k == "relationships":
+                        rels = []
+                        for x in v:
+                            if isinstance(x, dict):
+                                nm = str(x.get("name") or "").strip()
+                                rl = str(x.get("relation") or "").strip()
+                                if nm or rl:
+                                    rels.append({"name": nm or "其他", "relation": rl or nm})
+                            else:
+                                r = _rel_from_text(x, _names)
+                                if r:
+                                    rels.append(r)
+                        if rels:
+                            p[k] = rels
+                    else:
                         p[k] = [str(x) for x in v if str(x).strip()]
+                vd = data.get("voice")
+                if isinstance(vd, dict):
+                    vv = c.setdefault("voice", {})
+                    for vk in VOICE_FIELDS:
+                        sv = str(vd.get(vk) or "").strip()
+                        if sv:
+                            vv[vk] = sv
+                _ensure_voice(c)  # LLM 漏字段时按画像确定性补齐，不留空白卡片
                 # 原文标注优先于 LLM 输出：LLM 偶尔会忽略【已定性别】重新猜一遍
                 if declared_gender:
                     p["gender"] = declared_gender

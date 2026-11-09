@@ -20,6 +20,7 @@ studio_tenview.py —— 通用十视图「成功逻辑」生成器（分格生�
 import os
 import sys
 import json
+import re
 import time
 import argparse
 import shutil
@@ -185,6 +186,28 @@ def _resolve_image_backend(profile_override=None):
         'engine': engine, 'api_base': api_base, 'endpoint': endpoint,
         'model_id': model_id, 'api_key': api_key, 'ref_style': ref_style,
     }
+
+
+def find_confirmed_view(asset_dir, view):
+    """找 ⑥ 已确认的定妆图 <view>.vN.png（取版本号最大的一张）。
+
+    ⑥ 的执行顺序是「先 gen front-full / face-front，再 gen-studio」，所以正常跑时
+    这两张图就在同一个 default/ 目录里。旧版 gen-studio 完全不读它们，left/mid 全是
+    纯文生图，只靠 asset.json 派生的文字描述 —— 于是同一个角色可能出现三张不同的脸
+    （front-full 一个人、face-front 一个人、ten-view 左区又是另一个人）。
+    这里把它们接成十视图的参考图起点；找不到时返回 None，行为与旧版完全一致。
+    """
+    best, best_n = None, -1
+    pat = re.compile(r'^' + re.escape(view) + r'\.v(\d+)\.png$')
+    try:
+        names = os.listdir(asset_dir)
+    except OSError:
+        return None
+    for n in names:
+        m = pat.match(n)
+        if m and int(m.group(1)) > best_n:
+            best, best_n = os.path.join(asset_dir, n), int(m.group(1))
+    return best
 
 
 def build_tasks(spec):
@@ -495,6 +518,8 @@ def run_task(asset_dir, task, force, ref_path=None):
             if ak['api_key']:
                 bk = ak
                 print(f'      (expr 强制 agnes 直连)', flush=True)
+        if ref_path and kind in ('left', 'mid'):
+            print(f'      ({kind} 挂定妆图参考: {os.path.basename(ref_path)})', flush=True)
         data = call_api(prompt, ratio, ref_path=ref_path, retries=5, backend=bk,
                         append_neg=(kind != 'expr'))
         with open(out_path, 'wb') as f:
@@ -879,6 +904,18 @@ def main():
     print(f'  表情格精简身份: {spec["identity_face"][:80]}')
 
     tasks = build_tasks(spec)
+    # 把 ⑥ 已确认的定妆图接进十视图参考链：
+    #   face-front.vN.png → left.png（锁脸）→ anchor（平静）→ expr2-6（全部表情）
+    #   front-full.vN.png → mid1.png（正面全身，锁服装）
+    # mid2/mid3 仍走纯文生图：给侧面/背面挂正面全身参考图，模型容易直接把正面复制过去，
+    # 反而破坏转身视图（记忆里「背面不镜像正面装饰」的老坑）。
+    face_ref = find_confirmed_view(asset_dir, 'face-front')
+    front_ref = find_confirmed_view(asset_dir, 'front-full')
+    if face_ref or front_ref:
+        print(f'  定妆图锚定: face-front={os.path.basename(face_ref) if face_ref else "无"}'
+              f'  front-full={os.path.basename(front_ref) if front_ref else "无"}', flush=True)
+    else:
+        print('  定妆图锚定: 未找到（首次出图/群体角色），沿用纯文生图', flush=True)
     t0 = time.time()
     total_ok = total_skip = total_fail = 0
 
@@ -891,9 +928,14 @@ def main():
         if args.force or not os.path.exists(left_path):
             left_task = next((t for t in tasks if t[0] == 'left'), None)
             if left_task:
-                _k, _fn, left_status, _p = run_task(asset_dir, left_task, force=True)
+                # 左区是整条参考链的起点：以 ⑥ 已确认的 face-front 为参考图，
+                # 让十视图的脸与定妆图是同一张，再经 anchor 传导给六格表情。
+                _k, _fn, left_status, _p = run_task(asset_dir, left_task, force=True,
+                                                    ref_path=face_ref)
                 tasks.remove(left_task)
-                print(f'  左区先行(锚图参考) {left_status} -> {_fn}', flush=True)
+                print(f'  左区先行(锚图参考) {left_status} -> {_fn}'
+                      f'{"(参考:" + os.path.basename(face_ref) + ")" if face_ref else "(纯文生图)"}',
+                      flush=True)
         # 锚图(=expr1 平静)以左区大头照为参考：让整个表情区与左区同一张脸、
         # 同一套服装（带参考图实测 V0-V4 五组全为同一张脸+白玉簪+淡青外袍，
         # 身份/服装一致性显著优于纯文生图）。
@@ -919,11 +961,19 @@ def main():
     with ThreadPoolExecutor(max_workers=args.concurrency) as ex:
         futs = {}
         for t in tasks:
-            kind = t[0]
-            # 表情格以锚图为参考（跨格身份/服装与左区对齐）。出表情表是 agnes
-            # 概率性随机事件，已由拼贴后的 _looks_like_grid 校验门 + 自动重出兜底；
+            kind, fname = t[0], t[1]
+            # 参考图分配：expr 以锚图为参考（跨格身份/服装与左区对齐）；
+            # left 以 face-front 定妆图、mid1 以 front-full 定妆图为参考，把两条链合并。
+            # 出表情表是 agnes 概率性随机事件，由拼贴后的 _looks_like_grid 校验门 + 自动重出兜底；
             # expr 仍强制 agnes 直连，规避网关故障转移毁身份/加水印/画成侧面。
-            ref = anchor_path if kind == 'expr' else None
+            if kind == 'expr':
+                ref = anchor_path
+            elif kind == 'left':
+                ref = face_ref
+            elif kind == 'mid' and fname == 'mid1.png':
+                ref = front_ref
+            else:
+                ref = None
             futs[ex.submit(run_task, asset_dir, t, args.force, ref)] = t
         done = 0
         for fu in as_completed(futs):
@@ -985,10 +1035,17 @@ def main():
                     os.remove(_p)  # 让 run_task 不再差量跳过
                 except OSError:
                     pass
-                # 重出坏格同样要带锚图参考（与首轮一致），否则身份会漂回纯文生图
+                # 重出坏格同样要带参考图（与首轮一致），否则身份会漂回纯文生图
                 _fix_ref = (anchor_path or os.path.join(parts_dir(asset_dir), 'anchor.png'))
-                _k, _fn, _st, _path = run_task(
-                    asset_dir, _t, True, _fix_ref if _t[0] == 'expr' else None)
+                if _t[0] == 'expr':
+                    _r = _fix_ref
+                elif _t[0] == 'left':
+                    _r = face_ref
+                elif _t[0] == 'mid' and _t[1] == 'mid1.png':
+                    _r = front_ref
+                else:
+                    _r = None
+                _k, _fn, _st, _path = run_task(asset_dir, _t, True, _r)
                 print(f'    重出 {_n}: {_st}', flush=True)
             composite(asset_dir, out1)
             shutil.copyfile(out1, out2)

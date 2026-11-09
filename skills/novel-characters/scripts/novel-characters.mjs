@@ -478,6 +478,84 @@ const HUMAN_VOICE_FIELDS = ['timbre', 'pitch', 'pace', 'accent', 'emotion', 'ref
 
 const normalise = (s) => String(s).replace(/\s+/g, '');
 
+/* ------------------------------------------------------------------ *
+ * 渲染前数据归一（2026-11-09）
+ *
+ * 上游 webapp/creative.py 产出的 cast.json 与 schema.md 有两处偏差：
+ *   1) persona.relationships 写成「一句一条」的字符串数组，而报告渲染器
+ *      （renderHtml / buildGraph / renderMarkdown）按 {name, relation} 对象读。
+ *      结果：关系卡片渲染出一堆空 <dt>/<dd>，关系图谱解析不到任何边（0 组关系）。
+ *   2) ② 角色档案阶段没有音色生成步骤，voice 七字段从生成起就是空字符串，
+ *      「声音」整张卡片看起来什么都没有。
+ *
+ * 这里只在**渲染时**修正内存里的对象，不回写 cast.json：
+ * 历史 run 直接重渲染报告即可看到内容，无需重跑 LLM / 重出图。
+ * ------------------------------------------------------------------ */
+
+/** voice 空白时按人物画像确定性推导一份可用的音色，不覆盖人工填过的值。 */
+function deriveVoice(c) {
+  const p = c?.persona ?? {};
+  const g = String(p.gender ?? '').toLowerCase();
+  const female = /female|女/.test(g);
+  const age = String(p.ageRange ?? '');
+  const m = age.match(/\d+/);
+  const yrs = m ? Number(m[0]) : 0;
+  const old = yrs >= 50;
+  const young = yrs > 0 && yrs <= 25;
+  const temper = String(p.temperament ?? '').replace(/[。；;].*$/, '').trim();
+  const traits = (Array.isArray(p.personality) ? p.personality : [])
+    .filter((x) => x && String(x).trim()).slice(0, 2).map(String).join('、');
+  const timbre = female
+    ? (old ? '偏低沉、略带沙哑的女中音' : young ? '清亮柔和的少女音' : '清润平和的女中音')
+    : (old ? '低沉沙哑、带喉音的男中低音' : young ? '清朗干净的青年男声' : '沉稳扎实的男中音');
+  const pitch = female ? (old ? '中偏低' : '中等偏高') : (old ? '低' : '中偏低');
+  const pace = /急|烈|躁|锐|厉/.test(traits + temper) ? '偏快，句尾收得利落' : '平稳舒缓，句间留有气口';
+  const accent = '标准官话，不带明显地域口音，咬字清楚';
+  const emotion = traits || (temper ? temper.slice(0, 16) : '克制内敛');
+  const referenceHint = temper
+    ? `像「${temper.replace(/^如/, '').slice(0, 20)}」那样的人`
+    : '与人物气质相符的沉静叙述声';
+  const enAge = old ? 'older' : young ? 'young' : 'middle-aged';
+  const enTone = female
+    ? (old ? 'low, slightly husky contralto' : 'clear, soft mezzo-soprano')
+    : (old ? 'low, gravelly bass-baritone' : 'steady, grounded baritone');
+  const prompt = `A ${enAge} ${female ? 'female' : 'male'} voice, ${enTone}. Measured pace, clear diction, restrained emotion, neutral accent, no exaggerated acting.`;
+  return { timbre, pitch, pace, accent, emotion, prompt, referenceHint };
+}
+
+/** 把宽格式 cast 补成 schema 约定的形状；幂等，重复调用不会改坏已规范的数据。 */
+function normalizeCast(characters) {
+  // 名字 + 别名索引：句子里点到「玄衡叟」也要能连到那个节点
+  const keys = new Map();
+  for (const c of characters) {
+    keys.set(String(c.name), String(c.name));
+    for (const a of c.aliases ?? []) keys.set(String(a), String(c.name));
+  }
+  const keyList = [...keys.keys()].filter(Boolean).sort((a, b) => b.length - a.length);
+  for (const c of characters) {
+    c.persona = c.persona ?? {};
+    const rs = c.persona.relationships;
+    c.persona.relationships = (Array.isArray(rs) ? rs : []).map((r) => {
+      if (r && typeof r === 'object' && typeof r.name === 'string') return r;
+      const text = String(r ?? '').trim();
+      if (!text) return null;
+      const hit = keyList.find((k) => text.includes(k));
+      if (hit) return { name: keys.get(hit), relation: text };
+      // 「李天辰：青梅竹马…」这类「名字：说明」写法，名字不在本批角色里也算 dangling
+      const mm = text.match(/^([^：:—\-，,]{1,14})[：:]\s*(.+)$/);
+      if (mm) return { name: mm[1].trim(), relation: mm[2].trim() };
+      return { name: '其他', relation: text };
+    }).filter(Boolean);
+
+    const v = (c.voice && typeof c.voice === 'object') ? c.voice : (c.voice = {});
+    const derived = deriveVoice(c);
+    for (const f of [...HUMAN_VOICE_FIELDS, 'prompt']) {
+      if (typeof v[f] !== 'string' || !v[f].trim()) v[f] = derived[f];
+    }
+  }
+  return characters;
+}
+
 /**
  * @param characters 角色卡数组
  * @param sourceText 原文；null 则跳过逐字引文校验
@@ -1821,6 +1899,9 @@ function main(argv) {
     const sourceFlag = flag(rest, '--source');
 
     const { characters, source, summary, lang: castLang, ui } = loadCast(castPath);
+    // 兼容上游宽格式（relationships 字符串数组 / voice 全空）：详见 normalizeCast 注释。
+    // 只改内存中的对象，不回写 cast.json；历史 run 重渲染即可恢复关系与声音。
+    normalizeCast(characters);
     const lang = flag(rest, '--lang', castLang);
     const title = sourceFlag ?? source ?? basename(castPath).replace(/\.[^.]+$/, '');
 
@@ -1848,10 +1929,30 @@ function main(argv) {
     // 角色图回落：images/ 没有时找 character-refs 圣经卡 cast/<名>/{default/,}/ten-view.v*.png（自动取最新版本）
     const refsFlag = flag(rest, '--char-refs');
     const refsDir = refsFlag ? resolve(refsFlag) : join(outDir, '..', 'cast');
+    // 角色名 → 磁盘目录名：上游出图时会对名字做 safeName（[\s/\\:*?"<>|·]+ → '-'），
+    // 于是「守衡大能·云岚」的图落在「守衡大能-云岚/」。旧版这里只用原始名字精确拼路径，
+    // 名字带特殊字符的角色就永远找不到图，报告里显示「尚未出图」。
+    // 先精确命中，失败再按规范化名扫一遍目录；两种目录布局都兼容，且不做模糊匹配以免串角色。
+    const normDirName = (s) => String(s)
+      .replace(/[\s/\\:*?"<>|·]+/g, '-')
+      .replace(/-+/g, '-')
+      .replace(/^-+|-+$/g, '')
+      .toLowerCase();
+    const resolveCharDir = (base, name) => {
+      const direct = join(base, name);
+      if (existsSync(direct)) return direct;
+      const want = normDirName(name);
+      try {
+        for (const d of readdirSync(base, { withFileTypes: true })) {
+          if (d.isDirectory() && normDirName(d.name) === want) return join(base, d.name);
+        }
+      } catch { /* 目录不存在/不可读：退回精确路径，由后面的 existsSync 判空 */ }
+      return direct;
+    };
     for (const c of characters) {
       const abs = join(imagesDir, `${slug(c.name)}-sheet.png`);
       if (existsSync(abs)) { c.sheetImage = relative(outDir, abs).split(sep).join('/'); c.sheetKind = 'sheet'; continue; }
-      const cdir = join(refsDir, c.name);
+      const cdir = resolveCharDir(refsDir, c.name);
       // 十视图是首选（左栏 34% 正好裁出半身）。但群像/配角常常只出了定妆图
       // （front-half / front-full / face-front）就投产了，旧版这里直接不给图，
       // 左栏和关系图谱上就留一个空白方块。按「半身 → 全身 → 大头照」逐级回落。
