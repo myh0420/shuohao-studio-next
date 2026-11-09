@@ -13,7 +13,7 @@ async function submitStepJob() {
   const btn = document.getElementById('runBtn');
   if (btn) { btn.disabled = true; btn.textContent = '⏳ 初始化...'; }
   document.getElementById('progressCard').style.display = 'block';
-  document.getElementById('progressLog').textContent = '正在以步进模式提交（先建目录 + ①大纲）...\n';
+  _resetProgressLog('正在以步进模式提交（先建目录 + ①大纲）...');
   try {
     const res = await fetch(API + '/api/run', {
       method: 'POST',
@@ -29,7 +29,7 @@ async function submitStepJob() {
     if (data.error) throw new Error(data.error);
     _stepMode = true;
     toast('已进入步进模式：先生成①大纲，之后每步确认后继续', 'ok');
-    document.getElementById('progressLog').textContent = '步进模式：①大纲生成中，完成后点「继续下一步」逐节点推进。\n';
+    _resetProgressLog('步进模式：①大纲生成中，完成后点「继续下一步」逐节点推进。');
     const jr = await fetch(API + '/api/job/' + data.id);
     const job = await jr.json();
     // 步进模式的进度主视图放在「新建任务」页：progressLog 刷实时步骤、

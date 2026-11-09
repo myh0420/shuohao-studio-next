@@ -23,7 +23,7 @@ async function submitJob() {
   btn.textContent = '⏳ 运行中...';
 
   document.getElementById('progressCard').style.display = 'block';
-  document.getElementById('progressLog').textContent = '正在提交任务...\n';
+  _resetProgressLog('正在提交任务...');
 
   try {
     const res = await fetch(API + '/api/run', {
@@ -41,7 +41,7 @@ currentJobId = data.id;
       const _stopBtn = document.getElementById('stopRunBtn');
       if (_stopBtn) { _stopBtn.style.display = ''; _stopBtn.disabled = false; _stopBtn.textContent = '⏹ 停止任务'; }
       toast('任务已提交: ' + data.id);
-      document.getElementById('progressLog').textContent = '流水线启动中，等待步骤回传...\n';
+      _resetProgressLog('流水线启动中，等待步骤回传...');
       pollJob(data.id);
   } catch (e) {
       toast('提交失败: ' + e.message, 'error');
@@ -138,57 +138,145 @@ function pollJob(jid) {
   }, 1500);
 }
 
-function updateProgress(job) {
+// ── 新建任务页「📊 运行进度」：全程静默增量 ───────────────────────
+// 旧版每 1.5s 把 #stepIndicator 整块 innerHTML 重建、把 #progressLog 整块
+// textContent 覆盖，再无条件 scrollTop=scrollHeight：会闪、丢文本选中/滚动位置，
+// 用户往上翻看历史时每轮都被拽回底部。与详情弹窗 patchDetailSteps 同款思路：
+// 按「行」比对，未变的一个 DOM 节点都不碰；变化的只改那一行文本；新步骤只在末尾追加。
+// 只有换任务 / 重跑（步骤变少）/ 首次打开时才整段加载一次。
+let _plogState = null;   // { log, jid, head, headNode, rows:[{text,cls}], nodes:[DOM] }
+let _pindState = null;   // { ind, rows:[{cls,icon}] }
+
+const _PLOG_STAGES = [
+  ['①', '① 大纲'], ['②', '② 角色'], ['③', '③ 美术'], ['④', '④ 剧本'],
+  ['⑤', '⑤ 站位'], ['⑥', '⑥ 圣经卡'], ['⑦', '⑦ 分镜'], ['⑧', '⑧ 报告'],
+  ['⑨', '⑨ 视频'], ['⑩', '⑩ 漂移检测'], ['⑪', '⑪ 合集视频'],
+  ['⑫', '⑫ 成片']
+];
+
+// 提交 / 步进提交时重置进度记录：只写一行提示，并让增量缓存从头开始。
+// 所有「整段写入」都必须走这里，否则会绕过缓存导致 DOM 与记录对不上。
+function _resetProgressLog(text) {
   const log = document.getElementById('progressLog');
-  const indicator = document.getElementById('stepIndicator');
+  if (!log) return;
+  const head = document.createElement('div');
+  head.className = 'plog-row';
+  head.textContent = text || '';
+  log.replaceChildren(head);
+  _plogState = {
+    log: log, jid: null, head: text || '', headNode: head, rows: [], nodes: []
+  };
+  log.scrollTop = log.scrollHeight;
+}
 
-  // 更新步骤指示器：按 ①~⑪ 十一个阶段聚合（子步骤如 ⑨视频-E01 / ⑪合集-E01 归入对应阶段）
-  if (job.steps) {
-    const STAGES = [
-      ['①', '① 大纲'], ['②', '② 角色'], ['③', '③ 美术'], ['④', '④ 剧本'],
-      ['⑤', '⑤ 站位'], ['⑥', '⑥ 圣经卡'], ['⑦', '⑦ 分镜'], ['⑧', '⑧ 报告'],
-      ['⑨', '⑨ 视频'], ['⑩', '⑩ 漂移检测'],       ['⑪', '⑪ 合集视频'],
-      ['⑫', '⑫ 成片']
-    ];
-    const html = STAGES.map(([k, label]) => {
-      const sub = job.steps.filter(s => (s.name || '').trim().startsWith(k));
-      let status = 'pending';
-      if (sub.length) {
-        if (sub.some(s => s.status === 'running')) status = 'running';
-        else if (sub.some(s => s.status === 'fail' || s.status === 'timeout' || s.status === 'error')) status = 'fail';
-        else if (sub.some(s => s.status === 'ok')) status = 'ok';
-        else if (sub.every(s => s.status === 'skip')) status = 'skip';
-      }
-      const cls = status === 'ok' ? 'done' : status === 'fail' ? 'fail' : status === 'running' ? 'running' : status === 'skip' ? 'skip' : 'pending';
-      const icon = status === 'ok' ? '✓' : status === 'running' ? '⟳' : status === 'fail' ? '✗' : status === 'skip' ? '⊘' : '○';
-      return `<div class="step ${cls}"><span class="step-num">${icon}</span>${label}</div>`;
-    }).join('');
-    indicator.innerHTML = html;
-  }
-
-    // 更新日志：每步显示其自身的开始/结束时间（不再用 new Date() 的实时时间，
-    // 否则所有环节会显示同一时刻、且随时间跳动）
-    if (job.steps) {
-      const lines = job.steps.map(s => {
-        const hh = (t) => (t || '').split(' ')[1] || '';
-        const st = hh(s.started_at || s.ts);
-        const et = hh(s.finished_at || s.ts);
-        const tstr = (s.status === 'running') ? `${st || '--:--:--'} ⟳ 进行中` : `[${st}~${et || st}]`;
-        if (s.status === 'ok') return `${tstr} ✓ ${s.name}`;
-        if (s.status === 'running') return `${tstr} ${s.name} 运行中...`;
-        if (s.status === 'fail' || s.status === 'timeout' || s.status === 'error') {
-          const err = (s.stderr || '').split('\n')[0].slice(0, 80);
-          return `${tstr} ✗ ${s.name} ${err}`;
-        }
-        return `${tstr} ⊘ ${s.name} (跳过)`;
-      }).join('\n');
-    if (job.errors && job.errors.length) {
-      log.textContent = lines + '\n\n错误:\n' + job.errors.join('\n');
-    } else {
-      log.textContent = lines;
+function _plogRows(job) {
+  const rows = (job.steps || []).map(s => {
+    // 每步显示其自身的开始/结束时间（不用 new Date()，否则所有环节同一时刻且随轮询跳动）
+    const hh = (t) => (t || '').split(' ')[1] || '';
+    const st = hh(s.started_at || s.ts);
+    const et = hh(s.finished_at || s.ts);
+    const tstr = (s.status === 'running') ? `${st || '--:--:--'} ⟳ 进行中` : `[${st}~${et || st}]`;
+    if (s.status === 'ok') return { text: `${tstr} ✓ ${s.name}`, cls: 'ok' };
+    if (s.status === 'running') return { text: `${tstr} ${s.name} 运行中...`, cls: '' };
+    if (s.status === 'fail' || s.status === 'timeout' || s.status === 'error') {
+      const err = (s.stderr || '').split('\n')[0].slice(0, 80);
+      return { text: `${tstr} ✗ ${s.name} ${err}`, cls: 'fail' };
     }
-    log.scrollTop = log.scrollHeight;
+    return { text: `${tstr} ⊘ ${s.name} (跳过)`, cls: 'skip' };
+  });
+  if (job.errors && job.errors.length) {
+    rows.push({ text: '\n\n错误:\n' + job.errors.join('\n'), cls: 'fail' });
   }
+  return rows;
+}
+
+function _patchProgressLog(job) {
+  const log = document.getElementById('progressLog');
+  if (!log || !job.steps) return;
+  const rows = _plogRows(job);
+  const st = _plogState;
+  // DOM 被外部换掉 / 换新任务 / 重跑后步骤变少 → 整段重新加载一次；其余一律静默增量。
+  const needReset = !st || st.log !== log || !log.firstChild
+    || !st.headNode || !st.headNode.isConnected || st.headNode.parentElement !== log
+    || st.jid !== (job.id || '')
+    || rows.length < st.rows.length
+    || st.nodes.some(n => !n.isConnected || n.parentElement !== log);
+  const atBottom = (log.scrollHeight - log.scrollTop - log.clientHeight) <= 24;
+  if (needReset) {
+    const head = document.createElement('div');
+    head.className = 'plog-row';
+    head.textContent = st ? st.head : (log.textContent || '');
+    const nodes = rows.map(r => {
+      const d = document.createElement('div');
+      d.className = 'plog-row' + (r.cls ? ' ' + r.cls : '');
+      d.textContent = r.text;
+      return d;
+    });
+    log.replaceChildren(head, ...nodes);
+    _plogState = { log: log, jid: job.id || '', head: head.textContent,
+                   headNode: head, rows: rows, nodes: nodes };
+  } else {
+    for (let i = 0; i < rows.length; i++) {
+      if (i < st.rows.length) {
+        // running → ok / 补上 stderr：只改这一行，节点复用，不清空整块
+        if (st.rows[i].text !== rows[i].text && st.nodes[i]) st.nodes[i].textContent = rows[i].text;
+        if (st.rows[i].cls !== rows[i].cls && st.nodes[i]) {
+          st.nodes[i].className = 'plog-row' + (rows[i].cls ? ' ' + rows[i].cls : '');
+        }
+      } else {
+        const d = document.createElement('div');
+        d.className = 'plog-row' + (rows[i].cls ? ' ' + rows[i].cls : '');
+        d.textContent = rows[i].text;
+        log.appendChild(d);                       // 新记录只在末尾追加
+        st.nodes.push(d);
+      }
+    }
+    st.jid = job.id || '';
+    st.rows = rows;
+  }
+  // 静默跟随：只有用户原本就贴在底部（或整段重载）才滚到底；
+  // 手动上滚查看历史时完全不动，不再每 1.5s 把人拽回去。
+  if (atBottom || needReset) log.scrollTop = log.scrollHeight;
+}
+
+function _patchStepIndicator(job) {
+  const ind = document.getElementById('stepIndicator');
+  if (!ind || !job.steps) return;
+  // 子步骤如 ⑨视频-E01 / ⑪合集-E01 归入对应阶段，只算 class/图标，label 从不重建
+  const rows = _PLOG_STAGES.map(([k]) => {
+    const sub = job.steps.filter(s => (s.name || '').trim().startsWith(k));
+    let status = 'pending';
+    if (sub.length) {
+      if (sub.some(s => s.status === 'running')) status = 'running';
+      else if (sub.some(s => s.status === 'fail' || s.status === 'timeout' || s.status === 'error')) status = 'fail';
+      else if (sub.some(s => s.status === 'ok')) status = 'ok';
+      else if (sub.every(s => s.status === 'skip')) status = 'skip';
+    }
+    return {
+      cls: status === 'ok' ? 'done' : status === 'fail' ? 'fail' : status === 'running' ? 'running' : status === 'skip' ? 'skip' : 'pending',
+      icon: status === 'ok' ? '✓' : status === 'running' ? '⟳' : status === 'fail' ? '✗' : status === 'skip' ? '⊘' : '○'
+    };
+  });
+  if (!_pindState || _pindState.ind !== ind || ind.children.length !== _PLOG_STAGES.length) {
+    ind.innerHTML = _PLOG_STAGES.map(([, label], i) =>
+      `<div class="step ${rows[i].cls}"><span class="step-num">${rows[i].icon}</span>${label}</div>`).join('');
+    _pindState = { ind: ind, rows: rows };
+    return;
+  }
+  rows.forEach((r, i) => {
+    const node = ind.children[i];
+    if (!node) return;
+    const cls = 'step ' + r.cls;
+    if (node.className !== cls) node.className = cls;
+    const num = node.firstElementChild;
+    if (num && num.textContent !== r.icon) num.textContent = r.icon;
+  });
+  _pindState.rows = rows;
+}
+
+function updateProgress(job) {
+  _patchStepIndicator(job);
+  _patchProgressLog(job);
   // 步进模式：同步刷新进度卡里的 12 个节点圆点（内部有节流）
   if (typeof _renderRunStepBar === 'function') _renderRunStepBar(job);
 }
