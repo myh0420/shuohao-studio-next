@@ -320,6 +320,8 @@ _PIPELINE_CFG_KEYS = [
     "qc_regen_rounds", "qc_fail_action", "qc_block_max_fails",
     # LLM 调用超时/重试/总预算；逐集并发路数（④剧本 / ⑦分镜切镜，1=串行）
     "llm_timeout", "llm_tries", "llm_total_budget", "llm_concurrency",
+    # ②角色档案分批合并：每 K 个角色一次 LLM 调用（减少请求数；1=旧逐角色串行，cap 8）
+    "cast_persona_batch",
 ]
 
 
@@ -1198,6 +1200,10 @@ DEFAULT_CONFIG = {
     # ④剧本 / ⑦分镜切镜的逐集 LLM 并发路数（1=完全串行，上限 6）。
     # 集与集之间无上下文依赖；实际收益还受上游网关并发上限约束。
     "llm_concurrency": 3,
+    # ②角色档案「分批合并」每批角色数：K 个角色一次 LLM 调用，请求数 N→ceil(N/K)。
+    # 只减少请求数、不引入并发；批失败/漏吐自动降级为逐角色串行重试，补全率不降。
+    # 1=退回旧「每角色一次」行为；上限 8（单批输出 = K×单角色 schema，再大必截断）。
+    "cast_persona_batch": 4,
     # 兜底守护单任务自动续跑次数上限（防上游持续故障时的无限重启循环）
     "fallback_max_restarts": 100,
 }

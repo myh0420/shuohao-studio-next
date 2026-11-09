@@ -7,6 +7,7 @@
           → 本模块 → server。本模块不 import server，可独立 import 单测。
 """
 import json
+import os
 import re
 import sys
 import time
@@ -1361,12 +1362,134 @@ def _normalize_cast_existing(ch, names=()):
     _ensure_voice(ch)
 
 
+def _cast_batch_size(cfg=None):
+    """②角色档案「分批合并」的每批角色数 K（减少 LLM 请求数，非并发）。
+
+    K 个角色的档案一次 LLM 调用批量补全 → 请求数从 N 降到 ceil(N/K)。
+    - cfg["cast_persona_batch"] > 环境变量 SHUOHAO_CAST_PERSONA_BATCH > 默认 4
+    - 1 = 完全退回旧的「每角色一次」串行行为（100% 兼容）
+    - cap 8：单批输出 = K×单角色 schema，太大必撞 max_tokens 截断（见 _PERSONA_SCHEMA_BLOCK）
+    """
+    v = None
+    if isinstance(cfg, dict):
+        v = cfg.get("cast_persona_batch")
+    if v in (None, ""):
+        v = os.environ.get("SHUOHAO_CAST_PERSONA_BATCH")
+    try:
+        n = int(v)
+    except (TypeError, ValueError):
+        n = 4
+    return max(1, min(8, n))
+
+
+# ②角色档案的共享输出 schema + 硬性要求。批量时只写一次，K 个角色各自的
+# 「角色/定位/弧/来源/性别锚」作为列表项分别注入，避免整段 schema 重复 K 遍。
+_PERSONA_SCHEMA_BLOCK = """输出严格 JSON（不要 Markdown 围栏、不要解释）：
+{
+  "gender": "male 或 female",
+  "ageRange": "如 25-30",
+  "identity": "一句话身份，中文，40 字内",
+  "appearance": "外貌与常服，中文，120 字内；必须符合上面的服制规范，写清发式、衣袍、鞋履、随身配饰",
+  "personality": ["性格关键词 3-5 个"],
+  "temperament": "气质一句",
+  "motivation": "动机一句",
+  "relationships": [{"name": "关系对象名，尽量用本批角色里的名字", "relation": "一句关系说明"}],
+  "evidence": ["来自原文/大纲的依据短句；无依据的字段写「（原文未描写，按设定锚推断）」"],
+  "voice": {
+    "timbre": "中文音色描述", "pitch": "中文音高", "pace": "中文语速",
+    "accent": "中文口音", "emotion": "中文情绪基调", "referenceHint": "中文类比",
+    "prompt": "English TTS voice design prompt, one compact line, no quoted dialogue"
+  }
+}
+
+硬性要求：
+- appearance 里**绝不能**出现现代/西式元素（无袖紧身、系带皮靴、拉链、战术装备、西装等），
+  只能是设定锚允许的古代中国服制；刺客/死士要写成「玄色窄袖夜行劲装、交领、布靴、束发表情」
+- 原文没写外貌时，按「角色身份 + 设定锚」合理推断，并在 evidence 里注明是推断
+- relationships 必须是 {name, relation} 对象数组，不要写成纯字符串；报告的关系图谱靠 name 连边
+- voice 七个字段都要填：前六个中文给人读，prompt 英文喂 TTS 引擎（不写台词、不超过 400 字符）
+- 所有字段都要填，不许留空；只输出 JSON"""
+
+
+def _persona_intro_block(c, oc, declared_gender):
+    """单个角色的「个性化上下文」片段：批量/单角色两种 prompt 共用，保证字段同源。"""
+    name = c.get("name") or c.get("id")
+    p = c.get("persona") or {}
+    gender_block = (
+        f"\n【已定性别】{declared_gender}（原文/大纲明确标注，gender 必须照抄，"
+        f"identity / appearance / evidence 都不得与之矛盾）\n" if declared_gender else "")
+    return (
+        f"角色：{name}（{c.get('id')}，{c.get('importance') or oc.get('tier') or 'support'}）\n"
+        f"大纲定位：{oc.get('role') or p.get('identity') or c.get('seedNote') or '（未提供）'}\n"
+        f"人物弧：{oc.get('arc') or p.get('arc') or '（可省）'}\n"
+        f"来源：{'、'.join(oc.get('from') or c.get('aliases') or []) or '原创'}"
+        f"{gender_block}")
+
+
+def _apply_persona_data(c, data, declared_gender, names):
+    """把一个角色读到的 persona dict 回填到 cast 条目（含全部确定性兜底）。
+
+    批量与单角色降级共用同一实现，确保两条路径的字段处理**完全一致**。
+    返回 True 表示 appearance 已补齐（算成功），False 表示仍需降级重试。
+    """
+    if not isinstance(data, dict):
+        return False
+    p = c.setdefault("persona", {})
+    for k in ("gender", "ageRange", "identity", "appearance", "temperament", "motivation"):
+        v = data.get(k)
+        if isinstance(v, str) and v.strip():
+            p[k] = v.strip()
+    for k in ("personality", "relationships", "evidence"):
+        v = data.get(k)
+        if not (isinstance(v, list) and v):
+            continue
+        if k == "relationships":
+            rels = []
+            for x in v:
+                if isinstance(x, dict):
+                    nm = str(x.get("name") or "").strip()
+                    rl = str(x.get("relation") or "").strip()
+                    if nm or rl:
+                        rels.append({"name": nm or "其他", "relation": rl or nm})
+                else:
+                    r = _rel_from_text(x, names)
+                    if r:
+                        rels.append(r)
+            if rels:
+                p[k] = rels
+        else:
+            p[k] = [str(x) for x in v if str(x).strip()]
+    vd = data.get("voice")
+    if isinstance(vd, dict):
+        vv = c.setdefault("voice", {})
+        for vk in VOICE_FIELDS:
+            sv = str(vd.get(vk) or "").strip()
+            if sv:
+                vv[vk] = sv
+    _ensure_voice(c)  # LLM 漏字段时按画像确定性补齐，不留空白卡片
+    # 原文标注优先于 LLM 输出：LLM 偶尔会忽略【已定性别】重新猜一遍
+    if declared_gender:
+        p["gender"] = declared_gender
+    if p.get("appearance"):
+        # 顺手把 image.prompt 也补上，供只读 image.prompt 的下游使用
+        img = c.setdefault("image", {})
+        if not (img.get("prompt") or "").strip():
+            img["prompt"] = p["appearance"]
+        return True
+    return False
+
+
 def _fill_cast_persona(cast_file, outline_file, bible, cfg, spec, steps, notify=None, should_stop=None):
     """②角色 的 LLM 填充步：把 cast.json 里空着的 persona 补全。
 
     为什么必须有这一步：② seed 只写 seedNote，persona.identity/appearance 全空；
     下游 ⑥圣经卡（intake）和 ⑦分镜（角色 look）都从这里取外貌，取到空串就只能让模型
     自由发挥——这是「死士首领被画成现代刺客」「分镜画面跑偏」的源头。
+
+    请求数优化（2026-11-10）：从「每角色一次 LLM」改为「每 K 个角色一次批量 LLM」，
+    请求数 N → ceil(N/K)（K 由 cfg.cast_persona_batch 控制，默认 4，1=旧串行）。
+    整批失败 / 解析失败 / 模型漏吐某角色 → 该角色自动降级为单角色串行重试，
+    因此批量省请求不以牺牲补全率为代价。steps 按原角色顺序追加，前端无感。
     """
     if not spec:
         return 0, "（无 LLM 配置，跳过 persona 填充）"
@@ -1379,18 +1502,24 @@ def _fill_cast_persona(cast_file, outline_file, bible, cfg, spec, steps, notify=
     except Exception:
         outline = {}
     o_chars = {c.get("name"): c for c in (outline.get("characters") or [])}
-    filled = 0
-    for c in cast.get("characters", []):
-        # 用户点「停止」：每个角色一次 LLM 调用，循环之间响应取消
+    characters = cast.get("characters", [])
+    names = [str(x.get("name") or "") for x in characters]
+    bible_txt = bible_block(bible)
+
+    # ── 阶段 1：确定性预处理 + 收集待填角色 ──────────────────────────
+    # 即使档案已齐也顺手修正宽格式关系与空 voice（纯确定性、不调 LLM）；
+    # 与旧版一致：这一步对所有角色都做，然后已有 identity+appearance 的跳过。
+    pending = []   # [(c, oc, declared_gender, name), ...] 仅含真正要调 LLM 的角色
+    already = []   # [(name, c), ...] 已齐、无需调用的角色（仍要记 step）
+    for c in characters:
         if should_stop and should_stop():
             raise _PipelineCancelled("用户取消（②角色档案 LLM 填充中断）")
         name = c.get("name") or c.get("id")
         p = c.setdefault("persona", {})
-        # 即使档案已齐（历史 run / 上传的 cast），也顺手修正宽格式关系与空 voice。
-        # 这一步纯确定性、不调 LLM；报告渲染层另有 normalizeCast 兜底，两层互不依赖。
-        _normalize_cast_existing(c, [str(x.get("name") or "") for x in cast.get("characters", [])])
+        _normalize_cast_existing(c, names)
         if (p.get("identity") or "").strip() and (p.get("appearance") or "").strip():
-            continue  # 已有内容，不覆盖（可能来自上传的 cast 或人工修订）
+            already.append((name, c))
+            continue
         oc = o_chars.get(name) or {}
         # 大纲 characters[].from 里的「女主 / 男主」是结构化事实，直接定性别，
         # 不让 LLM 按「神子/天才弟子」这类中性称谓去猜（如意被判成 male 的根因）。
@@ -1399,100 +1528,117 @@ def _fill_cast_persona(cast_file, outline_file, bible, cfg, spec, steps, notify=
             c.get("from"), c.get("seedNote"), c.get("oneLiner"))
         if declared_gender:
             p["gender"] = declared_gender
-        gender_block = (
-            f"\n【已定性别】{declared_gender}（原文/大纲明确标注，gender 必须照抄，"
-            f"identity / appearance / evidence 都不得与之矛盾）\n" if declared_gender else "")
-        prompt = f"""你是短剧角色设定师。请补全下面这个角色的档案（persona），供后续生成角色形象与分镜使用。
+        pending.append((c, oc, declared_gender, name))
 
-角色：{name}（{c.get('id')}，{c.get('importance') or oc.get('tier') or 'support'}）
-大纲定位：{oc.get('role') or p.get('identity') or c.get('seedNote') or '（未提供）'}
-人物弧：{oc.get('arc') or p.get('arc') or '（可省）'}
-来源：{'、'.join(oc.get('from') or c.get('aliases') or []) or '原创'}
-{bible_block(bible)}{gender_block}
-输出严格 JSON（不要 Markdown 围栏、不要解释）：
-{{
-  "gender": "male 或 female",
-  "ageRange": "如 25-30",
-  "identity": "一句话身份，中文，40 字内",
-  "appearance": "外貌与常服，中文，120 字内；必须符合上面的服制规范，写清发式、衣袍、鞋履、随身配饰",
-  "personality": ["性格关键词 3-5 个"],
-  "temperament": "气质一句",
-  "motivation": "动机一句",
-  "relationships": [{{"name": "关系对象名，尽量用本批角色里的名字", "relation": "一句关系说明"}}],
-  "evidence": ["来自原文/大纲的依据短句；无依据的字段写「（原文未描写，按设定锚推断）」"],
-  "voice": {{
-    "timbre": "中文音色描述", "pitch": "中文音高", "pace": "中文语速",
-    "accent": "中文口音", "emotion": "中文情绪基调", "referenceHint": "中文类比",
-    "prompt": "English TTS voice design prompt, one compact line, no quoted dialogue"
-  }}
-}}
+    K = _cast_batch_size(cfg)
+    ok_map = {}    # id(cast条目) -> bool  每个待填角色是否补齐
+    llm_calls = 0  # 实际 LLM 请求数（用于日志/验证）
 
-硬性要求：
-- appearance 里**绝不能**出现现代/西式元素（无袖紧身、系带皮靴、拉链、战术装备、西装等），
-  只能是设定锚允许的古代中国服制；刺客/死士要写成「玄色窄袖夜行劲装、交领、布靴、束发表情」
-- 原文没写外貌时，按「角色身份 + 设定锚」合理推断，并在 evidence 里注明是推断
-- relationships 必须是 {{name, relation}} 对象数组，不要写成纯字符串；报告的关系图谱靠 name 连边
-- voice 七个字段都要填：前六个中文给人读，prompt 英文喂 TTS 引擎（不写台词、不超过 400 字符）
-- 所有字段都要填，不许留空；只输出 JSON"""
-
-        ok = False
+    # ── 阶段 2：单角色降级/串行路径（K=1 或整批失败时复用）──────────
+    def _fill_single(c, oc, declared_gender, name):
+        """旧版行为：一个角色两次机会，每次一次单角色 LLM 调用。返回是否补齐。"""
+        nonlocal llm_calls
+        p = c.setdefault("persona", {})
+        intro = _persona_intro_block(c, oc, declared_gender)
+        prompt = (
+            "你是短剧角色设定师。请补全下面这个角色的档案（persona），供后续生成角色形象与分镜使用。\n\n"
+            f"{intro}\n{bible_txt}\n{_PERSONA_SCHEMA_BLOCK}")
         for attempt in range(2):
+            if should_stop and should_stop():
+                raise _PipelineCancelled("用户取消（②角色档案 LLM 填充中断）")
             try:
+                llm_calls += 1
                 content = _llm_chat(prompt, cfg, spec, max_tokens=1600)
-                data = _repair_json(content)
-                if not isinstance(data, dict):
-                    continue
-                for k in ("gender", "ageRange", "identity", "appearance", "temperament", "motivation"):
-                    v = data.get(k)
-                    if isinstance(v, str) and v.strip():
-                        p[k] = v.strip()
-                _names = [str(x.get("name") or "") for x in cast.get("characters", [])]
-                for k in ("personality", "relationships", "evidence"):
-                    v = data.get(k)
-                    if not (isinstance(v, list) and v):
-                        continue
-                    if k == "relationships":
-                        rels = []
-                        for x in v:
-                            if isinstance(x, dict):
-                                nm = str(x.get("name") or "").strip()
-                                rl = str(x.get("relation") or "").strip()
-                                if nm or rl:
-                                    rels.append({"name": nm or "其他", "relation": rl or nm})
-                            else:
-                                r = _rel_from_text(x, _names)
-                                if r:
-                                    rels.append(r)
-                        if rels:
-                            p[k] = rels
-                    else:
-                        p[k] = [str(x) for x in v if str(x).strip()]
-                vd = data.get("voice")
-                if isinstance(vd, dict):
-                    vv = c.setdefault("voice", {})
-                    for vk in VOICE_FIELDS:
-                        sv = str(vd.get(vk) or "").strip()
-                        if sv:
-                            vv[vk] = sv
-                _ensure_voice(c)  # LLM 漏字段时按画像确定性补齐，不留空白卡片
-                # 原文标注优先于 LLM 输出：LLM 偶尔会忽略【已定性别】重新猜一遍
-                if declared_gender:
-                    p["gender"] = declared_gender
-                if p.get("appearance"):
-                    ok = True
-                    filled += 1
-                    # 顺手把 image.prompt 也补上，供只读 image.prompt 的下游使用
-                    img = c.setdefault("image", {})
-                    if not (img.get("prompt") or "").strip():
-                        img["prompt"] = p["appearance"]
-                    break
+                if _apply_persona_data(c, _repair_json(content), declared_gender, names):
+                    return True
             except Exception as e:
                 sys.stderr.write(f"[persona-fill] {name} 第 {attempt+1} 次失败: {e}\n")
-        if steps is not None:
+        _ensure_voice(c)  # 彻底失败也别留空 voice 卡片
+        return bool((p.get("appearance") or "").strip())
+
+    # ── 阶段 3：分批合并 ──────────────────────────────────────────────
+    # 每批一次 LLM，要求返回 {"characters":[{"id":..., ...persona}, ...]}，按 id 对齐回填。
+    # 单批 max_tokens = K×1600（cap 12000），与单角色 1600 同口径线性放大。
+    for bi in range(0, len(pending), K):
+        if should_stop and should_stop():
+            raise _PipelineCancelled("用户取消（②角色档案 LLM 填充中断）")
+        batch = pending[bi:bi + K]
+        if K == 1:
+            c, oc, dg, name = batch[0]
+            ok_map[id(c)] = _fill_single(c, oc, dg, name)
+            continue
+        # 构造批量 prompt：共享 schema/bible/硬性要求只写一次，K 个角色各自注入个性化片段
+        intros = []
+        for idx, (c, oc, dg, name) in enumerate(batch, 1):
+            intros.append(f"【角色 {idx}】\nid: {c.get('id') or name}\n{_persona_intro_block(c, oc, dg)}")
+        id_list = "、".join(f"`{c.get('id') or nm}`" for c, _oc, _dg, nm in batch)
+        prompt = (
+            f"你是短剧角色设定师。请**一次性**补全下面 {len(batch)} 个角色的档案（persona），"
+            "供后续生成角色形象与分镜使用。\n\n"
+            + "\n\n".join(intros) + f"\n\n{bible_txt}\n"
+            + _PERSONA_SCHEMA_BLOCK.replace(
+                '输出严格 JSON（不要 Markdown 围栏、不要解释）：',
+                '输出严格 JSON（不要 Markdown 围栏、不要解释）：**顶层必须是对象，含 characters 数组**，'
+                f'每个元素是该角色的完整档案且**必须带 id 字段**（取值只能是本批 id 之一：{id_list}），'
+                '严格按给定 id 对应角色，不得漏项、不得串角：\n'
+                '{"characters": [{"id": "本批某个id", "gender": "...", ...其余字段同下}, ...]}\n\n'
+                '字段规范（对每个元素生效）：')
+        )
+        # 整批一次调用（含 2 次内部重试由 _llm_chat 负责）
+        batch_data = None
+        for attempt in range(2):
+            try:
+                llm_calls += 1
+                content = _llm_chat(prompt, cfg, spec, max_tokens=min(K * 1600 + 400, 12000))
+                parsed = _repair_json(content)
+                if isinstance(parsed, dict) and isinstance(parsed.get("characters"), list):
+                    batch_data = parsed["characters"]
+                    break
+                if isinstance(parsed, list):  # 容错：模型直接吐数组
+                    batch_data = parsed
+                    break
+            except Exception as e:
+                sys.stderr.write(f"[persona-fill] 第 {bi//K+1} 批 第 {attempt+1} 次失败: {e}\n")
+        # 按 id 对齐：id -> data；重复 id 取第一个。缺 id / 未知 id 的项丢弃。
+        by_id = {}
+        if batch_data:
+            for item in batch_data:
+                if isinstance(item, dict):
+                    _id = str(item.get("id") or "").strip()
+                    if _id and _id not in by_id:
+                        by_id[_id] = item
+        # 回填成功的标记；未补齐的角色进降级队列
+        need_fallback = []
+        for c, oc, dg, name in batch:
+            _key = str(c.get("id") or name)
+            data = by_id.get(_key)
+            if data is not None and _apply_persona_data(c, data, dg, names):
+                ok_map[id(c)] = True
+            else:
+                need_fallback.append((c, oc, dg, name))
+        # 批级失败 / 模型漏吐 → 逐个串行重试（保证补全率不因合并而下降）
+        if need_fallback:
+            sys.stderr.write(
+                f"[persona-fill] 第 {bi//K+1} 批有 {len(need_fallback)} 个角色未补齐，降级逐角色重试\n")
+            for c, oc, dg, name in need_fallback:
+                ok_map[id(c)] = _fill_single(c, oc, dg, name)
+
+    # ── 阶段 4：按原角色顺序记 step（前端无感）+ 二级性别自愈 + 写回 ──
+    filled = 0
+    if steps is not None:
+        for name, c in already:
+            steps.append({"name": f"②角色档案-{name}", "status": "ok",
+                          "stdout": (c.get("persona", {}).get("appearance") or "")[:80]})
+        for c, _oc, _dg, name in pending:
+            ok = ok_map.get(id(c), False)
+            if ok:
+                filled += 1
             steps.append({"name": f"②角色档案-{name}", "status": "ok" if ok else "warn",
-                          "stdout": (p.get("appearance") or "")[:80]})
-            if notify:
-                notify()
+                          "stdout": (c.get("persona", {}).get("appearance") or "")[:80]})
+        if notify:
+            notify()
+    else:
+        filled = sum(1 for c, _o, _d, _n in pending if ok_map.get(id(c), False))
     # 二级自愈：即使 LLM 把 gender 写反，也按原文/大纲/evidence 的确定性线索纠正回来。
     # 放在写回之前，保证 ⑥圣经卡读到的是正确性别。
     _fix_cast_gender(cast, outline, steps, notify)
@@ -1500,7 +1646,8 @@ def _fill_cast_persona(cast_file, outline_file, bible, cfg, spec, steps, notify=
         Path(cast_file).write_text(json.dumps(cast, ensure_ascii=False, indent=1), encoding="utf-8")
     except Exception as e:
         sys.stderr.write(f"[persona-fill] 写回失败: {e}\n")
-    return filled, f"补全 {filled} 个角色的 persona"
+    _mode = "串行(K=1)" if K == 1 else f"批量(K={K})"
+    return filled, f"补全 {filled} 个角色的 persona（{_mode}，{len(pending)} 待填 / {llm_calls} 次 LLM 调用）"
 
 
 def _fill_art_scenes(art_file, outline_file, bible, cfg, spec, steps, notify=None, should_stop=None):

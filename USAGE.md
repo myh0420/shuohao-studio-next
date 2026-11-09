@@ -1207,6 +1207,8 @@ docker compose exec studio python scripts/runtime_deps.py check   # 进容器先
 | `llm_timeout`           | 180 | 单次请求超时秒数                                                      |
 | `llm_tries`             | 3   | 每个模型的重试次数                                                     |
 | `llm_total_budget`      | 900 | 整条故障转移链的**总预算**秒数；耗尽即放弃剩余模型（防「N 模型 × M 重试 × 单次超时」把步骤拖成几十分钟假死） |
+| `llm_concurrency`       | 3   | ④剧本 / ⑦分镜切镜的逐集 LLM **并发**路数（1=串行，上限 6）。降墙钟时间，不减请求数；受上游网关并发配额约束 |
+| `cast_persona_batch`    | 4   | ②角色档案的**分批合并**大小 K：每 K 个角色一次 LLM 调用，请求数 N→⌈N/K⌉（1=旧「每角色一次」，上限 8）。减请求数、不增并发；批失败/漏吐自动降级为逐角色重试，补全率不降；单批 `max_tokens=K×1600+400` |
 | `fallback_max_restarts` | 100 | 兜底守护单任务自动续跑次数上限（上游持续故障时防无限重启循环）                               |
 
 > 故障转移链按 `config/models.json` 的 `failover.<type>_order`（对话=`llm_order` / 图片=`image_order` / 视频=`video_order` / 漂移检测=`vision_order`）排序；**未配置该 order 时**退化为「默认 profile → 其余有可用 key/环境变量的 profile」。
