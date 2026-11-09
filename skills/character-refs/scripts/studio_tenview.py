@@ -44,7 +44,9 @@ from studio_tenview_spec import (  # noqa: E402
 #   - agnes        Agnes API（图生图参考图放 extra_body.image，文生图用 ratio 字段）
 #   - ark / volc   火山方舟 Seedream（图生图参考图放顶层 image，文生图用 size 字段）
 #   - openai       GPT Image（OpenAI 兼容，参考图放 image）
-#   - comfyui_local ComfyUI 本地工作流（无 key，只文生图；十视图参考图不可用，仅回退出图）
+#   - comfyui_local ComfyUI 本地工作流（无 key）。参考图不再丢弃：
+#     ipadapter.enabled=false 时明确记录并退化为纯文生图；
+#     启用时把角色定妆图上传成身份节点走特征级锁脸（见 provider_gen.py）。
 # 注意：不同引擎对「参考图传参协议」「比例/尺寸字段」不同，本模块按 profile 名分流，
 # 成功逻辑本身（分格 + 拼贴 + 锚图 + 六正面表情）是引擎无关的、不变。
 
@@ -107,6 +109,23 @@ def _pick_plain_key(profile):
     return raw or ''
 
 
+def _load_provider_gen():
+    """复用项目 scripts/provider_gen.py 的 ComfyUI 公共层。
+
+    历史上 ⑥ 十视图和 ③b/⑧ 各写了一份 ComfyUI 工作流，provider_gen 修掉占位
+    checkpoint 时这份没同步，仍写着虚构的模型文件名。现在两边共用 checkpoint
+    探测 / 工作流构造 / 上传 / 轮询，杜绝再次漂移。
+    """
+    cfg = _find_models_cfg()
+    if not cfg:
+        raise RuntimeError('找不到 config/models.json，无法定位 provider_gen.py')
+    scripts_dir = os.path.join(os.path.dirname(os.path.dirname(cfg)), 'scripts')
+    if scripts_dir not in sys.path:
+        sys.path.insert(0, scripts_dir)
+    import provider_gen
+    return provider_gen
+
+
 def _resolve_image_backend(profile_override=None):
     """解析出图后端。返回 dict:
     {engine, api_base, endpoint, model_id, api_key, ref_style}
@@ -163,7 +182,7 @@ def _resolve_image_backend(profile_override=None):
     # - agnes / 未知：extra_body.image（agnes 原生协议）
     # - media-gateway* / ark / openai / volc：顶层 image（OpenAI 兼容协议；
     #   网关是通用网关，内部自行判定后端并翻译参考图字段，无需客户端带 model_id）
-    # - comfyui_local：工作流，无参考图
+    # - comfyui_local：工作流；ref 会传进 _comfyui_generate，由 ipadapter 开关决定是否注入
     explicit = None
     if profile and cfg_path:
         try:
@@ -308,7 +327,8 @@ def call_api(prompt, ratio, retries=3, ref_path=None, ref_paths=None, size=None,
     - agnes        ref 走 extra_body.image（数组），文生图走 ratio 字段
     - ark/volc     ref 走顶层 image（数组，Data URI 或 URL），文生图走 size 字段
     - openai       ref 走顶层 image，文生图走 size 字段
-    - comfyui_local 只文生图（工作流），ref 不可用 → 忽略 ref_path
+    - comfyui_local 工作流出图：参考图会传进 _comfyui_generate；ipadapter 未启用时
+      明确记录并退化为纯文生图，启用时第一张角色定妆图作身份锚注入
     参考图支持多张（ref_paths 列表；兼容旧的单张 ref_path）。
 
     网关故障转移保护：当走 media-gateway 且响应 model 字段显示被换成 pollinations/智谱
@@ -322,13 +342,15 @@ def call_api(prompt, ratio, retries=3, ref_path=None, ref_paths=None, size=None,
     key = bk['api_key']
     ref_style = bk['ref_style']
 
-    # ComfyUI 走本地工作流：无 key、无参考图，只把 prompt 塞进 CLIP 节点
-    if ref_style == 'comfyui':
-        return _comfyui_generate(prompt, ratio, retries, key)
-
-    full = f"{prompt} {NEG}" if append_neg else prompt
     # 参考图：支持多张（图生图），过滤掉不存在的路径
     _ref_list = [r for r in (list(ref_paths) if ref_paths else ([ref_path] if ref_path else [])) if r and os.path.exists(r)]
+
+    # ComfyUI 走本地工作流：无 key。参考图不再直接丢弃 —— 以前这里把 ref_path
+    # 扔掉，身份完全不锁；现在交给公共层判定（未启用 ipadapter 时明确退化）。
+    if ref_style == 'comfyui':
+        return _comfyui_generate(prompt, ratio, retries, key, ref_paths=_ref_list)
+
+    full = f"{prompt} {NEG}" if append_neg else prompt
     _ref_uris = []
     for _rp in _ref_list:
         with open(_rp, 'rb') as f:
@@ -417,51 +439,47 @@ def call_api(prompt, ratio, retries=3, ref_path=None, ref_paths=None, size=None,
     raise RuntimeError(f'{last_err} {body}')
 
 
-def _comfyui_generate(prompt, ratio, retries=3, key=None):
-    """ComfyUI 本地工作流：空 latent → KSampler → VAE。无 key、无参考图。"""
+def _comfyui_generate(prompt, ratio, retries=3, key=None, ref_paths=None):
+    """ComfyUI 本地工作流：空 latent → KSampler → VAE。无 key。
+
+    checkpoint 探测、工作流构造、参考图上传、提交与轮询全部复用 provider_gen
+    公共层：旧版这里独立写死虚构的 checkpoint 名（必然 400），且 call_api
+    在 comfyui 分支直接丢掉参考图 —— 两个问题一次修掉。
+    """
+    pg = _load_provider_gen()
     h, w = 1024, 1024
     if ratio == '9:16':
         h, w = 1792, 1024
     elif ratio == '16:9':
         h, w = 1024, 1792
-    base = BACKEND['api_base'].rstrip('/')
-    workflow = {
-        "3": {"class_type": "KSampler", "inputs": {"seed": int(time.time()) % 1_000_000_000,
-                                                    "steps": 20, "cfg": 7.0, "sampler_name": "euler",
-                                                    "scheduler": "normal", "denoise": 1.0,
-                                                    "model": ["5", 0], "positive": ["6", 0],
-                                                    "negative": ["7", 0], "latent_image": ["10", 0]}},
-        "5": {"class_type": "CheckpointLoaderSimple", "inputs": {"ckpt_name": "your_image_model.safetensors"}},
-        "6": {"class_type": "CLIPTextEncode", "inputs": {"text": prompt + " " + NEG, "clip": ["5", 1]}},
-        "7": {"class_type": "CLIPTextEncode", "inputs": {"text": "worst quality, low quality", "clip": ["5", 1]}},
-        "10": {"class_type": "EmptyLatentImage", "inputs": {"batch_size": 1, "height": h, "width": w}},
-        "11": {"class_type": "VAEDecode", "inputs": {"samples": ["3", 0], "vae": ["5", 2]}},
-        "12": {"class_type": "SaveImage", "inputs": {"images": ["11", 0]}},
-    }
-    for attempt in range(retries):
-        try:
-            resp = json.loads(urllib.request.urlopen(
-                urllib.request.Request(base + "/prompt", data=json.dumps({"prompt": workflow}).encode(),
-                                       headers={"Content-Type": "application/json"}, method="POST"),
-                timeout=300).read())
-            pid = resp.get("prompt_id")
-            if not pid:
-                raise RuntimeError("ComfyUI 无 prompt_id: %s" % json.dumps(resp)[:200])
-            for _ in range(120):
-                hist = json.loads(urllib.request.urlopen(base + "/history/" + pid, timeout=30).read())
-                if pid in hist:
-                    for node in hist[pid].get("outputs", {}).values():
-                        if "images" in node:
-                            im = node["images"][0]
-                            view = f"{base}/view?filename={im.get('filename')}&subfolder={im.get('subfolder','')}&type={im.get('type','output')}"
-                            return urllib.request.urlopen(view, timeout=120).read()
-                time.sleep(3)
-            raise RuntimeError("ComfyUI 轮询超时")
-        except Exception as e:
-            if attempt < retries - 1:
-                time.sleep(5 * (attempt + 1)); continue
-            raise
-    raise RuntimeError("ComfyUI 生成失败")
+    base = (BACKEND.get('api_base') or 'http://127.0.0.1:8188').rstrip('/')
+
+    ipa = pg.comfy_ipa_config()
+    resolved, why = pg.comfy_ipa_resolve(base, ipa)
+    if ipa['enabled'] and not resolved:
+        raise RuntimeError('ComfyUI IP-Adapter 已启用但未就绪：%s' % why)
+
+    ref_filename = None
+    if resolved:
+        # 十视图的参考图链全是角色定妆图（face-front / front-full / 锚图），
+        # 没有场景图，第一张就是身份锚；微距/背面格不传 ref，自动跳过注入。
+        if ref_paths and os.path.exists(ref_paths[0]):
+            with open(ref_paths[0], 'rb') as f:
+                raw = f.read()
+            ref_filename = pg.upload_comfy_image(
+                base, raw, os.path.basename(ref_paths[0]),
+                resolved.get('subfolder') or 'character-refs')
+            print(f'      [comfyui] IP-Adapter 身份锚：{ref_filename}', flush=True)
+        else:
+            print('      [comfyui] IP-Adapter 已启用但本格无参考图，退回纯文生图', flush=True)
+    elif ref_paths:
+        print(f'      [comfyui] IP-Adapter 未启用，忽略 {len(ref_paths)} 张参考图（纯文生图）', flush=True)
+
+    ckpt = pg._comfy_ckpt(base)
+    wf = pg.build_comfy_workflow(
+        prompt + " " + NEG, "worst quality, low quality", w, h, ckpt,
+        ref_filename=ref_filename, ipa=resolved)
+    return pg.comfy_submit_and_wait(base, wf, retries=retries, poll_limit=120)
 
 
 def parts_dir(asset_dir):

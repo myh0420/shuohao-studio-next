@@ -13,6 +13,8 @@ model_families.py —— 模型「协议族」注册表。
 
 注意：这里只描述「协议长什么样」，真正的调用逻辑仍在 provider_gen.py / server.py。
 """
+import copy
+
 # 各协议族的底层 engine 名（与 provider_gen.build_provider 的 mapping 对齐）
 #   agnes  → AgnesImage/VideoProvider
 #   openai → OpenAIImageProvider（OpenAI 兼容：GPT / DeepSeek / 智谱 / Kimi / 通义 / 本地 vLLM 等）
@@ -140,18 +142,29 @@ MODEL_FAMILIES = {
         "capabilities": {"llm": False, "image": True, "video": True},
         "defaults": {
             "api_base": "http://127.0.0.1:8188",
+            # 只放最小开关块；完整默认值由 provider_gen.comfy_ipa_config() 补齐，
+            # 这样 UI 新建同名 profile 也不会把 IP-Adapter 配置整块冲掉。
+            "image": {
+                "endpoint": "/prompt",
+                "ref_style": "comfyui",
+                "ipadapter": {"enabled": False, "faceid": False, "auto_pick": True},
+            },
         },
         "template": {
             "image": ("POST {api_base}/prompt\n"
                       "（无鉴权）\n"
-                      "{\n  \"prompt\": { /* ComfyUI 工作流 JSON，节点 6=正面提示词，7=负面提示词 */ }\n}\n"
-                      "// 提交后轮询 /history/{prompt_id} 取图"),
+                      "{\n  \"prompt\": { /* 工作流 JSON：3=KSampler，5=Checkpoint，6/7=正/负提示词 */ }\n}\n"
+                      "// 提交后轮询 /history/{prompt_id} 取图\n"
+                      "// 参考图：先 POST /upload/image（文件名加内容哈希前缀防串台）；\n"
+                      "//   ipadapter.enabled=true 时追加 20=LoadImage / 21=CLIPVisionLoader /\n"
+                      "//   22=IPAdapterModelLoader / 24=IPAdapterApply 做特征级身份锁，\n"
+                      "//   默认 false = 明确退化为纯文生图"),
             "video": ("POST {api_base}/prompt\n"
                       "（无鉴权）\n"
                       "{\n  \"prompt\": { /* ComfyUI 视频工作流 JSON */ }\n}\n"
                       "// 提交后轮询 /history/{prompt_id} 取视频"),
         },
-        "note": "ComfyUI 是本地工作流引擎，不绑定单一模型，需在界面加载对应模型 / 工作流；无需 API Key。",
+        "note": "ComfyUI 是本地工作流引擎，不绑定单一模型，需在界面加载对应模型 / 工作流；无需 API Key。IP-Adapter 接入代码已就绪但默认关闭，启用需 8188 + comfyui_ipadapter_plus + 权重 + 足够显存。",
     },
 }
 
@@ -188,7 +201,10 @@ def build_profile_from_family(family_id, name, label, overrides=None):
         node = {}
         node["endpoint"] = user.get("endpoint") or dflt.get("endpoint", "")
         node["model_id"] = user.get("model_id") or dflt.get("model_id", "")
-        if cap == "image":  # image 默认需要 n/size，但保持简单，仅 endpoint+model_id
-            pass
+        # 保留协议族默认值里的扩展块（如 comfyui_local.image.ipadapter / ref_style）。
+        # 以前只保留 endpoint+model_id，UI 新建同名 profile 会把这些块整块冲掉。
+        for k, v in dflt.items():
+            if k not in ("endpoint", "model_id"):
+                node[k] = copy.deepcopy(v)
         prof[cap] = node
     return prof

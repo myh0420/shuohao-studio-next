@@ -42,6 +42,7 @@ from board import (
 )
 from cast_anchor import looks_group as _looks_group_char, resolve_and_remember as _resolve_cast_spec
 
+from provider_gen import comfy_local_ready
 from pipeline import Step
 from qc_loop import (
     build_qc_manifest, parse_qc_results, plan_regen, write_recheck_manifest,
@@ -839,8 +840,16 @@ def _S9_cast(ctx):
                     # 旧版为单图一次性生成（gen ten-view）；若 gen-studio 不可用（缺 studio_tenview.py
                     # 或该 profile 无 key），自动回退旧的 gen ten-view。
                     _studio_tv = SKILLS_DIR / "character-refs" / "scripts" / "studio_tenview.py"
-                    # 该 image_profile 是否有可用 key（comfyui 无需 key）
-                    _img_ok = bool(agnes_pool) or img_profile == "comfyui_local" or bool(os.environ.get("AGNES_API_KEY"))
+                    # 该 image_profile 是否有可用 key。comfyui_local 免 key，但**必须 8188 真的在跑**：
+                    # 以前只凭 profile 名就放行，服务没起时仍白烧一整轮 ⑥ 出图才失败。
+                    _img_ok = bool(agnes_pool) or bool(os.environ.get("AGNES_API_KEY"))
+                    if img_profile == "comfyui_local":
+                        _comfy_ok, _comfy_why = comfy_local_ready(timeout=3)
+                        _img_ok = _comfy_ok
+                        if not _comfy_ok:
+                            steps.append({"name": "⑥出图引擎自检", "status": "warn",
+                                          "stdout": "%s；⑥ 回退旧 ten-view，不白烧 15 张出图" % _comfy_why})
+                            _notify()
                     if is_group:
                         # 群体角色：不画十视图（对某一个人的六种表情对群体无意义，还会白烧 15 张图）。
                         # 改为生成 N 个面貌各异的成员定妆图，再**合成成单张**带编号 contact sheet

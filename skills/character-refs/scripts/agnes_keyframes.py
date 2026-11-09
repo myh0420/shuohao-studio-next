@@ -117,7 +117,8 @@ SCRIPTS_KF = PROJ_ROOT_KF / "scripts"
 if str(SCRIPTS_KF) not in sys.path:
     sys.path.insert(0, str(SCRIPTS_KF))
 from provider_gen import (build_provider, KeyPool, load_pool_for_profile,
-                          PLACEHOLDER_KEYS, _extract_image_bytes, is_reachable)
+                          PLACEHOLDER_KEYS, _extract_image_bytes, is_reachable,
+                          comfy_local_ready)
 
 MODELS_FILE_KF = PROJ_ROOT_KF / "config" / "models.json"
 MODEL = "agnes-image-2.5-flash"
@@ -230,6 +231,14 @@ def build_keyframe_providers(profile_arg, fallback_arg):
                 sys.stderr.write("  [provider] 跳过 %s（网关 %s 不可达）\n" % (name, base))
                 continue
             pool = KeyPool(["__local_gateway__"])
+        elif prov == "comfyui_local":
+            # 本地 ComfyUI 免 key。以前落到 else 分支按「需 key profile」处理，
+            # 空池直接跳过 → 整条 comfyui 通道从未真正进过关键帧 provider 链。
+            ok, why = comfy_local_ready(models, timeout=3)
+            if not ok:
+                sys.stderr.write("  [provider] 跳过 %s（%s）\n" % (name, why))
+                continue
+            pool = KeyPool(["__keyless__"])
         else:
             pool = _resolve_key_pool_kf(name)
             if not pool:
@@ -242,15 +251,22 @@ def build_keyframe_providers(profile_arg, fallback_arg):
     return chain
 
 
-def gen_with_fallback(providers, dead, prompt, neg, size, refs_b64):
+def gen_with_fallback(providers, dead, prompt, neg, size, refs_b64, id_ref_b64=""):
     """对 providers 逐个尝试；主模型失败（含网关不可达）自动切下一个，不干等。
-    dead 集合跨帧共享：某 provider 一旦失败就标记，后续帧直接跳过，省时间。"""
+    dead 集合跨帧共享：某 provider 一旦失败就标记，后续帧直接跳过，省时间。
+
+    id_ref_b64 是 ⑧ 显式标注的「身份参考图」：中远景里 refs_b64[0] 是**场景图**，
+    绝不能拿去给 IP-Adapter 锁人脸。只有声明 wants_id_ref 的 provider
+    （ComfyUI + ipadapter）消费它，云端 provider 仍按原 4 参签名调用。
+    """
     last = None
     for idx, prov in enumerate(providers):
         if idx in dead:
             continue
         try:
             sys.stderr.write("  模型[%d/%d]: %s\n" % (idx + 1, len(providers), type(prov).__name__))
+            if getattr(prov, "wants_id_ref", False):
+                return prov.generate_with_refs(prompt, neg, size, refs_b64, id_ref_b64=id_ref_b64)
             return prov.generate_with_refs(prompt, neg, size, refs_b64)
         except Exception as e:
             last = e
@@ -636,7 +652,8 @@ def main():
             # 并发时每任务独立 dead：N 个请求同时碰到网关瞬时 queue_full，
             # 不该把主 provider 永久拉黑、让整集都降级到备用链。串行时沿用共享 dead。
             _dead = set() if args.concurrency > 1 else dead
-            raw = gen_with_fallback(providers, _dead, t["full_prompt"], "", args.size, t["refs_b64"])
+            raw = gen_with_fallback(providers, _dead, t["full_prompt"], "", args.size,
+                                    t["refs_b64"], t.get("id_ref_b64", ""))
             with open(t["out_png"], "wb") as f:
                 f.write(raw)
             normalize_16x9(t["out_png"])
@@ -721,6 +738,10 @@ def main():
             has_mob = any(_is_mob(m) for m in chars)
 
             ref_imgs, ref_notes = [], []
+            # 身份参考图：IP-Adapter 只锁一张脸，必须显式标注，不能按 refs 顺序猜
+            # —— 中远景里 refs[0] 是场景图，群演角色的参考图是一张多脸成员表。
+            # 取第一个「非群体角色」的定妆照；空镜/纯群演帧留空，由 provider 自行跳过注入。
+            id_ref_path = ""
             # 特写不喂场景图：场景图会把构图拉回全景，特写背景本就强虚化
             has_scene = cut.get("size") != "close" and bool(scene_img) and os.path.exists(scene_img or "")
             if has_scene:
@@ -736,6 +757,8 @@ def main():
                 if fp:
                     ref_imgs.append(fp)
                     ref_notes.append("图%d = 人物「%s」定妆照" % (len(ref_imgs) + 1, m["name"]))
+                    if not id_ref_path and not _is_mob(m):
+                        id_ref_path = fp
                     if ref_meta.get("focal") is not None:
                         focal_hints.append((m["name"], ref_meta["focal"], ref_meta["n"]))
 
@@ -754,6 +777,7 @@ def main():
                     prompt += "；" + "，".join(bits)
             # 参考图转 base64（provider 按引擎决定放 extra_body.image 还是顶层 image）
             refs_b64 = [b64_file(p) for p in ref_imgs] if ref_imgs else []
+            id_ref_b64 = b64_file(id_ref_path) if id_ref_path else ""
             full_prompt = prompt + " | Avoid: " + NEG
 
             tasks.append({
@@ -761,6 +785,7 @@ def main():
                 "out_png": out_png,
                 "full_prompt": full_prompt,
                 "refs_b64": refs_b64,
+                "id_ref_b64": id_ref_b64,
                 "head": "→ %s [%s/%s] %s chars=%s refs=%d" % (
                     key, seg["id"], cut.get("size"), cut.get("shot", "")[:40],
                     ",".join(m["name"] for m in chars) or "空镜", len(ref_imgs)),

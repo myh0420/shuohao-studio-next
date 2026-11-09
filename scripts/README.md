@@ -332,6 +332,11 @@ python webapp/model-config.py test image
 
 **免 key 引擎（ComfyUI / 本地网关）可直接进故障转移链**：`provider_gen.py` 把 `comfyui_local`、`media-gateway` 视为免 key 引擎——只要 profile 被设为主模型、或写进图片/视频的 `<type>_order`（经配置页「🔀 故障转移」卡片或 `server.py::get_fallback_chain` 派生），即使 `credentials` 为空、无环境变量，也会用占位池放行并真正调用本地/内网服务（其适配器本就不发送 Authorization 头）。因此 ComfyUI 这类本地工作流可排在 agnes/openai 之后做兜底出图/出视频，无需配置任何 key。
 
+**ComfyUI 通道的两条约定**（`scripts/provider_gen.py` 公共层）：
+
+- ⑥ / ⑧ 进链前先 `comfy_local_ready()` 探 8188 的 `/system_stats`；没起就跳过，不空转重试。`studio_tenview.py` 也复用同一份 checkpoint 探测 / 工作流构造 / 上传 / 轮询，不再各写一份。
+- `profiles.comfyui_local.image.ipadapter` 是 **IP-Adapter 身份锁开关，默认 `false`**。关闭时 `build_comfy_workflow()` 产出与旧版逐字一致的 7 节点纯文生图工作流，参考图只写日志说明被忽略；开启时上传身份定妆图并追加 `20=LoadImage / 21=CLIPVisionLoader / 22=IPAdapterModelLoader / 24=IPAdapterApply`（FaceID 再加 `23=InsightFaceLoader`），把 `KSampler.model` 从 checkpoint 直连接改到 apply 输出。模型名、节点名都在 `models.json` 里，代码不写死权重文件名；开启但插件/模型未就绪会直接报错，不静默降级。启用前提与显存账见 `USAGE.md`「ComfyUI IP-Adapter」。
+
 Web UI 配置页面也支持可视化切换和 Key 管理。
 
 ### API 端点

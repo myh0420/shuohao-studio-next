@@ -94,7 +94,29 @@
         "env_key": null,
         "auth": null,
         "ref_style": "comfyui",
-        "note": "ComfyUI 是工作流引擎，不是单一模型。在 ComfyUI 界面加载的模型就是当前使用的模型。支持随时切换：Qwen Image 2.1 / Flux.1 / SDXL / Stable Diffusion 等"
+        "note": "ComfyUI 是工作流引擎，不是单一模型。在 ComfyUI 界面加载的模型就是当前使用的模型。支持随时切换：Qwen Image 2.1 / Flux.1 / SDXL / Stable Diffusion 等。参考图不再丢弃：ipadapter.enabled=false 时明确退化为纯文生图，true 时把身份定妆图上传成 IP-Adapter 节点",
+        "ipadapter": {
+          "enabled": false,
+          "faceid": false,
+          "auto_pick": true,
+          "ipadapter_file": "",
+          "clip_vision": "",
+          "weight": 0.8,
+          "start_at": 0.0,
+          "end_at": 1.0,
+          "weight_faceidv2": 1.0,
+          "weight_type": "standard",
+          "insightface_provider": "CPU",
+          "subfolder": "character-refs",
+          "nodes": {
+            "load_image": "LoadImage",
+            "clip_vision_loader": "CLIPVisionLoader",
+            "ipadapter_loader": "IPAdapterModelLoader",
+            "apply": "IPAdapterApply",
+            "insightface_loader": "InsightFaceLoader"
+          },
+          "note": "代码已就绪，默认关闭。启用前需：本机 8188 启动、安装 comfyui_ipadapter_plus 及 CLIP Vision / IP-Adapter 权重、显存 ≥8-12GB（本机 GTX 1060 Max-Q 6GB 不够）。模型/节点名留空时由 /object_info 自动挑第一个。"
+        }
       },
       "video": {
         "endpoint": "/prompt",

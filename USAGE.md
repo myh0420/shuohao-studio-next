@@ -748,7 +748,32 @@ python webapp/model-config.py test video
 - `agnes`：参考图走 `extra_body.image`（Agnes 私有协议）
 - `ark`：参考图走顶层 `image`（火山方舟官方协议）
 - `openai`：参考图走顶层 `image`
-- `comfyui_local`：不支持参考图，降级为纯文生图
+- `comfyui_local`：参考图会先 POST `/upload/image`（文件名带内容哈希前缀防串台）。`ipadapter.enabled=false` 时明确写日志并退化为纯文生图；启用时把**身份定妆图**接成 `LoadImage → CLIPVisionLoader / IPAdapterModelLoader → IPAdapterApply` 支路注入 `KSampler.model`
+
+#### ComfyUI IP-Adapter（代码就绪，默认关闭）
+
+IP-Adapter 是「事前」锁身份：给扩散模型加一条独立的图像特征通路，把参考人的身份向量注入每一步去噪；云端 API 的 `image` 参数只是把图塞进上下文「看一眼再重画」，身份保持是概率性的。⑩ 漂移检测是「事后」检验，两者不互斥。
+
+当前状态（**只落代码与配置，不装模型、不启用**）：
+
+| 项 | 状态 |
+|---|---|
+| 工作流构造 / checkpoint 探测 / 参考图上传 / 提交轮询 | 已统一到 `scripts/provider_gen.py` 公共层，③b / ⑥ / ⑧ 共用 |
+| `config/models.json` → `profiles.comfyui_local.image.ipadapter` | 已加，`enabled: false`（未启用时工作流与旧版 7 节点**逐字一致**） |
+| 本机 ComfyUI 8188 / 插件 / CLIP Vision / IP-Adapter 权重 | 均未安装，后续再说 |
+| 显存 | SDXL + IP-Adapter 约需 8–12GB；本机 GTX 1060 Max-Q 6GB 不够，仅 SD1.5 方案可能塞下但画质下降 |
+
+本次一并修掉的历史问题：
+
+1. `ImageProvider` 基类没有 `generate_with_refs()`，⑧ 无条件调用 → `AttributeError` 被 failover 吞掉、整条 comfyui 通道被标 dead（不是「退化」，是根本没参与出图）。
+2. `studio_tenview.py` 的 comfyui 分支写死虚构 checkpoint 名（必然 400），且在 `call_api` 里直接丢掉 `ref_path`；现与 `provider_gen.py` 共用一份工作流。
+3. `agnes_keyframes.py::build_keyframe_providers()` 把免 key 的 `comfyui_local` 当需 key profile，空池直接跳过；现走 `comfy_local_ready()` 的 8188 探针 + 占位池。
+4. ⑥ 以前只凭 profile 名放行，8188 没起也白烧一轮出图；现加可达自检并回退旧 ten-view。
+5. UI 在配置页新建同名 profile 会整块冲掉扩展配置；`model_families.py` 现已保留 `ref_style` / `ipadapter` 块。
+
+**身份参考图策略**：⑧ 的 `refs_b64[0]` 在中远景里是**场景图**，绝不能拿去锁脸。`agnes_keyframes.py` 现显式标注 `id_ref_b64` = 第一个非群体角色的定妆照（空镜 / 纯群演帧留空）；只有声明 `wants_id_ref` 的 provider 消费它，云端 provider 签名不变。十视图那边参考图链全是角色定妆图，直接取第一张。
+
+**启用前提**（以后要接时）：启动 8188 → 装 `comfyui_ipadapter_plus` 及 CLIP Vision / IP-Adapter 权重 → 把 `ipadapter.enabled` 改 `true`（`ipadapter_file` / `clip_vision` 留空时由 `/object_info` 自动挑第一个）→ 换 ≥8–12GB 显存或云 GPU。节点名不符可在 `ipadapter.nodes` 里改。**显式启用但插件/模型没就绪会直接抛错**，不会静默退化成「以为锁住了」的纯文生图。未启用时任何参考图只写一行日志说明被忽略。
 
 ### 故障转移（配置页可编排）
 
