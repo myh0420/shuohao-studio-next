@@ -741,7 +741,9 @@ def main():
             # 身份参考图：IP-Adapter 只锁一张脸，必须显式标注，不能按 refs 顺序猜
             # —— 中远景里 refs[0] 是场景图，群演角色的参考图是一张多脸成员表。
             # 取第一个「非群体角色」的定妆照；空镜/纯群演帧留空，由 provider 自行跳过注入。
-            id_ref_path = ""
+            # 记索引而非路径：下面直接复用 refs_b64 里已编码好的同一个字符串对象，
+            # 否则 271 帧会把同一张 0.6-0.8MB 定妆图重复读盘+base64，白占数百 MB 常驻内存。
+            id_ref_idx = None
             # 特写不喂场景图：场景图会把构图拉回全景，特写背景本就强虚化
             has_scene = cut.get("size") != "close" and bool(scene_img) and os.path.exists(scene_img or "")
             if has_scene:
@@ -757,8 +759,8 @@ def main():
                 if fp:
                     ref_imgs.append(fp)
                     ref_notes.append("图%d = 人物「%s」定妆照" % (len(ref_imgs) + 1, m["name"]))
-                    if not id_ref_path and not _is_mob(m):
-                        id_ref_path = fp
+                    if id_ref_idx is None and not _is_mob(m):
+                        id_ref_idx = len(ref_imgs) - 1
                     if ref_meta.get("focal") is not None:
                         focal_hints.append((m["name"], ref_meta["focal"], ref_meta["n"]))
 
@@ -777,7 +779,8 @@ def main():
                     prompt += "；" + "，".join(bits)
             # 参考图转 base64（provider 按引擎决定放 extra_body.image 还是顶层 image）
             refs_b64 = [b64_file(p) for p in ref_imgs] if ref_imgs else []
-            id_ref_b64 = b64_file(id_ref_path) if id_ref_path else ""
+            # 复用 refs_b64 中同一张定妆图（字符串引用，不复制、不重新读盘）
+            id_ref_b64 = refs_b64[id_ref_idx] if id_ref_idx is not None else ""
             full_prompt = prompt + " | Avoid: " + NEG
 
             tasks.append({
