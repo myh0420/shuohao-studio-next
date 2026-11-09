@@ -58,8 +58,8 @@ const WIZ_STAGES = [
   { key: 'script',     label: '④ 剧本',  hint: '只跑该阶段，不连带后续', dep: '④ 需要 ① 的 outline.json', match: s => /^④/.test(s.name) },
   { key: 'assets',     label: '②③⑥ 素材', hint: '只跑该阶段，不连带后续', dep: '②③⑥ 需要 ④ 剧本/角色产物', match: s => /^[②③⑥]/.test(s.name) },
   { key: 'storyboard', label: '⑤⑦ 分镜', hint: '只跑该阶段，不连带后续', dep: '⑤⑦ 需要素材与场景图', match: s => /^[⑤⑦]/.test(s.name) },
-  { key: 'generate',   label: '⑧⑨ 生成', hint: '只跑该阶段，不连带后续', dep: '⑧⑨ 需要 board.json 与角色圣经卡', match: s => /^(⑧关键帧|⑨)/.test(s.name) },
-  { key: 'assembly',   label: '⑩⑪ 拼接', hint: '只跑该阶段，不连带后续', dep: '⑩⑪ 需要关键帧/视频与 manifest', match: s => /^[⑩⑪]/.test(s.name) },
+  { key: 'generate',   label: '⑧⑩⑨ 生成', hint: '顺序：关键帧→漂移检测→视频', dep: '⑧⑩⑨ 需要 board.json 与角色圣经卡', match: s => /^(⑧关键帧|⑨|⑩)/.test(s.name) },
+  { key: 'assembly',   label: '⑪⑫ 拼接', hint: '只跑该阶段，不连带后续', dep: '⑪⑫ 需要已生成的分段视频', match: s => /^[⑪⑫]/.test(s.name) },
 ];
 
 // 步进模式：细粒度节点（每个节点一个可单独审阅/重跑的闸门，对应后端 stage_plan 细粒度 key）
@@ -72,8 +72,8 @@ const STEP_NODES = [
   { key: 'storyboard_pre', label: '⑤ 站位',   match: s => /^⑤/.test(s.name) },
   { key: 'storyboard',     label: '⑦ 分镜',   match: s => /^⑦/.test(s.name) },
   { key: 'keyframes',      label: '⑨ 关键帧', match: s => /^(⑧关键帧|⑨关键帧)/.test(s.name) },
-  { key: 'videos',         label: '⑨ 视频',   match: s => /^⑨/.test(s.name) },
   { key: 'qc',             label: '⑩ 漂移',   match: s => /^⑩/.test(s.name) },
+  { key: 'videos',         label: '⑨ 视频',   match: s => /^⑨/.test(s.name) },
   { key: 'concat',         label: '⑪ 合集',   match: s => /^⑪/.test(s.name) },
   { key: 'finalize',       label: '⑫ 成片',   match: s => /⑫/.test(s.name) },
 ];

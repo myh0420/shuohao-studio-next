@@ -884,7 +884,7 @@ def main():
     pv.add_argument("--max-wait", type=int, default=0,
                     help="单段视频总时限秒数（0=不限）：网关重试/429 退避/轮询/备用模型共享")
     pv.add_argument("--ref-image", default=None,
-                    help="首帧参考图路径（场景图）。模型不支持时自动回落文生视频")
+                    help="首帧参考图路径（③b 场景图或 ⑧ 关键帧 PNG）；⑩ QC 通过的帧由 board.py 传入。模型不支持时自动回落文生视频")
 
     args = ap.parse_args()
 

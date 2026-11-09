@@ -69,7 +69,7 @@
         </div>
         <div class="card">
           <div class="card-title">🚀 快速开始</div>
-          <p style="color:var(--text2);margin-bottom:12px;">新建任务会自动运行完整流水线（①~⑪）：大纲→角色→美术→剧本→站位→圣经卡→分镜→报告→视频生成→漂移检测→合集视频。其中 ⑨ 单段视频 与 ⑪ 合集视频 可在「新建任务 → 🎞️ 电影质感」分别开关电影质感（去 AI 图感）。</p>
+          <p style="color:var(--text2);margin-bottom:12px;">新建任务会自动运行完整流水线（①~⑪）：大纲→角色→美术→剧本→站位→圣经卡→分镜→关键帧→报告→<b>漂移检测（⑩，先体检）</b>→视频生成→合集视频。⑩ 不通过的帧会自动重出并复检，⑨ 视频默认用 ⑩ 通过的关键帧作首帧。其中 ⑨ 单段视频 与 ⑪ 合集视频 可在「新建任务 → 🎞️ 电影质感」分别开关电影质感（去 AI 图感）。</p>
           <button class="btn btn-primary" onclick="switchPage('newjob')">🚀 新建任务</button>
         </div>
         <div class="card">
@@ -82,9 +82,9 @@
             <div><b>⑤ 站位</b> · staging 走位（含自动兜底）</div>
             <div><b>⑥ 圣经卡</b> · 世界观一致性卡</div>
             <div><b>⑦ 分镜</b> · 切镜 board.json</div>
-            <div><b>⑧ 报告</b> · 四份报告挂图渲染</div>
-            <div><b>⑨ 视频</b> · 逐 segment 出视频（可叠加电影质感）</div>
-            <div><b>⑩ 漂移检测</b> · VLM 一致性比对（可跳过）</div>
+            <div><b>⑧ 关键帧 / 报告</b> · 逐 cut 出图 + 四份报告挂图渲染</div>
+            <div><b>⑩ 漂移检测</b> · VLM 比对关键帧与十视图，未通过帧自动重出复检（可跳过）</div>
+            <div><b>⑨ 视频</b> · 逐 segment 出视频，默认以 ⑩ 通过的关键帧作首帧（可叠加电影质感）</div>
             <div><b>⑪ 合集视频</b> · 每集合成一条 mp4 + 电影质感</div>
           </div>
         </div>
@@ -398,7 +398,7 @@
           <div class="card-title">ℹ️ 关于</div>
           <p style="color:var(--text2);font-size:13px;line-height:1.8">
             shuohao-studio-next — AI 短剧制作流水线<br>
-            支持：小说原文 → 大纲 → 角色 → 美术 → 剧本 → 站位 → 分镜 → 视频 → 漂移检测<br>
+            支持：小说原文 → 大纲 → 角色 → 美术 → 剧本 → 站位 → 分镜 → 关键帧 → 漂移检测 → 视频 → 合集<br>
             多模型支持：Agnes AI、OpenAI、Seedance、MiniMax H3、ComfyUI 本地<br>
             完整文档：见 <a href="#">README.md</a>
           </p>

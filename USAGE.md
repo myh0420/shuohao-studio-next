@@ -305,8 +305,14 @@ done
 - `minimax_h3`：设 `MINIMAX_API_KEY`
 - `comfyui_local`：无需 key，ComfyUI 需在界面预加载视频工作流（SVC/AnimateDiff/Wan2.1）
 
-### Step 10 — 漂移检测（生成帧出来之后）
+### Step 10 — ⑩ 漂移检测（⑧关键帧之后、⑨视频之前）
 
+> **2026-11-09 起前移 + 闭环**：⑩ 只依赖 ⑧ 关键帧与 ⑥ 十视图身份圣经卡，
+> 不再拿 ⑨ export 产出的 `seedance-manifest.json` 当开关，因此排在 ⑨视频 / ⑪合集**之前**。
+> 检测对象始终是**静态关键帧 PNG 对比十视图身份圣经卡**，不是视频文件（不读 mp4、不抽帧、不做时序一致性）。
+> 结果现在会被下游消费：未通过帧按定妆图自动重出并只复检这些帧；⑨ 视频默认用 ⑩ 通过的关键帧作首帧；
+> `qc_fail_action=block` 时复检仍不过就阻断 ⑨/⑪。
+>
 > **2026-11-04 起流水线已全自动**：⑩门会自动聚合各集 `frames/E*/manifest.json` 生成
 > `frames/qc-manifest.json`、注入 `CQ_API_BASE/MODEL/KEY`（agnes-2.5-flash vision）、
 > 按比对规模动态算看门狗超时、并发 3 跑——不需要手动跑下面这些命令。
@@ -326,6 +332,20 @@ node character-qc/scripts/character-qc.mjs report "$WORK/frames/qc-results.json"
 manifest 格式：`{"E01-01-c1.png": ["沈砚", "苏泠"], ...}`（键为帧文件名，值为该帧实际出场的角色）。
 ⚠️ 不要把 `seedance-manifest.json`（段级附件清单）当角色映射用——查不到映射会退化成每帧×全部角色，
 比对次数爆炸。视觉后端必须能看图（agnes-2.5-flash 已验证支持 images），key 用环境变量注入、不落盘。
+
+闭环判定逻辑在 `webapp/qc_loop.py`（webapp 与 `scripts/qc_loop_cli.py` 共用一套纯函数）：
+
+| 配置键（`webapp/config.json`） | 默认 | 作用 |
+| --- | --- | --- |
+| `qc_regen_rounds` | `1` | 未通过帧按 `agnes_keyframes.py --cut E01-01:1 --force` 重出并只复检这些帧的轮数；`0` = 只出报告（老行为），上限 3 |
+| `qc_fail_action` | `report` | `report` = 只记录不阻断；`block` = 复检后仍不过则跳过 ⑨视频与 ⑪合集 |
+| `qc_block_max_fails` | `0` | `block` 模式下容忍的未通过帧数，给 VLM 误报留余量 |
+| `video_first_frame` | `keyframe` | `off`=文生视频；`scene`/`true`=③b 场景图；`keyframe`=⑧ 关键帧（有 ⑩ 结论时只取 pass/warn）；`qc_passed`=没有 ⑩ 通过结论就不给首帧 |
+
+复检走 `scan --manifest <只含重出帧的临时 manifest> --manifest-only`，不会把全部帧重新烧一遍 vision；
+合并后的结论写回 `qc-results.json`，`qc-report.html` 是最终视图。
+CLI 通道（`.sh` / `.ps1`）已同步前移并调用 `scripts/qc_loop_cli.py` 跑同一闭环，
+但 ⑨ 首帧关键帧模式目前只在 webapp 主链路生效（CLI 仍走文生视频）。
 
 ### Step 11 — 画布（可选，可视化编排）
 
@@ -439,7 +459,10 @@ LLM 每次跑给同一个人起的名可能不同（死士统领 / 死士首领 
 
 1. **③c 场景图归位**：出图后自动复制到 `frames/scenes/<场景名>.png`（关键帧脚本与报告都认这个路径）。
 2. **场景锚注入**：⑦ 分镜把 art.json 的 `场景名 + 视觉锚点（anchors 前 3 条）` 钉进**每一镜的 frame**，同一座演武台不会在十个镜头里长成十种样子。
-3. **首帧参考（可选）**：`config.json` 设 `"video_first_frame": true`，⑨ 把场景图作为 image-to-video 首帧传给 `provider_gen.py video --ref-image`。默认关（部分模型不支持 image 模式）；不支持时自动回落文生视频并打印 warn，不会让整段作废。
+3. **首帧参考**：`config.json` 的 `video_first_frame` 控制 ⑨ 的 image-to-video 首帧。
+   默认 `"keyframe"` = 用 ⑧ 关键帧作首帧，且 ⑩ 判定未通过的帧自动回退文生视频；
+   `"scene"` / `true` = 用 ③b 场景图；`"qc_passed"` = 严格模式，没有 ⑩ 结论就不给首帧；
+   `false` / `"off"` = 纯文生视频。部分模型不支持 image 模式，`provider_gen` 会自动回落文生视频并打印 warn，不会让整段作废。
 
 #### 13.5 任务不再永久卡在「运行中」（看门狗）
 
@@ -1109,7 +1132,10 @@ docker compose exec studio python scripts/runtime_deps.py check   # 进容器先
 | `skip_drift_qc`                                         | false                           | 跳过 ⑩ 漂移检测（省掉 vision 调用）                                          |
 | `force_restage`                                         | false                           | ⑤站位已有人工摆位时仍强制重建（默认保留编辑）                                          |
 | `video_grade` / `episode_grade`                         | true / true                     | ⑨单段 / ⑪成片 是否叠加电影质感重编码（每段 +10~20s）                                |
-| `video_first_frame`                                     | false                           | ⑨视频是否以 ③b 场景图作首帧（image-to-video）                                 |
+| `video_first_frame`                                     | keyframe                        | ⑨ 首帧模式：`off` / `scene` / `keyframe`（⑧关键帧，⑩ 通过才用）/ `qc_passed`（严格）      |
+| `qc_regen_rounds`                                       | 1                               | ⑩ 未通过帧自动重出并复检的轮数（0=只出报告，上限 3）                                |
+| `qc_fail_action`                                        | report                          | ⑩ 复检仍不过：`report` 只记录 / `block` 阻断 ⑨视频与 ⑪合集                         |
+| `qc_block_max_fails`                                    | 0                               | `block` 模式下容忍的未通过帧数（防 VLM 误报）                                      |
 | `character_full_turn_views`                             | false                           | 是否多出 `side-full` / `back-full` 转身图（十视图不依赖它们，默认省 2 次出图）           |
 | `ten_view_refs`                                         | both                            | 十视图参考图模式：`both` / `face` / `front`                               |
 | `https_proxy`                                           | 空（直连）                           | 出站代理。**只在代理此刻真的在跑时才填**——保存时后端会探测，不通会自动改直连并告警                     |

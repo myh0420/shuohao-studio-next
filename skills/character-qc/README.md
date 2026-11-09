@@ -51,7 +51,7 @@ report <结果.json> [--out 报告.html]                     出彩色报告
 
 - `--char-refs` 指向 character-refs 的 cast 根：`<根>/<角色名>/asset.json` + `<根>/<角色名>/default/ten-view.v<N>.png`。
 - `--manifest`（可选）：`{ "帧文件名": ["角色A","角色B"] }`，只比对框定的角色；不给则每帧对全部角色（自行筛误报）。
-  - **注意**：流水线产出的 `seedance-manifest.json` 是段级附件清单（列表）不是这个格式；webapp 会自动聚合 `frames/E*/manifest.json` 生成 `frames/qc-manifest.json` 再喂进来。
+  - **注意**：`seedance-manifest.json` 是段级附件清单（列表）不是这个格式；webapp / `scripts/qc_loop_cli.py` 会自动聚合 `frames/E*/manifest.json` 生成 `frames/qc-manifest.json` 再喂进来。⑩ 已前移到 ⑧关键帧之后、⑨视频之前，检测的是静态关键帧而非视频文件。
 - `--manifest-only`：有 manifest 时只检 manifest 里列出的帧（场景图、`*_thumb.webp` 缩略图自动跳过，不浪费 API）。
 - `--concurrency N`：并发比对（默认 1=串行，兼容旧行为）。vision 单次 5~20s，60 帧批扫建议 `--concurrency 3`。
 - `--dry-run`：打印将要发给 VLM 的 baseUrl / model / 图片路径 / 消息数，**不联网**，用来在没配 key 时验证管线。

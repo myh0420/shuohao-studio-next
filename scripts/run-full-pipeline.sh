@@ -268,9 +268,34 @@ fi
 echo "    ✓ report.html 已生成 ($(wc -c < "$OUTPUT/report.html") bytes)"
 
 # ============================================================
+# 9. ⑩ 漂移检测 + 闭环（前移到 ⑨ 之前）
+#    QC 只依赖 ⑧ 关键帧 + ⑥ 十视图圣经卡，与 ⑨/⑪ 无关；
+#    先体检再出视频，未通过帧按定妆图重出并只复检这些帧。
+# ============================================================
+QC_BLOCK=0
+if [[ "$SKIP_DRIFT_QC" == false && "$HAS_AGNES" == true ]]; then
+    echo "[9] ⑩ 漂移检测（先体检再出视频）..."
+    set +e
+    python3 "$SCRIPTS_DIR/qc_loop_cli.py" \
+        --frames "$OUTPUT/frames" --cast "$OUTPUT/cast" \
+        --board "$OUTPUT/storyboard/board.json" \
+        --scene-props "$OUTPUT/scene-props" \
+        --out "$OUTPUT/qc-results.json" --report "$OUTPUT/qc-report.html" \
+        --concurrency 3 --regen-rounds 1 --fail-action report --block-max-fails 0
+    QC_EXIT=$?
+    set -e
+    if [[ $QC_EXIT -eq 2 ]]; then
+        QC_BLOCK=1
+        echo "    ✖ ⑩ 判定未通过（block），将跳过 ⑨视频 / ⑪合集"
+    fi
+else
+    echo "[9] ⑩ 跳过（--skip-drift-qc 或 未配置 AGNES_API_KEY）"
+fi
+
+# ============================================================
 # 10. ⑨ 视频生成（真实出片，需 AGNES_API_KEY）
 # ============================================================
-if [[ "$SKIP_VIDEO_GENERATION" == false && "$HAS_AGNES" == true ]]; then
+if [[ "$SKIP_VIDEO_GENERATION" == false && "$HAS_AGNES" == true && "$QC_BLOCK" != 1 ]]; then
     echo "[10] ⑨ 视频生成（Agnes AI，resolution=$RESOLUTION）..."
     FRAMES_DIR="$OUTPUT/frames"
     mkdir -p "$FRAMES_DIR"
@@ -371,33 +396,7 @@ else
     echo "[10] ⑨ 跳过（--skip-video-generation 或 未配置 AGNES_API_KEY）"
 fi
 
-# ============================================================
-# 11. ⑩ 漂移检测（可选）
-# ============================================================
-if [[ "$SKIP_DRIFT_QC" == false && "$HAS_AGNES" == true ]]; then
-    echo "[11] ⑩ character-qc 漂移检测（需 AGNES_API_KEY）..."
-    # ⑩ 含网络调用：允许失败但不中断流水线
-    set +e
-    if [[ -d "$OUTPUT/frames" ]]; then
-        QC_ARGS=(node "$SKILLS_DIR/character-qc/scripts/character-qc.mjs" scan "$OUTPUT/frames"
-            --manifest "$OUTPUT/frames/seedance-manifest.json" --out "$OUTPUT/qc-results.json")
-        if [[ -d "$OUTPUT/cast" ]]; then
-            QC_ARGS+=(--char-refs "$OUTPUT/cast")
-        fi
-        "${QC_ARGS[@]}"
-
-        node "$SKILLS_DIR/character-qc/scripts/character-qc.mjs" report "$OUTPUT/qc-results.json" \
-            --out "$OUTPUT/qc-report.html"
-
-        if [[ $? -ne 0 ]]; then echo "    ⚠ 漂移检测失败（agnes 调用异常），跳过"; fi
-        echo "    qc-results.json / qc-report.html 已生成（或跳过）"
-    else
-        echo "    ⚠ 未找到 frames 目录，跳过漂移检测"
-    fi
-    set -e
-else
-    echo "[11] ⑩ 跳过（--skip-drift-qc 或 未配置 AGNES_API_KEY）"
-fi
+# ⑩ 漂移检测已在上面的第 9 步执行（先于 ⑨ 视频，不再等成片做完才出报告）。
 
 # ============================================================
 # 完成

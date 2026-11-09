@@ -43,6 +43,10 @@ from board import (
 from cast_anchor import looks_group as _looks_group_char, resolve_and_remember as _resolve_cast_spec
 
 from pipeline import Step
+from qc_loop import (
+    build_qc_manifest, parse_qc_results, plan_regen, write_recheck_manifest,
+    merge_results, gate_decision, scan_argv, regen_argv,
+)
 
 
 def _safe_name(s):
@@ -999,6 +1003,11 @@ def _S13_videos(ctx):
     vid_fb = ctx.vid_fb
     vid_profile = ctx.vid_profile
     if _stage_on("videos"):
+        if getattr(ctx, "qc_blocked", False):
+            steps.append({"name": "⑨视频(QC阻断)", "status": "skip",
+                          "stderr": "⑩ 漂移检测复检后仍有未通过帧且 qc_fail_action=block，本步未执行"})
+            _notify()
+            return
         # ⑨ 视频生成（按配置的视频 profile 多 key 随机；默认 agnes）
         # 抽出为独立函数，供全量重跑与「单集重跑」共用
         if has_vid:
@@ -1024,6 +1033,11 @@ def _S14_concat(ctx):
     output_path = ctx.output_path
     steps = ctx.steps
     if _stage_on("concat"):
+        if getattr(ctx, "qc_blocked", False):
+            steps.append({"name": "⑪合集(QC阻断)", "status": "skip",
+                          "stderr": "⑩ 漂移检测复检后仍有未通过帧且 qc_fail_action=block，本步未执行"})
+            _notify()
+            return
         # ⑪ 合集视频：把每集的 segment 视频拼成一条完整 mp4（frames/episodes/E0x.mp4 + 播放页）
         _check_cancelled(job_id or _current_job_id(), "⑪合集视频")
         if has_vid:
@@ -1035,6 +1049,7 @@ def _S14_concat(ctx):
 
 def _S15_qc(ctx):
     NODE = ctx.NODE
+    _notify = ctx.notify
     _stage_on = ctx.stage_on
     _stage_skip = ctx.stage_skip
     cast_dir = ctx.cast_dir
@@ -1055,39 +1070,20 @@ def _S15_qc(ctx):
         # vision_spec 仍是链首，用于兼容原有的 CQ_API_* 与单任务覆盖逻辑。
         vision_specs = _vision_specs()
         vision_spec = vision_specs[0] if vision_specs else _vision_spec()
-        if vision_spec and not cfg.get("skip_drift_qc", False) and (frames / "seedance-manifest.json").exists():
-            # 帧→角色真映射在 frames/E*/manifest.json（{key:{file,characters}}）；
-            # seedance-manifest.json 是段级附件清单（列表），传给 scan 永远查不到
-            # → 旧行为退化为「每帧×全部角色」比对，60 帧能烧出 360 次 vision 调用（这就是 300s 看门狗超时的根因）。
-            qc_manifest = {}
-            total_checks = 0  # 按「帧×角色」实际比对组累加，不靠双键数 //2（键名==file 时会减半）
-            for _mf in sorted(frames.glob("E*/manifest.json")):
-                try:
-                    with open(_mf, "r", encoding="utf-8") as _f:
-                        _m = json.load(_f)
-                    if not isinstance(_m, dict):
-                        continue
-                    for _k, _v in _m.items():
-                        if isinstance(_v, dict) and _v.get("characters"):
-                            _chars = list(_v["characters"])
-                            total_checks += len(_chars)
-                            _fname = str(_v.get("file") or f"{_k}.png")
-                            qc_manifest[_fname] = _chars
-                            qc_manifest[str(_k)] = _chars  # 带扩展名/不带扩展名双键，scan 两种查找都命中
-                except Exception:
-                    pass
+        # ⑩ 的真实依赖：⑧ 关键帧分集 manifest + ⑥ 十视图身份圣经卡。
+        # 旧版拿 ⑨ export 产出的 seedance-manifest.json 当「存在性开关」，
+        # 把 QC 硬绑在视频/合集之后；现在按真实依赖判定，⑩ 已前移到 ⑧ 之后。
+        qc_map, total_checks = build_qc_manifest(frames)
+        cards_ready = bool(cast_dir.exists() and any(cast_dir.glob("*/default/ten-view.v*.png")))
+        qc_ready = bool(vision_spec and not cfg.get("skip_drift_qc", False) and qc_map and cards_ready)
+        if qc_ready:
+            qc_script = SKILLS_DIR / "character-qc" / "scripts" / "character-qc.mjs"
+            qc_results = output_path / "qc-results.json"
             qc_manifest_path = frames / "qc-manifest.json"
-            if qc_manifest:
-                with open(qc_manifest_path, "w", encoding="utf-8") as _f:
-                    json.dump(qc_manifest, _f, ensure_ascii=False, indent=1)
-                qc_args = [NODE, str(SKILLS_DIR / "character-qc" / "scripts" / "character-qc.mjs"), "scan", str(frames),
-                           "--manifest", str(qc_manifest_path), "--manifest-only",
-                           "--out", str(output_path / "qc-results.json")]
-            else:  # 旧 run 没有分集 manifest：退回旧参数（全角色比对），但有动态超时兜底
-                qc_args = [NODE, str(SKILLS_DIR / "character-qc" / "scripts" / "character-qc.mjs"), "scan", str(frames),
-                           "--manifest", str(frames / "seedance-manifest.json"),
-                           "--out", str(output_path / "qc-results.json")]
-                total_checks = 0
+            qc_manifest_path.write_text(json.dumps(qc_map, ensure_ascii=False, indent=1), encoding="utf-8")
+            qc_args = [NODE, str(qc_script), "scan", str(frames),
+                       "--manifest", str(qc_manifest_path), "--manifest-only",
+                       "--out", str(qc_results)]
             if cast_dir.exists():
                 qc_args += ["--char-refs", str(cast_dir)]
             # 串行 vision 比对每组 15~60s，固定 300s 看门狗必杀 → 按任务规模动态算超时。
@@ -1116,7 +1112,83 @@ def _S15_qc(ctx):
                 chain_txt = vision_spec["name"]
             run("⑩漂移检测", qc_args, timeout=drift_timeout)
             steps[-1]["stdout"] = (steps[-1].get("stdout") or "") + f"\n（后端 {chain_txt} / 超时预算 {drift_timeout}s：{total_checks or '?'} 组比对 ÷ 并发 {drift_conc} × {per_check}s/组 + 冗余）"
-            run("⑩QC报告", [NODE, str(SKILLS_DIR / "character-qc" / "scripts" / "character-qc.mjs"), "report", str(output_path / "qc-results.json"), "--out", str(output_path / "qc-report.html")])
+            # ── 闭环 A：fail 帧按定妆图重出 → 只复检这些帧 → 合并回主结果 ──
+            try:
+                regen_rounds = max(0, min(3, int(cfg.get("qc_regen_rounds", 1))))
+            except (TypeError, ValueError):
+                regen_rounds = 1
+            by_frame, fail_frames, warn_frames = parse_qc_results(qc_results)
+            regen_total = 0
+            _kf = SKILLS_DIR / "character-refs" / "scripts" / "agnes_keyframes.py"
+            try:
+                _kf_conc = max(1, min(8, int(cfg.get("keyframe_concurrency") or 4)))
+            except (TypeError, ValueError):
+                _kf_conc = 4
+            for _rnd in range(1, regen_rounds + 1):
+                if not fail_frames:
+                    break
+                _plan = plan_regen(fail_frames, frames)
+                if not _plan:
+                    break
+                _check_cancelled(job_id or _current_job_id(), f"⑩QC重出-第{_rnd}轮")
+                if not _kf.exists():
+                    steps.append({"name": f"⑩QC重出-第{_rnd}轮", "status": "skip",
+                                  "stderr": "agnes_keyframes.py 不存在，跳过自动重出"})
+                    _notify()
+                    break
+                for _ep, _specs in _plan.items():
+                    _argv = regen_argv(sys.executable, str(_kf), str(ctx.board_file),
+                                       str(cast_dir), str(output_path / "scene-props"),
+                                       str(frames), _ep, _specs, concurrency=_kf_conc)
+                    run(f"⑩QC重出-第{_rnd}轮-E{_ep:02d}", _argv, timeout=1800)
+                    regen_total += len(_specs)
+                # 只复检重出帧：临时 manifest + --manifest-only，避免把全部帧重新烧一遍
+                _rm = frames / f"qc-recheck-manifest-r{_rnd}.json"
+                write_recheck_manifest(qc_map, fail_frames, _rm)
+                _ro = output_path / f"qc-recheck-r{_rnd}.json"
+                _rargv = scan_argv(NODE, str(qc_script), str(frames), str(_rm), str(_ro), drift_conc)
+                # scan 必须带 --char-refs，否则 loadBibleCards 为空 → 直接 bad() 退出
+                _rargv += ["--char-refs", str(cast_dir)]
+                run(f"⑩QC复检-第{_rnd}轮", _rargv,
+                    timeout=max(300, len(fail_frames) * per_check // drift_conc + 180))
+                merge_results(qc_results, _ro)
+                by_frame, fail_frames, warn_frames = parse_qc_results(qc_results)
+                steps.append({"name": f"⑩QC闭环-第{_rnd}轮", "status": "ok",
+                              "stdout": f"重出 {sum(len(s) for s in _plan.values())} 帧并复检；"
+                                        f"剩余未通过 {len(fail_frames)} 帧"})
+                _notify()
+            if regen_total:
+                # 重出后补渲染报告，否则报告里看到的还是旧关键帧缩略图
+                _render_run_reports(output_path, steps, tag="⑧报告·QC重出后补渲染",
+                                    env=env, job_id=job_id)
+            # ── 闭环 B：门禁决策；block 模式阻断 ⑨/⑪（ctx 同一对象，跨 Step 传递）──
+            decision = gate_decision(by_frame, cfg)
+            ctx.qc_state = by_frame
+            ctx.qc_blocked = bool(decision["block"])
+            steps.append({"name": "⑩QC结论",
+                          "status": "warn" if fail_frames else "ok",
+                          "stdout": f"{decision['summary']}；自动重出 {regen_total} 帧 / "
+                                    f"{regen_rounds} 轮；告警 {len(warn_frames)} 帧"})
+            _notify()
+            if decision["block"]:
+                steps.append({"name": "⑩QC阻断", "status": "error",
+                              "stderr": "⑩ 复检后仍有未通过帧且 qc_fail_action=block，"
+                                        "已阻断 ⑨视频 / ⑪合集；请修关键帧后重跑"})
+                ctx.warnings.append("⑩QC阻断：" + decision["summary"])
+                _notify()
+            run("⑩QC报告", [NODE, str(qc_script), "report", str(qc_results),
+                            "--out", str(output_path / "qc-report.html")])
+        else:
+            if cfg.get("skip_drift_qc", False):
+                _why = "skip_drift_qc=true，已跳过"
+            elif not vision_spec:
+                _why = "配置中心没有可用的视觉模型（vision_profile）"
+            elif not cards_ready:
+                _why = "cast/*/default/ten-view.v*.png 缺失：请先跑 ⑥圣经卡"
+            else:
+                _why = "frames/E*/manifest.json 缺失：请先跑 ⑧关键帧（⑩ 不再依赖 ⑨ 的 seedance-manifest）"
+            steps.append({"name": "⑩漂移检测", "status": "skip", "stderr": _why})
+            _notify()
 
     else:
         _stage_skip("⑩漂移检测", "qc")
@@ -1180,8 +1252,10 @@ PIPELINE = [
     Step('⑦分镜', _S10_storyboard, gate='storyboard', label='⑦分镜'),
     Step('⑧关键帧', _S11_keyframes, gate='keyframes', label='⑧关键帧'),
     Step('⑧报告', _S12_report),
+    # ⑩ 前移到 ⑨ 之前：QC 只依赖 ⑧ 关键帧 + ⑥ 圣经卡，先体检再投产；
+    # 重出/门禁的结果才能被 ⑨ 的首帧选择消费（不再等视频全做完才出报告）。
+    Step('⑩漂移检测', _S15_qc, gate='qc', label='⑩漂移检测'),
     Step('⑨视频', _S13_videos, gate='videos', label='⑨视频'),
     Step('⑪合集', _S14_concat, gate='concat', label='⑪合集'),
-    Step('⑩漂移检测', _S15_qc, gate='qc', label='⑩漂移检测'),
     Step('⑫成片', _S16_finalize, gate='finalize', label='⑫成片'),
 ]

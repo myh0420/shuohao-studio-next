@@ -271,9 +271,33 @@ Write-Host "[9] ⑧ shuohao-report 合成报告..." -ForegroundColor Yellow
 Write-Host "    ✓ report.html 已生成" -ForegroundColor Green
 
 # ============================================================
+# 9. ⑩ 漂移检测 + 闭环（前移到 ⑨ 之前）
+#    QC 只依赖 ⑧ 关键帧 + ⑥ 十视图圣经卡，与 ⑨/⑪ 无关；
+#    先体检再出视频，未通过帧按定妆图重出并只复检这些帧。
+# ============================================================
+$QCBlock = 0
+if (-not $SkipDriftQC) {
+    Write-Host "[9] ⑩ 漂移检测（先体检再出视频）..." -ForegroundColor Yellow
+    $QCFrames = Join-Path $Output "frames"
+    $QCCast = Join-Path $Output "cast"
+    $QCProps = Join-Path $Output "scene-props"
+    & python (Join-Path $ScriptsDir "qc_loop_cli.py") `
+        --frames $QCFrames --cast $QCCast --board $BoardJSON --scene-props $QCProps `
+        --out (Join-Path $Output "qc-results.json") `
+        --report (Join-Path $Output "qc-report.html") `
+        --concurrency 3 --regen-rounds 1 --fail-action report --block-max-fails 0
+    if ($LASTEXITCODE -eq 2) {
+        $QCBlock = 1
+        Write-Host "    ✖ ⑩ 判定未通过（block），将跳过 ⑨视频 / ⑪合集" -ForegroundColor Red
+    }
+} else {
+    Write-Host "[9] ⑩ 跳过（--SkipDriftQC）" -ForegroundColor Gray
+}
+
+# ============================================================
 # 10. ⑨ 视频生成（Agnes AI）
 # ============================================================
-if (-not $SkipVideoGeneration) {
+if ((-not $SkipVideoGeneration) -and ($QCBlock -ne 1)) {
     Write-Host "[10] ⑨ 视频生成（Agnes AI）..." -ForegroundColor Yellow
 
     # Step A: 导出 Seedance 投产包
@@ -356,28 +380,7 @@ if (-not $SkipVideoGeneration) {
     Write-Host "[10] ⑨ 跳过（--SkipVideoGeneration）" -ForegroundColor Gray
 }
 
-# ============================================================
-# 11. ⑩ 漂移检测（可选）
-# ============================================================
-if (-not $SkipDriftQC) {
-    Write-Host "[11] ⑩ character-qc 漂移检测..." -ForegroundColor Yellow
-    $FramesDir = Join-Path $Output "frames"
-    if (Test-Path $FramesDir) {
-        & node (Join-Path $SkillsDir "character-qc/scripts/character-qc.mjs") `
-            scan $FramesDir --char-refs $CastOutDir `
-            --out (Join-Path $Output "qc-results.json")
-
-        & node (Join-Path $SkillsDir "character-qc/scripts/character-qc.mjs") `
-            report (Join-Path $Output "qc-results.json") `
-            --out (Join-Path $Output "qc-report.html")
-
-        Write-Host "    ✓ qc-results.json / qc-report.html 已生成" -ForegroundColor Green
-    } else {
-        Write-Host "    ⚠ 未找到 frames 目录，跳过漂移检测" -ForegroundColor Yellow
-    }
-} else {
-    Write-Host "[11] ⑩ 跳过（--SkipDriftQC）" -ForegroundColor Gray
-}
+# ⑩ 漂移检测已在上面的第 9 步执行（先于 ⑨ 视频，不再等成片做完才出报告）。
 
 # ============================================================
 # 完成

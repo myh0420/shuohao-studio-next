@@ -316,6 +316,8 @@ _PIPELINE_CFG_KEYS = [
     # 漂移检测（⑩）预算：按规模动态算的基础上允许手动覆盖
     "drift_qc_timeout", "drift_qc_concurrency", "drift_qc_per_check_timeout",
     "drift_qc_api_base", "drift_qc_model",
+    # ⑩ QC 闭环：自动重出轮数 / 未通过时的门禁策略 / 误报容忍帧数
+    "qc_regen_rounds", "qc_fail_action", "qc_block_max_fails",
     # LLM 调用超时/重试/总预算；逐集并发路数（④剧本 / ⑦分镜切镜，1=串行）
     "llm_timeout", "llm_tries", "llm_total_budget", "llm_concurrency",
 ]
@@ -1158,9 +1160,13 @@ DEFAULT_CONFIG = {
     # episode_grade：⑪ 合集步骤是否对成片叠加 _GRADE（默认开）
     "video_grade": True,
     "episode_grade": True,
-    # ⑨ 是否把 ③b 场景图作为视频首帧（image-to-video）。默认关：部分模型不支持 image 模式，
-    # provider_gen 会打印 warn 并自动回落文生视频。想锁死场景一致性时可开。
-    "video_first_frame": False,
+    # ⑨ 视频首帧模式。⑩ 已前移到 ⑧ 之后，QC 结果终于能被 ⑨ 消费：
+    #   false/off        纯文生视频（旧行为）
+    #   true/scene       ③b 场景图作首帧
+    #   keyframe（默认） ⑧ 关键帧作首帧，⑩ 判定未通过的帧自动回退文生视频
+    #   qc_passed        严格版：没有 ⑩ 结论就不给首帧
+    # 部分模型不支持 image 模式，provider_gen 会自动回落文生视频并打印 warn。
+    "video_first_frame": "keyframe",
     # 角色卡「转身展示」那一排图（侧面 / 背面）：分镜与视频都不消费它们，
     # 十视图身份圣经卡只依赖 front-full + face-front。默认跳过省 2 次出图；
     # 需要时在 config.json 设 character_full_turn_views: true。
@@ -1177,6 +1183,13 @@ DEFAULT_CONFIG = {
     # drift_qc_api_base/model 默认走 config/models.json 的 llm_profile（agnes-2.5-flash）
     "drift_qc_concurrency": 3,
     "drift_qc_per_check_timeout": 60,
+    # ⑩ QC 闭环（前移到 ⑧ 之后才成立）：
+    # qc_regen_rounds     未通过帧按定妆图重出并只复检这些帧的轮数（0=只出报告，上限 3）
+    # qc_fail_action      report=只报告（默认）/ block=复检仍不过就阻断 ⑨视频与 ⑪合集
+    # qc_block_max_fails  block 模式下容忍的未通过帧数，给 VLM 误报留余量
+    "qc_regen_rounds": 1,
+    "qc_fail_action": "report",
+    "qc_block_max_fails": 0,
     # LLM 调用（大纲/剧本/切镜…）的超时、重试与**总预算**：
     # 总预算用于卡住「N 个模型 × 3 次重试 × 单次超时」把步骤拖成几十分钟假死的情况。
     "llm_timeout": 180,
@@ -2666,7 +2679,9 @@ class Handler(BaseHTTPRequestHandler):
                    "default_genre",
                    "default_look", "default_resolution", "default_duration_seconds",
                    "skip_scene_props", "skip_video_generation", "skip_drift_qc",
-                   "force_restage", "video_grade", "episode_grade"]:
+                   "force_restage", "video_grade", "episode_grade",
+                   "video_first_frame", "qc_regen_rounds", "qc_fail_action",
+                   "qc_block_max_fails"]:
             if k in data:
                 cfg[k] = data[k]
         if stage_plan:

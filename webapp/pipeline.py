@@ -46,8 +46,10 @@ WIZARD_ALIASES = {
     "script":     ["script"],
     "assets":     ["characters", "art", "assets_chars"],
     "storyboard": ["storyboard_pre", "storyboard"],
-    "generate":   ["keyframes", "videos"],
-    "assembly":   ["qc", "concat", "finalize"],
+    # ⑩ 已前移到 ⑨ 之前：把 qc 归到 generate，六步向导点「生成」才会按
+    # ⑧关键帧 → ⑩漂移检测（+重出/门禁）→ ⑨视频 的顺序跑完整闭环。
+    "generate":   ["keyframes", "qc", "videos"],
+    "assembly":   ["concat", "finalize"],
 }
 
 

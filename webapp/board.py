@@ -27,6 +27,7 @@ from app_state import NODE, PROJECT_ROOT, SCRIPTS_DIR, SKILLS_DIR, JOBS_DIR
 # P4 搬运时漏了这三个 import（只在特定分支运行时才 NameError）。
 from text_utils import _loads_llm
 from llm import _llm_chat, llm_concurrency, parallel_map
+from qc_loop import parse_qc_results, pick_first_frame
 
 # grade_concat 在 scripts/ 下；server.py 启动时插过，独立 import 时这里补上。
 if str(SCRIPTS_DIR) not in sys.path:
@@ -906,6 +907,24 @@ def generate_videos_for_board(board_file, frames_dir, script_file, cast_dir, cfg
     except Exception:
         _scene_name_by_idx = {}
 
+    # ⑨ 首帧模式（⑩ 前移后才可能生效）：
+    #   off/False      纯文生视频（默认，兼容旧行为）
+    #   scene/True     ③b 场景图作首帧（旧 video_first_frame=true）
+    #   keyframe       ⑧ 关键帧作首帧；若 ⑩ 出过报告，只取 pass/warn 的帧
+    #   qc_passed      严格模式：没有 QC 结果或该段帧未通过，就不给首帧（回退文生视频）
+    _vff = cfg.get("video_first_frame")
+    _vff_s = str(_vff).lower() if _vff not in (None, False) else ""
+    _vff_mode = ("scene" if _vff is True or _vff_s in ("true", "scene", "1") else
+                 "qc_passed" if _vff_s in ("qc_passed", "qc", "pass") else
+                 "keyframe" if _vff_s in ("keyframe", "frame") else "off")
+    _qc_state = {}
+    if _vff_mode in ("keyframe", "qc_passed"):
+        try:
+            _qc_state, _, _ = parse_qc_results(frames_dir.parent / "qc-results.json")
+        except Exception:
+            _qc_state = {}
+    _ff_used, _ff_skipped = 0, 0
+
     # only_eps 过滤：只重出指定集的 segment
     allowed = None
     if only_eps:
@@ -942,16 +961,25 @@ def generate_videos_for_board(board_file, frames_dir, script_file, cast_dir, cfg
                 dur = min(max(int(seg.get("seconds", 10)), 4), 12)
                 out_video = frames_dir / f"{seg_id}.mp4"
                 # provider_gen 内部对每个片段随机挑一个 key
-                # 首帧参考图（可选，config.video_first_frame 默认关）：
-                # 把 ③b 出的场景图当首帧，同一场景的分镜空间/光比才锁得住。
-                # 默认关是因为部分模型不支持 image 模式；provider_gen 内部有自动回落。
+                # 首帧参考图：scene=③b 场景图；keyframe/qc_passed=⑧ 关键帧（⑩ 通过后）。
+                # 部分模型不支持 image 模式，provider_gen 内部会自动回落文生视频。
                 _ref_args = []
-                if cfg.get("video_first_frame"):
+                if _vff_mode == "scene":
                     _sname = _scene_name_by_idx.get(seg.get("sceneIndex"))
                     if _sname:
                         _scp = Path(frames_dir) / "scenes" / f"{_sname}.png"
                         if _scp.exists():
                             _ref_args = ["--ref-image", str(_scp)]
+                elif _vff_mode in ("keyframe", "qc_passed"):
+                    _strict = _vff_mode == "qc_passed" or bool(_qc_state)
+                    _kfp = pick_first_frame(frames_dir, seg_id,
+                                            _qc_state if _strict else None,
+                                            require_pass=_strict)
+                    if _kfp:
+                        _ref_args = ["--ref-image", _kfp]
+                        _ff_used += 1
+                    else:
+                        _ff_skipped += 1
                 _step(f"⑨视频-{seg_id}", [sys.executable, str(SCRIPTS_DIR / "provider_gen.py"), "video",
                                           "--profile", vid_profile, "--prompt", prompt_text,
                                           "--out", str(out_video), "--duration", str(dur),
@@ -988,6 +1016,11 @@ def generate_videos_for_board(board_file, frames_dir, script_file, cast_dir, cfg
                     else:
                         steps.append({"name": f"⑨质感-{seg_id}", "status": "warn",
                                       "stderr": "未找到 ffmpeg，跳过单段重编码"})
+        if _vff_mode != "off":
+            steps.append({"name": "⑨首帧模式", "status": "ok",
+                          "stdout": (f"video_first_frame={_vff_mode}：{_ff_used} 段使用首帧参考图，"
+                                     f"{_ff_skipped} 段回退文生视频；⑩ 结论覆盖 {len(_qc_state)} 帧")})
+            _notify()
     except _PipelineCancelled:
         steps.append({"name": "⑨视频生成", "status": "cancelled", "stderr": "任务已取消"})
         _notify()
