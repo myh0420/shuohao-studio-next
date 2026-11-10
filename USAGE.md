@@ -244,6 +244,35 @@ node character-refs.mjs gen-studio "$char/asset.json" --profile comfyui_local
 **旧版备选（`gen ten-view`，单张合成卡）**：`node character-refs.mjs gen <asset.json> ten-view`
 或拼图版 `node character-refs.mjs compose <asset.json>`。新逻辑已验证更稳，默认走 `gen-studio`。
 
+#### 两种生成模式（配置页「十视图模式」下拉 / config `ten_view_mode`）
+
+⑥ 支持两条路线，默认仍是 **代码拼接**，在跑任务与已有产物零扰动：
+
+| 模式 | 命令 | 出图请求/角色 | 特点 |
+|---|---|---|---|
+| **代码拼接**（`composite`，默认） | `gen-studio` | ~18 | 分格生成 + 代码拼贴 + 锚图驱动；一致性可控可解释、坏一格只重出一格（`--only`）；agnes / ark / openai / comfyui **都支持** |
+| **直接生成**（`direct`，自动档） | `gen-direct` | ~1~3 | 整卡一次出图（强布局 prompt 分区）；图生图优先带 `face-front` 定妆图锁身份 → 纯文本兜底 → 全链失败自动回退代码拼接；**不产 `parts/`**，仅 agnes 系稳 |
+
+**直接生成的自动决策链（`studio_direct.py`）**：
+
+```
+① 图生图出整卡（payload 带 face-front 定妆图）
+     宽 ≥1900（1923 档）→ 重采样 1920×1080 → 落 ten-view.v1.png → 完成
+     宽 <1900（1312 降级档会崩：表情溢出/细节条消失）→ prompt 前缀加空格换桶重试 ≤3
+     仍不合格 / 无定妆图 → ②
+② 纯文本出整卡（不传图，CHARACTER SOURCE 段从 asset.json 动态生成）
+     宽 ≥1000（用户实测 1312×736 即合格品）→ 重采样落盘 → 完成
+     不合格 → ③
+③ 返回退出码 2 → character-refs.mjs 自动回退 gen-studio 分格拼接保底
+```
+
+- **验收门按子模式分流**：图生图认 agnes 的 1923 档、1312 判废换桶；纯文本 1312 就合格（无参考图视觉竞争，布局反而更完整），不换桶。落盘前一律本地重采样到 `1920×1080`，因此 `validate_ten_view` 尺寸门、⑩漂移检测、分镜、⑧关键帧**全部零改动**。
+- **布局骨架一字不动**照搬用户实测定稿（`<<<ABSOLUTE LAYOUT RULE>>>` / ZONE A 五竖带 / ZONE B 六细节 / 一致性规则），只把角色描述、ZONE B 六物件、身份+服装从 `derive_spec(asset)` 动态填——换角色不串。
+- **为什么图生图优先**（2026-11-10 用户定）：带定妆图做身份锚，比纯文字描述更能保证与已产出的 `front-full` / `face-front` 一致；纯文本易漂脸，只作兜底。
+- **代价**：direct 未达标前会先烧 1~3 次请求才回退（比直接 composite 多花）；失去 `--only` 单格补跑；`comfyui_local` 不支持 direct（自动回退）；建议仅 agnes 系（默认 `media-gateway-image` / 8788）使用。
+- CLI：`node character-refs.mjs gen-direct "$char/asset.json" [--profile p] [--attempts 3] [--force]`。
+- 排障：每角色 `default/ten-view-direct.json` 记录最终子模式 / 各次 via / 宽度 / 尝试次数。
+
 ### Step 8 — 渲染分镜报告（带圣经卡引用）
 
 ```bash
@@ -1188,7 +1217,8 @@ docker compose exec studio python scripts/runtime_deps.py check   # 进容器先
 | `qc_fail_action`                                        | report                          | ⑩ 复检仍不过：`report` 只记录 / `block` 阻断 ⑨视频与 ⑪合集                         |
 | `qc_block_max_fails`                                    | 0                               | `block` 模式下容忍的未通过帧数（防 VLM 误报）                                      |
 | `character_full_turn_views`                             | false                           | 是否多出 `side-full` / `back-full` 转身图（十视图不依赖它们，默认省 2 次出图）           |
-| `ten_view_refs`                                         | both                            | 十视图参考图模式：`both` / `face` / `front`                               |
+| `ten_view_refs`                                         | both                            | 十视图参考图模式：`both` / `face` / `front`（仅 composite 模式生效）            |
+| `ten_view_mode`                                         | composite                       | ⑥ 十视图模式：`composite` 代码拼接（默认，稳、可单格补跑，~18 次出图）/ `direct` 直接生成（自动档，图生图优先→纯文本兜底→失败回退，~1~3 次出图；配置页有下拉） |
 | `https_proxy`                                           | 空（直连）                           | 出站代理。**只在代理此刻真的在跑时才填**——保存时后端会探测，不通会自动改直连并告警                     |
 
 **⑩ 漂移检测（QC）预算**

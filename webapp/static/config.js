@@ -298,6 +298,9 @@ async function loadConfig() {
       document.getElementById('cfgProxy').value = proxyVal;
     }, 50);
     document.getElementById('cfgProjectRoot').value = cfg.project_root || '';
+    // 十视图模式回填（后端缺省 composite；找不到下拉元素时静默跳过，兼容旧页面缓存）
+    const tvSel = document.getElementById('cfgTenViewMode');
+    if (tvSel) tvSel.value = (cfg.ten_view_mode || 'composite') === 'direct' ? 'direct' : 'composite';
   } catch (e) {
     console.error('[loadConfig]', e);
     toast('加载配置失败: ' + e.message, 'error');
@@ -307,7 +310,11 @@ async function loadConfig() {
 
 async function saveConfig() {
   const val = document.getElementById('cfgProxy').value.trim();
+  const tvSel = document.getElementById('cfgTenViewMode');
+  const tvMode = tvSel ? (tvSel.value === 'direct' ? 'direct' : 'composite') : null;
+  // 两个设置卡片共用本函数：代理必定带上；十视图模式仅在下拉存在时一并写回。
   const cfg = { https_proxy: val };
+  if (tvMode) cfg.ten_view_mode = tvMode;
   try {
     const res = await fetch(API + '/api/config', {
       method: 'POST',
@@ -316,10 +323,11 @@ async function saveConfig() {
     });
     const d = await res.json();
     if (!res.ok) throw new Error(d.error || '保存失败');
+    const tvMsg = tvMode ? ` · 十视图: ${tvMode === 'direct' ? '直接生成' : '代码拼接'}` : '';
     if (val && d.proxy_alive === false) {
-      toast('⚠ 配置已保存，但代理 ' + val + ' 探测不通（端口未监听）——出站会自动改为直连，不会卡到超时', 'error');
+      toast('⚠ 配置已保存，但代理 ' + val + ' 探测不通（端口未监听）——出站会自动改为直连，不会卡到超时' + tvMsg, 'error');
     } else {
-      toast('配置已保存' + (val ? '（代理: ' + val + ' · 已探测可达）' : '（直连模式）'));
+      toast('配置已保存' + (val ? '（代理: ' + val + ' · 已探测可达）' : '（直连模式）') + tvMsg);
     }
   } catch (e) { toast('保存失败: ' + e.message, 'error'); }
 }

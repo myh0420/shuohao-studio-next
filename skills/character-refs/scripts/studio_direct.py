@@ -1,0 +1,560 @@
+# -*- coding: utf-8 -*-
+"""
+studio_direct.py —— 十视图「直接生成（自动档）」生成器（图生图优先 → 纯文本兜底）。
+
+与 studio_tenview.py（分格生成 + 代码拼贴，简称 composite）并列的一条**省请求**路线：
+整张十视图只发 1 次出图请求（换桶最坏 ×3，纯文本再兜 1 次），而不是 composite 的
+每角色 ~18 次。用户 2026-11-10 实测：agnes-image-2.5-flash + 强布局 prompt + 尺寸档
+换桶重试，能稳定出「分区完整」的整卡；1312×736 降级档在**图生图**下会崩（表情溢出、
+细节条消失），但在**纯文本**下是合格品。
+
+决策链（**图生图优先**，2026-11-10 用户定；理由是图生图带 face-front 定妆图做身份锚，
+比纯文字描述更能保证与已产出的 front-full / face-front 一致，纯文本易漂脸）：
+
+    ① 图生图出整卡（payload 带 face-front 定妆图，走 8788 网关 / 配置 profile）
+         宽度 ≥1900 且非空白且 via 正确 → PIL 重采样到 1920×1080 → 落盘 → 完成
+         宽度 <1900（1312 降级档会崩）  → prompt 前缀加空格换桶重试 ≤3 次
+         仍不合格 / 无定妆图           → ②
+    ② 纯文本出整卡（不传 image，CHARACTER SOURCE 段从 asset.json 动态生成）
+         宽度 ≥1000 且非空白且 via 正确 → 重采样 1920×1080 → 落盘 → 完成
+         不合格                        → ③
+    ③ 返回退出码 2 —— 由 character-refs.mjs `gen-direct` 自动回退 composite（保底）
+
+验收门为什么按子模式分流：用户实测 txt-only 8 次全是 1312×736 且**布局完整**（无参考图
+视觉竞争，反而更干净），若沿用图生图的「宽度≥1900 一刀切」会把合格图全判废、还白烧换桶。
+两档落盘前统一用 PIL 重采样到 1920×1080，于是现有 validate_ten_view 尺寸门、⑩QC、
+分镜、⑧关键帧的尺寸假设全部不变，下游零改动。
+
+只写 <asset所在角色 default 目录>/ten-view.v1.png + ten-view-studio.v1.png（与 composite
+同名同位置），**不产 parts/**（下游 loadCharRefs / loadBibleCards 只扫 ten-view.v*.png，
+不读 parts/；已核实）。额外写一份 ten-view-direct.json 记录子模式 / via / 原始尺寸 / 尝试
+次数，便于排障，不影响下游。
+
+用法：
+  python studio_direct.py <asset.json> [--force] [--profile <p>] [--outfit <id>]
+退出码：0=成功；2=自动档全链未达标（上层据此回退 composite）；1=配置/输入错误。
+"""
+import os
+import sys
+import json
+import re
+import time
+import base64
+import argparse
+import urllib.request
+from pathlib import Path
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from PIL import Image, ImageStat, ImageOps
+
+# 复用「成功逻辑」的规格派生与 profile 解析，保证与 composite 同源数据、同协议分流。
+from studio_tenview_spec import derive_spec, _en, _gender_noun, _ethnicity, _strip_smile
+from studio_tenview import _resolve_image_backend, find_confirmed_view
+
+CANVAS_W, CANVAS_H = 1920, 1080
+
+# 网关 saved.local_path 为相对路径时的搜索根（可用 env 覆盖，便于换机）。
+GW_ROOT = Path(os.environ.get('IMAGE_GATEWAY_ROOT', r'E:/mayuh/AI/gateways/image'))
+
+# ---------------------------------------------------------------- 布局骨架（照搬用户实测定稿，一字不动）
+# 两份定稿唯一差异：图生图版 CONSISTENCY 说 "as the reference image"，纯文本版说
+# "defined in CHARACTER SOURCE above"，且纯文本版开头多一段 CHARACTER SOURCE。
+# 除「角色描述 / ZONE B 六物件 / 一致性身份+服装」三个插槽外，其余全部写死，不许参数化。
+
+CARD_HEAD_IMG = (
+    "ONE single wide character design model sheet, 16:9 horizontal, seamless light grey "
+    "studio backdrop. The canvas is split into rectangular panels by thin clean white gutters "
+    "ONLY. NO black frames, NO text, NO labels, NO captions, NO numbers anywhere.")
+CARD_HEAD_TXT = (
+    "PURE TEXT-TO-IMAGE REQUEST. NO reference image is attached. Generate every panel "
+    "entirely from the written character description below, and from nothing else.")
+
+ABSOLUTE_LAYOUT = """<<<ABSOLUTE LAYOUT RULE — READ FIRST>>>
+The canvas has exactly TWO horizontal zones separated by one straight full-width horizontal gutter:
+ ZONE A = TOP 85% of the height. It contains ONLY the five vertical bands described below.
+ ZONE B = BOTTOM 15% of the height. It is ONE strip spanning 100% of the canvas width, from the far left edge to the far right edge, and contains ONLY six object-detail squares.
+NOTHING from Zone A is allowed to extend down into Zone B. The expression grid is completely confined inside Zone A. There are EXACTLY SIX expression portraits in the entire image, not more."""
+
+ZONE_A_HEAD = """<<<ZONE A — FIVE VERTICAL BANDS, left to right>>>
+BAND 1 (leftmost, 25% width, full height of Zone A): ONE large head-and-shoulders portrait close-up, face looking straight at camera, neutral calm expression. Clearly larger than every other panel.
+BAND 2 (15% width): full-body FRONT view, standing straight, arms relaxed, facing forward, hair to shoes fully visible.
+BAND 3 (15% width): full-body SIDE view at exactly 90 degrees, fully turned sideways, clean profile silhouette.
+BAND 4 (15% width): full-body BACK view at 180 degrees, long black hair falling down the back, back of robe and shoes. Face NOT visible.
+"""
+# 两版 BAND 5 引导句略有差异（定稿逐字保留），表情清单完全一致。
+ZONE_A_BAND5_IMG = "BAND 5 (rightmost, 30% width): a 2 columns x 3 rows grid of exactly SIX small head-and-shoulders expression portraits："
+ZONE_A_BAND5_TXT = "BAND 5 (rightmost, 30% width): a 2 columns x 3 rows grid of exactly SIX small head-and-shoulders expression portraits, each panel showing ONE of these expressions:"
+ZONE_A_EXPRS = """1. Happy smile (top left)
+2. Angry frown (top right)
+3. Sad crying tears (middle left)
+4. Surprised wide eyes (middle right)
+5. Shy blushing (bottom left)
+6. Laughing joyfully (bottom right). All six identical face, hairstyle and collar. This grid ends at the Zone A / Zone B boundary; it MUST NOT continue below it."""
+
+ZONE_B_HEAD_IMG = """<<<ZONE B — ONE FULL-WIDTH STRIP OF SIX DETAIL PANELS>>>
+Exactly 6 equal small squares in a single row, covering the entire bottom band INCLUDING the area directly beneath the expression grid. Every one of these 6 panels is a PURE OBJECT / GARMENT macro shot. STRICTLY NO human faces, NO heads, NO shoulders, NO portraits, NO hands, NO fingers, NO neck, NO skin, NO legs, NO body parts of any kind. If a panel would need a person to display the item, show the item lying flat or on a headless invisible mannequin instead."""
+ZONE_B_HEAD_TXT = ZONE_B_HEAD_IMG + " All six items must match the garments described in CHARACTER SOURCE above."
+
+CONSISTENCY_TAIL_IMG = """- Do NOT invent new accessories, jewelry, or garments absent from the reference.
+- Uniform soft even studio lighting, identical light grey background, identical realistic costume-photography illustration style and color grading across all panels.
+- Every figure stays strictly inside its own panel; no bleeding across gutters. All gutters are straight, thin, and white.
+- Reminder: this is ONE single image containing all panels, not a set of separate images."""
+CONSISTENCY_TAIL_TXT = """- Because there is NO reference image, keep the face, hairstyle, hair ornament and outfit rigorously identical across all human panels; do not redesign the character from panel to panel.
+- Do NOT invent new accessories, jewelry, or garments absent from the CHARACTER SOURCE description.
+- Uniform soft even studio lighting, identical light grey background, identical realistic costume-photography style and color grading across all panels.
+- Every figure stays strictly inside its own panel; no bleeding across gutters. All gutters are straight, thin, and white.
+- Reminder: this is ONE single image containing all panels, not a set of separate images, and it is generated from TEXT ONLY with no image input."""
+
+_STYLE_LINE = ("Realistic Chinese costume photography with a subtle clean illustration finish "
+               "— photographic fabric texture and lighting, NOT anime, NOT cartoon, NOT 3D render.")
+_SETTING_LINE = ("Seamless light grey / off-white studio backdrop, soft even studio lighting, "
+                 "subtle soft floor shadow, clean costume-catalogue composition.")
+
+
+# ---------------------------------------------------------------- 参数化插槽：从 asset / derive_spec 动态生成（换角色不串）
+def _first_outfit(asset):
+    outfits = asset.get('outfits') or {}
+    return outfits.get('default') or (next(iter(outfits.values()), {}) or {})
+
+
+def _wearings(asset):
+    """从 outfit 拆出 {outer, top, skirt, cape, bottom}，全部英文串。"""
+    o = _first_outfit(asset)
+    def g(k):
+        v = o.get(k)
+        return _en(v) if isinstance(v, dict) else (v or '')
+    return {'outer': g('outer'), 'top': g('top'), 'skirt': g('skirt'),
+            'cape': g('cape'), 'bottom': g('bottom')}
+
+
+def _details(asset):
+    return _first_outfit(asset).get('details', []) or []
+
+
+def _accessory_lines(asset):
+    """从 details 生成配饰规则：显著腕饰 + NO 颈饰（定稿里如意的红绳 / 无颈坠）。"""
+    wrist, negatives = [], []
+    for d in _details(asset):
+        slot = str(d.get('slot') or d.get('part') or '').strip().lower()
+        en = _en(d)
+        if not en:
+            continue
+        low = en.lower()
+        if slot in ('wrist', 'sleeve', 'hand', 'arm'):
+            if re.search(r'\b(bracelet|cord|band|wristlet|bangle)\b', low):
+                side = 'LEFT' if 'left' in low else ('RIGHT' if 'right' in low else 'one')
+                wrist.append(f"A thin red ritual cord / bracelet on the {side} wrist only."
+                             if 'cord' in low or 'bracelet' in low
+                             else f"A wrist accessory on the {side} wrist only.")
+        if slot in ('neck', 'collar') and re.search(r'\bno\b|without|bare neck|none', low):
+            negatives.append("NO necklace, NO pendant, NO neck ornament.")
+    # 去重保序
+    return list(dict.fromkeys(wrist))[:1] + list(dict.fromkeys(negatives))[:1]
+
+
+def build_character_source(asset, spec):
+    """纯文本版的 <<<CHARACTER SOURCE>>> 段：8 个子段从 asset.json 动态生成。"""
+    layers = asset.get('layers') or {}
+    identity = layers.get('identity') or {}
+    face = layers.get('face') or {}
+    hair = layers.get('hair') or {}
+    build = layers.get('build') or {}
+    back = layers.get('backCue') or {}
+    w = _wearings(asset)
+
+    age = identity.get('age')
+    gender = str(identity.get('gender') or '').strip()
+    possessive = 'her' if gender == 'female' else ('his' if gender == 'male' else 'their')
+    age_phrase = (f"in {possessive} {age}s" if isinstance(age, int) and 10 <= age < 100
+                  else "in early adulthood")
+    gender_phrase = 'a young woman' if gender == 'female' else ('a young man' if gender == 'male' else 'a young person')
+    # face/build 句末可能自带逗号或句号，统一收敛成一个句点，避免出现游离的 " ."
+    desc = ' '.join(x.strip().strip('.,; ') for x in (_en(face), _en(build)) if x and x.strip())
+    subject = (f"SUBJECT: {gender_phrase} {age_phrase}, {desc}. {_STYLE_LINE}")
+
+    # 发饰具体样式注入（纯文生图无参考图，必须文字锚定，否则六格发饰漂移）。
+    hair_acc = ''
+    for d in _details(asset):
+        if str(d.get('slot') or d.get('part') or '').strip().lower() == 'hair':
+            hair_acc = _en(d)
+            break
+    hair_line = f"HAIR: {_en(hair)}" + (f"; fixed ornament: {hair_acc}" if hair_acc else "") + "."
+
+    outer = w['outer'] or w['top']
+    inner = w['top'] if w['outer'] else ''
+    parts = []
+    parts.append(subject)
+    parts.append(hair_line)
+    if outer:
+        parts.append(f"OUTER ROBE: {outer}.")
+    if inner:
+        parts.append(f"INNER LAYER: {inner}.")
+    if w['skirt']:
+        parts.append(f"SKIRT: {w['skirt']}.")
+    if w['bottom']:
+        parts.append(f"LOWER BODY: {w['bottom']}.")
+    if w['cape']:
+        parts.append(f"CAPE: {w['cape']}.")
+    acc = _accessory_lines(asset)
+    if acc:
+        parts.append("ACCESSORIES: " + " ".join(acc))
+    back_en = _en(back)
+    if back_en:
+        parts.append(f"BACK VIEW CUE: {back_en}")
+    parts.append(f"SETTING: {_SETTING_LINE}")
+    return "\n".join(parts)
+
+
+def build_zone_b(spec):
+    """ZONE B 的 6 行 Detail：从 derive_spec().macro（脱离人体的独立物件）生成。"""
+    lines = []
+    for i, macro in enumerate(spec.get('macro') or [], 1):
+        # spec.macro 形如 "Studio product photography of ONE DETACHED costume prop: {物件}. ..."
+        # 取冒号后第一句作为物件名；解析器拿不到就整段裁剪兜底。
+        phrase = macro.split('ONE DETACHED costume prop:', 1)[-1].split('.', 1)[0].strip()
+        if not phrase:
+            phrase = macro[:120].strip()
+        lines.append(f" Detail {i}: {phrase}, lying alone on grey background.")
+    # macro 恒为 6 格（derive_spec 保证），不足则补占位，保证布局锚「EXACTLY SIX」不被破坏。
+    while len(lines) < 6:
+        lines.append(f" Detail {len(lines)+1}: a matching plain garment fabric swatch, lying alone on grey background.")
+    return "\n".join(lines[:6])
+
+
+def build_identity_and_outfit(spec, mode):
+    """CONSISTENCY 里两条角色描述：身份 + 全身服装，均从 derive_spec 派生。"""
+    # identity_face 形如 "a ... woman with {face}, {hair}, wearing {top}; ... . This is ONE ..."
+    # 取 ", wearing" 之前 = 脸/发/族裔/年龄/性别/固定发饰领口配饰。
+    head = spec['identity_face'].split(', wearing ', 1)[0].strip().rstrip('.').strip()
+    ref_clause = ("defined in CHARACTER SOURCE above" if mode == 'txtonly'
+                  else "as the reference image")
+    outfit = spec['identity']
+    if '. Wearing ' in outfit:
+        outfit = outfit.split('. Wearing ', 1)[1].rstrip('. ').strip()
+    else:
+        outfit = "the identical costume in every panel"
+    ident = f"Every human panel shows the EXACT SAME character {ref_clause}: {head}."
+    cloth = f"Identical outfit in every human panel: {outfit}."
+    return ident, cloth
+
+
+def _accessory_suffix(asset):
+    acc = _accessory_lines(asset)
+    return (" " + " ".join(acc)) if acc else ""
+
+
+def build_prompt(asset, spec, mode):
+    """拼出完整整卡 prompt。mode = 'img2img' | 'txtonly'。骨架一字不动，只填三个插槽。"""
+    is_txt = mode == 'txtonly'
+    blocks = []
+    if is_txt:
+        blocks.append(CARD_HEAD_TXT)
+        blocks.append("<<<CHARACTER SOURCE — full written description of the character, "
+                      "replacing the reference image>>>\n" + build_character_source(asset, spec))
+    else:
+        blocks.append(CARD_HEAD_IMG)
+    blocks.append(ABSOLUTE_LAYOUT)
+    blocks.append(ZONE_A_HEAD + (ZONE_A_BAND5_TXT if is_txt else ZONE_A_BAND5_IMG)
+                  + "\n" + ZONE_A_EXPRS)
+    blocks.append((ZONE_B_HEAD_TXT if is_txt else ZONE_B_HEAD_IMG)
+                  + "\n" + build_zone_b(spec))
+    ident, cloth = build_identity_and_outfit(spec, mode)
+    if is_txt:
+        ident += _accessory_suffix(asset)
+    else:
+        # 图生图版身份行以 dev 定稿风格收尾（腕饰/无颈坠），与定稿一致。
+        ident += _accessory_suffix(asset)
+    blocks.append("<<<CONSISTENCY RULES>>>\n" + ident + "\n" + cloth + "\n"
+                  + (CONSISTENCY_TAIL_TXT if is_txt else CONSISTENCY_TAIL_IMG))
+    return "\n\n".join(blocks)
+
+
+# ---------------------------------------------------------------- 网关协议（与 studio_tenview.call_api 同源，但返回原始 JSON 以取 via / 宽度）
+def _is_local_gateway(api_base):
+    return bool(re.search(r'(127\.0\.0\.1|localhost|\[::1\])', api_base or ''))
+
+
+def _ref_uri(path):
+    with open(path, 'rb') as f:
+        return "data:image/png;base64," + base64.b64encode(f.read()).decode('utf-8')
+
+
+def _post_raw(prompt, size, ref_path, backend):
+    """发一次出图请求，返回解析后的 dict（含 _gateway / saved / data / model）。
+
+    协议按 backend['ref_style'] 分流，与 studio_tenview.call_api 保持一致：
+      - top_image（8788 / ark / openai）：本机网关认顶层 image = 本地路径字符串（用户实测
+        能出 1923 档，与 generate_tenview_via_gateway.py 逐字一致）；外部网关认 Data URI 数组。
+      - extra_body（agnes 直连）：参考图放 extra_body.image（数组），文生图走 ratio 字段。
+      - comfyui：direct 不支持（无 via / 换桶语义，且 8188 常未起）→ 上层回退 composite。
+    """
+    bk = backend
+    api_base = bk['api_base'].rstrip('/')
+    url = api_base + '/' + bk['endpoint'].lstrip('/')
+    payload = {"model": bk['model_id'], "prompt": prompt, "n": 1}
+    headers = {'Content-Type': 'application/json'}
+    if bk.get('api_key'):
+        headers['Authorization'] = f"Bearer {bk['api_key']}"
+    local_gw = _is_local_gateway(api_base)
+
+    if bk['ref_style'] == 'extra_body':
+        if ref_path:
+            payload['size'] = size
+            payload['extra_body'] = {"image": [_ref_uri(ref_path)], "response_format": "url"}
+        else:
+            payload['ratio'] = '16:9'
+    else:  # top_image（OpenAI 兼容）
+        if bk['ref_style'] == 'top_image':
+            payload['size'] = size
+            if ref_path:
+                payload['image'] = ref_path if local_gw else [_ref_uri(ref_path)]
+    req = urllib.request.Request(url, data=json.dumps(payload).encode('utf-8'),
+                                 headers=headers, method='POST')
+    with urllib.request.urlopen(req, timeout=600) as resp:
+        raw = resp.read().decode('utf-8')
+    return json.loads(raw)
+
+
+def _image_bytes(data, dest):
+    """从网关响应取图：saved.local_path（绝对）→ data[0].url → saved.local_path（相对）→ b64_json。
+    返回 (字节, 来源说明)；取不到返回 (None, None)。"""
+    saved = data.get('saved') or []
+    for s in saved:
+        lp = s.get('local_path') if isinstance(s, dict) else None
+        if lp:
+            p = Path(lp)
+            if not p.is_absolute():
+                p = GW_ROOT / lp
+            if p.exists():
+                return p.read_bytes(), 'saved.local_path'
+    for item in (data.get('data') or []):
+        if not isinstance(item, dict):
+            continue
+        if item.get('b64_json'):
+            return base64.b64decode(item['b64_json']), 'b64_json'
+        u = item.get('url')
+        if u:
+            with urllib.request.urlopen(u, timeout=120) as r:
+                return r.read(), 'data[].url'
+    return None, None
+
+
+def bucket_variants(prompt, count):
+    """生成 count 个语义完全相同的 prompt 变体，靠前缀空白差异换桶（复刻实测定稿脚本）。"""
+    variants = [prompt]
+    positions = [i for i, ch in enumerate(prompt[:512]) if ch == ' ']
+    for k in range(1, count):
+        if positions:
+            idx = positions[(k * 7) % len(positions)]
+            variants.append(prompt[:idx + 1] + " " * k + prompt[idx + 1:] + " " * k)
+        else:
+            variants.append(prompt + " " * k)
+    return variants
+
+
+def _blank(png_path):
+    """整卡近纯色（空白/纯灰）→ 视为生成失败。阈值 8，实测正常整卡 std 远大于此。"""
+    try:
+        g = Image.open(png_path).convert('L').resize((64, 64))
+        return ImageStat.Stat(g).stddev[0] < 8
+    except Exception:
+        return True
+
+
+def resample_to_canvas(png_path):
+    """就地重采样到精确 1920×1080（等比 cover + 居中裁切，不变形），过 validate_ten_view 尺寸门。"""
+    with Image.open(png_path) as im:
+        fit = ImageOps.fit(im.convert('RGB'), (CANVAS_W, CANVAS_H), Image.LANCZOS,
+                           centering=(0.5, 0.5))
+        fit.save(png_path, 'PNG')
+    return (CANVAS_W, CANVAS_H)
+
+
+# ---------------------------------------------------------------- 验收门（按子模式分流）
+def gate_ok(meta, min_width, require_via):
+    """返回 (是否达标, 问题列表)。meta = {via, width, blank, src, http}。"""
+    problems = []
+    if require_via and meta.get('via') and 'agnes-image' not in str(meta['via']):
+        problems.append(f"上游被换：via={meta['via']!r}（期望含 agnes-image）")
+    if meta.get('blank'):
+        problems.append("整卡近纯色（空白/生成失败）")
+    if (meta.get('width') or 0) < min_width:
+        problems.append(f"输出宽度 {meta.get('width')} < {min_width}（降级档/尺寸不足）")
+    return (not problems), problems
+
+
+def _agnes_family(meta, backend):
+    """是否 agnes 系（只有 agnes 的 1312 降级档会崩布局，需要 1900 门 + 换桶）。"""
+    via = str(meta.get('via') or '')
+    prof = str(backend.get('engine') or '')
+    model = str(backend.get('model_id') or '')
+    return ('agnes-image' in via) or ('agnes' in prof.lower()) or ('agnes' in model.lower())
+
+
+def _make_meta(data, tmp_path, src):
+    gw = data.get('_gateway') or {}
+    via = gw.get('via', '')
+    try:
+        w, h = Image.open(tmp_path).size
+    except Exception:
+        w, h = 0, 0
+    return {'via': via, 'width': w, 'height': h, 'blank': _blank(tmp_path),
+            'src': src, 'cost_sec': gw.get('cost_sec')}
+
+
+def generate_one(prompt, ref_path, backend, mode, attempts=3, tmp_dir=None):
+    """跑一个子模式（含换桶）。返回 (ok, 达标图路径, 元信息含尝试次数/宽度/via, 全部问题)。
+
+    - mode='img2img'：agnes 系要求宽度 ≥1900（1312 判废换桶）；非 agnes 放宽 ≥1000。
+    - mode='txtonly'：要求宽度 ≥1000（用户实测 1312 即合格品，不换桶判废）。
+    """
+    tmp_dir = tmp_dir or os.path.dirname(ref_path or '.') or '.'
+    os.makedirs(tmp_dir, exist_ok=True)
+    tmp_path = os.path.join(tmp_dir, f'_direct_{mode}_tmp.png')
+    last_meta, last_problems, tried = {}, [], 0
+    n_variants = max(1, attempts) if mode == 'img2img' else 1  # 纯文本 1312 合格，不需换桶
+    for i, variant in enumerate(bucket_variants(prompt, n_variants)):
+        tried += 1
+        payload_ref = ref_path if mode == 'img2img' else None
+        try:
+            data = _post_raw(variant, f"{CANVAS_W}x{CANVAS_H}", payload_ref, backend)
+        except Exception as e:
+            last_problems = [f"请求失败：{type(e).__name__}: {str(e)[:120]}"]
+            continue
+        raw, src = _image_bytes(data, tmp_path)
+        if not raw:
+            last_problems = ["响应里没有可用图片（saved / data 均为空）"]
+            continue
+        with open(tmp_path, 'wb') as f:
+            f.write(raw)
+        meta = _make_meta(data, tmp_path, src)
+        meta['attempt'] = i + 1
+        is_agn = _agnes_family(meta, backend)
+        min_w = (1900 if is_agn else 1000) if mode == 'img2img' else 1000
+        # via 校验只用于「请求 agnes 却被网关偷偷换成 pollinations/智谱」这类背叛：
+        # 仅当本链路确实期望 agnes（via 或 model 含 agnes）时才要求 via 含 agnes-image。
+        # 明确选的非 agnes 引擎（ark/openai）返回自己的 via（如 ark-v1）是正常，必须放行；
+        # 直连/其他引擎无 via 字段时也跳过。
+        require_via = is_agn and bool(meta.get('via'))
+        ok, problems = gate_ok(meta, min_w, require_via)
+        meta['min_width'], meta['agnes_family'] = min_w, is_agn
+        last_meta, last_problems = meta, problems
+        print(f"    [{mode} 尝试 {i+1}/{n_variants}] via={meta.get('via')!r} "
+              f"宽={meta.get('width')} 空白={meta.get('blank')} 门={ok}"
+              + ("" if ok else f" ({'; '.join(problems)})"), flush=True)
+        if ok:
+            return True, tmp_path, meta, []
+    return False, None, last_meta, last_problems
+
+
+# ---------------------------------------------------------------- 主流程
+def run_direct(asset_path, force=False, profile=None, outfit=None, attempts=3):
+    """执行自动档。成功写 ten-view.v1.png + 副本 + meta，返回 0；全链失败返回 2。"""
+    asset_path = os.path.abspath(asset_path)
+    if not os.path.exists(asset_path):
+        print(f"ERR: 找不到 asset.json: {asset_path}")
+        return 1
+    with open(asset_path, 'r', encoding='utf-8') as f:
+        asset = json.load(f)
+    oid = outfit or next(iter(asset.get('outfits', {}) or {'default': 1}), 'default')
+    asset_dir = os.path.join(os.path.dirname(asset_path), oid)
+    os.makedirs(asset_dir, exist_ok=True)
+    char_name = asset.get('name', os.path.basename(os.path.dirname(asset_path)))
+
+    backend = _resolve_image_backend(profile)
+    if backend['ref_style'] == 'comfyui':
+        print("direct 自动档不支持 comfyui_local（无 via / 换桶语义）；交上层回退 composite")
+        return 2
+    if not backend.get('api_key') and not _is_local_gateway(backend['api_base']):
+        print(f"ERR: 缺少 {profile or backend['engine']} 的 API Key（本机网关免 key）")
+        return 1
+
+    spec = derive_spec(asset)
+    face_ref = find_confirmed_view(asset_dir, 'face-front')
+    print(f"角色: {char_name}  | profile={profile or backend['engine']} "
+          f"| api_base={backend['api_base']} | model={backend['model_id']}", flush=True)
+    print(f"  定妆图锚: {os.path.basename(face_ref) if face_ref else '未找到（图生图将跳过，直入纯文本）'}",
+          flush=True)
+
+    out1 = os.path.join(asset_dir, 'ten-view.v1.png')
+    out2 = os.path.join(asset_dir, 'ten-view-studio.v1.png')
+    meta_path = os.path.join(asset_dir, 'ten-view-direct.json')
+    t0 = time.time()
+    records = []
+
+    # ① 图生图优先（带 face-front 定妆图锁身份，比纯文字更稳，用户 2026-11-10 定）
+    if face_ref:
+        p_img = build_prompt(asset, spec, 'img2img')
+        print(f"① 图生图（带定妆图，prompt {len(p_img)} 字符）", flush=True)
+        ok, tmp, meta, probs = generate_one(p_img, face_ref, backend, 'img2img',
+                                            attempts=attempts, tmp_dir=asset_dir)
+        records.append({'mode': 'img2img', 'ok': ok, **meta, 'problems': probs})
+        if ok:
+            resample_to_canvas(tmp)
+            with open(tmp, 'rb') as f:
+                buf = f.read()
+            Path(out1).write_bytes(buf)
+            Path(out2).write_bytes(buf)
+            _write_meta(meta_path, 'img2img', records, char_name)
+            print(f"✓ 图生图达标（第 {meta.get('attempt')} 次"
+                  f"{'即命中' if meta.get('attempt') == 1 else '换桶救回'}）→ {out1} "
+                  f"{time.time()-t0:.0f}s", flush=True)
+            return 0
+        print(f"  → 图生图未达标，降 ② 纯文本：{'; '.join(probs[:2])}", flush=True)
+    else:
+        records.append({'mode': 'img2img', 'ok': False,
+                        'problems': ['未找到 face-front 定妆图，跳过图生图']})
+
+    # ② 纯文本兜底（CHARACTER SOURCE 从 asset.json 动态生成，不传 image）
+    p_txt = build_prompt(asset, spec, 'txtonly')
+    print(f"② 纯文本（不传图，CHARACTER SOURCE 动态生成，prompt {len(p_txt)} 字符）", flush=True)
+    ok, tmp, meta, probs = generate_one(p_txt, None, backend, 'txtonly',
+                                        attempts=attempts, tmp_dir=asset_dir)
+    records.append({'mode': 'txtonly', 'ok': ok, **meta, 'problems': probs})
+    if ok:
+        resample_to_canvas(tmp)
+        with open(tmp, 'rb') as f:
+            buf = f.read()
+        Path(out1).write_bytes(buf)
+        Path(out2).write_bytes(buf)
+        _write_meta(meta_path, 'txtonly', records, char_name)
+        print(f"✓ 纯文本兜底达标（第 {meta.get('attempt')} 次）→ {out1} "
+              f"{time.time()-t0:.0f}s", flush=True)
+        return 0
+
+    # ③ 全链未达标 → 退出码 2，由 character-refs.mjs gen-direct 回退 composite。
+    _write_meta(meta_path, 'failed→composite', records, char_name)
+    print(f"⚠ 自动档图生图+纯文本均未达标（{time.time()-t0:.0f}s）；交上层回退代码拼接 composite",
+          flush=True)
+    for r in records:
+        if r.get('problems'):
+            print(f"   - {r['mode']}: {'; '.join(r['problems'][:2])}", flush=True)
+    return 2
+
+
+def _write_meta(meta_path, final_mode, records, char_name):
+    try:
+        Path(meta_path).write_text(json.dumps({
+            'generator': 'studio_direct', 'character': char_name,
+            'final_mode': final_mode, 'records': records,
+            'canvas': [CANVAS_W, CANVAS_H], 'parts': False,
+        }, ensure_ascii=False, indent=1), encoding='utf-8')
+    except Exception as e:
+        print(f'(写 meta 失败，不影响出图): {e}', flush=True)
+
+
+def main():
+    ap = argparse.ArgumentParser(prog='studio_direct.py')
+    ap.add_argument('asset', help='character-refs 生成的 asset.json 路径')
+    ap.add_argument('--force', action='store_true', help='显式重跑（direct 恒重出整卡，此参数保留兼容上层）')
+    ap.add_argument('--profile', default=None, help='出图 profile（config/models.json 的 image_profile）')
+    ap.add_argument('--outfit', default=None, help='造型 id，缺省取 asset.json 第一个（通常 default）')
+    ap.add_argument('--attempts', type=int, default=3, help='图生图换桶最多尝试次数，默认 3')
+    args = ap.parse_args()
+    rc = run_direct(args.asset, force=args.force, profile=args.profile,
+                    outfit=args.outfit, attempts=args.attempts)
+    raise SystemExit(rc)
+
+
+if __name__ == '__main__':
+    main()

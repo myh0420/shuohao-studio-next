@@ -361,6 +361,11 @@ const USAGE = `character-refs.mjs —— 角色参考图
   gen-studio <asset.json> [--force] [--concurrency N] [--only left|mid|expr|macro|back] [--profile agnes|ark|openai|comfyui_local]
       十视图「成功逻辑版」：分格生成+代码拼贴+锚图驱动（右区六格统一正面只换表情）；
       读 asset.json 出图，需 AGNES_API_KEY。默认推荐；与 gen ten-view / compose 并行。
+  gen-direct <asset.json> [--force] [--outfit id] [--profile <p>] [--attempts N]
+      十视图「直接生成（自动档）」：整卡一次出图，省请求（1~3 次 vs 分格 ~18 次）。
+      图生图优先（带 face-front 定妆图锁身份，1923 合格 / 1312 换桶）→ 纯文本兜底 →
+      全链未达标自动回退 gen-studio 保底。布局分区由强 prompt 约束，只产整卡不产 parts/。
+      --attempts：图生图换桶最多尝试次数（默认 3）。默认 profile=media-gateway-image(8788)。
   confirm <asset.json> [--outfit id]       确认锚点
   check <asset.json> [--outfit id]         检查门与过期；有问题 exit 1
   render <asset.json>... [--out report.html] [--lang 代码] [--ui ui.json]
@@ -712,6 +717,52 @@ async function main(argv) {
     if (r.status !== 0) throw new Error(`gen-studio 未完整生成（exit ${r.status}）；逐格成败见上方日志，常见原因：接口超时、Key 失效或 Pillow 缺失`);
     console.log(`✓ ${asset.name} · ${oid}：十视图（成功逻辑版）已生成到 ${join(dir, oid)}（下游 loadCharRefs 读取 default/ten-view.v1.png）`);
     return;
+  }
+
+  if (cmd === 'gen-direct') {
+    // 十视图「直接生成（自动档）」：整卡一次出图（图生图优先 → 纯文本兜底），
+    // 只发 1~3 次请求而不是 composite 的 ~18 次。方案见 studio_direct.py。
+    // 自动档全链未达标（studio_direct.py 退出码 2）时，自动回退 gen-studio 代码拼接保底，
+    // 上层（webapp ⑥）只看到一步、契约不变。
+    const [p] = posArgs(rest);
+    if (!p) throw new Error('用法：gen-direct <asset.json> [--force] [--outfit id] [--profile agnes|media-gateway-image|ark|openai] [--attempts N]');
+    const dir = dirname(resolve(p));
+    const asset = readJson(p);
+    const outfit = asset.outfits[oid];
+    if (!outfit) throw new Error(`没有造型 ${oid}`);
+    const py = process.env.PYTHON || 'python3';
+    const pyArgs = [join(dirname(fileURLToPath(import.meta.url)), 'studio_direct.py'), p];
+    if (rest.includes('--force')) pyArgs.push('--force');
+    if (oid) pyArgs.push('--outfit', oid);
+    const prof = flag(rest, '--profile');
+    if (prof) pyArgs.push('--profile', prof);
+    const attempts = flag(rest, '--attempts');
+    if (attempts) pyArgs.push('--attempts', attempts);
+    const env = { ...process.env };
+    const r = spawnSync(py, pyArgs, { encoding: 'utf8', timeout: 20 * 60_000, shell: false, env });
+    if (r.stdout) process.stdout.write(r.stdout);
+    if (r.stderr) process.stderr.write(r.stderr);
+    if (r.status === 0) {
+      console.log(`✓ ${asset.name} · ${oid}：十视图【直接生成】完成到 ${join(dir, oid)}（下游读取 ${oid}/ten-view.v1.png）`);
+      return;
+    }
+    if (r.status === 2) {
+      // 自动档未达标 → 回退代码拼接（保底）。复用与 gen-studio 完全相同的调用，保证回退产物一致。
+      console.log('↩ 直接生成未达标，自动回退代码拼接（gen-studio 分格 + 拼贴）保底…');
+      const fbArgs = [join(dirname(fileURLToPath(import.meta.url)), 'studio_tenview.py'), p];
+      if (rest.includes('--force')) fbArgs.push('--force');
+      if (oid) fbArgs.push('--outfit', oid);
+      if (prof) fbArgs.push('--profile', prof);
+      const conc = flag(rest, '--concurrency');
+      if (conc) fbArgs.push('--concurrency', conc);
+      const fb = spawnSync(py, fbArgs, { encoding: 'utf8', timeout: 20 * 60_000, shell: false, env });
+      if (fb.stdout) process.stdout.write(fb.stdout);
+      if (fb.stderr) process.stderr.write(fb.stderr);
+      if (fb.status !== 0) throw new Error(`gen-direct 自动档未达标，且回退 gen-studio 也失败（exit ${fb.status}）`);
+      console.log(`✓ ${asset.name} · ${oid}：回退【代码拼接】十视图完成到 ${join(dir, oid)}`);
+      return;
+    }
+    throw new Error(`gen-direct 配置/输入错误（exit ${r.status}）；详见上方日志`);
   }
 
   if (cmd === 'confirm') {

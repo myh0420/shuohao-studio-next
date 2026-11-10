@@ -675,6 +675,13 @@ def _S9_cast(ctx):
     warnings = ctx.warnings
     if _stage_on("assets_chars"):
         # ⑥ character-refs 十视图圣经卡（需要 agnes key）
+        # 十视图模式：composite=代码拼接(默认，稳、可单格补跑)；direct=直接生成(自动档，
+        #   图生图优先→纯文本兜底→脚本内自动回退 composite，省请求 18→1~3)。
+        #   direct 由 studio_direct.py 内部保证失败回退，上层命令链与补跑契约完全不变。
+        _tv_mode = str(cfg.get("ten_view_mode") or "composite").strip().lower()
+        if _tv_mode not in ("composite", "direct"):
+            _tv_mode = "composite"
+        _tv_cmd = "gen-direct" if _tv_mode == "direct" else "gen-studio"
         cast_dir = output_path / "cast"
         if has_agnes:
             cast_dir.mkdir(parents=True, exist_ok=True)
@@ -866,7 +873,7 @@ def _S9_cast(ctx):
                         # （含表情区 expr1-6 / 左区 / 微距），解决「改了设定或旧图错，重跑 ⑥ 但
                         # 格子已被差量跳过 → 表情区域还是原来的错图」。普通重启顺带跑到则不加，
                         # 保留已有成卡（避免无谓重出）。
-                        _tv_args = [NODE, mjs, "gen-studio", asset_path, "--profile", img_profile]
+                        _tv_args = [NODE, mjs, _tv_cmd, asset_path, "--profile", img_profile]
                         if _stage_requested("assets_chars"):
                             _tv_args.append("--force")
                         run(f"⑥ten-view-{char_name}", _tv_args, strict=False, timeout=2400)
@@ -900,9 +907,12 @@ def _S9_cast(ctx):
                             env["TEN_VIEW_REFS"] = str(cfg.get("ten_view_refs") or "both")
                             time.sleep(20)
                             if _studio_tv.exists() and _img_ok:
-                                # gen-studio 不带 --force：已有格全部 skip，只画缺失格，最后重拼成卡
-                                run(f"⑥补跑-{char_name}(ten-view·studio)", [NODE, mjs, "gen-studio", asset_path,
-                                    "--profile", img_profile], strict=False, timeout=2400)
+                                # gen-studio 不带 --force：已有格全部 skip，只画缺失格，最后重拼成卡。
+                                # direct 模式下这里走 gen-direct：整卡重出（无分格概念，脚本内部
+                                # 图生图→纯文本→回退 composite），补跑检测仍只看 ten-view.v1.png。
+                                run(f"⑥补跑-{char_name}(ten-view·{'direct' if _tv_mode == 'direct' else 'studio'})",
+                                    [NODE, mjs, _tv_cmd, asset_path, "--profile", img_profile],
+                                    strict=False, timeout=2400)
                             else:
                                 # studio 不可用才退回旧单图生成（只跑一次）
                                 run(f"⑥补跑-{char_name}(ten-view)", [NODE, mjs, "gen", asset_path, "ten-view"],

@@ -312,7 +312,7 @@ _PIPELINE_CFG_KEYS = [
     "default_resolution", "default_duration_seconds", "skip_scene_props",
     "skip_video_generation", "skip_drift_qc", "force_restage", "video_grade",
     "episode_grade", "video_first_frame", "character_full_turn_views",
-    "ten_view_refs", "https_proxy",
+    "ten_view_refs", "ten_view_mode", "https_proxy",
     # 漂移检测（⑩）预算：按规模动态算的基础上允许手动覆盖
     "drift_qc_timeout", "drift_qc_concurrency", "drift_qc_per_check_timeout",
     "drift_qc_api_base", "drift_qc_model",
@@ -1177,6 +1177,12 @@ DEFAULT_CONFIG = {
     # / face（只挂 face-front：脸/发型/发饰锁最死，但全身人的下装鞋履背面会失去参照）
     # / front（只挂 front-full：衣服最稳，发饰和脸容易各区不一致）。
     "ten_view_refs": "both",
+    # ⑥ 十视图生成模式（配置页「十视图模式」下拉）：
+    #   composite（默认） 分格生成 + 代码拼贴 + 锚图驱动（稳、可 --only 单格补跑，~18 次请求/角色）
+    #   direct            直接生成自动档（整卡一次出图）：图生图优先（带 face-front 定妆图锁身份，
+    #                     1923 合格 / 1312 换桶）→ 纯文本兜底 → 全链失败自动回退 composite 保底。
+    #                     请求数 18→1~3，但失去单格补跑能力、仅 agnes 系稳；失败前会先烧 1~3 次。
+    "ten_view_mode": "composite",
     # ⑩ 漂移检测预算（可选覆盖，不填则按比对组数动态计算）：
     # drift_qc_concurrency       并发比对数（默认 3）
     # drift_qc_per_check_timeout 单组比对超时秒数（默认 60）

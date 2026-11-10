@@ -386,6 +386,24 @@
         </div>
 
         <div class="card">
+          <div class="card-title">🖼️ 十视图模式（⑥ 圣经卡）</div>
+          <div class="form-group">
+            <label class="form-label">生成方式</label>
+            <select class="form-select" id="cfgTenViewMode">
+              <option value="composite">代码拼接（稳，默认，可单格补跑）</option>
+              <option value="direct">直接生成（自动档：图生图优先，省请求）</option>
+            </select>
+            <div class="form-hint">
+              <b>代码拼接</b>：分格生成 + 拼贴，锚图锁脸、坏一格只重出一格，最稳，约 18 次出图/角色（默认）。<br>
+              <b>直接生成</b>：整卡一次出图（图生图带定妆图锁身份 → 纯文本兜底 → 失败自动回退代码拼接），
+              请求数降到约 1~3 次/角色；代价：不能单格补跑、仅 agnes 系稳定、未达标前会先烧 1~3 次请求。
+              下游（漂移检测 / 分镜 / 关键帧）消费方式完全不变。
+            </div>
+          </div>
+          <button class="btn btn-primary" onclick="saveConfig()">💾 保存配置</button>
+        </div>
+
+        <div class="card">
           <div class="card-title">📁 项目路径</div>
           <div class="form-group">
             <label class="form-label">项目根目录</label>
