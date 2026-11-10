@@ -127,13 +127,18 @@ export async function cmdScan(args) {
   if (tasks.length === 0) bad('没有可检任务（帧/角色映射为空）');
 
   const results = new Array(tasks.length);
+  // 稳定总数：worker 会 shift() 消耗 tasks，tasks.length 在运行中会递减；
+  // 必须在启动前固化，供逐组进度行 [done/total] 与 webapp 算百分比/ETA 使用。
+  const total = tasks.length;
   let done = 0;
   const worker = async () => {
     while (tasks.length) {
       const t = tasks.shift();
       const idx = t._idx;
       done++;
-      process.stdout.write(`  [${done}] ${t.name} × ${t.cn} … `);
+      // [done/total] 是 webapp job_runtime 识别的结构化进度标记（_QC_PROGRESS_RE），
+      // 同时对人可读。total 恒定，done 单调递增到 total（含 dryRun/error 分支）。
+      process.stdout.write(`  [${done}/${total}] ${t.name} × ${t.cn} … `);
       const r = await runQC({ mode: backend, frame: t.frame, bible: t.bible, charName: t.cn, dryRun });
       if (r.dryRun) { console.log(`[dry-run ${r.backend}]`); results[idx] = { frame: t.name, charName: t.cn, dryRun: true, backend: r.backend }; continue; }
       if (r.error) { console.log('失败：' + r.error); results[idx] = { frame: t.name, charName: t.cn, error: r.error }; continue; }

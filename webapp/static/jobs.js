@@ -169,6 +169,33 @@ function _resetProgressLog(text) {
   log.scrollTop = log.scrollHeight;
 }
 
+// ⑩ 漂移检测进度条：后端 job.progress 由 run_checked 逐行解析 QC 脚本的
+// "[done/total]" 行实时回填（{label,done,total,percent,eta,elapsed}）。
+// 纯函数、无 DOM 副作用，只在任务仍 running 且有 progress 时渲染，任务一结束
+// job.status 不再是 running → 进度条自动消失（不会残留一个假的 87%）。
+function qcProgressHtml(job) {
+  if (!job || job.status !== 'running' || !job.progress) return '';
+  const p = job.progress;
+  const total = Number(p.total) || 0;
+  const done = Number(p.done) || 0;
+  if (total <= 0) return '';
+  const pct = Math.max(0, Math.min(100, Number(p.percent) || 0));
+  const label = esc(p.label || '检测进度');
+  const eta = esc(p.eta || '');
+  const elapsed = Number(p.elapsed) || 0;
+  const mm = Math.floor(elapsed / 60), ss = elapsed % 60;
+  const elapsedTxt = mm > 0 ? `${mm}分${String(ss).padStart(2, '0')}秒` : `${ss}秒`;
+  return `<div class="qc-progress" style="grid-column:1/-1;margin-top:2px;" role="progressbar" aria-valuenow="${pct}" aria-valuemin="0" aria-valuemax="100" aria-label="${label}">
+      <div style="display:flex;justify-content:space-between;align-items:baseline;font-size:12px;margin-bottom:5px;">
+        <span style="color:var(--text1);font-weight:600;">⟳ ${label}</span>
+        <span style="color:var(--accent2);font-variant-numeric:tabular-nums;">${done}/${total} · ${pct}% · 已用 ${elapsedTxt} · ${eta}</span>
+      </div>
+      <div style="height:9px;background:var(--surface2);border:1px solid var(--border);border-radius:5px;overflow:hidden;">
+        <div style="height:100%;width:${pct}%;background:linear-gradient(90deg,var(--accent),var(--accent2));transition:width .45s ease;"></div>
+      </div>
+    </div>`;
+}
+
 function _plogRows(job) {
   const rows = (job.steps || []).map(s => {
     // 每步显示其自身的开始/结束时间（不用 new Date()，否则所有环节同一时刻且随轮询跳动）
@@ -177,7 +204,13 @@ function _plogRows(job) {
     const et = hh(s.finished_at || s.ts);
     const tstr = (s.status === 'running') ? `${st || '--:--:--'} ⟳ 进行中` : `[${st}~${et || st}]`;
     if (s.status === 'ok') return { text: `${tstr} ✓ ${s.name}`, cls: 'ok' };
-    if (s.status === 'running') return { text: `${tstr} ${s.name} 运行中...`, cls: '' };
+    if (s.status === 'running') {
+      // 长步骤（⑩ 漂移检测）实时进度：只附到 label 对得上的那一步，避免串台。
+      const p = job.progress;
+      const tail = (p && job.status === 'running' && p.label && s.name === p.label && Number(p.total) > 0)
+        ? ` · ${p.done}/${p.total} (${p.percent}%) · ${p.eta || ''}` : '';
+      return { text: `${tstr} ${s.name} 运行中...${tail}`, cls: '' };
+    }
     if (s.status === 'fail' || s.status === 'timeout' || s.status === 'error') {
       const err = (s.stderr || '').split('\n')[0].slice(0, 80);
       return { text: `${tstr} ✗ ${s.name} ${err}`, cls: 'fail' };
@@ -371,7 +404,8 @@ function refreshDetail(job) {
       <div><span style="color:var(--text2)">状态：</span>${job.status === 'done' ? '✓ 完成' : job.status === 'running' ? '⟳ 运行中' : job.status === 'cancelled' ? '⏹ 已取消' : '✗ 失败'}</div>
       <div><span style="color:var(--text2)">开始时间：</span>${job.started_at}</div>
       <div><span style="color:var(--text2)">结束时间：</span>${job.finished_at || '—'}</div>
-      <div><span style="color:var(--text2)">产出目录：</span>${job.output || '—'}</div>`;
+      <div><span style="color:var(--text2)">产出目录：</span>${job.output || '—'}</div>
+      ${qcProgressHtml(job)}`;
   if (st && statusHtml !== _detailStatusHtml) { st.innerHTML = statusHtml; _detailStatusHtml = statusHtml; }
   const tree = document.getElementById('detailTreeBox');
   const treeHtml = jobTreeBlock(job);
@@ -616,6 +650,7 @@ async function showJobDetail(jid) {
           <div><span style="color:var(--text2)">开始时间：</span>${job.started_at}</div>
           <div><span style="color:var(--text2)">结束时间：</span>${job.finished_at || '—'}</div>
           <div><span style="color:var(--text2)">产出目录：</span>${job.output || '—'}</div>
+          ${qcProgressHtml(job)}
         </div>
         <div id="detailTreeBox">${jobTreeBlock(job)}</div>
         ${job.config ? jobConfigBlock(job.config) : ''}

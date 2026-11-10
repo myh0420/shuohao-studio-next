@@ -1148,7 +1148,10 @@ def _S15_qc(ctx):
             else:
                 env.pop("CQ_BACKENDS", None)
                 chain_txt = vision_spec["name"]
-            run("⑩漂移检测", qc_args, timeout=drift_timeout)
+            # progress_label 让 run_checked 逐行读 character-qc.mjs 的 "[done/total]" 行，
+            # 实时回填 job["progress"]（百分比 + ETA）给前端进度条；不影响 stdout 落盘。
+            run("⑩漂移检测", qc_args, timeout=drift_timeout,
+                progress_label="⑩漂移检测")
             steps[-1]["stdout"] = (steps[-1].get("stdout") or "") + f"\n（后端 {chain_txt} / 超时预算 {drift_timeout}s：{total_checks or '?'} 组比对 ÷ 并发 {drift_conc} × {per_check}s/组 + 冗余）"
             # ── 闭环 A：fail 帧按定妆图重出 → 只复检这些帧 → 合并回主结果 ──
             try:

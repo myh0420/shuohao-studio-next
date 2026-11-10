@@ -14,6 +14,7 @@ jobs 分裂成两份状态。这里的默认值让模块可独立 import 单测�
 取消检查一律视为「未取消」，_job_gate_log_dir 返回空串。
 """
 import os
+import re
 import subprocess
 import threading
 import time
@@ -217,12 +218,70 @@ def _job_worker_alive(job):
     return bool(th is not None and getattr(th, "is_alive", lambda: False)())
 
 
-def run_checked(job_id, args, timeout=300, env=None, cwd=None):
+# ── 长步骤结构化进度（当前用于 ⑩ 漂移检测）───────────────────────────────
+# QC 脚本 character-qc.mjs 每比对完一组打印 " [45/360] 帧 × 角色 … ok"，
+# run_checked 逐行读到后交给 _publish_progress 写成 job["progress"]，前端轮询
+# /api/job 即可显示进度条 + 百分比 + 预计剩余时间，不用再干等几十分钟。
+_QC_PROGRESS_RE = re.compile(r"\[(\d+)\s*/\s*(\d+)\]")
+
+
+def _fmt_eta(seconds):
+    """把秒数格式化成简短中文时长：'约 18 分 30 秒' / '不到 1 分钟'。"""
+    seconds = int(max(0, seconds))
+    if seconds < 60:
+        return "不到 1 分钟" if seconds > 5 else "即将完成"
+    if seconds < 3600:
+        m, s = divmod(seconds, 60)
+        return f"约 {m} 分" + (f" {s} 秒" if s >= 10 else "")
+    h, rem = divmod(seconds, 3600)
+    m = rem // 60
+    return f"约 {h} 小时" + (f" {m} 分" if m else "")
+
+
+def _publish_progress(job_id, label, done, total, started_at):
+    """把一组进度写进 job["progress"]（顶层非下划线 → 随 GET /api/job 返回前端）。
+
+    **只能由 run_checked 主线程调用**：drain 子线程里只做 readline + 正则匹配、
+    把 (done,total) 暂存到局部容器，避免子线程直接写 job 字典与 cb() 写盘竞态。
+    无锁直读 jobs._cache 引用、原地覆盖单个 progress 键（与 _beat_job 同模式）：
+    run_checked 可能处在已持 jobs_lock 的调用栈里，再取锁会自锁。
+    ETA 用墙钟：elapsed/(done) × (total-done)，首组样本少时自动收敛。
+    """
+    if not job_id:
+        return
+    try:
+        cache = getattr(jobs, "_cache", jobs)
+        j = cache.get(job_id)
+        if j is None:
+            return
+        done = max(0, int(done))
+        total = max(0, int(total))
+        pct = int(done * 100 / total) if total > 0 else 0
+        elapsed = max(0.001, time.monotonic() - started_at)
+        rate = done / elapsed if done > 0 else 0.0          # 组/秒
+        eta = _fmt_eta((total - done) / rate) if rate > 0 and total > done else "即将完成"
+        j["progress"] = {
+            "label": label or "",
+            "done": done,
+            "total": total,
+            "percent": min(100, pct),
+            "eta": eta,
+            "elapsed": int(elapsed),
+        }
+    except Exception:
+        pass
+
+
+def run_checked(job_id, args, timeout=300, env=None, cwd=None, progress_label=None):
     """可被用户停止的子进程执行器，返回 subprocess.CompletedProcess。
 
     取消 → 抛 _PipelineCancelled；超时 → 抛 subprocess.TimeoutExpired（与旧
     subprocess.run 一致）。用后台线程读管道，避免输出写满管道时阻塞、
     同时主循环仍能响应取消。
+
+    progress_label 非空时（当前仅 ⑩ 漂移检测）：stdout 改逐行读、匹配子进程打印的
+    "[done/total]" 进度行，把最新进度回填到 job["progress"] 供前端显示进度条。
+    不传时行为与旧版逐字一致（stream.read() 一次性读），其余几十个步骤零扰动。
     """
     job_id = job_id or _current_job_id()
     if _job_cancelled(job_id):
@@ -245,10 +304,27 @@ def run_checked(job_id, args, timeout=300, env=None, cwd=None):
     )
     _register_proc(job_id, proc)
     out_buf, err_buf = [], []
+    # 进度态：drain 子线程只写这个局部字典的 (done,total) 两个键，主线程轮询时
+    # 读到再调 _publish_progress 回填 job。绝不在子线程碰 job 字典——cb() 在主线程
+    # 持 jobs_lock 写 steps 并 _save_job，子线程并发改 job 会 dictionary changed size。
+    # 不启用进度时 progress_state 恒为空，_drain 走原 stream.read() 分支。
+    progress_state = {}
+    _progress_on = bool(progress_label)
 
-    def _drain(stream, buf):
+    def _drain(stream, buf, for_progress=False):
         try:
-            buf.append(stream.read())
+            if for_progress:
+                # 逐行读：readline 遇 \n 即返回，不必等子进程退出；子进程每比对完
+                # 一组 flush 一行 "[45/360] …"，这里就能近乎实时拿到进度。
+                for line in iter(stream.readline, ""):
+                    buf.append(line)
+                    m = _QC_PROGRESS_RE.search(line)
+                    if m:
+                        # 单键赋值，GIL 下原子；主线程只读、覆盖式写，无需加锁。
+                        progress_state["done"] = m.group(1)
+                        progress_state["total"] = m.group(2)
+            else:
+                buf.append(stream.read())
         except Exception:
             pass
         finally:
@@ -257,10 +333,12 @@ def run_checked(job_id, args, timeout=300, env=None, cwd=None):
             except Exception:
                 pass
 
-    threads = [threading.Thread(target=_drain, args=(proc.stdout, out_buf), daemon=True),
-               threading.Thread(target=_drain, args=(proc.stderr, err_buf), daemon=True)]
+    threads = [threading.Thread(target=_drain, args=(proc.stdout, out_buf, _progress_on), daemon=True),
+               threading.Thread(target=_drain, args=(proc.stderr, err_buf, False), daemon=True)]
     for t in threads:
         t.start()
+    _progress_t0 = time.monotonic()   # ETA 墙钟起点，仅进度步骤使用
+    last_progress_key = None          # 上次回填的 (done,total)，避免重复写
     cancelled = False
     timed_out = False
     deadline = time.monotonic() + (timeout or 300)
@@ -284,6 +362,16 @@ def run_checked(job_id, args, timeout=300, env=None, cwd=None):
             if _now - last_beat >= BEAT_INTERVAL:
                 _beat_job(job_id)
                 last_beat = _now
+            # 主线程回填进度：drain 子线程只更新局部 progress_state，这里读它并写
+            # job["progress"]。有变化才写，节流到进度真前进时，避免每 0.3s 覆盖。
+            if _progress_on and progress_state:
+                _key = (progress_state.get("done"), progress_state.get("total"))
+                if _key != last_progress_key:
+                    last_progress_key = _key
+                    _publish_progress(job_id, progress_label,
+                                      progress_state.get("done", 0),
+                                      progress_state.get("total", 0),
+                                      _progress_t0)
             time.sleep(0.3)
         try:
             proc.wait(timeout=10)
@@ -291,6 +379,13 @@ def run_checked(job_id, args, timeout=300, env=None, cwd=None):
             pass
         for t in threads:
             t.join(timeout=2)
+        # drain 读完管道后补一次最终回填：进程快速结束（最后几行进度还没被主循环
+        # 轮询到）时，也能把最终 done/total 显示出来，不会停在中间百分比。
+        if _progress_on and progress_state:
+            _publish_progress(job_id, progress_label,
+                              progress_state.get("done", 0),
+                              progress_state.get("total", 0),
+                              _progress_t0)
     finally:
         _unregister_proc(job_id, proc)
     stdout = "".join(out_buf)

@@ -347,6 +347,13 @@ done
 > **2026-11-04 起流水线已全自动**：⑩门会自动聚合各集 `frames/E*/manifest.json` 生成
 > `frames/qc-manifest.json`、注入 `CQ_API_BASE/MODEL/KEY`（agnes-2.5-flash vision）、
 > 按比对规模动态算看门狗超时、并发 3 跑——不需要手动跑下面这些命令。
+>
+> **2026-11-10 起有实时进度**：⑩ 是整条流水线最长的步骤（几百组 VLM 比对，可达 1~2 小时），
+> 现在任务详情弹窗顶部与新建任务页进度日志会显示 `已完成/总组数 · 百分比 · 已用时长 · 预计剩余`，
+> 逐组刷新，不用再干等。原理：`character-qc.mjs` 每组打印 `[45/360] 帧 × 角色 …`，
+> `webapp/job_runtime.py::run_checked` 的 `progress_label` 模式逐行读并解析，主线程回填 `job["progress"]`
+> 供前端轮询（进度写入与 `cb()` 写 steps 都在主线程，无并发竞态；不传 `progress_label` 的其余步骤零扰动）。
+> 进度写入同时兼做看门狗心跳，受控长子进程不会再因 45 分钟无进度被误杀。
 
 ```bash
 # 手动批量扫描（可用参数：--concurrency N 并发数；--manifest-only 只扫 manifest 里有的帧，
