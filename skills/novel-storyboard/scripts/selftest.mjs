@@ -24,6 +24,7 @@ import {
   h3CutSlices,
   h3CutTime,
   h3Remainder,
+  aliasCharRefsWithIds,
   loadRecipes,
   parseCardFields,
   paramsOf,
@@ -124,6 +125,85 @@ eq(gateReport(FIXTURE, CTX).length, 19, '十九道门（含可选 char-refs 门�
   ok(gates.find((g) => g.id === 'coverage').detail.includes('跳过'), '跳过要明说，不静默');
 }
 
+/* ---------------- char-refs 门：编号 id ↔ 中文名卡（门没锁事故回归） ----------------
+ * FIXTURE 的 cut.characters 是编号 C01~C04；asset.json 的 name 是中文名。
+ * 旧实现只按中文名建 key → 门把所有含人镜头误报成「缺圣经卡」。
+ * 修复：aliasCharRefsWithIds 给 Map 追加编号别名，三处消费点一起命中。
+ */
+function nameCards(over = {}) {
+  // 模拟 loadCharRefs 的原始结果：只有中文名 key
+  return new Map([
+    ['沈知微', { assetDir: '沈知微', tenView: '沈知微/default/ten-view.v1.png' }],
+    ['陆行远', { assetDir: '陆行远', tenView: '陆行远/default/ten-view.v1.png' }],
+    ['老周', { assetDir: '老周', tenView: '老周/default/ten-view.v1.png' }],
+    ['胡二爷', { assetDir: '胡二爷', tenView: null }], // 故意没出卡 → 门必须仍拦截
+    ...Object.entries(over),
+  ]);
+}
+const ID2NAME = new Map([['C01', '沈知微'], ['C02', '陆行远'], ['C03', '老周'], ['C04', '胡二爷']]);
+{
+  // ① 纯函数：补编号别名，命中同一张卡、带 name、返回计数
+  const cards = nameCards();
+  eq(aliasCharRefsWithIds(cards, ID2NAME), 4, '四条编号别名全部补上');
+  eq(cards.get('C01').tenView, '沈知微/default/ten-view.v1.png', '编号 C01 命中沈知微的卡');
+  eq(cards.get('C01').name, '沈知微', '编号别名自带中文名，供 namer 显示');
+  ok(cards.has('沈知微'), '中文名原 key 保留，零扰动');
+  ok(!cards.get('C04').tenView, '没出卡的角色别名仍是 tenView=null → 门会拦');
+}
+{
+  // ② 不覆盖已有编号 key（旧项目直接用编号当 name）
+  const cards = nameCards({ C01: { assetDir: 'C01', tenView: 'legacy.png' } });
+  eq(aliasCharRefsWithIds(cards, ID2NAME), 3, '已存在的 C01 不覆盖，只补 3 条');
+  eq(cards.get('C01').tenView, 'legacy.png', '旧编号 key 原值不动');
+}
+{
+  // ③ 对不上任何卡 / 空映射 → 零扰动
+  const cards = nameCards();
+  eq(aliasCharRefsWithIds(cards, new Map([['C09', '查无此人']])), 0, '编号指向不存在的中文名 → 一条都不加');
+  eq(aliasCharRefsWithIds(cards, new Map()), 0, '空映射 → 零扰动');
+  eq(aliasCharRefsWithIds(null, ID2NAME), 0, '空 charRefs → 安全返回 0');
+  eq(aliasCharRefsWithIds(cards, null), 0, '空 idToName → 安全返回 0');
+  eq(cards.size, 4, '零扰动后 Map 大小不变');
+}
+{
+  // ④ 门判定：只给中文名卡（旧行为）→ 编号全落空、门挂；补别名后 → 门过
+  const badCards = nameCards(); // 未补别名
+  const gBad = gate(FIXTURE, 'char-refs', { ...CTX, charRefs: badCards });
+  ok(!gBad.ok, '只有中文名 key 时 char-refs 门确实拦截（不是永真门）');
+  ok(gBad.detail.includes('C01'), '缺卡清单点名编号 C01');
+
+  const goodCards = nameCards();
+  aliasCharRefsWithIds(goodCards, ID2NAME);
+  // 胡二爷(C04) 故意没卡：把该角色涉及的 cut 视作唯一缺口来验证「真缺仍拦」
+  const gGoodExcept = gate(FIXTURE, 'char-refs', { ...CTX, charRefs: goodCards });
+  ok(gGoodExcept.detail.includes('C04'), 'C04 真没出卡 → 门仍点名 C04，不会因补别名而漏放');
+
+  // 给 C04 补上卡 → 全过
+  const fullCards = nameCards({ '胡二爷': { assetDir: '胡二爷', tenView: '胡二爷/default/ten-view.v1.png' } });
+  aliasCharRefsWithIds(fullCards, ID2NAME);
+  ok(gate(FIXTURE, 'char-refs', { ...CTX, charRefs: fullCards }).ok, '7 角色（此样例 4）编号全出卡 → char-refs 门通过');
+}
+{
+  // ⑤ render：编号显示成中文名，且不再出现「缺圣经卡」
+  const fullCards = nameCards({ '胡二爷': { assetDir: '胡二爷', tenView: '胡二爷/default/ten-view.v1.png' } });
+  aliasCharRefsWithIds(fullCards, ID2NAME);
+  const html = renderHtml(FIXTURE, { ...CTX, charRefs: fullCards });
+  ok(html.includes('沈知微·圣经卡✓'), '报告 chip 显示中文名 + 圣经卡✓，不再是 C01·缺圣经卡');
+  ok(!html.includes('C01·缺圣经卡'), '报告不再误报 C01 缺圣经卡');
+  ok(!html.includes('·缺圣经卡'), '报告里已无任何「缺圣经卡」chip');
+  const gateLi = html.match(/<li class="ok"><span class="m">✓<\/span><span>含人镜头的角色已生成十视图身份圣经卡/);
+  ok(!!gateLi, '报告门面板把 char-refs 门列为通过（ok）');
+}
+{
+  // ⑥ 旧项目：cut 直接用中文名 id（没有编号别名）→ 中文名 key 照常命中，零扰动
+  const doc = clone(FIXTURE);
+  for (const ep of doc.episodes) for (const seg of ep.segments) for (const cut of seg.cuts) {
+    cut.characters = cut.characters.map((x) => ID2NAME.get(x) ?? x);
+  }
+  ok(gate(doc, 'char-refs', { ...CTX, charRefs: nameCards({
+    '胡二爷': { assetDir: '胡二爷', tenView: '胡二爷/default/ten-view.v1.png' },
+  }) }).ok, '旧项目用中文名 id 时门照过（零扰动）');
+}
 /* ---------------- 质量门：逐门击穿 ---------------- */
 
 // coverage — 没人认领 / 重复认领 / 区间不合法 / 整场没分镜 / 顺序倒退

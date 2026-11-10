@@ -1001,6 +1001,69 @@ async function buildStagingBlockingMap(stagingDoc) {
  * tenView 是**相对 dir** 的路径（如 "沈砚/default/ten-view.v1.png"）；该角色没出圣经卡则为 null。
  * dir 为空 / 不存在 / 不是目录时返回空 Map（调用方按"没挂 char-refs"处理）。
  */
+/**
+ * 把「编号 → 中文名」映射补成「编号 → 同一张圣经卡」别名，写回 charRefs。
+ *
+ * 背景（2026-11-11 门没锁事故）：board.json 的 cut.characters 存的是**编号**
+ * （C01/C02…），而 asset.json 的 name 是**中文名**（陆沉/苏晓…）。旧的
+ * loadCharRefs 只按中文名建 key，于是门判定 / 报告 chip / Seedance 投产包
+ * 三处 `charRefs.get('C01')` 全部落空 → 误报「每个含人镜头都缺圣经卡」，
+ * 连本来就出好的十视图卡也被当成不存在，投产包还会偷偷退化成设定图。
+ *
+ * 这里不碰中文名 key（旧项目/selftest 全靠它，零扰动），只在编号能明确
+ * 对应到某个已存在的中文名卡时，**追加**一条编号别名。idToName 为空 / 对不上
+ * 任何卡 → 一条都不加，行为与改动前逐字节一致。
+ *
+ * 纯函数、就地改、返回新增条数——方便 selftest 直接喂 Map 验证，不造文件系统。
+ * @param {Map<string,{assetDir:string,tenView:string|null}>} charRefs  loadCharRefs 的结果
+ * @param {Map<string,string>} idToName  编号 → 中文名（见 loadIdToName）
+ * @returns {number} 新增的编号别名条数
+ */
+export function aliasCharRefsWithIds(charRefs, idToName) {
+  if (!charRefs || !(charRefs instanceof Map) || !idToName || !(idToName instanceof Map)) return 0;
+  let added = 0;
+  for (const [id, name] of idToName) {
+    if (!id || !name) continue;
+    const card = charRefs.get(name);
+    if (!card) continue;            // 该中文名没有对应角色目录/卡 → 不建别名
+    if (charRefs.has(id)) continue; // 编号已是一个真实 key（如旧项目直接用编号当 name）→ 不覆盖
+    charRefs.set(id, { ...card, name }); // 带 name 供 namer 把编号显示回中文名
+    added += 1;
+  }
+  return added;
+}
+
+/**
+ * 从 --char-refs 指向的 cast 根**所在的 run 目录**里探测「编号 → 中文名」表。
+ * 本项目标准布局：run/cast/<角色>/… 与 run/characters/cast.json、run/outline/outline.json
+ * 同级。按可靠度依次尝试：
+ *   1) <run>/characters/cast.json 的 characters[{id,name}]（cast.json 一定有 id）
+ *   2) <run>/outline/outline.json 的 characters[{id,name}]（outline 也带 id）
+ * 找不到 / 解析失败 / 没有任何 {id,name} → 返回空 Map（调用方退化为只按中文名，零扰动）。
+ * @param {string} dir  --char-refs 的 cast 根目录
+ * @returns {Map<string,string>} 编号 → 中文名
+ */
+export function loadIdToName(dir) {
+  const out = new Map();
+  if (!dir) return out;
+  let runRoot;
+  try { runRoot = dirname(resolve(dir)); } catch { return out; }
+  const candidates = [
+    join(runRoot, 'characters', 'cast.json'),
+    join(runRoot, 'outline', 'outline.json'),
+  ];
+  for (const p of candidates) {
+    let doc;
+    try { if (!existsSync(p)) continue; doc = JSON.parse(readFileSync(p, 'utf8')); }
+    catch { continue; }
+    for (const c of doc?.characters ?? []) {
+      if (c?.id && c?.name && !out.has(c.id)) out.set(c.id, c.name);
+    }
+    if (out.size) break; // cast.json 够用就不读 outline，省一次 IO
+  }
+  return out;
+}
+
 export function loadCharRefs(dir) {
   const map = new Map();
   if (!dir) return map;
@@ -1036,6 +1099,9 @@ export function loadCharRefs(dir) {
     } catch { /* 该角色没有十视图圣经卡，tenView 留 null */ }
     map.set(name, { assetDir: e.name, tenView });
   }
+  // 关键修复：board 用编号、asset 用中文名时，补一套编号别名，
+  // 让门判定 / chip / 投产包三处 charRefs.get(id) 都能命中。探测不到就零扰动。
+  aliasCharRefsWithIds(map, loadIdToName(root));
   return map;
 }
 
@@ -1326,7 +1392,9 @@ function namer(ctx = {}, t = I18N.zh) {
   const sceneName = new Map((ctx.art?.scenes ?? []).map((s) => [s.id, s.name]));
   const propName = new Map((ctx.art?.props ?? []).map((p) => [p.id, p.name]));
   return {
-    char: (id) => (id === 'VO' ? t.voiceOver : charName.get(id) ?? id),
+    // 编号 → 姓名：outline 优先；render 没挂 --outline 时退回 charRefs 编号别名上
+    // 带的 name（aliasCharRefsWithIds 补的），这样报告 chip 能显示「陆沉」而非「C01」。
+    char: (id) => (id === 'VO' ? t.voiceOver : charName.get(id) ?? ctx.charRefs?.get(id)?.name ?? id),
     scene: (id) => sceneName.get(id) ?? id,
     prop: (id) => propName.get(id) ?? id,
   };
