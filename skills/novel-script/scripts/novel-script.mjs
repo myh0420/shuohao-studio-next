@@ -122,6 +122,32 @@ const thText = (s) => typeof s === 'string' && s.trim();
 /** 动作描述必须是叙述体——台词只能进 dialogue 字段，混进 action 就没法计秒。 */
 const QUOTE_RE = /「|」|『|』|“|”/;
 
+/**
+ * 画内文字（新闻标题 / 屏幕字幕 / 招牌 / 便签 …）的「展示上下文」触发词。
+ * 引号里是这类文字时，它不喂 TTS、不计台词秒数，不该被 action-prose 门当台词拦。
+ * 白名单只走「放行」方向：漏一个词顶多误拦（安全侧），绝不会把真台词放行。
+ */
+const ON_SCREEN_RE = /写着|写着道|显示|跳出|弹出|浮现|标题|字幕|片名|栏目标|招牌|牌匾|横幅|标语|路牌|门牌|屏幕|画面上|推送|新闻|报道|字样|印着|印有|标注|落款|署名|便签|字条|纸条|短信|留言|通知|备忘录|信封|书页|文件上|海报|版面|文案/;
+
+/**
+ * 先把成对的引号内部标点遮蔽掉，避免「陆沉，涉嫌炒作」这种带逗号的标题
+ * 被切句拆成两半、后半段因为没有展示词而误判成台词。
+ */
+const maskQuoted = (s) => String(s).replace(
+  /[「『“"]([^」』”"]*)[」』”"]/g,
+  (m) => m.replace(/[，,。；;！!？?\n]/g, '·'),
+);
+
+/**
+ * action 里是否混进了「人物台词」（只有这种才违规）。
+ * 逐子句判定：含引号、且该子句没有展示上下文 → 判为台词；只要有一句命中就拦。
+ * 这样「屏幕显示『加载中』，老周说『走吧』」里前半放行、后半仍被拦，
+ * 不会出现「一句带展示词就把整条 action 无脑放行」的漏检。
+ */
+const hasNarratedDialogue = (action) => maskQuoted(action ?? '')
+  .split(/[，,。；;！!？?\n]/)
+  .some((clause) => QUOTE_RE.test(clause) && !ON_SCREEN_RE.test(clause));
+
 export function gateReport(doc, ctx = {}) {
   const gates = [];
   const add = (id, label, ok, detail = '') => gates.push({ id, label, ok, detail });
@@ -171,7 +197,7 @@ export function gateReport(doc, ctx = {}) {
       for (const b of sc?.flow ?? []) {
         if (typeof b?.action === 'string') {
           hasAction = true;
-          if (QUOTE_RE.test(b.action)) bad.prose.push(`${label} ${sc?.sceneId ?? '?'}`);
+          if (hasNarratedDialogue(b.action)) bad.prose.push(`${label} ${sc?.sceneId ?? '?'}`);
         }
         if (typeof b?.line === 'string') {
           if (lineChars(b.line) > params.maxLineChars) {

@@ -75,6 +75,46 @@ def _episode_seconds(cfg=None, outline=None):
     return 120
 
 
+def _drop_orphan_scenes(outline):
+    """删掉大纲里「定义了却没被任何一集 sceneIds 引用」的空转场景（原地修改 outline）。
+
+    为什么需要：novel-outline 的 `refs` 门要求「每个场景至少用一次」，而 LLM 生成
+    大纲时偶发多列一个场景却忘了排进任何一集（实战：run-8c1684cc 的 S07 江畔酒店，
+    7 个场景只用了 6 个 → ①大纲校验 refs 门挂「场景 S07 从未被用到」）。这种场景
+    在 outline 内部除 `scenes[].id` 外无其它引用（beats 按 episode、props 按 beatIds），
+    ③ seed 又是从 `outline.scenes` 建场景资产的，删掉既修门、又避免 ③ 白出一张废图。
+
+    边界（刻意收敛，避免误伤）：
+    - 只处理「用 0 次」的场景；「用 1 次但缺 reusePlan」归 `once-scene` 门，不碰。
+    - 至少保留 1 个场景（LLM 极端情况下只给空转场景时不能把 scenes 删空）。
+    - 只作用于 LLM 生成路径（`_generate_outline_agnes` 落盘前）；用户上传的大纲
+      不过这个函数，绝不替用户删创作内容。
+
+    返回被删的场景 id 列表（供步骤日志说明，便于追溯）。
+    """
+    scenes = outline.get("scenes")
+    if not isinstance(scenes, list) or not scenes:
+        return []
+    used = set()
+    for ep in (outline.get("episodes") or []):
+        for sid in (ep.get("sceneIds") or []):
+            if isinstance(sid, str):
+                used.add(sid.strip())
+    keep, dropped = [], []
+    for s in scenes:
+        sid = str((s or {}).get("id") or "").strip() if isinstance(s, dict) else ""
+        if sid and sid not in used:
+            dropped.append(sid)
+        else:
+            keep.append(s)
+    # 兜底：不能把所有场景删空（否则 outline 直接不合法）
+    if not keep and dropped:
+        keep, dropped = scenes, []
+    if dropped:
+        outline["scenes"] = keep
+    return dropped
+
+
 def _generate_outline_agnes(novel_text, cfg, outline_file, spec=None):
     """用 LLM（模型配置里的「对话模型」）从小说原文生成 outline.json。"""
     episodes_n = int(cfg.get("default_episodes", 5) or 5)
@@ -137,6 +177,7 @@ def _generate_outline_agnes(novel_text, cfg, outline_file, spec=None):
 - 每集必须有 hook 和 suspense
 - beats 的 episode 字段必须在 1-{episodes_n} 范围内
 - 所有 id 必须唯一且符合格式（C01/S01/B01/P01 等）
+- **scenes 里定义的每个场景，必须至少被一集的 sceneIds 引用一次；不要列出没有任何一集会用到的场景。** 场景若只以视频/照片/回忆等非实拍方式出现，就不要把它列进 scenes（那不是需要出图的实景）
 - props 列出本剧关键叙事道具（≤8 件），每件含 id(P01)、name、function（戏剧功能，必填）、beatIds（关联节拍）、firstEp（首现集）；episodes 里的 propIds 必须引用这里定义的 id
 - episodes 每集的 warnings 必须按该集梗概/钩子/悬念里实际写到的生成难点填写：雨或雨夜标「雨戏」，人群/围观/众人/满堂/集市标「人群」，手部/指尖/十指标「手部特写」，吻/拥抱/牵手/扭打标「肢体接触」；没有就给空数组。宁可多报不可漏报，漏报会让质量门不通过
 - 严格输出 JSON，不要任何前缀后缀
@@ -153,6 +194,11 @@ def _generate_outline_agnes(novel_text, cfg, outline_file, spec=None):
             if outline is None:
                 last_err = f"LLM 返回的 JSON 无法解析（原始内容前120字符: {content[:120]}）"
             else:
+                # 确定性修门：删掉 LLM 多列却没排进任何一集的空转场景，
+                # 免得 ①大纲校验 refs 门挂「场景 Sxx 从未被用到」、③ 又为它白出图。
+                _orphans = _drop_orphan_scenes(outline)
+                if _orphans:
+                    sys.stderr.write(f"[outline-gen] 已移除 {len(_orphans)} 个空转场景（无剧集引用）：{', '.join(_orphans)}\n")
                 outline_file.parent.mkdir(parents=True, exist_ok=True)
                 outline_file.write_text(json.dumps(outline, ensure_ascii=False, indent=2), encoding="utf-8")
                 return True, None
@@ -1982,6 +2028,42 @@ def _fill_cast_persona(cast_file, outline_file, bible, cfg, spec, steps, notify=
             f"{len(pending)} 待填 / {llm_calls} 次 LLM 调用{_brief_note}）")
 
 
+def _merge_lighting(incoming, existing):
+    """把 LLM 新吐的 lighting 与已有 lighting 合并，按 state 去重、保留已有项。
+
+    为什么必须合并而非直接覆盖：④ 剧本的 `_fix_script_gates` 会把「剧本用到但美术
+    没登记」的中文光照 state 补登进 art.json；而 ④b′ 复修补的 refill 会再调一次
+    `_fill_art_scenes`。若这里用 `sc['lighting'] = LLM 结果` 整体覆盖，补登的 state
+    会被冲掉 → ⑧ 报告 `refs-scenes` 门重新变红（实战事故：run-8c1684cc 的 S01，
+    补登 14 种被 refill 一次 LLM 覆盖剩 2 种）。
+
+    规则：
+    - 以 `state` 为键去重；字符串项用其自身、对象项用其 `state`。
+    - incoming（LLM 新吐）在前、existing（已有/补登）在后，③a 首次填充时
+      existing 为空 → 结果与旧逻辑逐字节一致（零扰动）。
+    - 键冲突时保留 incoming（LLM 本轮重新表述的优先），但绝丢掉 existing 独有的项。
+    """
+    def _key(x):
+        if isinstance(x, dict):
+            return str(x.get("state") or "").strip()
+        return str(x).strip()
+
+    out, seen = [], set()
+    for x in (incoming or []):
+        k = _key(x)
+        if not k or k in seen:
+            continue
+        seen.add(k)
+        out.append(x)
+    for x in (existing or []):
+        k = _key(x)
+        if not k or k in seen:
+            continue
+        seen.add(k)
+        out.append(x)
+    return out
+
+
 def _fill_art_scenes(art_file, outline_file, bible, cfg, spec, steps, notify=None, should_stop=None):
     """③美术 的 LLM 填充步：把 art.json 里空着的场景 summary/lighting/image.prompt 补全。
 
@@ -2054,9 +2136,13 @@ def _fill_art_scenes(art_file, outline_file, bible, cfg, spec, steps, notify=Non
                             # 规范结构是 {state(中文标签), prompt(英文)}；旧模板曾输出中文字符串数组，
                             # 那会让「出图提示词全部英文」门整批挂掉。这里保留对象、字符串交给
                             # ③ 的 fix-gates 确定性转成对象，绝不把对象 stringify 成 "[object Object]"。
-                            sc[k] = [x for x in v
-                                     if (isinstance(x, dict) and str(x.get("prompt") or "").strip())
-                                     or (isinstance(x, str) and x.strip())]
+                            _new = [x for x in v
+                                    if (isinstance(x, dict) and str(x.get("prompt") or "").strip())
+                                    or (isinstance(x, str) and x.strip())]
+                            # refill（④b′）二次填充时，保留 ④ `_fix_script_gates` 补登的
+                            # 剧本光照 state——否则整体覆盖会把它们冲掉，refs-scenes 门复挂。
+                            # ③a 首次填充时 sc[k] 为空，合并结果 == _new，零扰动。
+                            sc[k] = _merge_lighting(_new, sc.get(k))
                         else:
                             sc[k] = [str(x) for x in v if str(x).strip()]
                 im = data.get("image") if isinstance(data.get("image"), dict) else {}

@@ -185,6 +185,32 @@ eq(gateReport(FIXTURE).length, 10, '十道门');
   doc.episodes[0].scenes[0].flow.push({ action: '老周说「坐稳了」，随即撑篙。' });
   ok(!gate(doc, 'action-prose').ok, '动作里混台词引号被拦');
 }
+// action-prose：画内文字（新闻标题/屏幕字幕/招牌…）不该当台词拦
+{
+  const cases = [
+    ['刷新手机，推送新闻标题赫然写着「记者陆沉涉嫌恶意炒作」', '新闻标题放行'],
+    ['屏幕显示「请稍候」三字', '屏幕字幕放行'],
+    ['招牌上写着「陆家旧货」', '招牌放行'],
+    ['他低头看字条「三点钟，老地方」', '字条放行'],
+    ['标题赫然写着「陆沉，涉嫌炒作」', '引号内含逗号不误伤'],
+  ];
+  for (const [txt, name] of cases) {
+    const doc = clone(FIXTURE);
+    doc.episodes[0].scenes[0].flow.push({ action: txt });
+    ok(gate(doc, 'action-prose').ok, `画内文字放行：${name}`);
+  }
+}
+// action-prose：混合句里只要有真台词，仍必须拦（不能一句带展示词就整条放行）
+{
+  for (const txt of [
+    '屏幕显示「请稍候」，老周说「走吧」',
+    '新闻标题写着「陆沉获释」，他低声说「不可能」',
+  ]) {
+    const doc = clone(FIXTURE);
+    doc.episodes[0].scenes[0].flow.push({ action: txt });
+    ok(!gate(doc, 'action-prose').ok, `混合句含真台词仍拦：${txt.slice(0, 12)}…`);
+  }
+}
 // beats-claimed
 {
   const doc = clone(FIXTURE);
