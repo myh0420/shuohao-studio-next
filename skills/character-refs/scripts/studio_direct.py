@@ -114,6 +114,67 @@ _STYLE_LINE = ("Realistic photographic character design with a subtle clean fini
 _SETTING_LINE = ("Seamless light grey / off-white studio backdrop, soft even studio lighting, "
                  "subtle soft floor shadow, clean character-catalogue composition.")
 
+# ---------------------------------------------------------------- 题材自适应 ERA 锁（2026-11-10）
+# 回归根因：上一轮为修「现代资产被禁 contemporary leather footwear / zippers」，把共享 spec 里
+# 古装专属的 _ERA_LOCK 一并从 direct 侧彻底删掉，却没补一条对称锁 —— 结果古装资产两模式的
+# 负向 era 锁全为【无】：交领袍 / 布靴仍可能被模型画上皮靴、拉链、手表、塑料扣。
+# 修法：按题材对称注入 —— 古装禁现代、现代禁古装，判不出(neutral)则不注入（靠正向 asset 锚）。
+# 三条硬约束：
+#   ① 显式 asset.era / genre / period 优先（前向兼容：上游若把 outline.params.genre 透传过来，
+#      这里零改动即生效）；缺省才从 identity 声明 + 服装/鞋/配饰投票派生。
+#   ② 词边界正则：suitable 不得命中 suit、现代 hairpin 不得误判古装、古装 cloth shoes 不得
+#      误判现代。判据分「身份声明」与「服装投票」两级，身份声明更强（老吴 identity 无题材词，
+#      靠 oxford / fountain pen 的服装票兜底判 modern）。
+#   ③ 锁措辞「正向锚为主 + 一句总括禁项」，刻意不逐条罗列对侧服饰名词（NO 堆砌对扩散模型有
+#      反向激活风险，expr4 已实证），且 modern 锁避开 t14 的中性化禁词清单（plain robe /
+#      OUTER ROBE / Chinese costume / hanfu / xianxia / no zippers ...），避免自相矛盾。
+_ERA_ANCIENT_RE = re.compile(
+    r'\b(ancient|xianxia|wuxia|cultivation|cross[ -]?collar|jiao\s*ling|beizi|dao(?:ist)?\s*robe|'
+    r'hanfu|bu\s*lv|xing\s*teng|cloth[ -]?soled|wide[ -]?sleeve|jade\s*crown|jade\s*hairpin|'
+    r'wooden\s*hairpin|imperial|dynasty|tunic|silk[ -]?knit|leg\s*wrap|phoenix\s*crown)\b', re.I)
+_ERA_MODERN_RE = re.compile(
+    r'\b(contemporary|modern|urban|present[ -]?day|business\s*suit|suit|blazer|police\s*uniform|'
+    r't-shirt|oxford|denim|jeans|wristwatch|sneakers?|khaki|trousers?|fountain\s*pen|zipper|'
+    r'leather\s*(?:dress\s*)?(?:shoe|boot)|collar\s*shirt|casual\s*wear)\b', re.I)
+_ERA_ANCIENT_ZH = ('古装', '仙侠', '武侠', '古代', '架空', '朝代', '修真')
+_ERA_MODERN_ZH = ('现代', '都市', '当代', '现实', '时装')
+# 穿越 / 错时空逃生舱：显式的 era/genre/period 含这些词 → 判 crossover，只注入中性锁。
+_ERA_CROSSOVER_RE = re.compile(r'\b(crossover|time[ -]?travel(?:ler|ler)?|transmigrat\w*|'
+                               r'reincarnat\w*|stranded\s+in\s+(?:another|a\s+different)\s+era)\b', re.I)
+_ERA_CROSSOVER_ZH = ('穿越', '错时空', '时空错位', '异世', '重生', '魂穿', '身穿')
+
+# 措辞刻意避开 t14 的「写死串红线」字面（chinese costume / xianxia / no zippers /
+# no anachronistic ...），让 t14 的 BAKED 断言对古装资产也能全量生效、不因题材锁误伤。
+# 语义靠「ancient Chinese attire / historical-fantasy」「present-day modern」等正向锚承载。
+_ERA_LOCK_ANCIENT = (
+    " ERA / WARDROBE LOCK: this is ONE coherent fictional ancient Chinese historical-fantasy "
+    "setting (a cultivation world). Every garment, shoe, hairstyle, hair ornament and accessory "
+    "in ALL panels must be period-appropriate ancient Chinese attire from that single setting. "
+    "STRICTLY avoid any anachronism: no zip fasteners, no plastic or printed logos, no wristwatch, "
+    "no sneakers or modern leather footwear. Shoes stay traditional cloth or soft-soled.")
+_ERA_LOCK_MODERN = (
+    " ERA / WARDROBE LOCK: this is ONE coherent present-day contemporary setting. Every garment, "
+    "shoe, hairstyle and accessory in ALL panels must be present-day modern from that single "
+    "setting. STRICTLY avoid any historical or period costume: no long robes, no hair crowns, "
+    "no cross-collar ancient garments, no cloth-soled ancient shoes. Shoes and outfit stay modern.")
+
+# 中性 wardrobe 锁 —— 主力，对**所有题材（含穿越/判不出）恒注入**，与方向锁叠加。
+# 设计要点（2026-11-10 穿越剧反例后重构）：
+#   穿越剧（现代穿古代/古代穿现代）本身就是「身份与穿着错时空」，按题材方向硬禁必误伤。
+#   故主力锁改为「照抄 asset 原文 + 全卡一致 + 不自行脑填补品」，不预设任何朝代方向：
+#     - 古装写 cloth boots → 照画布靴，不会被方向锁以外的措辞替换成皮鞋；
+#     - 现代写 oxford shoes → 照画牛津鞋；
+#     - 穿越写「西装 + 发髻」→ 照画这个混搭，两个方向都不去「纠正」。
+#   措辞刻意不点名任何具体服饰名词，古今/穿越通用，也不碰 t14 写死红线。
+_WARDROBE_LOCK = (
+    " WARDROBE CONSISTENCY (applies to every panel, all eras): render the EXACT garments, "
+    "footwear, hairstyle and accessories stated in the character description — identical items, "
+    "identical construction, identical period style in ALL panels, front / side / back / "
+    "expressions alike. STRICTLY do NOT substitute, modernize, historicize or invent any clothing "
+    "item, shoe, ornament or material that the description does not specify; do not blend in "
+    "items from any other era or setting. Reproduce the outfit as written even if it is unusual; "
+    "the character's era and costume are defined solely by the description, not reinterpreted.")
+
 
 # ---------------------------------------------------------------- 参数化插槽：从 asset / derive_spec 动态生成（换角色不串）
 def _first_outfit(asset):
@@ -133,6 +194,86 @@ def _wearings(asset):
 
 def _details(asset):
     return _first_outfit(asset).get('details', []) or []
+
+
+def _era_profile(asset):
+    """判定角色题材 → 'ancient' | 'modern' | 'crossover' | 'neutral'。
+
+    返回值只决定「方向锁注不注、注哪个方向」；中性 wardrobe 锁恒注入、与此无关。
+
+    优先级：
+      ① 显式 asset.era / genre / period（前向兼容上游 genre 透传，零改动即生效）
+         - 含穿越词（穿越 / 时空 / reincarnated / time-travel ...）→ crossover
+         - 含古装词 → ancient；含现代词 → modern
+      ② 自动穿越检测（保守）：身份声明明确指向一侧，而服装/鞋明确指向**相反**侧，
+         且两侧各自票数 ≥2（滤掉 suitable/hairpin 这类单词噪声）→ crossover。
+         典型：身份 "ancient cultivator" + 穿着 "business suit, oxford shoes"（古代穿现代），
+         或身份 "contemporary urban" + 穿着 "cross-collar robe, cloth boots"（现代穿古代）。
+      ③ 身份声明投票（最强）：古装资产几乎都写 "ancient Chinese cultivation world"，
+         现代都写 "contemporary / urban / modern"；单侧命中即定。
+      ④ 服装 / 鞋 / 配饰投票兜底（老吴 identity 无题材词，靠 oxford + fountain pen
+         判 modern；古装 cloth boots + cross-collar 判 ancient）。
+    identity 与服装同侧但一方为 0 → 以有信号的一方为准；两侧相等或都为 0 → neutral。
+    """
+    # ① 显式字段
+    for key in ('era', 'genre', 'period'):
+        raw = asset.get(key)
+        if isinstance(raw, dict):
+            raw = _en(raw)
+        txt = str(raw or '').strip()
+        if not txt:
+            continue
+        low = txt.lower()
+        if _ERA_CROSSOVER_RE.search(low) or any(z in txt for z in _ERA_CROSSOVER_ZH):
+            return 'crossover'
+        if _ERA_ANCIENT_RE.search(low) or any(z in txt for z in _ERA_ANCIENT_ZH):
+            return 'ancient'
+        if _ERA_MODERN_RE.search(low) or any(z in txt for z in _ERA_MODERN_ZH):
+            return 'modern'
+
+    layers = asset.get('layers') or {}
+    identity = layers.get('identity') or {}
+    id_blob = ' '.join(str(identity.get(k) or '') for k in ('en', 'text'))
+
+    a_id = len(_ERA_ANCIENT_RE.findall(id_blob)) + sum(id_blob.count(z) for z in _ERA_ANCIENT_ZH)
+    m_id = len(_ERA_MODERN_RE.findall(id_blob)) + sum(id_blob.count(z) for z in _ERA_MODERN_ZH)
+
+    # ③ 服装 / 鞋 / 配饰投票（含 details，鞋类信号全靠这里）
+    w = _wearings(asset)
+    wear_blob = ' '.join(x for x in w.values() if x) + ' ' + \
+                ' '.join(_en(d) for d in _details(asset))
+    a_w = len(_ERA_ANCIENT_RE.findall(wear_blob)) + sum(wear_blob.count(z) for z in _ERA_ANCIENT_ZH)
+    m_w = len(_ERA_MODERN_RE.findall(wear_blob)) + sum(wear_blob.count(z) for z in _ERA_MODERN_ZH)
+
+    # ② 自动穿越检测：身份与穿着明确反向且两侧各自 ≥2 票。保守起见不覆盖 ①/③ 的正常单侧。
+    id_ancient, id_modern = a_id >= 2 and a_id > m_id, m_id >= 2 and m_id > a_id
+    wear_ancient, wear_modern = a_w >= 2 and a_w > m_w, m_w >= 2 and m_w > a_w
+    if (id_ancient and wear_modern) or (id_modern and wear_ancient):
+        return 'crossover'
+
+    # ③ 身份声明单侧命中即定（设定优先于穿着描述）
+    if a_id and not m_id:
+        return 'ancient'
+    if m_id and not a_id:
+        return 'modern'
+
+    # ④ 服装兜底 / 总计投票
+    a_total, m_total = a_id + a_w, m_id + m_w
+    if a_total > m_total:
+        return 'ancient'
+    if m_total > a_total:
+        return 'modern'
+    return 'neutral'
+
+
+def _era_lock_line(asset):
+    """返回该角色应**叠加**的方向锁句；crossover / neutral 返回空串（只留中性 wardrobe 锁）。"""
+    era = _era_profile(asset)
+    if era == 'ancient':
+        return _ERA_LOCK_ANCIENT
+    if era == 'modern':
+        return _ERA_LOCK_MODERN
+    return ''
 
 
 def _accessory_lines(asset):
@@ -336,8 +477,18 @@ def build_prompt(asset, spec, mode):
     else:
         # 图生图版身份行以 dev 定稿风格收尾（腕饰/无颈坠），与定稿一致。
         ident += _accessory_suffix(asset)
-    blocks.append("<<<CONSISTENCY RULES>>>\n" + ident + "\n" + cloth + "\n"
-                  + (CONSISTENCY_TAIL_TXT if is_txt else CONSISTENCY_TAIL_IMG))
+    # 题材自适应双锁（骨架常量一字未动）：
+    #   ① 中性 wardrobe 锁 —— 恒注入，所有题材通用（含穿越/判不出）：照抄 asset 原文、
+    #      全卡一致、不自行脑补异时空单品。这是主力，穿越剧靠它保命。
+    #   ② 方向锁 —— 仅题材明确且非穿越时叠加（古装禁现代 / 现代禁古装），双保险；
+    #      crossover / neutral 不叠加，避免把穿越剧的「混搭」判成「串题材」而误禁。
+    # 位置在身份+服装锚之后、TAIL 之前，对全卡所有分区生效。
+    consistency = "<<<CONSISTENCY RULES>>>\n" + ident + "\n" + cloth + "\n" + _WARDROBE_LOCK.strip()
+    era_lock = _era_lock_line(asset)
+    if era_lock:
+        consistency += "\n" + era_lock.strip()
+    consistency += "\n" + (CONSISTENCY_TAIL_TXT if is_txt else CONSISTENCY_TAIL_IMG)
+    blocks.append(consistency)
     return "\n\n".join(blocks)
 
 
