@@ -267,7 +267,8 @@ node character-refs.mjs gen-studio "$char/asset.json" --profile comfyui_local
 ```
 
 - **验收门按子模式分流**：图生图认 agnes 的 1923 档、1312 判废换桶；纯文本 1312 就合格（无参考图视觉竞争，布局反而更完整），不换桶。落盘前一律本地重采样到 `1920×1080`，因此 `validate_ten_view` 尺寸门、⑩漂移检测、分镜、⑧关键帧**全部零改动**。
-- **布局骨架一字不动**照搬用户实测定稿（`<<<ABSOLUTE LAYOUT RULE>>>` / ZONE A 五竖带 / ZONE B 六细节 / 一致性规则），只把角色描述、ZONE B 六物件、身份+服装从 `derive_spec(asset)` 动态填——换角色不串。
+- **布局骨架一字不动**照搬用户实测定稿（`<<<ABSOLUTE LAYOUT RULE>>>` / ZONE A 五竖带 / ZONE B 六细节 / 一致性规则）；其余**与角色/题材相关的描述全部从 asset 派生或中性化**：背面发式（`asset.layers.hair`）、背面服装与 `backCue`、年龄段与性别（按 `age`）、服装标签（`OUTER GARMENT` 等）、贴身配饰（腕/颈原文，仅 asset 明确「无颈饰」才输出否定）、ZONE B 六物件、画风（`photographic character design`，不锁「中国古装」）——换角色、换题材都不串。
+- **题材自适应**（2026-11-10 修）：早期 direct 模板写死过一批《平安如意渡仙途》古装 / 如意专属串（`Chinese costume`、`OUTER ROBE`、`back of robe`、`hair ornament`、`red ritual cord`、`robe back panel` + 共享 spec 的古装 `_ERA_LOCK`「禁现代皮鞋/拉链」），换到现代都市 / 西装 / 警服 / 牛津鞋角色（如 `b984ee9a`）会被强画成古装、年龄 42/60 岁被写成 `a young man`。现所有写死串已清除或中性化，**共享 `studio_tenview_spec.py` 一字未改**（默认 `composite` 古装链零扰动）；direct 侧消费 `spec.macro` 时只认真实 asset 物件项、丢弃古装 pad 兜底，不足 6 格用本角色服装原文自行中性化补齐。回归锁 `output/_direct_mode_test/verify.py` t14（真实现代资产双模式 + 古装链不误伤）。
 - **为什么图生图优先**（2026-11-10 用户定）：带定妆图做身份锚，比纯文字描述更能保证与已产出的 `front-full` / `face-front` 一致；纯文本易漂脸，只作兜底。
 - **代价**：direct 未达标前会先烧 1~3 次请求才回退（比直接 composite 多花）；失去 `--only` 单格补跑；`comfyui_local` 不支持 direct（自动回退）；建议仅 agnes 系（默认 `media-gateway-image` / 8788）使用。
 - CLI：`node character-refs.mjs gen-direct "$char/asset.json" [--profile p] [--attempts 3] [--force]`。

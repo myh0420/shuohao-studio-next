@@ -94,23 +94,25 @@ ZONE_A_EXPRS = """1. Happy smile (top left)
 6. Laughing joyfully (bottom right). All six identical face, hairstyle and collar. This grid ends at the Zone A / Zone B boundary; it MUST NOT continue below it."""
 
 ZONE_B_HEAD_IMG = """<<<ZONE B — ONE FULL-WIDTH STRIP OF SIX DETAIL PANELS>>>
-Exactly 6 equal small squares in a single row, covering the entire bottom band INCLUDING the area directly beneath the expression grid. Every one of these 6 panels is a PURE OBJECT / GARMENT macro shot. STRICTLY NO human faces, NO heads, NO shoulders, NO portraits, NO hands, NO fingers, NO neck, NO skin, NO legs, NO body parts of any kind. If a panel would need a person to display the item, show the item lying flat or on a headless invisible mannequin instead."""
-ZONE_B_HEAD_TXT = ZONE_B_HEAD_IMG + " All six items must match the garments described in CHARACTER SOURCE above."
+Exactly 6 equal small squares in a single row, covering the entire bottom band INCLUDING the area directly beneath the expression grid. Every one of these 6 panels is a PURE OBJECT / ACCESSORY macro shot. STRICTLY NO human faces, NO heads, NO shoulders, NO portraits, NO hands, NO fingers, NO neck, NO skin, NO legs, NO body parts of any kind. If a panel would need a person to display the item, show the item lying flat or on a headless invisible mannequin instead."""
+ZONE_B_HEAD_TXT = ZONE_B_HEAD_IMG + " All six items must match the items and accessories described in CHARACTER SOURCE above."
 
 CONSISTENCY_TAIL_IMG = """- Do NOT invent new accessories, jewelry, or garments absent from the reference.
-- Uniform soft even studio lighting, identical light grey background, identical realistic costume-photography illustration style and color grading across all panels.
+- Uniform soft even studio lighting, identical light grey background, identical realistic photographic character-design illustration style and color grading across all panels.
 - Every figure stays strictly inside its own panel; no bleeding across gutters. All gutters are straight, thin, and white.
 - Reminder: this is ONE single image containing all panels, not a set of separate images."""
-CONSISTENCY_TAIL_TXT = """- Because there is NO reference image, keep the face, hairstyle, hair ornament and outfit rigorously identical across all human panels; do not redesign the character from panel to panel.
+CONSISTENCY_TAIL_TXT = """- Because there is NO reference image, keep the face, hairstyle and outfit rigorously identical across all human panels; do not redesign the character from panel to panel.
 - Do NOT invent new accessories, jewelry, or garments absent from the CHARACTER SOURCE description.
-- Uniform soft even studio lighting, identical light grey background, identical realistic costume-photography style and color grading across all panels.
+- Uniform soft even studio lighting, identical light grey background, identical realistic photographic character-design style and color grading across all panels.
 - Every figure stays strictly inside its own panel; no bleeding across gutters. All gutters are straight, thin, and white.
 - Reminder: this is ONE single image containing all panels, not a set of separate images, and it is generated from TEXT ONLY with no image input."""
 
-_STYLE_LINE = ("Realistic Chinese costume photography with a subtle clean illustration finish "
-               "— photographic fabric texture and lighting, NOT anime, NOT cartoon, NOT 3D render.")
+# 题材中性：不写死 "Chinese costume / costume-catalogue"（会把西装/警服/T恤强画成古装）。
+# 具体是什么服装由 asset 的 top/outer/... 描述带出；这里只锁「写实摄影 + 非动漫/非 3D」的画风。
+_STYLE_LINE = ("Realistic photographic character design with a subtle clean finish "
+               "— realistic fabric texture and lighting, NOT anime, NOT cartoon, NOT 3D render.")
 _SETTING_LINE = ("Seamless light grey / off-white studio backdrop, soft even studio lighting, "
-                 "subtle soft floor shadow, clean costume-catalogue composition.")
+                 "subtle soft floor shadow, clean character-catalogue composition.")
 
 
 # ---------------------------------------------------------------- 参数化插槽：从 asset / derive_spec 动态生成（换角色不串）
@@ -134,8 +136,17 @@ def _details(asset):
 
 
 def _accessory_lines(asset):
-    """从 details 生成配饰规则：显著腕饰 + NO 颈饰（定稿里如意的红绳 / 无颈坠）。"""
-    wrist, negatives = [], []
+    """贴身配饰规则，全部从 asset.details 原文派生，不写死任何角色专属物件。
+
+    回归根因：此处曾写死 "A thin red ritual cord / bracelet"（《平安如意渡仙途》
+    如意的红绳）+"NO necklace, NO pendant, NO neck ornament"（如意无颈坠）。
+    换到 b984ee9a 的现代角色时：周成是 silver wristwatch + jade pendant、赵凯是
+    pocket watch、老吴是 fountain pen，却被强画成红绳、还被禁止一切颈饰 —— 与
+    asset 原文直接冲突。修法：正向配饰（腕/颈/袖/腰）如实引用原文；仅当 asset
+    的颈/领条目明确写了「无」(no / none / without / bare / not visible) 时才输出
+    NO 颈饰护栏，绝不替 asset 做「有没有配饰」的决定。
+    """
+    wrist, neck_pos, neck_neg = [], [], []
     for d in _details(asset):
         slot = str(d.get('slot') or d.get('part') or '').strip().lower()
         en = _en(d)
@@ -143,15 +154,16 @@ def _accessory_lines(asset):
             continue
         low = en.lower()
         if slot in ('wrist', 'sleeve', 'hand', 'arm'):
-            if re.search(r'\b(bracelet|cord|band|wristlet|bangle)\b', low):
-                side = 'LEFT' if 'left' in low else ('RIGHT' if 'right' in low else 'one')
-                wrist.append(f"A thin red ritual cord / bracelet on the {side} wrist only."
-                             if 'cord' in low or 'bracelet' in low
-                             else f"A wrist accessory on the {side} wrist only.")
-        if slot in ('neck', 'collar') and re.search(r'\bno\b|without|bare neck|none', low):
-            negatives.append("NO necklace, NO pendant, NO neck ornament.")
-    # 去重保序
-    return list(dict.fromkeys(wrist))[:1] + list(dict.fromkeys(negatives))[:1]
+            if re.search(r'\b(bracelet|cord|band|wristlet|bangle|watch|wristwatch)\b', low):
+                wrist.append(en)  # 原文：silver wristwatch / thin cord / leather band ...
+        elif slot in ('neck', 'collar'):
+            if re.search(r'\bno\b|\bnone\b|without|bare|not visible|nothing', low):
+                neck_neg.append("NO necklace, NO pendant, NO neck ornament: the neckline is bare.")
+            else:
+                neck_pos.append(en)  # 原文：jade pendant / pocket watch / tie ...
+    # 去重保序：腕饰 1 条 + 颈饰（正向优先，负向兜底）1 条。
+    neck = neck_pos[:1] or neck_neg[:1]
+    return list(dict.fromkeys(wrist))[:1] + list(dict.fromkeys(neck))
 
 
 def _back_view_band4(asset):
@@ -164,14 +176,21 @@ def _back_view_band4(asset):
     identity_face、CHARACTER SOURCE 的 HAIR 行）用**同一个发式锚**，再补两条
     背面护栏：不许过肩回眸、不许把头发加长到超出其他区的长度。
     """
-    hair_en = _en((asset.get('layers') or {}).get('hair') or {})
+    layers = asset.get('layers') or {}
+    hair_en = _en(layers.get('hair') or {})
     if hair_en:
         cue = (f"the back of the head showing {hair_en}, as seen from directly behind, "
                "SAME hairstyle and length as the front and side views")
     else:
         cue = "the back of the head with the SAME hairstyle as the front and side views"
+    # 背面服装中性化（不写死 robe：西装/警服/T恤/连衣裙都适用），并接上 asset 的
+    # backCue（如林玥斜挎帆布包、老吴马甲背面的旧渍），让背面元素也随角色派生。
+    back_en = _en(layers.get('backCue') or {})
+    outfit_cue = ", the back of the same outfit and shoes"
+    if back_en:
+        outfit_cue += f"; visible from behind: {back_en}"
     return ("BAND 4 (15% width): full-body BACK view at 180 degrees, " + cue
-            + ", back of robe and shoes. Face NOT visible; "
+            + outfit_cue + ". Face NOT visible; "
               "NO over-the-shoulder glance, NO head turned back, "
               "NO hair lengthened beyond how this character wears it in the other panels.")
 
@@ -191,18 +210,26 @@ def build_character_source(asset, spec):
     possessive = 'her' if gender == 'female' else ('his' if gender == 'male' else 'their')
     age_phrase = (f"in {possessive} {age}s" if isinstance(age, int) and 10 <= age < 100
                   else "in early adulthood")
-    gender_phrase = 'a young woman' if gender == 'female' else ('a young man' if gender == 'male' else 'a young person')
+    # 年龄段 + 性别由 _gender_noun 按 asset.age 派生，不再写死 young
+    # （b984ee9a 实测：42 岁周成 / 60 岁老吴被写成 "a young man"）。
+    _noun = _gender_noun(asset)  # old man / young man / man / old woman / young woman / ...
+    gender_phrase = ('an ' if _noun.startswith('old') else 'a ') + _noun
     # face/build 句末可能自带逗号或句号，统一收敛成一个句点，避免出现游离的 " ."
     desc = ' '.join(x.strip().strip('.,; ') for x in (_en(face), _en(build)) if x and x.strip())
     subject = (f"SUBJECT: {gender_phrase} {age_phrase}, {desc}. {_STYLE_LINE}")
 
     # 发饰具体样式注入（纯文生图无参考图，必须文字锚定，否则六格发饰漂移）。
+    # 回归坑：asset 的 hair 条目可能写的是「无发饰」(None / No visible / nothing)，
+    # 旧版把它当 "fixed ornament:" 输出 = 凭空造一个发饰。只有正向描述才作 ornament。
     hair_acc = ''
     for d in _details(asset):
         if str(d.get('slot') or d.get('part') or '').strip().lower() == 'hair':
             hair_acc = _en(d)
             break
-    hair_line = f"HAIR: {_en(hair)}" + (f"; fixed ornament: {hair_acc}" if hair_acc else "") + "."
+    if re.search(r'\bno\b|\bnone\b|without|not visible|nothing|\bbare\b', hair_acc, re.I):
+        hair_line = f"HAIR: {_en(hair)}; NO hair ornament, bare head."
+    else:
+        hair_line = f"HAIR: {_en(hair)}" + (f"; fixed ornament: {hair_acc}" if hair_acc else "") + "."
 
     outer = w['outer'] or w['top']
     inner = w['top'] if w['outer'] else ''
@@ -210,7 +237,7 @@ def build_character_source(asset, spec):
     parts.append(subject)
     parts.append(hair_line)
     if outer:
-        parts.append(f"OUTER ROBE: {outer}.")
+        parts.append(f"OUTER GARMENT: {outer}.")  # 中性：西装/毛衣/警服都适用，不写死 ROBE
     if inner:
         parts.append(f"INNER LAYER: {inner}.")
     if w['skirt']:
@@ -229,19 +256,36 @@ def build_character_source(asset, spec):
     return "\n".join(parts)
 
 
-def build_zone_b(spec):
-    """ZONE B 的 6 行 Detail：从 derive_spec().macro（脱离人体的独立物件）生成。"""
-    lines = []
-    for i, macro in enumerate(spec.get('macro') or [], 1):
-        # spec.macro 形如 "Studio product photography of ONE DETACHED costume prop: {物件}. ..."
-        # 取冒号后第一句作为物件名；解析器拿不到就整段裁剪兜底。
+def build_zone_b(spec, asset):
+    """ZONE B 的 6 行 Detail：物件名全部从 asset.details 派生，pad 兜底自行中性化生成。
+
+    回归坑（b984ee9a 实测）：旧版直接消费 derive_spec().macro 的整条串，把共享 spec
+    里给古装角色兜底的 "Extreme macro of the robe back panel" 和 _ERA_LOCK
+    ("NO contemporary leather footwear, NO zippers, NO plastic ...") 一起带进 ZONE B，
+    结果现代角色（asset 明确是 oxford shoes / jeans）被强画成古装织物、还被禁止现代服饰。
+    修法：共享 spec 一个字不动（保默认 composite 古装链逐字不变），direct 侧只认带
+    "ONE DETACHED costume prop:" 前缀的**真实 asset 物件项**，其余 pad 全部丢弃，
+    不足 6 格用本角色 top/bottom/outer 原文自行生成中性织物兜底（不带任何 era 锁）。
+    """
+    real = []
+    for macro in (spec.get('macro') or []):
+        if 'ONE DETACHED costume prop:' not in macro:
+            continue  # 丢弃共享 spec 的写死 pad（robe back panel / trouser / ERA_LOCK）
         phrase = macro.split('ONE DETACHED costume prop:', 1)[-1].split('.', 1)[0].strip()
-        if not phrase:
-            phrase = macro[:120].strip()
-        lines.append(f" Detail {i}: {phrase}, lying alone on grey background.")
-    # macro 恒为 6 格（derive_spec 保证），不足则补占位，保证布局锚「EXACTLY SIX」不被破坏。
+        if phrase:
+            real.append(phrase)
+    # 中性 pad：引用本角色自己的服装原文，措辞不写死 robe / trouser，也不加 era 锁。
+    w = _wearings(asset)
+    fabrics = [x for x in (w['outer'], w['top'], w['bottom'], w['skirt'], w['cape']) if x]
+    lines = [f" Detail {i}: {p}, lying alone on grey background."
+             for i, p in enumerate(real[:6], 1)]
+    fi = 0
     while len(lines) < 6:
-        lines.append(f" Detail {len(lines)+1}: a matching plain garment fabric swatch, lying alone on grey background.")
+        base = (fabrics[fi % len(fabrics)].split('.', 1)[0].strip() if fabrics
+                else 'a matching neutral fabric swatch')
+        lines.append(f" Detail {len(lines)+1}: extreme macro of the fabric of {base}, "
+                     "showing the woven texture and color, lying alone on grey background.")
+        fi += 1
     return "\n".join(lines[:6])
 
 
@@ -285,7 +329,7 @@ def build_prompt(asset, spec, mode):
              + "\n" + ZONE_A_EXPRS
     blocks.append(zone_a)
     blocks.append((ZONE_B_HEAD_TXT if is_txt else ZONE_B_HEAD_IMG)
-                  + "\n" + build_zone_b(spec))
+                  + "\n" + build_zone_b(spec, asset))
     ident, cloth = build_identity_and_outfit(spec, mode)
     if is_txt:
         ident += _accessory_suffix(asset)
