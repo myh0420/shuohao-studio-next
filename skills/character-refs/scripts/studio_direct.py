@@ -75,11 +75,13 @@ The canvas has exactly TWO horizontal zones separated by one straight full-width
  ZONE B = BOTTOM 15% of the height. It is ONE strip spanning 100% of the canvas width, from the far left edge to the far right edge, and contains ONLY six object-detail squares.
 NOTHING from Zone A is allowed to extend down into Zone B. The expression grid is completely confined inside Zone A. There are EXACTLY SIX expression portraits in the entire image, not more."""
 
-ZONE_A_HEAD = """<<<ZONE A — FIVE VERTICAL BANDS, left to right>>>
+# 背面视图（BAND 4）的发式描述由 asset 动态派生 —— 见 _back_view_band4()。
+# 曾经的坑：这里写死过 "long black hair falling down the back"（照搬女性长发定稿），
+# 换到短发男角色仍被强画成披肩长发。BAND 4 其余布局约束保持定稿不变，只把发式这一句插槽化。
+ZONE_A_HEAD_PREFIX = """<<<ZONE A — FIVE VERTICAL BANDS, left to right>>>
 BAND 1 (leftmost, 25% width, full height of Zone A): ONE large head-and-shoulders portrait close-up, face looking straight at camera, neutral calm expression. Clearly larger than every other panel.
 BAND 2 (15% width): full-body FRONT view, standing straight, arms relaxed, facing forward, hair to shoes fully visible.
 BAND 3 (15% width): full-body SIDE view at exactly 90 degrees, fully turned sideways, clean profile silhouette.
-BAND 4 (15% width): full-body BACK view at 180 degrees, long black hair falling down the back, back of robe and shoes. Face NOT visible.
 """
 # 两版 BAND 5 引导句略有差异（定稿逐字保留），表情清单完全一致。
 ZONE_A_BAND5_IMG = "BAND 5 (rightmost, 30% width): a 2 columns x 3 rows grid of exactly SIX small head-and-shoulders expression portraits："
@@ -150,6 +152,28 @@ def _accessory_lines(asset):
             negatives.append("NO necklace, NO pendant, NO neck ornament.")
     # 去重保序
     return list(dict.fromkeys(wrist))[:1] + list(dict.fromkeys(negatives))[:1]
+
+
+def _back_view_band4(asset):
+    """BAND 4（中区背面视图）整行：布局约束照定稿，发式引用 asset 原文动态派生。
+
+    回归根因：此处曾写死 "long black hair falling down the back"（照搬女性长发
+    如意定稿），换到短发/束发男角色仍被强画成披肩长发（b984ee9a 8 卡实测）。
+    修法不自行做「长/短」二分——那会丢发饰、把灰/白发写成黑发、漏掉「长发束起」
+    中间态；而是直接引用 asset 的 hair 原文，让背面与全卡（CONSISTENCY 的
+    identity_face、CHARACTER SOURCE 的 HAIR 行）用**同一个发式锚**，再补两条
+    背面护栏：不许过肩回眸、不许把头发加长到超出其他区的长度。
+    """
+    hair_en = _en((asset.get('layers') or {}).get('hair') or {})
+    if hair_en:
+        cue = (f"the back of the head showing {hair_en}, as seen from directly behind, "
+               "SAME hairstyle and length as the front and side views")
+    else:
+        cue = "the back of the head with the SAME hairstyle as the front and side views"
+    return ("BAND 4 (15% width): full-body BACK view at 180 degrees, " + cue
+            + ", back of robe and shoes. Face NOT visible; "
+              "NO over-the-shoulder glance, NO head turned back, "
+              "NO hair lengthened beyond how this character wears it in the other panels.")
 
 
 def build_character_source(asset, spec):
@@ -254,8 +278,12 @@ def build_prompt(asset, spec, mode):
     else:
         blocks.append(CARD_HEAD_IMG)
     blocks.append(ABSOLUTE_LAYOUT)
-    blocks.append(ZONE_A_HEAD + (ZONE_A_BAND5_TXT if is_txt else ZONE_A_BAND5_IMG)
-                  + "\n" + ZONE_A_EXPRS)
+    # BAND 1/2/3 骨架 + BAND 4（发式从 asset 动态派生）+ BAND 5 表情网格。
+    # 只有 BAND 4 的发式这一句插槽化，其余分区/数量/构图约束与定稿逐字一致。
+    zone_a = ZONE_A_HEAD_PREFIX + _back_view_band4(asset) + "\n" \
+             + (ZONE_A_BAND5_TXT if is_txt else ZONE_A_BAND5_IMG) \
+             + "\n" + ZONE_A_EXPRS
+    blocks.append(zone_a)
     blocks.append((ZONE_B_HEAD_TXT if is_txt else ZONE_B_HEAD_IMG)
                   + "\n" + build_zone_b(spec))
     ident, cloth = build_identity_and_outfit(spec, mode)
