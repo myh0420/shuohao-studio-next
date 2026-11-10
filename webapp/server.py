@@ -2809,7 +2809,16 @@ class Handler(BaseHTTPRequestHandler):
                 with jobs_lock:
                     if jid not in jobs:
                         return
-                    if job.get("_cancel") or isinstance(e, _PipelineCancelled):
+                    if job.get("_stalled"):
+                        # 看门狗已判「长时间无进度=卡死」并强制终止：保持 error + 它写入的
+                        # 「已 N 分钟没有任何进度更新」真实原因。看门狗杀子进程会置 _cancel，
+                        # 若落到下面 _cancel 分支就会覆盖成 cancelled/「用户已取消」，
+                        # 误导用户以为是自己点了停止（f21296b7 的 ⑩ 漂移检测正是此坑）。
+                        # 正常收尾分支 2774 早有同样保护，这里 except 路径此前漏了。
+                        job["status"] = "error"
+                        if not job.get("errors"):
+                            job["errors"] = ["任务被看门狗判定为卡死并已强制终止"]
+                    elif job.get("_cancel") or isinstance(e, _PipelineCancelled):
                         # 用户停止（_cancel 标记 / 填充循环抛出的取消异常）→ 落 cancelled，
                         # 不能进下面的 error 分支把状态又翻成失败。
                         job["status"] = "cancelled"
@@ -3002,7 +3011,13 @@ class Handler(BaseHTTPRequestHandler):
                 with jobs_lock:
                     if jid not in jobs:
                         return
-                    if job.get("_cancel"):
+                    if job.get("_stalled"):
+                        # 看门狗判卡死并强杀：保持 error + 真实卡死原因，不被下面
+                        # _cancel 覆盖成「用户已取消」（与主 worker 收尾分支同逻辑）。
+                        job["status"] = "error"
+                        if not job.get("errors"):
+                            job["errors"] = ["任务被看门狗判定为卡死并已强制终止"]
+                    elif job.get("_cancel"):
                         job["status"] = "cancelled"
                         job["errors"] = ["用户已取消"]
                     else:
@@ -3016,7 +3031,11 @@ class Handler(BaseHTTPRequestHandler):
                 with jobs_lock:
                     if jid not in jobs:
                         return
-                    if job.get("_cancel"):
+                    if job.get("_stalled"):
+                        job["status"] = "error"
+                        if not job.get("errors"):
+                            job["errors"] = ["任务被看门狗判定为卡死并已强制终止"]
+                    elif job.get("_cancel"):
                         job["status"] = "cancelled"
                         job["errors"] = ["用户已取消"]
                     else:

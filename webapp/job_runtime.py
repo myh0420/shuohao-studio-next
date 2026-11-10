@@ -68,6 +68,29 @@ def _job_gate_log_dir(job_id):
         d = str(PROJECT_ROOT / j["output_rel"])
     return d
 
+
+def _beat_job(job_id):
+    """长子进程运行期间刷 last_update 心跳，避免看门狗把「合法的长时间子进程」
+    误判成卡死（last_update 原本只在步骤完成时刷新，⑩ 漂移检测这类步骤按规模
+    动态算的超时预算可达 1~2 小时，跑满 45min 就会被固定阈值误杀）。
+
+    无锁直读 jobs._cache 引用、原地写单个 float 键——与 _job_gate_log_dir 同模式：
+    run_checked 可能处在已持有 jobs_lock 的调用栈里，再取锁会自锁；CPython GIL
+    下 dict 单键读/写是原子的，看门狗无锁读同一键不会撕裂。子进程自带 timeout，
+    真卡死仍由 run_checked 的 deadline 抛 TimeoutExpired 兜底，不会因此被永久放过。
+    未注入 jobs（CLI / 单测）或 job_id 为空 / 任务已移除时一律无害跳过。
+    """
+    if not job_id:
+        return
+    try:
+        cache = getattr(jobs, "_cache", jobs)
+        j = cache.get(job_id)
+        if j is not None:
+            j["last_update"] = time.time()
+    except Exception:
+        pass
+
+
 class _PipelineCancelled(Exception):
     """用户点击「⏹ 停止」：LLM 填充等长耗时的**进程内**循环（非子进程，_proc terminate 杀不到）
     收到取消信号后抛出，立即中断流水线。run_job 的兜底 except 会把它落成 cancelled 而非 error。"""
@@ -241,6 +264,12 @@ def run_checked(job_id, args, timeout=300, env=None, cwd=None):
     cancelled = False
     timed_out = False
     deadline = time.monotonic() + (timeout or 300)
+    # 长步骤心跳：每隔 BEAT_INTERVAL 刷一次 job["last_update"]，让看门狗知道
+    # 「子进程活着、正在受控轮询」，不再拿固定 45min 无进度阈值误杀合法长任务
+    # （如 ⑩ 漂移检测按规模算的预算可达 2 小时）。节流避免高频写；真卡死仍由
+    # deadline 到点抛 TimeoutExpired，看门狗的存活线程检查也照常生效。
+    BEAT_INTERVAL = 15.0
+    last_beat = 0.0
     try:
         while proc.poll() is None:
             if _job_cancelled(job_id):
@@ -251,6 +280,10 @@ def run_checked(job_id, args, timeout=300, env=None, cwd=None):
                 timed_out = True
                 _kill_proc_tree(proc)
                 break
+            _now = time.monotonic()
+            if _now - last_beat >= BEAT_INTERVAL:
+                _beat_job(job_id)
+                last_beat = _now
             time.sleep(0.3)
         try:
             proc.wait(timeout=10)
