@@ -33,7 +33,7 @@ from job_runtime import (
     _PipelineCancelled, _check_cancelled, _current_job_id, run_checked,
 )
 from creative import (
-    _ensure_en_text, _episode_seconds, _extend_script_agnes, _fill_art_scenes, _fill_cast_persona, _fix_script_gates, _gen_intake_agnes, _gen_mob_members, _generate_outline_agnes, _generate_script_agnes, _normalize_intake, _parse_overrun, _parse_shortfall, _repair_intake_costume, _script_validate, _trim_script_agnes,
+    _apply_brief_top_to_outline, _ensure_en_text, _episode_seconds, _extend_script_agnes, _fill_art_scenes, _fill_cast_persona, _fix_script_gates, _gen_intake_agnes, _gen_mob_members, _generate_outline_agnes, _generate_script_agnes, _normalize_intake, _parse_overrun, _parse_shortfall, _repair_intake_costume, _script_validate, _trim_script_agnes,
 )
 from grade_concat import concatenate_episode_videos
 from story_bible import build_bible
@@ -246,6 +246,21 @@ def _S1_outline(ctx):
             return {"steps": steps, "errors": errors, "warnings": warnings,
                     "output_dir": str(output_path)}
 
+    # ── 用户任务设定顶层覆盖（书名/题材）：必须早于 ①b 世界观锚，
+    #    让 build_bible 拿到用户写死的题材（如「都市现实悬疑」而非 LLM 猜的「都市悬疑」），
+    #    题材锁/服制约束方向才正确。②b 里还有一次幂等覆盖，兜住单跑 ② 的场景。
+    if outline_file.exists() and (ctx.novel_text or '').strip():
+        try:
+            _top_note = _apply_brief_top_to_outline(outline_file, ctx.novel_text)
+            if _top_note:
+                steps.append({"name": "①采用用户设定(书名/题材)", "status": "ok",
+                              "stdout": _top_note})
+                _notify()
+        except Exception as _te:
+            steps.append({"name": "①采用用户设定(书名/题材)", "status": "warn",
+                          "stderr": str(_te)[:160]})
+            _notify()
+
     # ── 统一收尾：三条分支都做「自动补登生成难点 → 体检」。
     #    关键词规则由 novel-outline.mjs 的 RISK_PATTERNS 单一维护，Python 不复刻；
     #    checkup 有未过项时 run(strict=False) 记 warn，任务详情的告警里能看见。
@@ -341,8 +356,12 @@ def _S5_characters(ctx):
         steps.append(_fill_step)
         _notify()
         try:
+            # 把用户提供的原文（含「任务设定 / 人物档案」区）传给 ②b：
+            # 设定里写死的样貌/穿着/声音/小动作/随身物由纯代码解析优先回填，
+            # 不被 LLM 凭空推断覆盖；只有设定没写到的角色/字段才走分批 LLM 提取。
             _n_fill, _fill_note = _fill_cast_persona(cast_file, outline_file, bible, cfg, llm_spec,
-                                                     steps, _notify, should_stop=_is_cancelled)
+                                                     steps, _notify, should_stop=_is_cancelled,
+                                                     novel_text=ctx.novel_text)
             _fill_step["status"] = "ok" if _n_fill else "warn"
             _fill_step["stdout"] = _fill_note
         except _PipelineCancelled as _pc:

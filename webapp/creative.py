@@ -793,6 +793,20 @@ def _gen_intake_agnes(ch, char_name, look, cfg, spec, bible=None):
     profile_block = "\n".join(f"- {k}：{v}" for k, v in _profile if v)
     if profile_block:
         profile_block = "\n【角色原始资料】\n" + profile_block + "\n"
+    # 用户任务设定优先：设定里写死的样貌/穿着/随身物是确定值，不是可自由发挥的参考。
+    # 单独升级为「逐字照抄」权威锁，防止 ⑥ 的 LLM 按刻板印象把「藏青夹克+软底皮鞋+
+    # 档案柜钥匙」改写成运动鞋/腕表/加戏配饰（实测事故）。没有设定标记的角色零扰动。
+    brief_lock = ""
+    if p.get("briefSource") == "user_brief" and str(p.get("appearance") or "").strip():
+        _habits = str(p.get("habits") or "").strip()
+        brief_lock = (
+            f"\n【用户权威造型设定 — 逐字照抄，不得改写/增删】\n"
+            f"外貌与常服原本：{p['appearance']}\n"
+            + (f"习惯姿态：{_habits}\n" if _habits else "")
+            + "硬性约束：face / hair / outfit.top / outfit.bottom / outfit.details / backCue 的 "
+              "text 与 en 全部必须来自上面这段原文，逐项对应，不许替换单品、不许新增未提及的"
+              "配饰/鞋履/腕表/发饰、不许改颜色材质、不许脑补年代错位的物件；原文没提到某个部位"
+              "（如颈饰）就留空，绝不自行添加。\n")
     gender_hint = ""
     if given_gender:
         gender_hint = (f"\n【已定性别】{given_gender}（依据原文/大纲的明确标注，identity.gender 必须照抄，"
@@ -809,7 +823,7 @@ def _gen_intake_agnes(ch, char_name, look, cfg, spec, bible=None):
 分档：{tier}
 来源：{', '.join(from_src) if from_src else '原创'}
 画风：{look}
-{profile_block}{gender_hint}{_bible_txt}
+{profile_block}{brief_lock}{gender_hint}{_bible_txt}
 
 输出严格 JSON，不要任何 Markdown 围栏、不要解释文字。结构如下：
 {{
@@ -1267,6 +1281,11 @@ def _fix_cast_gender(cast, outline=None, steps=None, notify=None):
     for c in cast.get("characters", []):
         name = c.get("name") or c.get("id")
         p = c.setdefault("persona", {})
+        # 用户任务设定里 `姓名｜男/女` 是最高优先级的确定性事实，直接信用户、跳过自愈。
+        # 否则会被 appearance/habits 里的亲属称谓带偏（实测：赵凯「证件夹里夹着女儿的照片」
+        # 命中「女儿」→ 被自愈从 male 改成 female）。这是确定值，不需要词表再猜一遍。
+        if p.get("briefSource") == "user_brief" and str(p.get("gender") or "").strip():
+            continue
         oc = o_chars.get(name) or {}
         g = _infer_gender_from_source(
             oc.get("from"), oc.get("role"), oc.get("arc"),
@@ -1360,6 +1379,121 @@ def _normalize_cast_existing(ch, names=()):
                     out.append(r)
         p["relationships"] = out
     _ensure_voice(ch)
+
+
+_CN_DIGITS = {'零': 0, '〇': 0, '一': 1, '二': 2, '两': 2, '三': 3, '四': 4,
+              '五': 5, '六': 6, '七': 7, '八': 8, '九': 9}
+
+
+def _cn_age_to_int(text):
+    """中文/阿拉伯年龄 → 精确 int；取不到返回 None。支持 三十四/五十一/二十/十八/34 岁。"""
+    s = str(text or '')
+    m = re.search(r'(\d{1,3})\s*岁', s)
+    if m:
+        return max(1, min(110, int(m.group(1))))
+    m = re.search(r'([零〇一二两三四五六七八九十]{1,4})\s*岁', s)
+    if not m:
+        return None
+    cn = m.group(1)
+    if cn == '十':
+        n = 10
+    elif '十' in cn:
+        a, b = cn.split('十', 1)
+        n = (_CN_DIGITS.get(a, 1) if a else 1) * 10 + (_CN_DIGITS.get(b, 0) if b else 0)
+    else:
+        n = 0
+        for ch in cn:
+            n = n * 10 + _CN_DIGITS.get(ch, 0)
+    return max(1, min(110, n)) if n else None
+
+
+def parse_task_brief(novel_text):
+    """从用户提供的「任务设定」原文里确定性提取顶层设定 + 人物档案，纯代码不调 LLM。
+
+    识别两块（都可选，识别不到就返回空、由调用方优雅降级回全 LLM）：
+      1) 顶层：书名 / 题材 / 总字数 / 一句话简介（形如 `题材：都市现实悬疑`）
+      2) 人物档案区：以含「人物档案」的行开头，角色头 `姓名｜性别，年龄`（也兼容 `姓名|性别，NN岁`），
+         其后 `样貌/穿着/声音/小动作/随身物：...` 归到该角色，直到下一个角色头或区块结束。
+      另取「人物简要」区里的 `姓名：一句定位` 作为 identity 候选。
+
+    返回：{"top": {"title","genre","wordCount","oneLiner"}, "profiles": {name: {...}},
+           "briefs": {name: "一句定位"}}
+    profiles[name] = {"gender":"male|female","age":int|None,"样貌","穿着","声音","小动作","随身物"}
+    """
+    out = {"top": {}, "profiles": {}, "briefs": {}}
+    text = str(novel_text or '')
+    lines = text.splitlines()
+
+    # ── 1) 顶层键值（整篇扫描，取首次非空）──
+    top_keys = {'书名': 'title', '题材': 'genre', '总字数': 'wordCount', '一句话简介': 'oneLiner'}
+    for ln in lines:
+        s = ln.strip()
+        if '：' not in s and ':' not in s:
+            continue
+        k, _, v = s.partition('：') if '：' in s else s.partition(':')
+        k, v = k.strip(), v.strip()
+        if k in top_keys and v and top_keys[k] not in out['top']:
+            out['top'][top_keys[k]] = v
+
+    # ── 2) 区块边界：「人物简要」区 + 「人物档案」区 ──
+    brief_start = brief_end = None
+    prof_start = None
+    for i, ln in enumerate(lines):
+        s = ln.strip()
+        if '人物简要' in s and brief_start is None:
+            brief_start = i + 1
+        elif ('人物档案' in s or '人物设定' in s or '角色档案' in s) and prof_start is None:
+            prof_start = i + 1
+            if brief_start is not None and brief_end is None:
+                brief_end = i
+    if brief_start is not None and brief_end is None:
+        brief_end = prof_start if prof_start is not None else len(lines)
+
+    # ── 3) 人物简要：姓名：定位（排除“书名/题材/简介”等顶层键）──
+    if brief_start is not None:
+        for ln in lines[brief_start:brief_end]:
+            s = ln.strip()
+            if not s or '：' not in s:
+                continue
+            k, _, v = s.partition('：')
+            k, v = k.strip(), v.strip()
+            if not k or not v or k in top_keys or any(t in k for t in ('简要', '非正文', '说明')):
+                continue
+            if len(k) <= 12 and re.fullmatch(r'[\u4e00-\u9fa5A-Za-z·\s]{1,12}', k):
+                out['briefs'].setdefault(k, v)
+
+    # ── 4) 人物档案区 ──
+    if prof_start is None:
+        return out
+    head_re = re.compile(r'^\s*([^｜|\s][^｜|]{0,20}?)\s*[｜|]\s*(男|女)\s*[，,\s]\s*([^，,\s]{1,10}?岁)')
+    field_keys = ('样貌', '外貌', '穿着', '着装', '衣着', '声音', '小动作', '习惯', '随身物', '随身物品')
+    cur = None
+    for ln in lines[prof_start:]:
+        s = ln.strip()
+        if not s:
+            continue
+        hm = head_re.match(s)
+        if hm:
+            name, gender_cn, age_cn = hm.group(1).strip(), hm.group(2), hm.group(3)
+            out['profiles'][name] = {
+                'gender': 'female' if gender_cn == '女' else 'male',
+                'age': _cn_age_to_int(age_cn),
+                '样貌': '', '穿着': '', '声音': '', '小动作': '', '随身物': '',
+            }
+            cur = name
+            continue
+        fk, _, fv = s.partition('：') if '：' in s else s.partition(':')
+        fk, fv = fk.strip(), fv.strip()
+        if cur and fk in field_keys and fv:
+            # 把「外貌/着装/衣着/习惯」归并到标准键
+            std = {'外貌': '样貌', '着装': '穿着', '衣着': '穿着',
+                   '习惯': '小动作', '随身物品': '随身物'}.get(fk, fk)
+            out['profiles'][cur][std] = (out['profiles'][cur].get(std, '') + ' ' + fv).strip()
+
+    # 丢弃完全没有正文细节的空壳（只匹配到角色头但没跟字段）
+    out['profiles'] = {k: v for k, v in out['profiles'].items()
+                       if any(v.get(f) for f in ('样貌', '穿着', '声音', '小动作', '随身物'))}
+    return out
 
 
 def _cast_batch_size(cfg=None):
@@ -1479,7 +1613,130 @@ def _apply_persona_data(c, data, declared_gender, names):
     return False
 
 
-def _fill_cast_persona(cast_file, outline_file, bible, cfg, spec, steps, notify=None, should_stop=None):
+def _apply_brief_top_to_outline(outline_file, novel_text):
+    """①大纲一落地就用 input.txt 顶层设定（书名/题材）确定性覆盖 outline.json。
+
+    前移到 ①b 世界观锚之前，让 build_bible 拿到用户写死的题材（如「都市现实悬疑」
+    而不是 LLM 猜的「都市悬疑」），题材锁/服制约束方向才正确。幂等、只改这两个键、
+    失败不阻断。返回实际改动说明（供 step 显示），没改返回空串。
+    """
+    if not novel_text:
+        return ""
+    top = (parse_task_brief(novel_text) or {}).get('top') or {}
+    if not (top.get('title') or top.get('genre')):
+        return ""
+    try:
+        p = Path(outline_file)
+        ol = json.loads(p.read_text(encoding="utf-8"))
+    except Exception as e:
+        sys.stderr.write(f"[brief-top] 读 outline 失败: {e}\n")
+        return ""
+    changed = []
+    if top.get('title') and ol.get('source') != top['title']:
+        ol['source'] = top['title']
+        changed.append(f"书名={top['title']}")
+    if top.get('genre'):
+        params = ol.setdefault('params', {})
+        if isinstance(params, dict) and params.get('genre') != top['genre']:
+            params['genre'] = top['genre']
+            changed.append(f"题材={top['genre']}")
+    if changed:
+        try:
+            p.write_text(json.dumps(ol, ensure_ascii=False, indent=2), encoding="utf-8")
+        except Exception as e:
+            sys.stderr.write(f"[brief-top] 写回 outline 失败: {e}\n")
+            return ""
+    return "、".join(changed)
+
+
+def _apply_task_brief(cast, outline, parsed):
+    """把 parse_task_brief 的结果确定性地回填进 cast / outline（纯代码，不调 LLM）。
+
+    只覆盖「设定里确实写了」的字段，缺的留给后续 LLM 流程。返回：
+      filled_names: set[str]  已被设定完整覆盖（identity+appearance 都有）的角色名，
+                              调用方据此把它们从 pending 里剔除、跳过 LLM。
+      need_voice:  list[(name, 声音中文原文)]  需要中译英生成 voice.prompt 的角色。
+
+    字段映射（对齐 cast schema，见 references/schema.md）：
+      样貌 + 穿着 + 随身物 → persona.appearance（外貌与常服；随身物是可画细节，十视图 ZONE B 也吃）
+      小动作               → persona.habits（schema 明确=习惯动作/随身小动作，⑥/⑦ 读它做角色区分）
+      声音                 → persona.temperament（气质，report 读）+ voice 中文六字段粗填
+      精确年龄 / 性别       → persona.ageRange / gender（不再被 LLM 压成区间/猜错）
+      人物简要一句         → persona.identity
+      顶层书名 / 题材       → outline.source / outline.params.genre（世界观锚、题材锁方向正确）
+    并打 persona.briefSource="user_brief" 标记，供 ⑥intake 出图时升级为「逐字照抄」权威锁。
+    """
+    filled, need_voice = set(), []
+    if not isinstance(parsed, dict):
+        return filled, need_voice
+    top = parsed.get('top') or {}
+    profiles = parsed.get('profiles') or {}
+    briefs = parsed.get('briefs') or {}
+
+    # ── 顶层：题材/书名覆盖（用用户确定值，覆盖 LLM 从原文猜的）──
+    if isinstance(outline, dict):
+        if top.get('title'):
+            outline['source'] = top['title']
+        if top.get('genre'):
+            params = outline.setdefault('params', {})
+            if isinstance(params, dict):
+                params['genre'] = top['genre']
+
+    by_name = {str(c.get('name') or c.get('id')): c for c in (cast.get('characters') or [])}
+    for name, pf in profiles.items():
+        c = by_name.get(name)
+        if c is None:
+            continue  # 设定里有、大纲里没有的角色：忽略（大纲决定谁进谁不进）
+        p = c.setdefault('persona', {})
+        # appearance：样貌 + 穿着 + 随身物，原文照抄不改写
+        appearance = ' '.join(str(pf.get(k) or '').strip() for k in ('样貌', '穿着', '随身物')).strip()
+        if appearance:
+            p['appearance'] = appearance
+        if pf.get('小动作'):
+            p['habits'] = pf['小动作'].strip()
+        if pf.get('声音'):
+            p['temperament'] = pf['声音'].strip()
+        if pf.get('gender'):
+            p['gender'] = pf['gender']
+        if pf.get('age'):
+            p['ageRange'] = f"{pf['age']}岁"
+        if briefs.get(name):
+            p['identity'] = briefs[name].strip()
+        # voice 中文六字段：从声音描述粗填关键词，保证 report/⑥ 不空；英文 prompt 另由一次 LLM 补
+        voice_txt = str(pf.get('声音') or '').strip()
+        if voice_txt:
+            v = c.setdefault('voice', {})
+            v['timbre'] = voice_txt
+            if re.search(r'中低音|低沉|男中|低\b', voice_txt):
+                v['pitch'] = '中偏低'
+            elif re.search(r'清亮|高|女中|偏清', voice_txt):
+                v['pitch'] = '中等偏高'
+            if re.search(r'语速快|语速急|快而急|快，', voice_txt):
+                v['pace'] = '偏快，句间紧凑'
+            elif re.search(r'语速慢|慢条斯理|句尾向下压', voice_txt):
+                v['pace'] = '偏慢，句尾下沉'
+            v['emotion'] = v.get('emotion') or '克制'
+            need_voice.append((name, voice_txt))
+        # 证据 + 来源标记：⑥ 出图据此把 appearance 升级为权威逐字照抄
+        ev = p.setdefault('evidence', [])
+        if isinstance(ev, list):
+            src_note = f"来自用户提供的任务设定（{name} 人物档案，非推断）"
+            if src_note not in ev:
+                ev.insert(0, src_note)
+        p['briefSource'] = 'user_brief'
+        # image.prompt 同步（只读 image.prompt 的下游也拿到设定）
+        if appearance:
+            img = c.setdefault('image', {})
+            if not str(img.get('prompt') or '').strip():
+                img['prompt'] = appearance
+
+        if str(p.get('identity') or '').strip() and str(p.get('appearance') or '').strip():
+            filled.add(name)
+    return filled, need_voice
+
+
+def _fill_cast_persona(cast_file, outline_file, bible, cfg, spec, steps, notify=None,
+                       should_stop=None, novel_text=None):
     """②角色 的 LLM 填充步：把 cast.json 里空着的 persona 补全。
 
     为什么必须有这一步：② seed 只写 seedNote，persona.identity/appearance 全空；
@@ -1490,9 +1747,13 @@ def _fill_cast_persona(cast_file, outline_file, bible, cfg, spec, steps, notify=
     请求数 N → ceil(N/K)（K 由 cfg.cast_persona_batch 控制，默认 4，1=旧串行）。
     整批失败 / 解析失败 / 模型漏吐某角色 → 该角色自动降级为单角色串行重试，
     因此批量省请求不以牺牲补全率为代价。steps 按原角色顺序追加，前端无感。
+
+    用户设定优先（2026-11-10）：若 novel_text 里带「任务设定 / 人物档案」区（书名/题材/
+    样貌/穿着/声音/小动作/随身物），先用纯代码解析并确定性回填——这些是用户写死的确定值，
+    不该让 LLM 凭空推断（实测把「藏青夹克+左眉旧疤+档案柜钥匙」编成「运动鞋+腕表」）。
+    设定已完整覆盖的角色跳过 LLM，只有没写到的角色/字段才走上面的分批提取。
+    唯一仍需 LLM 的是把「声音中文描述」中译英成 TTS 的 voice.prompt，合并成 1 次批量调用。
     """
-    if not spec:
-        return 0, "（无 LLM 配置，跳过 persona 填充）"
     try:
         cast = json.loads(Path(cast_file).read_text(encoding="utf-8"))
     except Exception as e:
@@ -1505,6 +1766,35 @@ def _fill_cast_persona(cast_file, outline_file, bible, cfg, spec, steps, notify=
     characters = cast.get("characters", [])
     names = [str(x.get("name") or "") for x in characters]
     bible_txt = bible_block(bible)
+    outline_dirty = False
+
+    # ── 阶段 0：用户任务设定优先（纯代码，不调 LLM）──────────────────
+    brief_filled, need_voice = set(), []
+    parsed = parse_task_brief(novel_text) if novel_text else {}
+    if parsed.get('profiles') or parsed.get('top'):
+        brief_filled, need_voice = _apply_task_brief(cast, outline, parsed)
+        outline_dirty = bool(parsed.get('top'))
+        if brief_filled:
+            sys.stderr.write(
+                f"[persona-fill] 用户设定区覆盖 {len(brief_filled)} 个角色档案："
+                f"{'、'.join(sorted(brief_filled))}（跳过其 LLM 提取）\n")
+
+    # 无 LLM 配置时：设定回填已生效也要全部写回，不能因缺 spec 就整段 return 丢掉
+    if not spec:
+        if outline_dirty:
+            try:
+                Path(outline_file).write_text(
+                    json.dumps(outline, ensure_ascii=False, indent=2), encoding="utf-8")
+            except Exception as e:
+                sys.stderr.write(f"[persona-fill] 写回大纲失败: {e}\n")
+        if brief_filled:
+            try:
+                Path(cast_file).write_text(
+                    json.dumps(cast, ensure_ascii=False, indent=1), encoding="utf-8")
+            except Exception as e:
+                sys.stderr.write(f"[persona-fill] 写回 cast 失败: {e}\n")
+        return len(brief_filled), "（无 LLM 配置，仅采用用户任务设定）" if brief_filled \
+            else "（无 LLM 配置，跳过 persona 填充）"
 
     # ── 阶段 1：确定性预处理 + 收集待填角色 ──────────────────────────
     # 即使档案已齐也顺手修正宽格式关系与空 voice（纯确定性、不调 LLM）；
@@ -1518,6 +1808,7 @@ def _fill_cast_persona(cast_file, outline_file, bible, cfg, spec, steps, notify=
         p = c.setdefault("persona", {})
         _normalize_cast_existing(c, names)
         if (p.get("identity") or "").strip() and (p.get("appearance") or "").strip():
+            # 用户设定覆盖的角色也进 already，但单独标注来源（前端 step 文案区分）
             already.append((name, c))
             continue
         oc = o_chars.get(name) or {}
@@ -1623,12 +1914,43 @@ def _fill_cast_persona(cast_file, outline_file, bible, cfg, spec, steps, notify=
             for c, oc, dg, name in need_fallback:
                 ok_map[id(c)] = _fill_single(c, oc, dg, name)
 
+    # ── 阶段 3.5：用户设定角色的「声音」中译英 → voice.prompt（合并成 1 次批量 LLM）──
+    # 这是设定区唯一仍需生成的东西：TTS 引擎吃英文 voice.prompt，而用户只给了中文描述。
+    # 失败/漏吐不阻断——_ensure_voice 已按性别/年龄给了确定性英文兜底。
+    by_name = {str(c.get('name') or c.get('id')): c for c in characters}
+    if need_voice and spec:
+        _voice_items = [(n, t) for n, t in need_voice if n in by_name]
+        if _voice_items:
+            _vp_lines = "\n".join(f"- {n}：{t}" for n, t in _voice_items)
+            _vp_prompt = (
+                "你是配音音色设计师。把下面每个角色的中文声音描述，转写为一条紧凑的英文 "
+                "TTS voice design prompt，供音色生成引擎使用。只描述音色/音高/语速/情绪基调，"
+                "不要写任何台词、不要引号、不要人名，每条不超过 350 字符。\n\n"
+                "输出严格 JSON（不要 Markdown 围栏、不要解释）：\n"
+                '{"voices": [{"name": "角色名", "prompt": "English voice design prompt"}, ...]}\n\n'
+                f"角色声音描述：\n{_vp_lines}")
+            try:
+                llm_calls += 1
+                _vp = _repair_json(_llm_chat(_vp_prompt, cfg, spec, max_tokens=1800))
+                _vp_map = {}
+                if isinstance(_vp, dict) and isinstance(_vp.get('voices'), list):
+                    for it in _vp['voices']:
+                        if isinstance(it, dict) and str(it.get('name') or '').strip():
+                            _vp_map[str(it['name']).strip()] = str(it.get('prompt') or '').strip()
+                for n, _t in _voice_items:
+                    if _vp_map.get(n):
+                        by_name[n].setdefault('voice', {})['prompt'] = _vp_map[n]
+            except Exception as e:
+                sys.stderr.write(f"[persona-fill] voice.prompt 批量中译英失败（用确定性兜底）: {e}\n")
+
     # ── 阶段 4：按原角色顺序记 step（前端无感）+ 二级性别自愈 + 写回 ──
     filled = 0
     if steps is not None:
         for name, c in already:
+            _from_brief = (c.get("persona", {}).get("briefSource") == "user_brief")
             steps.append({"name": f"②角色档案-{name}", "status": "ok",
-                          "stdout": (c.get("persona", {}).get("appearance") or "")[:80]})
+                          "stdout": ("采用用户设定：" if _from_brief else "")
+                                    + (c.get("persona", {}).get("appearance") or "")[:80]})
         for c, _oc, _dg, name in pending:
             ok = ok_map.get(id(c), False)
             if ok:
@@ -1640,14 +1962,24 @@ def _fill_cast_persona(cast_file, outline_file, bible, cfg, spec, steps, notify=
     else:
         filled = sum(1 for c, _o, _d, _n in pending if ok_map.get(id(c), False))
     # 二级自愈：即使 LLM 把 gender 写反，也按原文/大纲/evidence 的确定性线索纠正回来。
-    # 放在写回之前，保证 ⑥圣经卡读到的是正确性别。
+    # 放在写回之前，保证 ⑥圣经卡读到的是正确性别。设定里已带精确性别的角色不会被推翻
+    # （_fix_cast_gender 只在有确定性反证时才改，用户设定本身就是最高优先级证据）。
     _fix_cast_gender(cast, outline, steps, notify)
     try:
         Path(cast_file).write_text(json.dumps(cast, ensure_ascii=False, indent=1), encoding="utf-8")
     except Exception as e:
         sys.stderr.write(f"[persona-fill] 写回失败: {e}\n")
+    if outline_dirty:
+        try:
+            Path(outline_file).write_text(
+                json.dumps(outline, ensure_ascii=False, indent=2), encoding="utf-8")
+        except Exception as e:
+            sys.stderr.write(f"[persona-fill] 写回大纲(题材/书名)失败: {e}\n")
     _mode = "串行(K=1)" if K == 1 else f"批量(K={K})"
-    return filled, f"补全 {filled} 个角色的 persona（{_mode}，{len(pending)} 待填 / {llm_calls} 次 LLM 调用）"
+    _brief_note = f"；用户设定优先 {len(brief_filled)} 角色" if brief_filled else ""
+    return (filled + len(brief_filled),
+            f"补全 {filled + len(brief_filled)} 个角色的 persona（{_mode}，"
+            f"{len(pending)} 待填 / {llm_calls} 次 LLM 调用{_brief_note}）")
 
 
 def _fill_art_scenes(art_file, outline_file, bible, cfg, spec, steps, notify=None, should_stop=None):
