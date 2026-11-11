@@ -405,36 +405,223 @@ def build_character_source(asset, spec):
     return "\n".join(parts)
 
 
-def build_zone_b(spec, asset):
-    """ZONE B 的 6 行 Detail：物件名全部从 asset.details 派生，pad 兜底自行中性化生成。
+# ---- ZONE B 微距区：独立物件清洗 + 织物多角度 pad（2026-11-11 重构，用户选「保留六格退路」）----
+# 背景（诊断见 ZONE_B_微距区诊断清单.md）：旧 build_zone_b 三个根因——
+#   A 重复：pad 用 fabrics[fi%len] 取模循环，2 件衣填 4 格必然一字不差重复；
+#   B 护栏丢失：split('.',1)[0] 砍掉共享 spec 的 "Absolutely NO skin/hair/neck/arm/torso" 护栏；
+#   C 非物件：details 的 hair/neck/sleeve 槽混着否定句/发型/袖型，被当成「独立道具」喂进去，
+#     且带 around the neck / to the forearm / revealing skin —— 与 ZONE_B_HEAD 的
+#     "NO neck, NO skin, NO legs, NO body parts" 正面冲突，模型必崩。
+# 修法（全部收敛到 direct 侧，共享 derive_spec() 一个字不动 → composite 零扰动；保留六格定稿）：
+#   ① 真物件：白名单命中 → 剥掉穿戴语境介词短语，只留物件名词核心；纯否定/袖型/发型句整条丢弃；
+#      每行补回独立物件护栏（不再丢），与 ZONE_B_HEAD 一致。
+#   ② pad（凑不满 6 格）：取消取模复制，改用同一角色织物 6 种**不同角度**（纹理/内衬/走线/
+#      衣摆/纽扣/色卡），同款布也不重样；织物本身不足才退「空白背景无物体」panel。
+#   ③ 绝不脑补新物件、不串题材、不加 era 锁（全局 _WARDROBE_LOCK 已覆盖，保 t11 行为）。
+_PROP_WHITELIST = re.compile(
+    r'\b(?:'
+    # 首饰 / 挂件 / 配件（真实物件，可脱离人体独立展示）
+    r'jade\s+pendant|pendant|necklace|chain|locket|amulet|talisman|medallion|'
+    r'hairpin|hair\s+pin|hair\s+stick|jade\s+crown|crown|hair\s+ornament|'
+    r'wristwatch|watch|bracelet|bangle|armlet|ring|earring|brooch|'
+    r'badge|id\s+card|identification\s+badge|lanyard|key\s*ring|'
+    r'glasses|spectacles|goggles|fountain\s+pen|bookmark|'
+    r'hair\s+tie|hair\s+clip|elastic\s+band|headwrap|head\s+wrap|sash|ribbon|'
+    r'bracer|gauntlet|glove|scarf|belt|buckle|clasp|pouch|'
+    r'jade\s+(?:seat|bi|disc)|seal|coin'
+    r')\b', re.I)
+# 截断词：物件核心「向前吞修饰 / 向后截语境」共用。含身体部位、穿戴动词、介词从句、
+# 从句引导、虚词、否定词。命中即停（向前不吞、向后砍掉），保证核心不裹进胳膊腿皮肤。
+_CUT_WORD = re.compile(
+    r'\b(?:'
+    r'skin|neck|neckline|chest|forearm|arms?|wrists?|hands?|fingers?|'
+    r'legs?|waist|hips?|shoulders?|torso|body|faces?|heads?|hair|hairstyle|'
+    r'buns?|temples|nape|bangs?|ponytail|chignon|tresses|'
+    r'hanging|hangs|resting|rests|lying|lies|placed|positioned|pushed|'
+    r'revealing|exposing|showing|wrapped|bound|clipped|pinned|inserted|'
+    r'securing|secured|secures|tied|knotted|worn|wearing|wears|'
+    r'carrying|carried|holding|holds|reaching|past|adjusted|features?|has|'
+    r'around|against|beneath|underneath|over|under|near|at|to|from|'
+    r'into|onto|when|while|during|otherwise|that|which|where|for|of|with|on|'
+    r'in|by|its|his|her|or|and|is|are|was|were|be|been|being|'
+    r'suitable|appropriate|suited|characteristic|allowing|'
+    r'no|none|nothing|not|without|never'
+    r')\b', re.I)
+# Pad 基布若含身体词 / 穿戴态 / 鞋 → 整条丢弃或截断（宁可少一块布，也不把
+# knee-length / leg wraps / sleeves to forearm / black leather shoes 带进微距，诊断根因 C pad 半）。
+_PAD_BODY = re.compile(
+    r'\b(skin|neck|forearm|arms?|wrists?|hands?|fingers?|legs?|knees?|calves|calf|'
+    r'waist|hips?|shoulders?|torso|chest|faces?|heads?|hair|bod(?:y|ies)|'
+    r'shoes?|boots?|socks?|footwear|sneakers?|loafers?|sandals?|oxford|loafer)\b', re.I)
+# 连字符版型修饰（knee-length 裙长 / straight-leg 裤型 / long-sleeve 袖长）是合法衣物名，
+# 查 _PAD_BODY 前先剔除，避免误杀；裸露身体（bare legs / at the knee / revealed calves）仍命中。
+_PAD_MOD = re.compile(
+    r'\b\w+[- ](?:length|leg|sleeve|collar|neck|waist|shoulder|fit|cut|lapel|crewneck)\b',
+    re.I)
+# 取衣物名主分隔（句子级强边界，100% 该切）：逗号/分号/括号/句号 + 明确的第二件衣物
+# （鞋/leg wraps/overcoat）。逗号后几乎都是「穿着态补充 or 第二件衣物」，切掉即得第一件。
+# 注意：knee-length / cross-collar / wide-sleeve 是合法版型修饰，不作为切点。
+_PAD_CUT = re.compile(
+    r',|;|\(|\[|\.|\s+(?:with|over|under|beneath|in)\s+'
+    r'|\b(?:shoes?|boots?|socks?|footwear|leg wraps?|leggings|'
+    r'overcoat|oxford|sneakers?|loafers?)\b', re.I)
+# 强边界之后，第一段里仍可能含「穿套动词短语」（worn over / layered beneath / tucked into …），
+# 这些动词及其后内容一律砍掉；但保留 cross-collar / wide-sleeve / silk-knit 这类连字符复合修饰。
+_PAD_WEAR = re.compile(
+    r'\b(?:worn|wearing|wear|layered|tucked|paired|fastened|gathered|wrapped|'
+    r'bound|folded|draping|cascading|reaching|ending|placed|positioned|sitting)\b', re.I)
+# 只由颜色/材质/版型等「非衣物名词」构成、没有主体衣物名词的片段不可用（如 'Dark brown'、
+# 'Moon-white silk cross'、'Dark gray stand'、'Dark-colored loose kun silk'）。
+_GARMENT_NOUN = re.compile(
+    r'\b(?:robe|gown|shirt|blazer|jacket|coat|sweater|cardigan|tunic|t-shirt|polo|'
+    r'ku|leggings?|skirt|trousers?|pants|slacks|dress|cheongsam|hanfu|aoqun|'
+    r'damai|zhiduo|bizi|beizi|kun|shoes?|boots?)\b', re.I)
+# 清理物件核心尾部悬空的虚词（如截断后剩 "…with a" → 去掉尾部 "with a"）
+_DANGLING = re.compile(
+    r'\b(?:a|an|the|with|on|of|and|for|from|in|to|at|by|its|his|her|or)\s*$', re.I)
+# Pad 六角度模板（同款布也不同措辞；绝不新增物件）
+_FABRIC_ANGLES = (
+    'extreme macro of the {base} woven texture, individual threads and color clearly visible',
+    'extreme close-up of the {base} inner lining and reverse weave, showing the hem allowance',
+    'macro detail of the {base} stitching and seam thread, following a single seam line',
+    'close study of the {base} finished edge and binding, showing how the cloth is folded',
+    'macro of the {base} buttons, clasps or fastening points, with surrounding fabric grain',
+    'color-card swatch of the {base}, showing its exact dye tone and how it catches studio light',
+)
+# 织物凑不满时的最后兜底：明确「空白背景、无物体」。多个变体避免重复填充时一字不差。
+# 与 ZONE_B_HEAD 的 "STRICTLY NO ... NO body parts" 一致，而非脑补新物件。
+_BLANK_PANELS = (
+    'a deliberately empty neutral grey panel with no object at all, only soft even studio '
+    'light and a subtle floor shadow',
+    'an empty swatch panel, seamless light grey background, absolutely no item placed on it',
+    'an intentionally blank grey square, uniform studio lighting, no accessory or fabric shown',
+    'a vacant neutral backdrop cell with only a soft floor shadow and no object in frame',
+    'a plain off-white empty panel, deliberately left without any prop or accessory',
+    'a clean empty studio-grey square, no item, just even light and a faint contact shadow',
+)
 
-    回归坑（b984ee9a 实测）：旧版直接消费 derive_spec().macro 的整条串，把共享 spec
-    里给古装角色兜底的 "Extreme macro of the robe back panel" 和 _ERA_LOCK
-    ("NO contemporary leather footwear, NO zippers, NO plastic ...") 一起带进 ZONE B，
-    结果现代角色（asset 明确是 oxford shoes / jeans）被强画成古装织物、还被禁止现代服饰。
-    修法：共享 spec 一个字不动（保默认 composite 古装链逐字不变），direct 侧只认带
-    "ONE DETACHED costume prop:" 前缀的**真实 asset 物件项**，其余 pad 全部丢弃，
-    不足 6 格用本角色 top/bottom/outer 原文自行生成中性织物兜底（不带任何 era 锁）。
+
+def _fabric_base(txt):
+    """从一条服装描述（_wearings 值）取干净的「第一件衣物名词短语」用于 pad。
+
+    例：'Deep teal crewneck knit sweater, slightly loose around a midweight frame...'
+        → 'Deep teal crewneck knit sweater'（逗号处切，保住整件衣服名）
+        'Dark knee-length straight skirt, black flat leather shoes' → 'Dark knee-length straight skirt'
+        'Slim-fit dark dress trousers, brown leather Oxford shoes' → 'Slim-fit dark dress trousers'
+    返回 '' 表示这块布不可用（空 / 无主体衣物名词 / 截断后仍含身体词）。
     """
+    t = (txt or '').strip()
+    if not t:
+        return ''
+    m = _PAD_CUT.search(t)
+    first = (t[:m.start()] if m else t).strip(' ,;-([')
+    # 砍掉第一段里的穿套动词及其后（若有），保留连字符复合修饰词。
+    wm = _PAD_WEAR.search(first)
+    if wm:
+        first = first[:wm.start()].strip(' ,;(')
+    core = re.sub(r'[-–—/]+$', '', first).strip(' ,;(')  # 去尾部悬空连字符
+    core = re.sub(r'\s+', ' ', core).strip()
+    # 必须含主体衣物名词，且剔除合法版型修饰后不含身体词/鞋 → 否则不可用（宁可转空白兜底）
+    core_nobody = _PAD_MOD.sub(' ', core)
+    if not _GARMENT_NOUN.search(core) or _PAD_BODY.search(core_nobody):
+        return ''
+    return core
+
+
+def _prop_core_from_detail(de):
+    """从一条 details 英文串抽出可独立展示的物件名词核心；非物件/纯状态句返回 ''。
+
+    设计取舍：宁可少一格也不把发式/袖型/否定句/身体部位当道具（诊断根因 C）。
+    算法：白名单命中物件名词 → 向前吞 ≤6 个修饰词（遇 _CUT_WORD 停）、向后遇
+    _CUT_WORD 截断（剥掉 around the neck / to the forearm / revealing skin 等穿戴语境）
+    → 清掉尾部悬空虚词。
+    """
+    s = (de or '').strip()
+    if not s:
+        return ''
+    m = _PROP_WHITELIST.search(s)
+    if not m:
+        return ''  # 白名单没命中 → 发型/袖型/否定句，整条丢弃
+    head = s[:m.start()].strip(' ;,')
+    if re.search(r'\b(?:no|none|nothing|not|without|never)\b', head, re.I):
+        return ''  # "No neck ornament / None visible" 之类否定句 → 丢弃
+    # 向前吞修饰词（冠词/数词/形容词/材质），遇截断词停，最多 6 个 token。
+    tokens = re.findall(r"[A-Za-z0-9'-]+", s[:m.start()])
+    mods = []
+    for tok in reversed(tokens):
+        if len(mods) >= 6 or _CUT_WORD.fullmatch(tok):
+            break
+        mods.append(tok)
+    mods.reverse()
+    # 向后：从命中物件名词之后截到第一个「截断词 or 逗号/分号/句点」（剥掉穿戴语境与并列从句）。
+    tail = s[m.end():]
+    cuts = [c.start() for c in (_CUT_WORD.search(tail), re.search(r'[,;.\[(]', tail)) if c]
+    if cuts:
+        tail = tail[:min(cuts)]
+    # 只保留紧接物件的少量材质/颜色修饰（≤3 词），杜绝把并列描述拖进来。
+    tw = re.findall(r"[A-Za-z0-9'-]+", tail)
+    keep = []
+    for tok in tw:
+        if _CUT_WORD.fullmatch(tok) or len(keep) >= 3:
+            break
+        keep.append(tok)
+    tail = ' '.join(keep)
+    core = (' '.join(mods + [m.group(0)]) + ' ' + tail).strip()
+    core = re.sub(r'\s+', ' ', core)
+    # 反复清掉尾部悬空虚词（如 "…, with a" → "…"）。
+    prev = None
+    while core != prev:
+        prev = core
+        core = _DANGLING.sub('', core).strip(' ,;')
+    return core.strip(' ,;')
+
+
+def build_zone_b(spec, asset):
+    """ZONE B 的 6 行 Detail（保留六格定稿，彻底消除重复 / 身体词 / 非物件）。
+
+    见上方 2026-11-11 重构注释与 ZONE_B_微距区诊断清单.md。共享 spec 只读、不修改。
+    """
+    # ① 真物件：只认共享 spec 里带 "ONE DETACHED costume prop:" 的项（共享 pad / ERA_LOCK 已滤），
+    #    剥前缀后走白名单清洗，补回独立物件护栏（不再 split 丢护栏，根因 B/C）。
     real = []
     for macro in (spec.get('macro') or []):
         if 'ONE DETACHED costume prop:' not in macro:
-            continue  # 丢弃共享 spec 的写死 pad（robe back panel / trouser / ERA_LOCK）
-        phrase = macro.split('ONE DETACHED costume prop:', 1)[-1].split('.', 1)[0].strip()
-        if phrase:
-            real.append(phrase)
-    # 中性 pad：引用本角色自己的服装原文，措辞不写死 robe / trouser，也不加 era 锁。
-    w = _wearings(asset)
-    fabrics = [x for x in (w['outer'], w['top'], w['bottom'], w['skirt'], w['cape']) if x]
-    lines = [f" Detail {i}: {p}, lying alone on grey background."
+            continue
+        de = macro.split('ONE DETACHED costume prop:', 1)[-1].split('. The object lies', 1)[0]
+        core = _prop_core_from_detail(de)
+        if core and core.lower() not in {r.lower() for r in real}:
+            real.append(core)
+    guard = ('entirely removed from the body, NO skin, hair, face, neck, fingers, '
+             'arm, leg or torso; the object alone fills the frame')
+    lines = [f" Detail {i}: Studio product photography of ONE DETACHED costume prop: {p}, "
+             f"lying alone on a plain grey surface, {guard}."
              for i, p in enumerate(real[:6], 1)]
-    fi = 0
+    # ② Pad 凑不满 6 格：同角色织物「6 种角度 × 织物」正交组合，角度不重复 → 即便只有 1 件
+    #    上衣也不会一字不差（退路核心）；织物本身含身体词/为空 → 退「空白背景无物体」变体。
+    w = _wearings(asset)
+    bases = []
+    for key in ('outer', 'top', 'bottom', 'skirt', 'cape'):
+        noun = _fabric_base(w.get(key) or '')
+        if noun and noun.lower() not in {b.lower() for b in bases}:
+            bases.append(noun)
+    pad_i = 0
     while len(lines) < 6:
-        base = (fabrics[fi % len(fabrics)].split('.', 1)[0].strip() if fabrics
-                else 'a matching neutral fabric swatch')
-        lines.append(f" Detail {len(lines)+1}: extreme macro of the fabric of {base}, "
-                     "showing the woven texture and color, lying alone on grey background.")
-        fi += 1
+        angle = _FABRIC_ANGLES[pad_i % len(_FABRIC_ANGLES)]
+        if bases:
+            # 角度序号与织物序号用不同步长错开：1 件布时靠角度去重，多件布时组合更多样。
+            desc = angle.format(base=bases[(pad_i // len(_FABRIC_ANGLES) + pad_i) % len(bases)])
+        else:
+            desc = _BLANK_PANELS[pad_i % len(_BLANK_PANELS)]
+        lines.append(f" Detail {len(lines)+1}: {desc}, lying alone on a plain grey surface.")
+        pad_i += 1
+    # ③ 去重总保障：角度/空白变体理论上已无重复，这里防御性兜底（真撞了改空白变体）。
+    seen = set()
+    for i, ln in enumerate(lines, 1):
+        body = ln.split(': ', 1)[-1]
+        if body in seen:
+            lines[i-1] = f" Detail {i}: {_BLANK_PANELS[(i-1) % len(_BLANK_PANELS)]}, " \
+                         "lying alone on a plain grey surface."
+        seen.add(lines[i-1].split(': ', 1)[-1])
     return "\n".join(lines[:6])
 
 
