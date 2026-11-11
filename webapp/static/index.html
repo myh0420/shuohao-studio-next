@@ -224,6 +224,8 @@
                     onclick="stopMainJob(this)">⏹ 停止任务</button>
           </div>
           <div class="steps" id="stepIndicator"></div>
+          <!-- ⑩ QC 实时进度条：与详情弹窗同款，由 updateProgress → _patchQcProgress 增量写入；非 running / 无 progress 时自动为空 -->
+          <div id="qcProgressSlot"></div>
           <!-- 步进模式：12 个节点圆点 + 本步结束后的操作入口（实时步骤仍写在 progressLog） -->
           <div id="runStepBar" style="display:none;flex-wrap:wrap;gap:6px;margin:10px 0 4px;font-size:12px;"></div>
           <div id="runStepActions" style="margin:8px 0;"></div>

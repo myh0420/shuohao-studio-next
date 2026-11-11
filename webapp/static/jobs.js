@@ -59,6 +59,10 @@ function pollJob(jid) {
   if (_dyn0) _dyn0.innerHTML = '';
   const _act0 = document.getElementById('runStepActions');
   if (_act0) _act0.innerHTML = '';
+  // 换任务/重跑：立刻清掉上一个任务残留的 QC 进度条，别在首次轮询的 1.5s 空窗里显示假进度。
+  const _qc0 = document.getElementById('qcProgressSlot');
+  if (_qc0) _qc0.innerHTML = '';
+  _qcSlotState = null;
   pollTimer = setInterval(async () => {
     try {
       const res = await fetch(API + '/api/job/' + jid);
@@ -173,7 +177,9 @@ function _resetProgressLog(text) {
 // "[done/total]" 行实时回填（{label,done,total,percent,eta,elapsed}）。
 // 纯函数、无 DOM 副作用，只在任务仍 running 且有 progress 时渲染，任务一结束
 // job.status 不再是 running → 进度条自动消失（不会残留一个假的 87%）。
-function qcProgressHtml(job) {
+// embedded=true 时去掉 grid-column:1/-1（新建任务页进度卡是普通块级容器，不是详情弹窗的两列 grid）。
+// 其余渲染口径与详情弹窗完全一致，共用同一份 HTML，避免两处样式/文案分叉。
+function qcProgressHtml(job, embedded) {
   if (!job || job.status !== 'running' || !job.progress) return '';
   const p = job.progress;
   const total = Number(p.total) || 0;
@@ -185,7 +191,8 @@ function qcProgressHtml(job) {
   const elapsed = Number(p.elapsed) || 0;
   const mm = Math.floor(elapsed / 60), ss = elapsed % 60;
   const elapsedTxt = mm > 0 ? `${mm}分${String(ss).padStart(2, '0')}秒` : `${ss}秒`;
-  return `<div class="qc-progress" style="grid-column:1/-1;margin-top:2px;" role="progressbar" aria-valuenow="${pct}" aria-valuemin="0" aria-valuemax="100" aria-label="${label}">
+  const gridStyle = embedded ? 'margin-top:2px;' : 'grid-column:1/-1;margin-top:2px;';
+  return `<div class="qc-progress" style="${gridStyle}" role="progressbar" aria-valuenow="${pct}" aria-valuemin="0" aria-valuemax="100" aria-label="${label}">
       <div style="display:flex;justify-content:space-between;align-items:baseline;font-size:12px;margin-bottom:5px;">
         <span style="color:var(--text1);font-weight:600;">⟳ ${label}</span>
         <span style="color:var(--accent2);font-variant-numeric:tabular-nums;">${done}/${total} · ${pct}% · 已用 ${elapsedTxt} · ${eta}</span>
@@ -315,9 +322,24 @@ function _patchStepIndicator(job) {
   _pindState.rows = rows;
 }
 
+// 新建任务页进度卡的 ⑩ 实时进度条：与详情弹窗共用 qcProgressHtml(job, true) 同一份 HTML。
+// 增量比对：jid 变了（换任务/重跑）或进度 HTML 变了才写 DOM，其余一个节点都不碰，
+// 不闪、不丢滚动位置。任务一结束 job.status 不再是 running → HTML 变空串 → 进度条自动消失。
+let _qcSlotState = null; // { jid, html }
+function _patchQcProgress(job) {
+  const slot = document.getElementById('qcProgressSlot');
+  if (!slot) return;
+  const jid = (job && job.id) || '';
+  const html = qcProgressHtml(job, true);
+  if (_qcSlotState && _qcSlotState.jid === jid && _qcSlotState.html === html) return;
+  if (slot.innerHTML !== html) slot.innerHTML = html;
+  _qcSlotState = { jid: jid, html: html };
+}
+
 function updateProgress(job) {
   _patchStepIndicator(job);
   _patchProgressLog(job);
+  _patchQcProgress(job);
   // 步进模式：同步刷新进度卡里的 12 个节点圆点（内部有节流）
   if (typeof _renderRunStepBar === 'function') _renderRunStepBar(job);
 }
