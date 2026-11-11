@@ -361,10 +361,14 @@ const USAGE = `character-refs.mjs —— 角色参考图
   gen-studio <asset.json> [--force] [--concurrency N] [--only left|mid|expr|macro|back] [--profile agnes|ark|openai|comfyui_local]
       十视图「成功逻辑版」：分格生成+代码拼贴+锚图驱动（右区六格统一正面只换表情）；
       读 asset.json 出图，需 AGNES_API_KEY。默认推荐；与 gen ten-view / compose 并行。
-  gen-direct <asset.json> [--force] [--outfit id] [--profile <p>] [--attempts N]
+  gen-direct <asset.json> [--force] [--outfit id] [--profile <p>] [--attempts N] [--priority img2img|txtonly] [--concurrency N]
       十视图「直接生成（自动档）」：整卡一次出图，省请求（1~3 次 vs 分格 ~18 次）。
-      图生图优先（带 face-front 定妆图锁身份，1923 合格 / 1312 换桶）→ 纯文本兜底 →
-      全链未达标自动回退 gen-studio 保底。布局分区由强 prompt 约束，只产整卡不产 parts/。
+      两个子模式按顺序尝试，任一达标即落盘；全链未达标自动回退 gen-studio 保底。
+      布局分区由强 prompt 约束，只产整卡不产 parts/。
+      --priority：直接生成内部子模式优先级（可用 TEN_VIEW_DIRECT_PRIORITY 环境变量设置）：
+                  img2img=图生图优先（默认，带 face-front 定妆图锁身份，1923 合格 / 1312 换桶）→ 纯文本兜底；
+                  txtonly=纯文本优先（不传图、更干净省请求）→ 图生图兜底。默认零扰动=img2img。
+      --concurrency：仅「回退 gen-studio」时分格并发出图数（direct 整卡本身不并发），默认 3。
       --attempts：图生图换桶最多尝试次数（默认 3）。默认 profile=media-gateway-image(8788)。
   confirm <asset.json> [--outfit id]       确认锚点
   check <asset.json> [--outfit id]         检查门与过期；有问题 exit 1
@@ -720,12 +724,13 @@ async function main(argv) {
   }
 
   if (cmd === 'gen-direct') {
-    // 十视图「直接生成（自动档）」：整卡一次出图（图生图优先 → 纯文本兜底），
+    // 十视图「直接生成（自动档）」：整卡一次出图，两个子模式（图生图 / 纯文本）按
+    // --priority（或 env TEN_VIEW_DIRECT_PRIORITY，默认 img2img）排序、任一达标即落盘，
     // 只发 1~3 次请求而不是 composite 的 ~18 次。方案见 studio_direct.py。
     // 自动档全链未达标（studio_direct.py 退出码 2）时，自动回退 gen-studio 代码拼接保底，
     // 上层（webapp ⑥）只看到一步、契约不变。
     const [p] = posArgs(rest);
-    if (!p) throw new Error('用法：gen-direct <asset.json> [--force] [--outfit id] [--profile agnes|media-gateway-image|ark|openai] [--attempts N]');
+    if (!p) throw new Error('用法：gen-direct <asset.json> [--force] [--outfit id] [--profile agnes|media-gateway-image|ark|openai] [--attempts N] [--priority img2img|txtonly] [--concurrency N]');
     const dir = dirname(resolve(p));
     const asset = readJson(p);
     const outfit = asset.outfits[oid];
@@ -738,6 +743,10 @@ async function main(argv) {
     if (prof) pyArgs.push('--profile', prof);
     const attempts = flag(rest, '--attempts');
     if (attempts) pyArgs.push('--attempts', attempts);
+    // 直接生成内部子模式优先级：CLI --priority 透传给 studio_direct.py（它自己再读
+    // env TEN_VIEW_DIRECT_PRIORITY 作兜底，因此 webapp 只需注入环境变量即可，不必改命令）。
+    const priority = flag(rest, '--priority');
+    if (priority) pyArgs.push('--priority', priority);
     const env = { ...process.env };
     const r = spawnSync(py, pyArgs, { encoding: 'utf8', timeout: 20 * 60_000, shell: false, env });
     if (r.stdout) process.stdout.write(r.stdout);

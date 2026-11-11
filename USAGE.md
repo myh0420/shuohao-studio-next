@@ -251,11 +251,12 @@ node character-refs.mjs gen-studio "$char/asset.json" --profile comfyui_local
 | 模式 | 命令 | 出图请求/角色 | 特点 |
 |---|---|---|---|
 | **代码拼接**（`composite`，默认） | `gen-studio` | ~18 | 分格生成 + 代码拼贴 + 锚图驱动；一致性可控可解释、坏一格只重出一格（`--only`）；agnes / ark / openai / comfyui **都支持** |
-| **直接生成**（`direct`，自动档） | `gen-direct` | ~1~3 | 整卡一次出图（强布局 prompt 分区）；图生图优先带 `face-front` 定妆图锁身份 → 纯文本兜底 → 全链失败自动回退代码拼接；**不产 `parts/`**，仅 agnes 系稳 |
+| **直接生成**（`direct`，自动档） | `gen-direct` | ~1~3 | 整卡一次出图（强布局 prompt 分区）；两个子模式（图生图 / 纯文本）按 `ten_view_direct_priority` 排序依次尝试，任一达标即落盘 → 全链失败自动回退代码拼接；**不产 `parts/`**，仅 agnes 系稳 |
 
-**直接生成的自动决策链（`studio_direct.py`）**：
+**直接生成的自动决策链（`studio_direct.py`）**——子模式顺序由「直接生成优先级」决定：
 
 ```
+priority=img2img（默认，零扰动）：
 ① 图生图出整卡（payload 带 face-front 定妆图）
      宽 ≥1900（1923 档）→ 重采样 1920×1080 → 落 ten-view.v1.png → 完成
      宽 <1900（1312 降级档会崩：表情溢出/细节条消失）→ prompt 前缀加空格换桶重试 ≤3
@@ -263,17 +264,28 @@ node character-refs.mjs gen-studio "$char/asset.json" --profile comfyui_local
 ② 纯文本出整卡（不传图，CHARACTER SOURCE 段从 asset.json 动态生成）
      宽 ≥1000（用户实测 1312×736 即合格品）→ 重采样落盘 → 完成
      不合格 → ③
-③ 返回退出码 2 → character-refs.mjs 自动回退 gen-studio 分格拼接保底
+priority=txtonly（2026-11-11 可配置）：
+① 纯文本出整卡（≥1000 即收，不换桶）→ 达标落盘 → 完成
+② 图生图兜底（带定妆图、agnes 换桶 ≤3）→ 达标落盘 → 完成
+     不合格 → ③
+③ 两子模式都没达标 → 返回退出码 2 → character-refs.mjs 自动回退 gen-studio 分格拼接保底
 ```
+
+**直接生成优先级（2026-11-11，`ten_view_direct_priority`）**：仅 `direct` 模式生效，`composite` 完全不受影响。
+
+- **配置页**：选「直接生成」后下方出现「直接生成 · 子模式优先级」下拉——`图生图优先`（默认，锁身份最稳）/ `纯文本优先`（无参考图视觉竞争更干净、1312 即收不换桶，省一次请求）。
+- **config**：`config.json` 的 `ten_view_direct_priority`: `img2img`（默认）/ `txtonly`；后端经环境变量 `TEN_VIEW_DIRECT_PRIORITY` 透传给脚本（非法值自动归一回 `img2img`，不会让流程停摆）。
+- **CLI**：`gen-direct ... --priority img2img|txtonly`（显式参数优先于环境变量）；`python studio_direct.py <asset.json> --priority txtonly` 同理。
+- 两子模式的**验收门、换桶、重采样、落盘、回退 composite 契约全部不变**，优先级只改变尝试顺序；每角色 `ten-view-direct.json` 新增 `priority` 字段记本次配置值，`records` 按实际执行顺序记录，便于排障。
 
 - **验收门按子模式分流**：图生图认 agnes 的 1923 档、1312 判废换桶；纯文本 1312 就合格（无参考图视觉竞争，布局反而更完整），不换桶。落盘前一律本地重采样到 `1920×1080`，因此 `validate_ten_view` 尺寸门、⑩漂移检测、分镜、⑧关键帧**全部零改动**。
 - **布局骨架一字不动**照搬用户实测定稿（`<<<ABSOLUTE LAYOUT RULE>>>` / ZONE A 五竖带 / ZONE B 六细节 / 一致性规则）；其余**与角色/题材相关的描述全部从 asset 派生或中性化**：背面发式（`asset.layers.hair`）、背面服装与 `backCue`、年龄段与性别（按 `age`）、服装标签（`OUTER GARMENT` 等）、贴身配饰（腕/颈原文，仅 asset 明确「无颈饰」才输出否定）、ZONE B 六物件、画风（`photographic character design`，不锁「中国古装」）——换角色、换题材都不串。
 - **题材自适应**（2026-11-10 修）：早期 direct 模板写死过一批《平安如意渡仙途》古装 / 如意专属串（`Chinese costume`、`OUTER ROBE`、`back of robe`、`hair ornament`、`red ritual cord`、`robe back panel` + 共享 spec 的古装 `_ERA_LOCK`「禁现代皮鞋/拉链」），换到现代都市 / 西装 / 警服 / 牛津鞋角色（如 `b984ee9a`）会被强画成古装、年龄 42/60 岁被写成 `a young man`。现所有写死串已清除或中性化，**共享 `studio_tenview_spec.py` 一字未改**（默认 `composite` 古装链零扰动）；direct 侧消费 `spec.macro` 时只认真实 asset 物件项、丢弃古装 pad 兜底，不足 6 格用本角色服装原文自行中性化补齐。回归锁 `output/_direct_mode_test/verify.py` t14（真实现代资产双模式 + 古装链不误伤）。
 - **题材一致性双锁 + 穿越剧**（2026-11-10 补）：为解决「古代角色被画上现代皮靴 / 拉链」，CONSISTENCY 段注入两条锁——① **中性 wardrobe 锁（恒注入，所有题材）**：只要求「每个分区照抄 asset 原文的衣服/鞋/发/配饰、全卡一致、不自行脑补异时空单品」，措辞纯正向、不点名任何具体服饰（防扩散模型反向激活）；② **方向锁（可选叠加）**：题材明确且非穿越时才加，古装禁现代 / 现代禁古装做双保险。题材判定 `_era_profile()` 优先读显式 `asset.era / genre / period`（含 `穿越` / `重生` / `crossover` / `time-travel` 直接判 `crossover`），否则按「身份声明 → 服装/鞋投票」派生；**自动穿越检测**：身份↔穿着古今反差且两侧各 ≥2 票 → `crossover`。`crossover` / `neutral` **只留中性锁、不叠加方向锁**——穿越剧（现代穿古代 / 古代穿现代）本就身份与穿着错时空，硬套方向禁会误伤其「混搭」。回归锁 t15（21 真实资产零误判 + 显式/自动穿越双向退化 + `suitable`/`hairpin` 词边界 + `neutral` 兜底 + 三锁避开 t14 红线）。上游若要把大纲 `params.genre` 透传成 `asset.genre`，direct 侧零改动即自动采信。
-- **为什么图生图优先**（2026-11-10 用户定）：带定妆图做身份锚，比纯文字描述更能保证与已产出的 `front-full` / `face-front` 一致；纯文本易漂脸，只作兜底。
+- **为什么默认图生图优先**（2026-11-10 用户定，2026-11-11 改为可配置）：带定妆图做身份锚，比纯文字描述更能保证与已产出的 `front-full` / `face-front` 一致；纯文本易漂脸。若某引擎/题材下纯文本出图更稳（实测纯文本 1312 档布局反而更完整、且省一次换桶），可在配置页或 CLI 切 `txtonly` 优先。
 - **代价**：direct 未达标前会先烧 1~3 次请求才回退（比直接 composite 多花）；失去 `--only` 单格补跑；`comfyui_local` 不支持 direct（自动回退）；建议仅 agnes 系（默认 `media-gateway-image` / 8788）使用。
-- CLI：`node character-refs.mjs gen-direct "$char/asset.json" [--profile p] [--attempts 3] [--force]`。
-- 排障：每角色 `default/ten-view-direct.json` 记录最终子模式 / 各次 via / 宽度 / 尝试次数。
+- CLI：`node character-refs.mjs gen-direct "$char/asset.json" [--profile p] [--attempts 3] [--priority img2img|txtonly] [--force]`。
+- 排障：每角色 `default/ten-view-direct.json` 记录本次 `priority` 配置值 / 最终子模式 `final_mode` / 各次 via / 宽度 / 尝试次数；`records` 按实际执行顺序罗列，能直接看出先跑了哪个子模式。
 
 ### Step 8 — 渲染分镜报告（带圣经卡引用）
 
@@ -1232,8 +1244,28 @@ docker compose exec studio python scripts/runtime_deps.py check   # 进容器先
 | `qc_block_max_fails`                                    | 0                               | `block` 模式下容忍的未通过帧数（防 VLM 误报）                                      |
 | `character_full_turn_views`                             | false                           | 是否多出 `side-full` / `back-full` 转身图（十视图不依赖它们，默认省 2 次出图）           |
 | `ten_view_refs`                                         | both                            | 十视图参考图模式：`both` / `face` / `front`（仅 composite 模式生效）            |
-| `ten_view_mode`                                         | composite                       | ⑥ 十视图模式：`composite` 代码拼接（默认，稳、可单格补跑，~18 次出图）/ `direct` 直接生成（自动档，图生图优先→纯文本兜底→失败回退，~1~3 次出图；配置页有下拉） |
+| `ten_view_mode`                                         | composite                       | ⑥ 十视图模式：`composite` 代码拼接（默认，稳、可单格补跑，~18 次出图）/ `direct` 直接生成（自动档，~1~3 次出图；配置页有下拉） |
+| `ten_view_direct_priority`                              | img2img                         | 仅 `direct` 生效：子模式优先级 `img2img` 图生图优先→纯文本兜底（默认，零扰动）/ `txtonly` 纯文本优先→图生图兜底（更干净省请求）；非法值归一回 `img2img`。配置页下拉 / CLI `--priority` 均可设置 |
+| `llm_concurrency`                                       | 3                               | ④剧本 / ⑦分镜切镜逐集 LLM 并发路数（1=串行，上限 6）；也可 env `SHUOHAO_LLM_CONCURRENCY` 覆盖。配置页「并发设置」可填 |
+| `keyframe_concurrency`                                  | 4                               | ⑧关键帧并发出图数（1=串行，上限 8）；也可 env `SHUOHAO_KEYFRAME_CONCURRENCY` 覆盖（优先级更高）。配置页可填 |
+| `drift_qc_concurrency`                                  | 3                               | ⑩漂移检测并行比对组数（1=串行，上限 8）。配置页可填                                   |
+| `tenview_concurrency`                                   | 3                               | ⑥十视图 `composite` 分格并发出图数（1=串行，上限 8），仅代码拼接模式生效；direct 整卡不受影响。配置页可填 |
 | `https_proxy`                                           | 空（直连）                           | 出站代理。**只在代理此刻真的在跑时才填**——保存时后端会探测，不通会自动改直连并告警                     |
+
+**并发（多线程）设置（配置页「⚙️ 并发设置 · 多线程数量」卡片 / config.json，2026-11-11）**
+
+四个并发旋钮统一在配置页暴露、存进 `config.json`，全部保持历史默认值 → **改动前已在跑的任务、已有产物零扰动**，只影响之后新提交的任务。越高越省墙钟时间，但会同时占用更多上游 API 配额；网关限流（503 / queue full）时适当调低。
+
+| 旋钮 | 默认 / 范围 | 作用于 | 透传链路 |
+|---|---|---|---|
+| `llm_concurrency` | 3 / 1–6 | ④剧本、⑦分镜切镜逐集并行调 LLM | `webapp/llm.py::llm_concurrency()`（cfg > env `SHUOHAO_LLM_CONCURRENCY` > 默认 3，cap 6）→ `creative.py` / `board.py::parallel_map` |
+| `keyframe_concurrency` | 4 / 1–8 | ⑧同集各镜头关键帧并发出图 | `board.py` / `pipeline_steps.py` 读 cfg（env `SHUOHAO_KEYFRAME_CONCURRENCY` 可覆盖）→ `agnes_keyframes.py --concurrency` |
+| `drift_qc_concurrency` | 3 / 1–8 | ⑩视觉模型并行比对「帧×角色」 | `pipeline_steps.py` → `character-qc.mjs --concurrency` |
+| `tenview_concurrency` | 3 / 1–8 | ⑥十视图 `composite` 分格并发出图 | `pipeline_steps.py` → `character-refs.mjs gen-studio/gen-direct --concurrency` → `studio_tenview.py --concurrency`（**旧版未透传=恒用脚本默认 3，本轮修好**） |
+
+- 边界由后端统一归一到 `[1, 上限]`，配置页输入框也带 `min/max` + 前端钳制；`0 / 空 / 非法` 回落默认值，不会让流程停摆。
+- `direct`（直接生成）整卡串行，不吃 `tenview_concurrency`；只在它失败回退 `composite` 时才用该并发数。
+- 回归锁：`output/_tests/_concurrency_config_test/verify.py`（后端 50 项）+ `verify.js`（前端 config.js vm 真跑 33 项）。
 
 **⑩ 漂移检测（QC）预算**
 

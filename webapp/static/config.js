@@ -289,6 +289,25 @@ function stopDashboardPolling() {
 }
 
 // ── 配置 ───────────────────────────────────────────
+// 「直接生成 · 子模式优先级」下拉仅当生成方式=direct 时显示（composite 不消费此项，
+// 藏起来避免误导）。找不到元素时静默跳过，兼容旧页面缓存。
+function toggleTenViewPriority() {
+  const modeSel = document.getElementById('cfgTenViewMode');
+  const row = document.getElementById('cfgTenViewPriorityRow');
+  if (!row) return;
+  row.style.display = (modeSel && modeSel.value === 'direct') ? '' : 'none';
+}
+
+// 读并发数字输入：空/非法/越界 → 回退默认值并钳到 [lo,hi]，与后端解析保持一致。
+// 找不到元素（旧页面缓存）返回 null，save 时据此跳过、不误写 0。
+function numOf(id, def, lo, hi) {
+  const el = document.getElementById(id);
+  if (!el) return null;
+  let v = parseInt(el.value, 10);
+  if (!isFinite(v)) v = def;
+  return Math.max(lo, Math.min(hi, v));
+}
+
 async function loadConfig() {
   try {
     const res = await fetch(API + '/api/config?_t=' + Date.now());
@@ -301,6 +320,23 @@ async function loadConfig() {
     // 十视图模式回填（后端缺省 composite；找不到下拉元素时静默跳过，兼容旧页面缓存）
     const tvSel = document.getElementById('cfgTenViewMode');
     if (tvSel) tvSel.value = (cfg.ten_view_mode || 'composite') === 'direct' ? 'direct' : 'composite';
+    // direct 内部子模式优先级回填（后端缺省 img2img），随后按当前模式显隐。
+    const priSel = document.getElementById('cfgTenViewPriority');
+    if (priSel) priSel.value = (cfg.ten_view_direct_priority || 'img2img') === 'txtonly' ? 'txtonly' : 'img2img';
+    toggleTenViewPriority();
+    // 并发（多线程）数量回填：以后端 config 为准（不是 HTML 里写死的默认 value），
+    // 空/越界钳到 [lo,hi]。找不到元素时静默跳过，兼容旧页面缓存。
+    const fillNum = (id, key, def, lo, hi) => {
+      const el = document.getElementById(id);
+      if (!el) return;
+      let v = parseInt(cfg[key], 10);
+      if (!isFinite(v)) v = def;
+      el.value = Math.max(lo, Math.min(hi, v));
+    };
+    fillNum('cfgLlmConcurrency', 'llm_concurrency', 3, 1, 6);
+    fillNum('cfgKeyframeConcurrency', 'keyframe_concurrency', 4, 1, 8);
+    fillNum('cfgDriftConcurrency', 'drift_qc_concurrency', 3, 1, 8);
+    fillNum('cfgTenviewConcurrency', 'tenview_concurrency', 3, 1, 8);
   } catch (e) {
     console.error('[loadConfig]', e);
     toast('加载配置失败: ' + e.message, 'error');
@@ -312,9 +348,20 @@ async function saveConfig() {
   const val = document.getElementById('cfgProxy').value.trim();
   const tvSel = document.getElementById('cfgTenViewMode');
   const tvMode = tvSel ? (tvSel.value === 'direct' ? 'direct' : 'composite') : null;
-  // 两个设置卡片共用本函数：代理必定带上；十视图模式仅在下拉存在时一并写回。
+  const priSel = document.getElementById('cfgTenViewPriority');
+  const tvPriority = priSel ? (priSel.value === 'txtonly' ? 'txtonly' : 'img2img') : null;
+  // 两个设置卡片共用本函数：代理必定带上；十视图模式/优先级仅在下拉存在时一并写回。
   const cfg = { https_proxy: val };
   if (tvMode) cfg.ten_view_mode = tvMode;
+  if (tvPriority) cfg.ten_view_direct_priority = tvPriority;
+  // 并发（多线程）数量：读输入框、钳到各自范围；找不到元素（旧页面缓存）则跳过不误写。
+  const concPairs = [
+    ['llm_concurrency', numOf('cfgLlmConcurrency', 3, 1, 6)],
+    ['keyframe_concurrency', numOf('cfgKeyframeConcurrency', 4, 1, 8)],
+    ['drift_qc_concurrency', numOf('cfgDriftConcurrency', 3, 1, 8)],
+    ['tenview_concurrency', numOf('cfgTenviewConcurrency', 3, 1, 8)],
+  ];
+  for (const [k, v] of concPairs) if (v !== null) cfg[k] = v;
   try {
     const res = await fetch(API + '/api/config', {
       method: 'POST',
@@ -323,11 +370,18 @@ async function saveConfig() {
     });
     const d = await res.json();
     if (!res.ok) throw new Error(d.error || '保存失败');
-    const tvMsg = tvMode ? ` · 十视图: ${tvMode === 'direct' ? '直接生成' : '代码拼接'}` : '';
+    const tvMsg = tvMode
+      ? ` · 十视图: ${tvMode === 'direct' ? '直接生成' : '代码拼接'}`
+        + (tvMode === 'direct' && tvPriority
+           ? `（${tvPriority === 'txtonly' ? '纯文本优先' : '图生图优先'}）` : '')
+      : '';
+    const concSaved = concPairs.filter(([, v]) => v !== null);
+    const concMsg = concSaved.length
+      ? ` · 并发: ${concSaved.map(([k, v]) => v).join('/')}` : '';
     if (val && d.proxy_alive === false) {
-      toast('⚠ 配置已保存，但代理 ' + val + ' 探测不通（端口未监听）——出站会自动改为直连，不会卡到超时' + tvMsg, 'error');
+      toast('⚠ 配置已保存，但代理 ' + val + ' 探测不通（端口未监听）——出站会自动改为直连，不会卡到超时' + tvMsg + concMsg, 'error');
     } else {
-      toast('配置已保存' + (val ? '（代理: ' + val + ' · 已探测可达）' : '（直连模式）') + tvMsg);
+      toast('配置已保存' + (val ? '（代理: ' + val + ' · 已探测可达）' : '（直连模式）') + tvMsg + concMsg);
     }
   } catch (e) { toast('保存失败: ' + e.message, 'error'); }
 }

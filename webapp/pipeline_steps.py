@@ -695,12 +695,24 @@ def _S9_cast(ctx):
     if _stage_on("assets_chars"):
         # ⑥ character-refs 十视图圣经卡（需要 agnes key）
         # 十视图模式：composite=代码拼接(默认，稳、可单格补跑)；direct=直接生成(自动档，
-        #   图生图优先→纯文本兜底→脚本内自动回退 composite，省请求 18→1~3)。
+        #   两个子模式按 ten_view_direct_priority 排序[默认图生图优先→纯文本兜底]，
+        #   脚本内自动回退 composite，省请求 18→1~3)。
         #   direct 由 studio_direct.py 内部保证失败回退，上层命令链与补跑契约完全不变。
         _tv_mode = str(cfg.get("ten_view_mode") or "composite").strip().lower()
         if _tv_mode not in ("composite", "direct"):
             _tv_mode = "composite"
         _tv_cmd = "gen-direct" if _tv_mode == "direct" else "gen-studio"
+        # ⑥ direct 内部子模式优先级（仅 direct 生效）：图生图优先 / 纯文本优先。
+        # 非法值归一到 img2img（与 studio_direct.resolve_priority 同规则，双保险）。
+        _tv_priority = str(cfg.get("ten_view_direct_priority") or "img2img").strip().lower()
+        if _tv_priority not in ("img2img", "txtonly"):
+            _tv_priority = "img2img"
+        # ⑥ composite 分格并发出图数：旧版 pipeline 未透传 → 恒用 studio_tenview.py 脚本默认 3。
+        # 现在从 config 读并透传，默认仍是 3 → 旧任务零扰动；direct 整卡不消费此项（回退 composite 时用）。
+        try:
+            _tv_conc = max(1, min(8, int(cfg.get("tenview_concurrency") or 3)))
+        except (TypeError, ValueError):
+            _tv_conc = 3
         cast_dir = output_path / "cast"
         if has_agnes:
             cast_dir.mkdir(parents=True, exist_ok=True)
@@ -860,6 +872,9 @@ def _S9_cast(ctx):
                     env["AGNES_API_KEY"] = agnes_pool.pick()
                     # 十视图参考图模式透传给 character-refs（TEN_VIEW_REFS 环境变量优先于 skill 自己的配置）
                     env["TEN_VIEW_REFS"] = str(cfg.get("ten_view_refs") or "both")
+                    # direct 内部子模式优先级透传（studio_direct.py 读 env 作兜底）；
+                    # composite 模式不消费此项，注入也无害，故不分支。
+                    env["TEN_VIEW_DIRECT_PRIORITY"] = _tv_priority
                     # 十视图走「成功逻辑版」gen-studio（分格生成+代码拼贴+锚图驱动；右区六格统一正面只换表情）。
                     # 出图引擎跟随当前 image_profile（前端选的）：--profile 透传给 studio_tenview.py，
                     # 它按 profile 走对应 API（agnes / ark 火山 / openai / comfyui_local），成功逻辑引擎无关。
@@ -893,6 +908,9 @@ def _S9_cast(ctx):
                         # 格子已被差量跳过 → 表情区域还是原来的错图」。普通重启顺带跑到则不加，
                         # 保留已有成卡（避免无谓重出）。
                         _tv_args = [NODE, mjs, _tv_cmd, asset_path, "--profile", img_profile]
+                        # ⑥ composite 分格并发数（从 config 读，默认 3 零扰动）；
+                        # gen-studio 直接消费，gen-direct 整卡不消费但接受该参数以透传给回退 composite。
+                        _tv_args += ["--concurrency", str(_tv_conc)]
                         if _stage_requested("assets_chars"):
                             _tv_args.append("--force")
                         run(f"⑥ten-view-{char_name}", _tv_args, strict=False, timeout=2400)
@@ -901,6 +919,7 @@ def _S9_cast(ctx):
                         run(f"⑥ten-view-{char_name}", [NODE, mjs, "gen", asset_path, "ten-view"],
                             strict=False, timeout=1800)
                     env.pop("TEN_VIEW_REFS", None)
+                    env.pop("TEN_VIEW_DIRECT_PRIORITY", None)
                     # ⑥ 失败补跑：agnes 偶发 503（image queue is full），gen 内部重试耗尽仍可能缺图。
                     # 检测本角色必需视图是否齐全，缺失则退避后补跑。
                     # 【重要】ten-view 的补跑必须走 gen-studio（分格生成：只补缺失格 → 重新拼贴），
@@ -924,19 +943,23 @@ def _S9_cast(ctx):
                         if "ten-view" in _missing or "face-front" in _missing:
                             env["AGNES_API_KEY"] = agnes_pool.pick()
                             env["TEN_VIEW_REFS"] = str(cfg.get("ten_view_refs") or "both")
+                            env["TEN_VIEW_DIRECT_PRIORITY"] = _tv_priority
                             time.sleep(20)
                             if _studio_tv.exists() and _img_ok:
                                 # gen-studio 不带 --force：已有格全部 skip，只画缺失格，最后重拼成卡。
-                                # direct 模式下这里走 gen-direct：整卡重出（无分格概念，脚本内部
-                                # 图生图→纯文本→回退 composite），补跑检测仍只看 ten-view.v1.png。
+                                # direct 模式下这里走 gen-direct：整卡重出（无分格概念，脚本内部按
+                                # ten_view_direct_priority 排的子模式顺序尝试→回退 composite），
+                                # 补跑检测仍只看 ten-view.v1.png。
                                 run(f"⑥补跑-{char_name}(ten-view·{'direct' if _tv_mode == 'direct' else 'studio'})",
-                                    [NODE, mjs, _tv_cmd, asset_path, "--profile", img_profile],
+                                    [NODE, mjs, _tv_cmd, asset_path, "--profile", img_profile,
+                                     "--concurrency", str(_tv_conc)],
                                     strict=False, timeout=2400)
                             else:
                                 # studio 不可用才退回旧单图生成（只跑一次）
                                 run(f"⑥补跑-{char_name}(ten-view)", [NODE, mjs, "gen", asset_path, "ten-view"],
                                     strict=False, timeout=1800)
                             env.pop("TEN_VIEW_REFS", None)
+                            env.pop("TEN_VIEW_DIRECT_PRIORITY", None)
             except Exception as e:
                 steps.append({"name": "⑥圣经卡", "status": "skip", "stderr": str(e)[:200]})
                 _notify()

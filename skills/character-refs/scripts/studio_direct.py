@@ -1,16 +1,17 @@
 # -*- coding: utf-8 -*-
 """
-studio_direct.py —— 十视图「直接生成（自动档）」生成器（图生图优先 → 纯文本兜底）。
+studio_direct.py —— 十视图「直接生成（自动档）」生成器（子模式优先级可配置）。
 
 与 studio_tenview.py（分格生成 + 代码拼贴，简称 composite）并列的一条**省请求**路线：
-整张十视图只发 1 次出图请求（换桶最坏 ×3，纯文本再兜 1 次），而不是 composite 的
+整张十视图只发 1 次出图请求（换桶最坏 ×3，另一子模式再兜 1 次），而不是 composite 的
 每角色 ~18 次。用户 2026-11-10 实测：agnes-image-2.5-flash + 强布局 prompt + 尺寸档
 换桶重试，能稳定出「分区完整」的整卡；1312×736 降级档在**图生图**下会崩（表情溢出、
 细节条消失），但在**纯文本**下是合格品。
 
-决策链（**图生图优先**，2026-11-10 用户定；理由是图生图带 face-front 定妆图做身份锚，
-比纯文字描述更能保证与已产出的 front-full / face-front 一致，纯文本易漂脸）：
+决策链（**子模式顺序由 --priority / TEN_VIEW_DIRECT_PRIORITY 配置**，默认 img2img
+保持历史行为零扰动；2026-11-11 用户要求「优先级也能设置」后加）：
 
+  priority=img2img（默认，图生图优先；带 face-front 定妆图锁身份最稳）：
     ① 图生图出整卡（payload 带 face-front 定妆图，走 8788 网关 / 配置 profile）
          宽度 ≥1900 且非空白且 via 正确 → PIL 重采样到 1920×1080 → 落盘 → 完成
          宽度 <1900（1312 降级档会崩）  → prompt 前缀加空格换桶重试 ≤3 次
@@ -18,7 +19,11 @@ studio_direct.py —— 十视图「直接生成（自动档）」生成器（�
     ② 纯文本出整卡（不传 image，CHARACTER SOURCE 段从 asset.json 动态生成）
          宽度 ≥1000 且非空白且 via 正确 → 重采样 1920×1080 → 落盘 → 完成
          不合格                        → ③
-    ③ 返回退出码 2 —— 由 character-refs.mjs `gen-direct` 自动回退 composite（保底）
+  priority=txtonly（纯文本优先；无参考图视觉竞争、更干净，先省钱再兜身份）：
+    ① 纯文本出整卡（≥1000 即收，不换桶）→ 达标落盘 → 完成
+    ② 图生图兜底（带定妆图，agnes 换桶 ≤3）→ 达标落盘 → 完成
+    ③ 两子模式都不合格            → 返回退出码 2
+  公共尾：③ 返回退出码 2 —— 由 character-refs.mjs `gen-direct` 自动回退 composite（保底）
 
 验收门为什么按子模式分流：用户实测 txt-only 8 次全是 1312×736 且**布局完整**（无参考图
 视觉竞争，反而更干净），若沿用图生图的「宽度≥1900 一刀切」会把合格图全判废、还白烧换桶。
@@ -32,6 +37,9 @@ studio_direct.py —— 十视图「直接生成（自动档）」生成器（�
 
 用法：
   python studio_direct.py <asset.json> [--force] [--profile <p>] [--outfit <id>]
+         [--priority img2img|txtonly] [--attempts N]
+      --priority：子模式优先级。img2img=图生图优先（默认，零扰动）；txtonly=纯文本优先。
+                  也可由环境变量 TEN_VIEW_DIRECT_PRIORITY 提供（--priority 优先）。
 退出码：0=成功；2=自动档全链未达标（上层据此回退 composite）；1=配置/输入错误。
 """
 import os
@@ -670,9 +678,62 @@ def generate_one(prompt, ref_path, backend, mode, attempts=3, tmp_dir=None):
     return False, None, last_meta, last_problems
 
 
+# ---------------------------------------------------------------- 子模式优先级解析
+PRIORITY_IMG2IMG = 'img2img'   # 图生图优先（默认，历史行为）
+PRIORITY_TXTONLY = 'txtonly'   # 纯文本优先
+VALID_PRIORITIES = (PRIORITY_IMG2IMG, PRIORITY_TXTONLY)
+
+
+def resolve_priority(explicit=None, env=None):
+    """归一化「直接生成」内部子模式优先级。
+
+    取值来源优先级：CLI --priority > 环境变量 TEN_VIEW_DIRECT_PRIORITY > 默认 img2img。
+    任何非法值（含大小写/空格差异）都归一到合法值；无法识别则退回 img2img 并给出提示，
+    保证「改错配置也不会让流程停摆」。返回 (priority, normalized_order, note)。
+
+    normalized_order 是实际执行顺序的 mode 列表，例如：
+      img2img → ['img2img', 'txtonly']
+      txtonly → ['txtonly', 'img2img']
+    """
+    raw = explicit if explicit not in (None, '') else (env if env not in (None, '') else None)
+    note = ''
+    p = str(raw or '').strip().lower().replace('-', '').replace('_', '')
+    # 兼容中文/常见别名：图生图/文生图/纯文本/txt/text 等。
+    alias = {
+        'img2img': PRIORITY_IMG2IMG, 'image': PRIORITY_IMG2IMG,
+        'imagefirst': PRIORITY_IMG2IMG, '图生图': PRIORITY_IMG2IMG,
+        'txtonly': PRIORITY_TXTONLY, 'text': PRIORITY_TXTONLY,
+        'textonly': PRIORITY_TXTONLY, 'textfirst': PRIORITY_TXTONLY,
+        'txtfirst': PRIORITY_TXTONLY, 'txt': PRIORITY_TXTONLY,
+        't2i': PRIORITY_TXTONLY, '文生图': PRIORITY_TXTONLY, '纯文本': PRIORITY_TXTONLY,
+    }
+    if p in alias:
+        priority = alias[p]
+    elif raw not in (None, ''):
+        priority = PRIORITY_IMG2IMG
+        note = f'未识别的 --priority {raw!r}，回退 {PRIORITY_IMG2IMG}'
+    else:
+        priority = PRIORITY_IMG2IMG
+    order = ([PRIORITY_IMG2IMG, PRIORITY_TXTONLY] if priority == PRIORITY_IMG2IMG
+             else [PRIORITY_TXTONLY, PRIORITY_IMG2IMG])
+    return priority, order, note
+
+
 # ---------------------------------------------------------------- 主流程
-def run_direct(asset_path, force=False, profile=None, outfit=None, attempts=3):
-    """执行自动档。成功写 ten-view.v1.png + 副本 + meta，返回 0；全链失败返回 2。"""
+def run_direct(asset_path, force=False, profile=None, outfit=None, attempts=3,
+               priority=None):
+    """执行自动档。成功写 ten-view.v1.png + 副本 + meta，返回 0；全链失败返回 2。
+
+    priority：子模式优先级 img2img（默认）/ txtonly；None 时读环境变量
+              TEN_VIEW_DIRECT_PRIORITY，仍为空则 img2img。
+    """
+    # 优先级解析：CLI --priority > env TEN_VIEW_DIRECT_PRIORITY > 默认 img2img。
+    # 归一非法值、不因配置写错停摆；order 为实际执行顺序。
+    priority, order, pri_note = resolve_priority(
+        explicit=priority, env=os.environ.get('TEN_VIEW_DIRECT_PRIORITY'))
+    if pri_note:
+        print(f"△ {pri_note}", flush=True)
+
     asset_path = os.path.abspath(asset_path)
     if not os.path.exists(asset_path):
         print(f"ERR: 找不到 asset.json: {asset_path}")
@@ -694,9 +755,12 @@ def run_direct(asset_path, force=False, profile=None, outfit=None, attempts=3):
 
     spec = derive_spec(asset)
     face_ref = find_confirmed_view(asset_dir, 'face-front')
+    _mode_cn = {'img2img': '图生图', 'txtonly': '纯文本'}
+    _step_label = ['①', '②']
     print(f"角色: {char_name}  | profile={profile or backend['engine']} "
           f"| api_base={backend['api_base']} | model={backend['model_id']}", flush=True)
-    print(f"  定妆图锚: {os.path.basename(face_ref) if face_ref else '未找到（图生图将跳过，直入纯文本）'}",
+    print(f"  子模式优先级: {priority}（执行顺序 {' → '.join(_mode_cn[m] for m in order)}）", flush=True)
+    print(f"  定妆图锚: {os.path.basename(face_ref) if face_ref else '未找到（图生图子模式将跳过）'}",
           flush=True)
 
     out1 = os.path.join(asset_dir, 'ten-view.v1.png')
@@ -705,61 +769,58 @@ def run_direct(asset_path, force=False, profile=None, outfit=None, attempts=3):
     t0 = time.time()
     records = []
 
-    # ① 图生图优先（带 face-front 定妆图锁身份，比纯文字更稳，用户 2026-11-10 定）
-    if face_ref:
-        p_img = build_prompt(asset, spec, 'img2img')
-        print(f"① 图生图（带定妆图，prompt {len(p_img)} 字符）", flush=True)
-        ok, tmp, meta, probs = generate_one(p_img, face_ref, backend, 'img2img',
+    # 按 priority 决定的顺序，依次尝试两个子模式；任一达标即重采样落盘并返回 0。
+    # 图生图 / 纯文本各自的门、换桶、重采样、meta 记录逻辑保持与历史版本逐字一致，
+    # 只把「序号 / 标签 / 记录 / 成功返回」按实际顺序参数化。
+    for step, mode in enumerate(order):
+        label = _step_label[step] if step < len(_step_label) else f'({step+1})'
+        ref = face_ref if mode == 'img2img' else None
+        # 图生图必须有 face-front 定妆图；没有就记一条 skip 记录并进入下一子模式。
+        if mode == 'img2img' and not face_ref:
+            records.append({'mode': 'img2img', 'ok': False,
+                            'problems': ['未找到 face-front 定妆图，跳过图生图']})
+            print(f"{label} 图生图：未找到 face-front 定妆图，跳过", flush=True)
+            continue
+        prompt = build_prompt(asset, spec, mode)
+        _head = ('带定妆图' if mode == 'img2img'
+                 else '不传图，CHARACTER SOURCE 动态生成')
+        print(f"{label} {_mode_cn[mode]}（{_head}，prompt {len(prompt)} 字符）", flush=True)
+        ok, tmp, meta, probs = generate_one(prompt, ref, backend, mode,
                                             attempts=attempts, tmp_dir=asset_dir)
-        records.append({'mode': 'img2img', 'ok': ok, **meta, 'problems': probs})
+        records.append({'mode': mode, 'ok': ok, **meta, 'problems': probs})
         if ok:
             resample_to_canvas(tmp)
             with open(tmp, 'rb') as f:
                 buf = f.read()
             Path(out1).write_bytes(buf)
             Path(out2).write_bytes(buf)
-            _write_meta(meta_path, 'img2img', records, char_name)
-            print(f"✓ 图生图达标（第 {meta.get('attempt')} 次"
-                  f"{'即命中' if meta.get('attempt') == 1 else '换桶救回'}）→ {out1} "
-                  f"{time.time()-t0:.0f}s", flush=True)
+            _write_meta(meta_path, mode, records, char_name, priority=priority)
+            _tail = ('即命中' if meta.get('attempt') == 1 else '换桶救回') if mode == 'img2img' else ''
+            print(f"✓ {_mode_cn[mode]}达标（第 {meta.get('attempt')} 次{'，' + _tail if _tail else ''}）"
+                  f"→ {out1} {time.time()-t0:.0f}s", flush=True)
             return 0
-        print(f"  → 图生图未达标，降 ② 纯文本：{'; '.join(probs[:2])}", flush=True)
-    else:
-        records.append({'mode': 'img2img', 'ok': False,
-                        'problems': ['未找到 face-front 定妆图，跳过图生图']})
+        # 未达标：说明下一子模式，或（已是最后一个）交上层回退 composite。
+        _next = order[step + 1] if step + 1 < len(order) else None
+        if _next:
+            print(f"  → {_mode_cn[mode]}未达标，转 {_mode_cn[_next]}：{'; '.join(probs[:2])}", flush=True)
+        else:
+            print(f"  → {_mode_cn[mode]}未达标：{'; '.join(probs[:2])}", flush=True)
 
-    # ② 纯文本兜底（CHARACTER SOURCE 从 asset.json 动态生成，不传 image）
-    p_txt = build_prompt(asset, spec, 'txtonly')
-    print(f"② 纯文本（不传图，CHARACTER SOURCE 动态生成，prompt {len(p_txt)} 字符）", flush=True)
-    ok, tmp, meta, probs = generate_one(p_txt, None, backend, 'txtonly',
-                                        attempts=attempts, tmp_dir=asset_dir)
-    records.append({'mode': 'txtonly', 'ok': ok, **meta, 'problems': probs})
-    if ok:
-        resample_to_canvas(tmp)
-        with open(tmp, 'rb') as f:
-            buf = f.read()
-        Path(out1).write_bytes(buf)
-        Path(out2).write_bytes(buf)
-        _write_meta(meta_path, 'txtonly', records, char_name)
-        print(f"✓ 纯文本兜底达标（第 {meta.get('attempt')} 次）→ {out1} "
-              f"{time.time()-t0:.0f}s", flush=True)
-        return 0
-
-    # ③ 全链未达标 → 退出码 2，由 character-refs.mjs gen-direct 回退 composite。
-    _write_meta(meta_path, 'failed→composite', records, char_name)
-    print(f"⚠ 自动档图生图+纯文本均未达标（{time.time()-t0:.0f}s）；交上层回退代码拼接 composite",
-          flush=True)
+    # 全链未达标 → 退出码 2，由 character-refs.mjs gen-direct 回退 composite。
+    _write_meta(meta_path, 'failed→composite', records, char_name, priority=priority)
+    print(f"⚠ 自动档（优先级 {priority}）两子模式均未达标（{time.time()-t0:.0f}s）；"
+          f"交上层回退代码拼接 composite", flush=True)
     for r in records:
         if r.get('problems'):
             print(f"   - {r['mode']}: {'; '.join(r['problems'][:2])}", flush=True)
     return 2
 
 
-def _write_meta(meta_path, final_mode, records, char_name):
+def _write_meta(meta_path, final_mode, records, char_name, priority=None):
     try:
         Path(meta_path).write_text(json.dumps({
             'generator': 'studio_direct', 'character': char_name,
-            'final_mode': final_mode, 'records': records,
+            'final_mode': final_mode, 'priority': priority, 'records': records,
             'canvas': [CANVAS_W, CANVAS_H], 'parts': False,
         }, ensure_ascii=False, indent=1), encoding='utf-8')
     except Exception as e:
@@ -773,9 +834,12 @@ def main():
     ap.add_argument('--profile', default=None, help='出图 profile（config/models.json 的 image_profile）')
     ap.add_argument('--outfit', default=None, help='造型 id，缺省取 asset.json 第一个（通常 default）')
     ap.add_argument('--attempts', type=int, default=3, help='图生图换桶最多尝试次数，默认 3')
+    ap.add_argument('--priority', default=None,
+                    help='子模式优先级 img2img(默认,图生图优先) / txtonly(纯文本优先)；'
+                         '也可由环境变量 TEN_VIEW_DIRECT_PRIORITY 提供')
     args = ap.parse_args()
     rc = run_direct(args.asset, force=args.force, profile=args.profile,
-                    outfit=args.outfit, attempts=args.attempts)
+                    outfit=args.outfit, attempts=args.attempts, priority=args.priority)
     raise SystemExit(rc)
 
 

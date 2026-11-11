@@ -389,17 +389,54 @@
           <div class="card-title">🖼️ 十视图模式（⑥ 圣经卡）</div>
           <div class="form-group">
             <label class="form-label">生成方式</label>
-            <select class="form-select" id="cfgTenViewMode">
+            <select class="form-select" id="cfgTenViewMode" onchange="toggleTenViewPriority()">
               <option value="composite">代码拼接（稳，默认，可单格补跑）</option>
-              <option value="direct">直接生成（自动档：图生图优先，省请求）</option>
+              <option value="direct">直接生成（自动档，省请求）</option>
             </select>
             <div class="form-hint">
               <b>代码拼接</b>：分格生成 + 拼贴，锚图锁脸、坏一格只重出一格，最稳，约 18 次出图/角色（默认）。<br>
-              <b>直接生成</b>：整卡一次出图（图生图带定妆图锁身份 → 纯文本兜底 → 失败自动回退代码拼接），
+              <b>直接生成</b>：整卡一次出图（两个子模式按下方优先级依次尝试，任一达标即落盘 → 全链失败自动回退代码拼接），
               请求数降到约 1~3 次/角色；代价：不能单格补跑、仅 agnes 系稳定、未达标前会先烧 1~3 次请求。
               下游（漂移检测 / 分镜 / 关键帧）消费方式完全不变。
             </div>
           </div>
+          <div class="form-group" id="cfgTenViewPriorityRow" style="display:none">
+            <label class="form-label">直接生成 · 子模式优先级</label>
+            <select class="form-select" id="cfgTenViewPriority">
+              <option value="img2img">图生图优先（带定妆图锁身份，默认，最稳）</option>
+              <option value="txtonly">纯文本优先（不传图更干净省请求，再兜图生图）</option>
+            </select>
+            <div class="form-hint">
+              仅「生成方式 = 直接生成」时生效。<b>图生图优先</b>：先带 face-front 定妆图出整卡锁身份，不达标（1312 降级档会换桶重试）再退纯文本，默认零扰动。<br>
+              <b>纯文本优先</b>：先不传图直接出整卡（无参考图视觉竞争、更干净、1312 即收不换桶），不达标再兜图生图。适合纯文本出图更稳的引擎/题材。
+            </div>
+          </div>
+          <button class="btn btn-primary" onclick="saveConfig()">💾 保存配置</button>
+        </div>
+
+        <div class="card">
+          <div class="card-title">⚙️ 并发设置（多线程数量）</div>
+          <div class="form-group">
+            <label class="form-label">④剧本 / ⑦分镜 · LLM 并发</label>
+            <input type="number" class="form-input" id="cfgLlmConcurrency" value="3" min="1" max="6" step="1">
+            <div class="form-hint">逐集调用大模型的并发路数（1=完全串行）。集与集之间无依赖；实际收益还受上游网关并发上限约束。默认 3，上限 6。</div>
+          </div>
+          <div class="form-group">
+            <label class="form-label">⑧关键帧 · 出图并发</label>
+            <input type="number" class="form-input" id="cfgKeyframeConcurrency" value="4" min="1" max="8" step="1">
+            <div class="form-hint">同一集内各镜头关键帧的并发出图数（1=串行）。多 key 时每任务独立重试、互不影响。默认 4，上限 8。</div>
+          </div>
+          <div class="form-group">
+            <label class="form-label">⑩漂移检测 · 比对并发</label>
+            <input type="number" class="form-input" id="cfgDriftConcurrency" value="3" min="1" max="8" step="1">
+            <div class="form-hint">视觉模型并行比对「帧×角色」的组数（1=串行）。越大越快，也越吃视觉模型配额。默认 3。</div>
+          </div>
+          <div class="form-group">
+            <label class="form-label">⑥十视图 · 分格并发出图</label>
+            <input type="number" class="form-input" id="cfgTenviewConcurrency" value="3" min="1" max="8" step="1">
+            <div class="form-hint">仅「生成方式 = 代码拼接」生效：分格（表情/左区/微距等）并行出图数，坏一格只重出一格。默认 3，上限 8；「直接生成」整卡串行不受此项影响。</div>
+          </div>
+          <div class="form-hint" style="margin-top:4px">⚠ 并发越高越省墙钟时间，但会同时占用更多上游 API 配额；若网关/模型限流，出现 503/queue full 可适当调低。改动仅影响之后新提交的任务，正在跑的不变。</div>
           <button class="btn btn-primary" onclick="saveConfig()">💾 保存配置</button>
         </div>
 

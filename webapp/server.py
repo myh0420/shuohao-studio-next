@@ -312,7 +312,7 @@ _PIPELINE_CFG_KEYS = [
     "default_resolution", "default_duration_seconds", "skip_scene_props",
     "skip_video_generation", "skip_drift_qc", "force_restage", "video_grade",
     "episode_grade", "video_first_frame", "character_full_turn_views",
-    "ten_view_refs", "ten_view_mode", "https_proxy",
+    "ten_view_refs", "ten_view_mode", "ten_view_direct_priority", "https_proxy",
     # 漂移检测（⑩）预算：按规模动态算的基础上允许手动覆盖
     "drift_qc_timeout", "drift_qc_concurrency", "drift_qc_per_check_timeout",
     "drift_qc_api_base", "drift_qc_model",
@@ -320,6 +320,8 @@ _PIPELINE_CFG_KEYS = [
     "qc_regen_rounds", "qc_fail_action", "qc_block_max_fails",
     # LLM 调用超时/重试/总预算；逐集并发路数（④剧本 / ⑦分镜切镜，1=串行）
     "llm_timeout", "llm_tries", "llm_total_budget", "llm_concurrency",
+    # 并发（多线程）旋钮：⑧关键帧出图 / ⑥十视图 composite 分格；配置页可设
+    "keyframe_concurrency", "tenview_concurrency",
     # ②角色档案分批合并：每 K 个角色一次 LLM 调用（减少请求数；1=旧逐角色串行，cap 8）
     "cast_persona_batch",
 ]
@@ -1179,12 +1181,19 @@ DEFAULT_CONFIG = {
     "ten_view_refs": "both",
     # ⑥ 十视图生成模式（配置页「十视图模式」下拉）：
     #   composite（默认） 分格生成 + 代码拼贴 + 锚图驱动（稳、可 --only 单格补跑，~18 次请求/角色）
-    #   direct            直接生成自动档（整卡一次出图）：图生图优先（带 face-front 定妆图锁身份，
-    #                     1923 合格 / 1312 换桶）→ 纯文本兜底 → 全链失败自动回退 composite 保底。
+    #   direct            直接生成自动档（整卡一次出图）：两子模式按 ten_view_direct_priority
+    #                     排序依次尝试（默认图生图优先[带 face-front 锁身份，1923 合格/1312 换桶]
+    #                     → 纯文本兜底；可切 txtonly 纯文本优先）→ 全链失败自动回退 composite 保底。
     #                     请求数 18→1~3，但失去单格补跑能力、仅 agnes 系稳；失败前会先烧 1~3 次。
     "ten_view_mode": "composite",
+    # direct（直接生成）内部的子模式优先级，仅 ten_view_mode=direct 时生效：
+    #   img2img（默认） 图生图优先（带 face-front 定妆图锁身份，1923 合格 / 1312 换桶）→ 纯文本兜底
+    #   txtonly         纯文本优先（不传图、更干净省请求）→ 图生图兜底
+    # 经 env TEN_VIEW_DIRECT_PRIORITY 透传给 studio_direct.py；非法值脚本内归一回 img2img。
+    # composite 模式完全不受此项影响。
+    "ten_view_direct_priority": "img2img",
     # ⑩ 漂移检测预算（可选覆盖，不填则按比对组数动态计算）：
-    # drift_qc_concurrency       并发比对数（默认 3）
+    # drift_qc_concurrency       并发比对数（默认 3，配置页「并发设置」可设）
     # drift_qc_per_check_timeout 单组比对超时秒数（默认 60）
     # drift_qc_timeout           整步超时秒数（默认 = 组数 ÷ 并发 × 单组超时 + 300）
     # drift_qc_api_base/model    覆盖 QC 用的 vision 端点与模型
@@ -1203,9 +1212,17 @@ DEFAULT_CONFIG = {
     "llm_timeout": 180,
     "llm_tries": 3,
     "llm_total_budget": 900,
+    # ── 并发（多线程）旋钮：配置页「并发设置」卡片可设，全部保持历史默认零扰动 ──
     # ④剧本 / ⑦分镜切镜的逐集 LLM 并发路数（1=完全串行，上限 6）。
     # 集与集之间无上下文依赖；实际收益还受上游网关并发上限约束。
     "llm_concurrency": 3,
+    # ⑧关键帧并发出图（agnes_keyframes.py --concurrency，1=串行，上限 8）。
+    # 同集各 cut 零依赖；可由环境变量 SHUOHAO_KEYFRAME_CONCURRENCY 覆盖（优先级更高）。
+    "keyframe_concurrency": 4,
+    # ⑥十视图 composite 分格并发出图（studio_tenview.py --concurrency，1=串行，上限 8）。
+    # 只影响 composite；direct 整卡串行不受此项影响。旧版 pipeline 未透传=恒用脚本默认 3，
+    # 现在从 config 读并透传，默认仍是 3 → 行为零扰动。
+    "tenview_concurrency": 3,
     # ②角色档案「分批合并」每批角色数：K 个角色一次 LLM 调用，请求数 N→ceil(N/K)。
     # 只减少请求数、不引入并发；批失败/漏吐自动降级为逐角色串行重试，补全率不降。
     # 1=退回旧「每角色一次」行为；上限 8（单批输出 = K×单角色 schema，再大必截断）。
