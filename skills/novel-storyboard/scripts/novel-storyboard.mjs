@@ -3,7 +3,7 @@
 // Zero dependencies on purpose: the skill must work in any directory
 // without an npm install. Node 18+ (stdlib only).
 
-import { appendFileSync, copyFileSync, existsSync, mkdirSync, readFileSync, readdirSync, realpathSync, statSync, writeFileSync } from 'node:fs';
+import { appendFileSync, copyFileSync, existsSync, mkdirSync, readFileSync, readdirSync, realpathSync, renameSync, statSync, writeFileSync } from 'node:fs';
 import { basename, dirname, join, relative, resolve, sep } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 
@@ -346,7 +346,7 @@ export const segSeconds = (segment) => r1((segment?.cuts ?? []).reduce((n, c) =>
 // 不可能原样含英文短语——只认英文会把所有中文分镜误拦（shot-recipes 自己的 check
 // 遇到中文提示词是「跳过并计数」，这里改成查中文释义，是真检而不是放过）。
 const RECIPE_FIELDS = new Set([
-  'id', 'name', 'name_en', 'cuts', 'must_phrases', 'must_phrases_zh', 'sizes', 'cameras',
+  'id', 'kind', 'name', 'name_en', 'cuts', 'must_phrases', 'must_phrases_zh', 'sizes', 'cameras',
 ]);
 const unquote = (s) => String(s).replace(/^['"](.*)['"]$/, '$1').trim();
 
@@ -398,6 +398,119 @@ export function recipeDrift(cut, card) {
     sizes: sizes.length && !sizes.includes(cut?.size) ? sizes : [],
     cameras: cameras.length && !cameras.includes(cut?.camera) ? cameras : [],
   };
+}
+
+/* ------------------------------------------------------------------ */
+/* 配方卡索引与确定性修补（⑦ 切镜生产端的可选上游）                        */
+/* ------------------------------------------------------------------ */
+/*
+ * 门只诊断、修不好——分镜这边的先例是 novel-art 的 fix-gates：幂等修补
+ * 放在 validate 之前，才不会让「切镜挂了 → 整批重切 3 轮」白烧 LLM。
+ *
+ * 两条纪律：
+ *  1. 只给机器字段，卡片正文一个字都不进 prompt（正文带具体作品的人物、
+ *     道具与示例帧，塞进 LLM 会重演「样例小说写死污染」）。
+ *  2. 只碰 cut.recipe 与 cut.frame；cut.shot / seg.h3Prompt 由分镜结构拼成，
+ *     动它们会连锁触发 h3 首行对齐门与台词 <d> 对账门。
+ */
+
+/** 只挑配方卡：技法卡（kind: technique）也有 must_phrases，绝不能混进索引。
+ *  没有 kind 字段的老卡库/测试夹具按「全是配方卡」处理，不静默丢卡。 */
+export function recipeIndexFromCards(cards) {
+  const all = cards instanceof Map ? [...cards.values()] : Object.values(cards ?? {});
+  return all
+    .filter((c) => c && c.id && (!c.kind || c.kind === 'recipe'))
+    .map((c) => ({
+      id: c.id,
+      name: c.name ?? c.id,
+      cuts: Array.isArray(c.cuts) ? c.cuts : [1, 1],
+      must_phrases_zh: Array.isArray(c.must_phrases_zh) ? c.must_phrases_zh : [],
+      must_phrases: Array.isArray(c.must_phrases) ? c.must_phrases : [],
+    }))
+    .sort((a, b) => String(a.id).localeCompare(String(b.id)));
+}
+
+/** 读卡片目录 → 紧凑索引（给切镜 prompt 用，不是门用的 Map）。 */
+export function recipeIndex(dir) {
+  return recipeIndexFromCards(loadRecipes(dir));
+}
+
+const _recipeCard = (recipes, id) => {
+  const c = recipes?.get?.(id) ?? null;
+  // 技法卡不是配方；没有 kind 的夹具卡放行。
+  return c && (!c.kind || c.kind === 'recipe') ? c : null;
+};
+const _recipeMin = (card) => (Array.isArray(card?.cuts) && Number.isInteger(card.cuts[0]) ? card.cuts[0] : 1);
+
+/**
+ * 幂等修补配方引用。三遍走完，顺序刻意如此：
+ *   ① 白名单（无效 id / 技法卡 → 清引用）
+ *   ② 连排下限（segment 内连续同 id 的 run 不够长 → 整组降级，不伪造镜头）
+ *   ③ 中文必备短语补全（只对还活着的引用补，降级过的 frame 不留残句）
+ * 返回 { doc, added, dropped, changes, refs }，doc 就是传入对象（就地改）。
+ */
+export function fixRecipes(board, recipes) {
+  const added = [];
+  const dropped = [];
+  let refs = 0;
+
+  for (const ep of board?.episodes ?? []) {
+    for (const seg of ep?.segments ?? []) {
+      const cuts = Array.isArray(seg?.cuts) ? seg.cuts : [];
+      const at = (i) => `${seg?.id ?? '?'}#${i + 1}`;
+
+      // ① 白名单
+      cuts.forEach((cut, i) => {
+        const rid = typeof cut?.recipe === 'string' ? cut.recipe.trim() : '';
+        if (!rid) return;
+        if (!_recipeCard(recipes, rid)) {
+          delete cut.recipe;
+          dropped.push(`${at(i)} 引用「${rid}」不在配方卡库（或是技法卡）→ 清引用`);
+        }
+      });
+
+      // ② 连排下限：与门的判据完全一致（segment 内连续同 id 的 run）
+      for (let i = 0; i < cuts.length;) {
+        const rid = typeof cuts[i]?.recipe === 'string' ? cuts[i].recipe : '';
+        if (!rid) { i += 1; continue; }
+        let j = i;
+        while (j + 1 < cuts.length && cuts[j + 1]?.recipe === rid) j += 1;
+        const card = _recipeCard(recipes, rid);
+        const min = _recipeMin(card);
+        const run = j - i + 1;
+        if (min >= 2 && run < min) {
+          for (let k = i; k <= j; k += 1) delete cuts[k].recipe;
+          dropped.push(`${at(i)}「${card?.name ?? rid}」要 ${min} 格连排，只有 ${run} 格 → 整组降级`);
+        }
+        i = j + 1;
+      }
+
+      // ③ 中文必备短语补全：只补「这一格确实挂载的卡」的短语，追加在 frame 末尾。
+      //    frame 门只要求中文非空，追加中文短语不破坏；英文原词已落地就不重复补。
+      for (let i = 0; i < cuts.length; i += 1) {
+        const cut = cuts[i];
+        const rid = typeof cut?.recipe === 'string' ? cut.recipe : '';
+        if (!rid) continue;
+        const card = _recipeCard(recipes, rid);
+        refs += 1;
+        const en = card?.must_phrases ?? [];
+        const zh = card?.must_phrases_zh ?? [];
+        const frame = String(cut.frame ?? '');
+        const lower = frame.toLowerCase();
+        const missing = [];
+        for (let k = 0; k < Math.max(en.length, zh.length); k += 1) {
+          const a = en[k] ? String(en[k]).toLowerCase() : '';
+          const b = zh[k] ? String(zh[k]).toLowerCase() : '';
+          if (!((a && lower.includes(a)) || (b && lower.includes(b)))) missing.push(zh[k] || en[k]);
+        }
+        if (missing.length) {
+          cut.frame = `${frame.trimEnd()}；构图要求：${missing.join('、')}`;
+          added.push(`${at(i)}「${card?.name ?? rid}」补 ${missing.join('、')}`);
+        }
+      }
+    }
+  }
+  return { doc: board, added, dropped, changes: [...added, ...dropped], refs };
 }
 
 /* ------------------------------------------------------------------ */
@@ -2126,6 +2239,8 @@ const USAGE = `novel-storyboard.mjs — novel-storyboard skill 的确定性工�
          [--outline] [--art] [--constraints]  名字与全局约束，同 render
   stats                                       读当前目录的 .gates.jsonl，汇总哪道门最常响、
                                               哪道门从没响过（validate/checkup 会自动累积）
+  recipe-index --shots <卡片目录>          输出配方卡紧凑索引（JSON，只含 kind: recipe）
+  fix-recipes <sb.json> --shots <目录>    幂等修补配方引用并写回：白名单 / 连排降级 / 中文必备短语补全
   slug <name>                                 剧名转安全文件名
 
 validate 与 checkup 每次都会把门的结果追加到当前目录的 .gates.jsonl。
@@ -2200,6 +2315,36 @@ async function main(argv) {
     // staging 开场走位：有 --staging 时从 novel-staging 取每场走位句，挂到 seedScenes.blocking
     const stagingBlockingMap = stagingPath ? await buildStagingBlockingMap(readJson(stagingPath)) : null;
     console.log(JSON.stringify(seedFromScript(readJson(path), epRange, aspectRatio, segDuration, stagingBlockingMap), null, 2));
+    return;
+  }
+
+  /*
+   * 配方卡索引给 ⑦ 切镜的 LLM prompt 用：只输出机器字段，卡片正文一个字不带。
+   * stdout 必须是纯 JSON（Python 侧直接 json.loads），别在这里打印任何提示。
+   */
+  if (cmd === 'recipe-index') {
+    const dir = flag(rest, '--shots');
+    if (!dir) throw new Error('用法：recipe-index --shots <卡片目录>');
+    console.log(JSON.stringify(recipeIndexFromCards(loadShots(dir))));
+    return;
+  }
+
+  /*
+   * 确定性修补：与 novel-art 的 fix-gates 同构，跑在 validate 之前。
+   * 原子写 + 透明计数；修不动的引用一律降级清掉，绝不伪造镜头内容。
+   */
+  if (cmd === 'fix-recipes') {
+    const [path] = rest;
+    const dir = flag(rest, '--shots');
+    if (!path || !dir) throw new Error('用法：fix-recipes <storyboard.json> --shots <卡片目录>');
+    const file = resolve(path);
+    const r = fixRecipes(readJson(file), loadShots(dir));
+    const tmp = `${file}.fix-recipes.tmp`;
+    writeFileSync(tmp, `${JSON.stringify(r.doc, null, 2)}\n`, 'utf8');
+    renameSync(tmp, file);
+    console.log(`配方修补：${r.refs} 处引用 · 补 ${r.added.length} 处必备短语 · 降级 ${r.dropped.length} 处`);
+    for (const c of r.changes.slice(0, 20)) console.log(`  · ${c}`);
+    if (r.changes.length > 20) console.log(`  … 其余 ${r.changes.length - 20} 处省略`);
     return;
   }
 

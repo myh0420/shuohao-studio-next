@@ -11,6 +11,7 @@ import {
   CAMERA_MOVES,
   DEFAULT_PARAMS,
   exportPack,
+  fixRecipes,
   H3_I2VA_LINE,
   SHOT_SIZES,
   computeStats,
@@ -29,6 +30,7 @@ import {
   parseCardFields,
   paramsOf,
   recipeDrift,
+  recipeIndexFromCards,
   renderHtml,
   renderMarkdown,
   SEEDANCE_NO_SUBTITLES,
@@ -706,6 +708,104 @@ const withRecipe = () => {
   ok(bad.detail.includes('前景肩虚化'), '报错用中文释义点名，中文读者看得懂');
   eq(parseCardFields('---\nid: z\nmust_phrases_zh: [前景肩虚化, 过肩取景]\n---\n').must_phrases_zh.length,
     2, '受限 frontmatter 解析收得到中文释义');
+}
+
+/* ---------------- 配方卡索引 + fix-recipes 幂等修补（⑦ 切镜生产端） ---------------- */
+/*
+ * 门只诊断、修不好：⑦ 只有「整批重切 3 轮」，配方门一挂就是三倍 LLM 成本。
+ * 修补必须放在 validate 之前；纪律是「补中文短语 / 降级不合规引用，绝不伪造镜头」。
+ */
+const FIX_CARDS = new Map([
+  ['zh-two', {
+    id: 'zh-two', name: '中文双短语', kind: 'recipe', cuts: [1, 1],
+    must_phrases: ['over-the-shoulder', 'blurred foreground shoulder'],
+    must_phrases_zh: ['过肩取景', '前景肩虚化'],
+  }],
+  ['zh-multi', {
+    id: 'zh-multi', name: '双格配方', kind: 'recipe', cuts: [2, 2],
+    must_phrases: ['consistent location anchors'], must_phrases_zh: ['地点锚点逐格一致'],
+  }],
+  ['tech', {
+    id: 'tech', name: '技法卡', kind: 'technique', cuts: [1, 1],
+    must_phrases: [], must_phrases_zh: [],
+  }],
+]);
+const bareDoc = () => {
+  const doc = clone(FIXTURE);
+  for (const s of doc.episodes.flatMap((e) => e.segments)) for (const c of s.cuts) delete c.recipe;
+  return doc;
+};
+const seg05 = (doc) => doc.episodes[0].segments.find((s) => s.id === 'E01-05');
+
+// 索引：只给机器字段，技法卡不进切镜 prompt
+{
+  const idx = recipeIndexFromCards(CARDS);
+  eq(idx.length, 3, '夹具（无 kind）三张全收，不静默丢卡');
+  ok(idx.every((c) => c.id && c.name && Array.isArray(c.cuts) && Array.isArray(c.must_phrases_zh)),
+    '索引字段齐全：id / name / cuts / 中文短语');
+  eq(recipeIndexFromCards(FIX_CARDS).map((c) => c.id).join(','), 'zh-multi,zh-two',
+    '技法卡不进索引（它也有 must_phrases，按 kind 排除）');
+  eq(recipeIndexFromCards(new Map()).length, 0, '空卡库索引为空');
+}
+// 补全 + 幂等 + 不碰 shot / h3Prompt
+{
+  const doc = bareDoc();
+  const seg = seg05(doc);
+  seg.cuts[0].recipe = 'zh-two';
+  seg.cuts[0].frame = '中景，两人对话';
+  const beforeShot = seg.cuts[0].shot;
+  const beforeH3 = seg.h3Prompt;
+  const r1 = fixRecipes(doc, FIX_CARDS);
+  eq(r1.added.length, 1, '一处引用两条中文短语全缺 → 合并补一次');
+  ok(seg.cuts[0].frame.includes('过肩取景') && seg.cuts[0].frame.includes('前景肩虚化'),
+    '中文必备短语补进 frame（不是英文原词）');
+  eq(seg.cuts[0].shot, beforeShot, '补短语不动 shot（否则 h3 门会连锁挂）');
+  eq(seg.h3Prompt, beforeH3, '补短语不动 h3Prompt');
+  ok(gate(doc, 'shot-recipe', { ...CTX, recipes: FIX_CARDS }).ok, '修补后配方门真通过');
+  const r2 = fixRecipes(doc, FIX_CARDS);
+  eq(r2.added.length + r2.dropped.length, 0, '幂等：第二次零改动');
+  eq(r2.refs, 1, '引用数稳定');
+}
+{
+  const doc = bareDoc();
+  const seg = seg05(doc);
+  seg.cuts[0].recipe = 'zh-two';
+  seg.cuts[0].frame = '中景，over-the-shoulder with a blurred foreground shoulder';
+  eq(fixRecipes(doc, FIX_CARDS).added.length, 0, '英文原词已落地 → 不补，也不误判');
+}
+// 白名单降级
+{
+  const doc = bareDoc();
+  const seg = seg05(doc);
+  seg.cuts[0].recipe = 'no-such-card';
+  seg.cuts[1].recipe = 'tech';
+  const r = fixRecipes(doc, FIX_CARDS);
+  eq(r.dropped.length, 2, '无效 id 与技法卡都降级');
+  ok(!seg.cuts[0].recipe && !seg.cuts[1].recipe, '降级后引用清空');
+  ok(!seg.cuts[0].frame.includes('构图要求'), '降级过的 frame 不留补全残句');
+}
+// 连排不足 → 整组降级，且降级先于补全
+{
+  const doc = bareDoc();
+  const seg = seg05(doc);
+  seg.cuts[0].recipe = 'zh-multi';
+  seg.cuts[1].recipe = 'zh-two';
+  const r = fixRecipes(doc, FIX_CARDS);
+  ok(!seg.cuts[0].recipe, '双格配方只挂一格 → 整组降级');
+  eq(seg.cuts[1].recipe, 'zh-two', '别的配方不受牵连');
+  ok(!seg.cuts[0].frame.includes('构图要求'), '降级先于补全，不留残句');
+  ok(r.dropped.some((x) => x.includes('连排')), '降级原因明说连排格数');
+}
+// 连排够格 → 保留且逐格补
+{
+  const doc = bareDoc();
+  const seg = seg05(doc);
+  seg.cuts[0].recipe = 'zh-multi';
+  seg.cuts[1].recipe = 'zh-multi';
+  const r = fixRecipes(doc, FIX_CARDS);
+  eq(r.refs, 2, '两格连排都保留');
+  eq(r.added.length, 2, '两格各补一次中文短语');
+  ok(gate(doc, 'shot-recipe', { ...CTX, recipes: FIX_CARDS }).ok, '连排 + 短语齐了门才过');
 }
 
 /* ---------------- 门失败累积 ---------------- */

@@ -443,6 +443,24 @@
         </div>
 
         <div class="card">
+          <div class="card-title">🎬 镜头配方（⑦ 分镜）</div>
+          <div class="form-group">
+            <label class="form-label">切镜时按配方卡构图</label>
+            <select class="form-select" id="cfgRecipeAssign">
+              <option value="1">开启（默认，推荐）</option>
+              <option value="0">关闭（不引用配方卡）</option>
+            </select>
+            <div class="form-hint">
+              装上 <code>skills/shot-recipes/</code> 后生效：切镜时给模型一张配方卡索引，合适的镜头会引用卡 id，
+              并在分镜图提示词里落地该卡的中文必备短语（缺的由确定性修补补齐，报告里透明计数）。
+              <b>关闭</b>则新跑分镜与旧版逐字一致；卡库没装时无论开关都自动回落为关闭。
+              只影响之后新提交的任务，正在跑的与旧 run 都不变。
+            </div>
+          </div>
+          <button class="btn btn-primary" onclick="saveConfig()">💾 保存配置</button>
+        </div>
+
+        <div class="card">
           <div class="card-title">📁 项目路径</div>
           <div class="form-group">
             <label class="form-label">项目根目录</label>

@@ -50,6 +50,8 @@
 
 自测里每道门都有**击穿用例**——证明它真的会拦。
 
+**让 cut 真的带上 `recipe`（可选生产端）**：`recipe-index` 输出只含机器字段的紧凑索引（纯 JSON，只挑 `kind: recipe` 的卡；技法卡也有 `must_phrases`，不能混进切镜 prompt），可以直接拼进切镜 LLM 的 prompt——**卡片正文一个字都别给**，正文带具体作品的人物／道具／示例帧。`fix-recipes` 是幂等修补：白名单 → 连排下限降级 → 中文必备短语补进 `frame` 末尾，只碰 `cut.recipe` 与 `cut.frame`，绝不动 `shot` / `h3Prompt`；修不动的引用一律清掉、不伪造镜头，并透明打印补/降级计数。本项目 webapp 已把这两步接在 ⑦ 切镜与 `validate` 之间，由配置页 `recipe_assign`（默认开）控制，关掉时行为与旧版逐字一致。
+
 **镜头配方是可选挂载的语汇层**：cut 上可以写一个可选的 `recipe`（外部可选卡库中的卡片 id，**cut 级不是 segment 级**，**多格配方靠连续同 id 的分镜表达**，不是数组）。没装外部卡库照跑不误——本 skill 自包含，连解析卡片 frontmatter 的那 25 行都是自己写的，不跨目录 import。**本项目已装 shot-recipes**，webapp 的 validate / render 会自动挂 `--shots`，门从「未检」变真检。必备短语按提示词语种查：英文 `must_phrases` 或逐条对应的中文释义 `must_phrases_zh` 任一原样出现即算落地，中文 `frame` 不会被英文原词误拦。卡片的**建议景别与运镜刻意不设门**，只在报告的「配方」列加 `≠` 标记（悬停看建议值）、`checkup` 末尾出一段提示：配方是语汇不是法条，可选挂载的东西一旦变严就没人挂了，**误拦的门比没有门更糟**。
 
 ## 门失败会累积，`stats` 告诉你模型最常违反哪条规则
@@ -112,6 +114,8 @@ node scripts/novel-storyboard.mjs validate sb.json \
 node scripts/novel-storyboard.mjs checkup sb.json --script script.json
 node scripts/novel-storyboard.mjs validate sb.json --script script.json \
      --shots /path/to/cards                                              # 可选：开第 18 道配方门
+node scripts/novel-storyboard.mjs recipe-index --shots /path/to/cards      # 配方卡紧凑索引（纯 JSON，只含 recipe 卡）
+node scripts/novel-storyboard.mjs fix-recipes sb.json --shots /path/to/cards  # 幂等修补配方引用并写回
 node scripts/novel-storyboard.mjs validate sb.json --script script.json \
      --char-refs /path/to/character-refs-root                           # 可选：开第 19 道圣经卡对账门
 node scripts/novel-storyboard.mjs render sb.json --html \

@@ -324,6 +324,8 @@ _PIPELINE_CFG_KEYS = [
     "keyframe_concurrency", "tenview_concurrency",
     # ②角色档案分批合并：每 K 个角色一次 LLM 调用（减少请求数；1=旧逐角色串行，cap 8）
     "cast_persona_batch",
+    # ⑦切镜按镜头配方卡构图（默认开；0=不引用配方，行为等价旧版）
+    "recipe_assign",
 ]
 
 
@@ -1227,6 +1229,11 @@ DEFAULT_CONFIG = {
     # 只减少请求数、不引入并发；批失败/漏吐自动降级为逐角色串行重试，补全率不降。
     # 1=退回旧「每角色一次」行为；上限 8（单批输出 = K×单角色 schema，再大必截断）。
     "cast_persona_batch": 4,
+    # ⑦ 切镜是否按 shot-recipes 配方卡出分镜（配置页「镜头配方」可设，默认开）。
+    # 1=开：给切镜 LLM 一张紧凑卡索引，cut 写 recipe，validate 前幂等修补必备短语；
+    # 0=关：不注入、不透传、不编排、不修补，新跑产物与旧版逐字一致。
+    # 环境变量 SHUOHAO_RECIPE_ASSIGN 可覆盖；卡库没装时两边都自动回落为关。
+    "recipe_assign": 1,
     # 兜底守护单任务自动续跑次数上限（防上游持续故障时的无限重启循环）
     "fallback_max_restarts": 100,
 }

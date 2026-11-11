@@ -148,10 +148,112 @@ def _shots_args():
     return ["--shots", str(d)] if d else []
 
 
-def _validate_board(board_file, script_file, outline_file, cast_file):
+# ── ⑦ 切镜按配方卡出分镜（生产端）──────────────────────────────────
+# 门早在 novel-storyboard.mjs 里（id / 必备短语 / 多格连排），缺的只是「谁往
+# cut 写 recipe」。这里做三件事：给 LLM 一张紧凑卡索引、把它的建议收敛成
+# 一定能过门的引用、validate 前跑一次幂等修补。
+# 开关：配置页 recipe_assign（默认 1）> env SHUOHAO_RECIPE_ASSIGN > 默认开。
+# 关掉时下面四个入口全部零扰动：不注入、不透传、不编排、不修补。
+_SB_MJS = SKILLS_DIR / "novel-storyboard" / "scripts" / "novel-storyboard.mjs"
+
+
+def _recipe_assign_enabled(cfg=None):
+    v = (cfg or {}).get("recipe_assign", None)
+    if v is None:
+        v = os.environ.get("SHUOHAO_RECIPE_ASSIGN", "1")
+    if isinstance(v, bool):
+        return v
+    return str(v).strip().lower() not in ("0", "false", "off", "no", "")
+
+
+def _recipe_index(cards_dir):
+    """读卡库的紧凑索引（只含 kind: recipe）。由 node recipe-index 输出纯 JSON，
+    卡解析只有 novel-storyboard.mjs 一份实现；读不到就返回空表，不阻断切镜。"""
+    if not cards_dir:
+        return []
+    try:
+        r = run_checked(_current_job_id(),
+                        [NODE, str(_SB_MJS), "recipe-index", "--shots", str(cards_dir)],
+                        timeout=60)
+        if r.returncode != 0 or not (r.stdout or "").strip():
+            return []
+        data = json.loads(r.stdout)
+        return [x for x in data if isinstance(x, dict) and x.get("id")] if isinstance(data, list) else []
+    except _PipelineCancelled:
+        raise
+    except Exception as e:
+        print("[配方索引] 读取失败（按未挂载处理）：%s" % e, file=sys.stderr)
+        return []
+
+
+def _normalize_recipes(slots, cards_by_id, max_sec):
+    """把 LLM 给的 recipe 建议收敛成「一定能过连排门」的引用。
+
+    只改 sl['recipe']：无效 id 清空、跨场断开、超出卡片 cuts 区间的长 run 截断、
+    会被 _group_segments 拆到不同段的 run 整组降级。分组逻辑本身不动——
+    与其强行把段撑大违反 segment-cap 门，不如降级为不引用。
+    """
+    if not cards_by_id:
+        for sl in slots:
+            sl.pop('recipe', None)
+        return
+    for sl in slots:
+        rid = str(sl.get('recipe') or '').strip()
+        if rid in cards_by_id:
+            sl['recipe'] = rid
+        else:
+            sl.pop('recipe', None)
+    # 预演一次分组，记住每格会落进第几段；连排门是「段内连续同 id」判的
+    gid = {}
+    for gi, grp in enumerate(_group_segments(slots, max_sec=max_sec, max_cuts=5)):
+        for sl in grp:
+            gid[id(sl)] = gi
+    i, n = 0, len(slots)
+    while i < n:
+        rid = slots[i].get('recipe') or ''
+        if not rid:
+            i += 1
+            continue
+        j = i
+        while (j + 1 < n and slots[j + 1].get('recipe') == rid
+               and slots[j + 1].get('sceneIndex') == slots[i].get('sceneIndex')):
+            j += 1
+        run = j - i + 1
+        cuts = (cards_by_id.get(rid) or {}).get('cuts') or [1, 1]
+        try:
+            lo, hi = int(cuts[0]), int(cuts[1]) if len(cuts) > 1 else int(cuts[0])
+        except (TypeError, ValueError, IndexError):
+            lo, hi = 1, 1
+        segs = {gid.get(id(slots[k])) for k in range(i, j + 1)}
+        if run < lo or len(segs) > 1:
+            # 连排不够格 / 跨段 → 整组降级，不伪造镜头
+            for k in range(i, j + 1):
+                slots[k].pop('recipe', None)
+        elif run > hi:
+            # creative[i % n_cr] 循环复用可能让一整集都挂同一张卡，截断到卡片上限
+            for k in range(i + hi, j + 1):
+                slots[k].pop('recipe', None)
+        i = j + 1
+
+
+def _validate_board(board_file, script_file, outline_file, cast_file, recipe_cards_dir=None):
     """跑 novel-storyboard validate，返回违规列表（空=通过）。不传 --char-refs，
     以免尚未出齐圣经卡的角色造成假失败。装了 shot-recipes 卡库时自动挂 --shots，
-    让配方门真检（没有配方引用的分镜只提示、不算失败）。"""
+    让配方门真检（没有配方引用的分镜只提示、不算失败）。
+    recipe_cards_dir 非空时先在 validate 之前跑一次幂等修补：⑦ 只有「整批重切 3 轮」，
+    配方门一挂就是三倍 LLM 成本，而重切并不保证修得好。挂点放在这里可同时覆盖
+    「全量三轮重切」与「单集重切」两条路径。"""
+    if recipe_cards_dir:
+        fix_args = [NODE, str(_SB_MJS), "fix-recipes", str(board_file),
+                    "--shots", str(recipe_cards_dir)]
+        try:
+            fr = run_checked(_current_job_id(), fix_args, timeout=120)
+            if fr.returncode != 0:
+                print("[配方修补] 失败（不阻断校验）：%s" % (fr.stderr or "")[:200], file=sys.stderr)
+        except _PipelineCancelled:
+            raise
+        except Exception as e:
+            print("[配方修补] 异常（不阻断校验）：%s" % e, file=sys.stderr)
     args = [NODE, str(SKILLS_DIR / "novel-storyboard" / "scripts" / "novel-storyboard.mjs"),
             "validate", str(board_file), "--script", str(script_file)] + _shots_args()
     if Path(outline_file).exists():
@@ -315,7 +417,7 @@ def _sanitize_shot(shot, banned):
     return re.sub(r'\s+', ' ', s).strip()
 
 
-def _fix_cut(cut, scene_chars, banned, scene_ctx=None):
+def _fix_cut(cut, scene_chars, banned, scene_ctx=None, recipe_allow=None):
     size = cut.get('size')
     if size not in _SHOT_SIZES:
         size = 'medium'
@@ -345,7 +447,7 @@ def _fix_cut(cut, scene_chars, banned, scene_ctx=None):
     stab = cut.get('stability')
     if stab not in _STABILITY:
         stab = 'stable'
-    return {
+    out = {
         'size': size, 'camera': cam, 'characters': chars,
         'frame': frame, 'shot': shot,
         'lens': (cut.get('lens') or '').strip() or '50mm 标准，中浅景深',
@@ -356,6 +458,12 @@ def _fix_cut(cut, scene_chars, banned, scene_ctx=None):
         'stability': stab,
         'note': str(cut.get('note') or '').strip(),
     }
+    # recipe 是可选字段：这里是白名单重建 cut，不显式透传的话 LLM 写的 id 会被抹掉。
+    # recipe_allow 为空（功能关闭 / 卡库没装）时一个字都不写，旧产物零扰动。
+    rid = str(cut.get('recipe') or '').strip()
+    if recipe_allow and rid in recipe_allow:
+        out['recipe'] = rid
+    return out
 
 
 def _build_blocking(names):
@@ -472,7 +580,7 @@ def _ep_cut_count(sbep, avg_sec=5):
     return N
 
 
-def _creative_prompt(epno, scenes_ctx, N, cast_info, art_info, ep_warnings=None):
+def _creative_prompt(epno, scenes_ctx, N, cast_info, art_info, ep_warnings=None, recipe_index=None):
     p = []
     p.append(
         f'你是一名 AI 短剧分镜师。第 {epno} 集需要切成约 {N} 个分镜（cut）。请只输出一个 JSON 数组，'
@@ -492,9 +600,27 @@ def _creative_prompt(epno, scenes_ctx, N, cast_info, art_info, ep_warnings=None)
         '- focus: 焦点，如 \'锁定 C01 上半身\'\n'
         '- stability: 稳定性枚举，从 [stable, slight-shake, handheld] 选一\n'
         '- note: 拆解说明（仅当 characters 超过 3 人时必填，其余留空字符串）：用一句话说明同框人物的前后景分组与出场顺序，例如「前排 C01 与 C02 对峙，后排 C03 隐于柱后，分组出镜」；≤3 人直接给空字符串 ""\n')
+    if recipe_index:
+        p.append('- recipe: 可空字符串。仅当这一镜确实按某张镜头配方卡构图时才填卡 id（必须从下方索引里选），'
+                 '否则给空字符串 ""。填了 id 就必须在 frame 里原样写出该卡「必备」栏的全部中文短语。\n')
     # 【示例去小说化】旧版 few-shot 用某部样例小说的角色名与专属道具，
     # LLM 会照抄进分镜正文，进而污染出图与 ⑩ 漂移检测。一律换成中性占位。
     p.append('示例中的角色一律用【角色资料】里的真实中文名替换，切勿照抄任何示例人物或道具。\n')
+    if recipe_index:
+        # 只给机器字段：卡片正文带具体作品的人物 / 道具 / 示例帧，塞进 prompt
+        # 会把刚清掉的「样例小说写死污染」原样请回来。
+        p.append('\n【镜头配方卡索引（可选，只填 id）】')
+        p.append('绝不引用卡片正文里的任何示例人物、道具或作品名；索引之外的 id 一律不填。')
+        p.append('标了 2 格及以上的配方，必须让连续多个分镜填同一个 id；凑不够格数就整组别填。')
+        for c in recipe_index:
+            zh = '、'.join(str(x).strip() for x in (c.get('must_phrases_zh') or []) if str(x).strip())
+            cuts = c.get('cuts') or [1, 1]
+            try:
+                lo, hi = int(cuts[0]), int(cuts[1]) if len(cuts) > 1 else int(cuts[0])
+            except (TypeError, ValueError):
+                lo, hi = 1, 1
+            rng = ('%d–%d 格' % (lo, hi)) if hi != lo else ('%d 格' % lo)
+            p.append('- %s｜%s｜%s｜必备：%s' % (c.get('id'), c.get('name') or c.get('id'), rng, zh or '（无）'))
     p.append(f'\n本集共 {N} 个分镜，请严格输出 {N} 个。\n')
     # 生成难点来自 outline.json 的 episodes[].warnings（由 novel-outline fix-warnings
     # 自动登记）。以前预警清单只出现在报告里、从不参与生成；这里把它变成切镜约束，
@@ -530,11 +656,13 @@ def _creative_prompt(epno, scenes_ctx, N, cast_info, art_info, ep_warnings=None)
              '[{"size":"wide","camera":"Static Shot","characters":["C01"],'
              '"frame":"全景，本场主角立于崖边","shot":"一名短发男子缓步走向雾中",'
              '"lens":"35mm 广角","cameraPosition":"C01+平视","composition":"三分法",'
-             '"eyeline":"前方雾气","focus":"锁定 C01 全身","stability":"stable"}, ...]')
+             '"eyeline":"前方雾气","focus":"锁定 C01 全身","stability":"stable"'
+             + (',"recipe":""' if recipe_index else '') + '}, ...]')
     return '\n'.join(p)
 
 
-def _assemble_episode(epno, sbep, creative, cast_info, line_beats, art_info, banned, seg_sec=10):
+def _assemble_episode(epno, sbep, creative, cast_info, line_beats, art_info, banned, seg_sec=10,
+                      recipe_cards=None):
     target = sbep['targetSeconds']
     scenes = sbep['scenes']
     total_beats = sum(len(s['beats']) for s in scenes) or 1
@@ -575,7 +703,8 @@ def _assemble_episode(epno, sbep, creative, cast_info, line_beats, art_info, ban
     for i, sl in enumerate(slots):
         cr = creative[i % n_cr] if n_cr else {}
         scene_chars = next((s['characters'] for s in scenes if s['sceneIndex'] == sl['sceneIndex']), [])
-        sl.update(_fix_cut(cr, scene_chars, banned, art_info.get(sl['sceneId'])))
+        sl.update(_fix_cut(cr, scene_chars, banned, art_info.get(sl['sceneId']),
+                           recipe_allow=recipe_cards))
         # 同框 > 3 人自动补拆解说明（note）：模型漏给或 prompt 未要求时也能过质量门
         if len(sl.get('characters') or []) > 3 and not str(sl.get('note') or '').strip():
             _names = []
@@ -583,6 +712,9 @@ def _assemble_episode(epno, sbep, creative, cast_info, line_beats, art_info, ban
                 ci = cast_info.get(c)
                 _names.append((ci.get('name') if isinstance(ci, dict) else ci) or c)
             sl['note'] = '同框%d人拆解：%s，分组出镜、前后景错开避免同帧拥挤' % (len(_names), '、'.join(_names))
+    # 配方引用收敛：只留一定能过连排门的。分组逻辑本身不动——跨段 / 格数不够
+    # 的 run 整组降级为不引用，比撑大段长撞 segment-cap 门更稳。
+    _normalize_recipes(slots, recipe_cards, max_sec=min(int(seg_sec), 15))
     # 分段：段长上限取「每段时长 × 1.5」，让一段可含 1–2 个分镜、又不会过长
     seg_groups = _group_segments(slots, max_sec=min(int(seg_sec), 15), max_cuts=5)
     segments = []
@@ -659,6 +791,13 @@ def _generate_storyboard_agnes(script_file, outline_file, cast_file, art_file, b
             _g = cfg.get("genre") or "仙侠古风"
         bible = build_bible(genre=_g, look=cfg.get("look") or "")
     board = json.loads(board_path.read_text(encoding="utf-8"))
+
+    # 镜头配方（可选生产端）：配置页 recipe_assign 关掉、卡库没装、或索引读不到时
+    # 下面四个入口全部走旧路径，行为零扰动。索引只含机器字段，卡片正文不进 prompt。
+    cards_dir = _shot_recipes_dir() if _recipe_assign_enabled(cfg) else None
+    recipe_idx = _recipe_index(cards_dir) if cards_dir else []
+    recipe_cards = {c['id']: c for c in recipe_idx}
+    fix_dir = cards_dir if recipe_idx else None
 
     cast_info = {}
     try:
@@ -744,7 +883,8 @@ def _generate_storyboard_agnes(script_file, outline_file, cast_file, art_file, b
         共享状态；失败信息由主线程统一汇总成一条告警。
         """
         N = _ep_cut_count(sbep, avg_sec=seg_duration)
-        prompt = _creative_prompt(epno, sbep["scenes"], N, cast_info, art_info, _warn_of(epno))
+        prompt = _creative_prompt(epno, sbep["scenes"], N, cast_info, art_info,
+                                  _warn_of(epno), recipe_index=recipe_idx)
         try:
             content = _llm_chat(prompt, cfg, llm_spec, max_tokens=12000, temperature=0.7, tries=3)
         except Exception as e:
@@ -754,7 +894,8 @@ def _generate_storyboard_agnes(script_file, outline_file, cast_file, art_file, b
             creative = creative.get("cuts") or creative.get("cuts_flat") or []
         if not isinstance(creative, list):
             creative = []
-        return _assemble_episode(epno, sbep, creative, cast_info, line_beats, art_info, banned, seg_sec=seg_duration), ""
+        return _assemble_episode(epno, sbep, creative, cast_info, line_beats, art_info, banned,
+                                 seg_sec=seg_duration, recipe_cards=recipe_cards), ""
 
     last_problems = None
 
@@ -777,7 +918,8 @@ def _generate_storyboard_agnes(script_file, outline_file, cast_file, art_file, b
         board["promptLang"] = "zh"
         _enrich_agnes_prompts(board, sb)
         board_path.write_text(json.dumps(board, ensure_ascii=False, indent=2), encoding="utf-8")
-        problems = _validate_board(board_file, script_file, outline_file, cast_file)
+        problems = _validate_board(board_file, script_file, outline_file, cast_file,
+                                   recipe_cards_dir=fix_dir)
         if problems:
             steps.append({"name": f"⑦分镜(单集重切 E{only_ep:02d})", "status": "warn",
                           "stderr": "校验提示：" + "；".join(problems[:6])})
@@ -824,7 +966,8 @@ def _generate_storyboard_agnes(script_file, outline_file, cast_file, art_file, b
         _enrich_agnes_prompts(board, sb)
         board_path.write_text(json.dumps(board, ensure_ascii=False, indent=2), encoding="utf-8")
 
-        problems = _validate_board(board_file, script_file, outline_file, cast_file)
+        problems = _validate_board(board_file, script_file, outline_file, cast_file,
+                                   recipe_cards_dir=fix_dir)
         if not problems:
             nseg = sum(len(e.get("segments") or []) for e in board.get("episodes") or [])
             ncut = sum(len(s.get("cuts", [])) for e in board.get("episodes") or [] for s in e.get("segments") or [])

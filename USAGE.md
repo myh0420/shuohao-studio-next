@@ -1416,8 +1416,21 @@ docker compose exec studio python scripts/runtime_deps.py check   # 进容器先
 - 回归：novel-storyboard selftest 385 → **390/0**（新增 5 条中文释义断言）；真实卡库 71 张卡 `lint` 20 项全过、`selftest` 244/0，中英必备短语 71/71 一一对应。
 - **同批清掉 ⑧ 出图提示词里最后一处写死**：`skills/character-refs/scripts/agnes_keyframes.py` 的 `CHAR_OVERRIDE`（按 C01 写死古装长衫／黑发低束、按 C06 写死宗门弟子群配色）、`CID_NAME` 写死角色表、`cid != "C05"` 判非人，三条全清：`CID_NAME` 改空表、由 `load_cid_map()` 从本剧 `cast.json`／目录动态覆盖（读不到宁可空表也不回退写死名）；角色级额外硬约束改从各角色 `asset.json` 的 `intake.promptLock` 动态读，不声明就不注入；「非人特征」护栏改成通用的「以定妆照为准、不得凭空添加参考图中没有的特征」，不再按编号豁免。通用【服装锁定】与群体多样性护栏保持不变，跨题材零专属词残留。
 - **生效边界**：`webapp/board.py` 是后端 `.py`，**需重启 8765**；skill 的 `.mjs` / `.py` 是子进程现读、下次新跑即生效；旧 run 未动、旧报告不重渲染。
-- **尚未做（等确认）**：让 ⑦ 切镜主动按配方卡出分镜（给 LLM 卡清单、cut 写 `recipe`、修复端补必备短语并处理多格连排）会改变新跑分镜产物，属产品决策，未擅自改。要做时说一声即可。
+- **⑦ 切镜主动按配方卡出分镜：已在下方续修 14 完成**（本次续修 13 只挂卡库，门真检但零引用）。
 - 另：`skills/character-refs/scripts/render_keyframes.py`、`fix_char_face_consistency.py` 与 `scripts/` 下若干一次性脚本里仍有按某部戏写死的角色名／场景名，但它们是绑定特定 run 的历史脚本、不在主流水线调用链上，按「只改确认范围」未动。
+
+### ⑦ 切镜按配方卡出分镜 + 配置页开关（2026-11-11 续修 14）
+
+续修 13 挂上卡库后，第 18 道门虽然真检，结论却恒为「本批分镜没有引用配方」——缺的是**生产端**：没有任何代码往 cut 写 `recipe`。本次按确认方案（A 档补全 / 默认开启 / 做配置页开关）补齐整条链：
+
+- **novel-storyboard 新增两个子命令**（复用 `loadRecipes()`，卡解析仍只有一份）：`recipe-index --shots <目录>` 输出纯 JSON 紧凑索引，**只含 `kind: recipe` 的 17 张卡**（技法卡也有 `must_phrases`，不能混进 prompt）；`fix-recipes <sb.json> --shots <目录>` 幂等修补并原子写回，透明打印「N 处引用 · 补 N 处必备短语 · 降级 N 处」。
+- **修补纪律（A 档）**：三遍走完 —— ① 白名单（无效 id / 技法卡清引用）→ ② 连排下限复核（segment 内连续同 id 的 run 不够 → 整组降级）→ ③ 中文必备短语补全（只补还活着的引用，追加 `；构图要求：…` 到 `frame` 末尾）。**只碰 `cut.recipe` 与 `cut.frame`，不动 `shot` / `h3Prompt`**（后两者由分镜结构拼成，改了会连锁触发 h3 首行对齐门与台词 `<d>` 对账门）。降级过的 frame 不留补全残句；修不动的一律清引用，**不伪造镜头内容**。
+- **`webapp/board.py` 生产端**：`_recipe_index()` 取索引 → `_creative_prompt()` 注入 17 行紧凑索引（`id｜卡名｜格数｜中文必备短语`）与 `recipe` 字段说明（**卡片正文一个字不进 prompt**，正文含具体作品人物／道具／示例帧，塞进去会重演刚清掉的「样例小说写死污染」）→ `_fix_cut()` 白名单透传 `recipe`（原来是白名单重建 cut，不显式透传会被抹掉）→ `_normalize_recipes()` 收敛引用（无效 id、跨场断开、超卡片 `cuts` 上限截断、会被 `_group_segments` 拆段的 run 整组降级）→ `_validate_board()` 入口跑 `fix-recipes`。
+- **为什么修补挂在 `_validate_board()` 而不是切镜里**：⑦ 只有「整批重切 3 轮」，配方门一挂就是三倍 LLM 成本且重切不保证修好；挂在校验入口可同时覆盖「全量三轮重切」与「单集重切」两条路径，修补幂等、validate 前零违规才进校验。`_group_segments` 本身**一行未改**：与其撑大段长撞 `segment-cap` 门，不如把跨段的配方组降级。
+- **配置页开关**：`recipe_assign`（默认 `1` 开）。`server.py` 的 `DEFAULT_CONFIG` + `_PIPELINE_CFG_KEYS`（续跑快照不丢）、`index.html` 新增「🎬 镜头配方（⑦ 分镜）」卡片、`config.js` 回填/写回/保存提示；`core.js::APP_BUILD` 与 `app-build.json` 同步 bump 到 `20261111-2`。优先级 **cfg > env `SHUOHAO_RECIPE_ASSIGN` > 默认开**；`0` / `off` / `false` 关。底层挂载开关 `SHUOHAO_SHOT_RECIPES` 保持不变（仍自动挂 `--shots`）。**关掉时四个入口全部零扰动**：不注入、不透传、不编排、不修补，新跑分镜与旧版逐字一致；卡库没装时无论开关都自动回落为关。
+- **口径不变**：`sizes` / `cameras` 仍只提示不设门，`seconds` 不新设门，配方门逻辑本身未改（只给 `RECIPE_FIELDS` 加了 `kind` 以支持按族筛卡）。
+- **回归**：novel-storyboard selftest 390 → **412/0**（新增 22 条索引与修补断言：幂等／白名单／连排／中文补全／不破坏 frame 与 h3 门／降级不伪造）；新增 `output/_tests/_recipe_assign_test/verify.py` **63/0**（配置链、索引、生产端、跨段降级、CLI 端到端、真实 run 只读 checkup 对照）；全量 skill 9/9、webapp node 6/6、python 15 通过 + 2 个长期既有无关失败（`_gateway_contract_test` 的 `ImageResolveError`、`_kf_concurrency_test` 自建 manifest 缺失，与本次改动文件无交集）。真实 run 对照：不挂 `--shots` 为 `⊘ 未挂载配方卡库`，挂后为 `✓ 本批分镜没有引用配方`。
+- **生效边界**：`webapp/board.py` / `server.py` 是后端 `.py`，**需重启 8765**；skill 的 `.mjs` 子进程现读、下次新跑即生效；前端改动 bump 构建号后旧页面自动重载。**未推 GitHub、未重启 8765、旧 run 未动、旧报告未重渲染**。
 
 ### 角色性别、群演与十视图画面的常见坑（续修 10）
 

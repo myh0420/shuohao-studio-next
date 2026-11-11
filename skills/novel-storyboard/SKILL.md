@@ -67,7 +67,7 @@ metadata:
 
 - `--outline` / `--cast`：提示词禁人名检查 + 报告里 C01 显示成人名
 - `--art`：报告里 S01 显示成场景名 + 批次单嵌场景设定图
-- `--shots <卡片目录>`：**可选**挂载 shot-recipes 的镜头配方卡库（指向 `shot-recipes/references/cards`，只接受目录不接受导出的 JSON），开第 18 道 `shot-recipe` 门。没装 shot-recipes 就别给——本 skill 自包含，不依赖它。**本项目已装该卡库**：webapp 的 validate / render 会自动挂 `--shots`，门从「未检」变真检；手动跑 CLI 时仍要自己给
+- `--shots <卡片目录>`：**可选**挂载 shot-recipes 的镜头配方卡库（指向 `shot-recipes/references/cards`，只接受目录不接受导出的 JSON），开第 18 道 `shot-recipe` 门。没装 shot-recipes 就别给——本 skill 自包含，不依赖它。**本项目已装该卡库**：webapp 的 validate / render 会自动挂 `--shots`，门从「未检」变真检；⑦ 切镜还会按卡索引写 `recipe`、并在 validate 前跑 `fix-recipes` 幂等修补（见 Step 3）；手动跑 CLI 时仍要自己给
 - `--char-refs <目录>`：**可选**接 character-refs 的十视图身份圣经卡（见 character-refs skill）。该目录是 character-refs 的工作根：`new` 出来的每个角色各占一个子目录，里面有 `asset.json` 与 `default/ten-view.v*.png` 圣经卡。开第 19 道 `char-refs` 门（含人镜头的角色必须已出圣经卡），并在 Seedance 投产包里把圣经卡作为该角色主参考图自动注入。没接就别给——本 skill 不依赖它
 
 **一次切几集**：跟剧本的批次走（剧本写到哪就分到哪），默认一批 ≤ 3 集。
@@ -116,6 +116,17 @@ node {baseDir}/scripts/novel-storyboard.mjs validate <storyboard.json> \
 **有违规逐条修，改完重跑，直到通过。**
 
 **第 18 道 `shot-recipe`（可选挂载）**：给了 `--shots` 才查，不给就明说跳过。cut 上可以写一个可选的 `recipe`（配方卡 id，**cut 级不是 segment 级**，**多格配方靠连续同 id 的分镜表达**，不是数组），门查三条——id 在卡库里、卡片的每条必备短语出现在该切的 `frame` 里（两边小写化后 `includes`）、卡片 `cuts` 下限 ≥ 2 时连续同 id 的分镜数不得低于该下限。**必备短语按提示词语种查**：`must_phrases` 是英文、`must_phrases_zh` 是逐条对应的中文释义，英文原词或对应中文释义任一原样出现即算落地（中文分镜图提示词写「过肩取景、前景肩虚化」就过，不必硬塞英文），两者都没有才拦——避免中文 `frame` 被英文短语误拦。卡片的**建议景别与运镜不设门**，只在报告的「配方」列和 `checkup` 末尾提示偏离：配方是语汇不是法条，可选挂载的东西一旦变严就没人挂。
+
+**让 cut 真的带上 `recipe`（可选生产端，两条新命令）**：
+
+```bash
+# 只给机器字段的紧凑索引（纯 JSON，只含 kind: recipe 的卡；技法卡不进来）
+node {baseDir}/scripts/novel-storyboard.mjs recipe-index --shots <卡片目录>
+# 幂等修补并原子写回：白名单 → 连排降级 → 中文必备短语补全；打印透明计数
+node {baseDir}/scripts/novel-storyboard.mjs fix-recipes <storyboard.json> --shots <卡片目录>
+```
+
+`recipe-index` 的输出可以直接拼进切镜 LLM 的 prompt（`id｜卡名｜格数｜中文必备短语`）。**只给机器字段，卡片正文一个字都别进 prompt**——正文带具体作品的人物、道具与示例帧，塞进去会污染生成结果。`fix-recipes` 只碰 `cut.recipe` 与 `cut.frame`，绝不动 `shot` / `h3Prompt`（那两个由分镜结构拼成，改了会连锁触发 h3 首行对齐门与台词 `<d>` 对账门）；修不动的引用一律降级清掉、不伪造镜头，且降级先于补全，frame 里不留补出来的残句。本项目 webapp 把这两步接在 ⑦ 切镜与 `validate` 之间，由配置页 `recipe_assign` 开关（默认开，关掉时行为与旧版逐字一致）控制。
 
 **第 19 道 `char-refs`（可选挂载）**：给了 `--char-refs <目录>` 才查，不给就明说跳过。该目录是 character-refs 的工作根（`new` 出来的角色各占一个子目录，里面有 `asset.json` 与 `default/ten-view.v*.png` 十视图身份圣经卡）。门查：每个含人镜头（`characters` 里非 VO 的角色）对应的角色必须已生成十视图圣经卡，缺卡的镜头逐条点名。配合 character-refs 的 `gen <asset> ten-view` 出卡后，Seedance 投产包会自动把圣经卡作为该角色主参考图（`kind: tenview`）注入；H3 协议则在切镜时手动把圣经卡声明为首张参考图（见 storyboard-pass.md 的「身份圣经卡」一节）。
 

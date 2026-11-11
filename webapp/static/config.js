@@ -337,6 +337,9 @@ async function loadConfig() {
     fillNum('cfgKeyframeConcurrency', 'keyframe_concurrency', 4, 1, 8);
     fillNum('cfgDriftConcurrency', 'drift_qc_concurrency', 3, 1, 8);
     fillNum('cfgTenviewConcurrency', 'tenview_concurrency', 3, 1, 8);
+    // 镜头配方开关回填：以后端 config 为准（后端缺省 1=开），找不到下拉时静默跳过。
+    const raSel = document.getElementById('cfgRecipeAssign');
+    if (raSel) raSel.value = (Number(cfg.recipe_assign ?? 1) === 0) ? '0' : '1';
   } catch (e) {
     console.error('[loadConfig]', e);
     toast('加载配置失败: ' + e.message, 'error');
@@ -350,6 +353,9 @@ async function saveConfig() {
   const tvMode = tvSel ? (tvSel.value === 'direct' ? 'direct' : 'composite') : null;
   const priSel = document.getElementById('cfgTenViewPriority');
   const tvPriority = priSel ? (priSel.value === 'txtonly' ? 'txtonly' : 'img2img') : null;
+  // 镜头配方开关：下拉只在配置页存在；旧页面缓存找不到时跳过，不误写 0。
+  const raSel = document.getElementById('cfgRecipeAssign');
+  const raVal = raSel ? (raSel.value === '0' ? 0 : 1) : null;
   // 两个设置卡片共用本函数：代理必定带上；十视图模式/优先级仅在下拉存在时一并写回。
   const cfg = { https_proxy: val };
   if (tvMode) cfg.ten_view_mode = tvMode;
@@ -362,6 +368,7 @@ async function saveConfig() {
     ['tenview_concurrency', numOf('cfgTenviewConcurrency', 3, 1, 8)],
   ];
   for (const [k, v] of concPairs) if (v !== null) cfg[k] = v;
+  if (raVal !== null) cfg.recipe_assign = raVal;
   try {
     const res = await fetch(API + '/api/config', {
       method: 'POST',
@@ -378,10 +385,11 @@ async function saveConfig() {
     const concSaved = concPairs.filter(([, v]) => v !== null);
     const concMsg = concSaved.length
       ? ` · 并发: ${concSaved.map(([k, v]) => v).join('/')}` : '';
+    const raMsg = raVal !== null ? ` · 镜头配方: ${raVal ? '开启' : '关闭'}` : '';
     if (val && d.proxy_alive === false) {
-      toast('⚠ 配置已保存，但代理 ' + val + ' 探测不通（端口未监听）——出站会自动改为直连，不会卡到超时' + tvMsg + concMsg, 'error');
+      toast('⚠ 配置已保存，但代理 ' + val + ' 探测不通（端口未监听）——出站会自动改为直连，不会卡到超时' + tvMsg + concMsg + raMsg, 'error');
     } else {
-      toast('配置已保存' + (val ? '（代理: ' + val + ' · 已探测可达）' : '（直连模式）') + tvMsg + concMsg);
+      toast('配置已保存' + (val ? '（代理: ' + val + ' · 已探测可达）' : '（直连模式）') + tvMsg + concMsg + raMsg);
     }
   } catch (e) { toast('保存失败: ' + e.message, 'error'); }
 }

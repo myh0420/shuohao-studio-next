@@ -51,6 +51,8 @@ Same stance as the other four skills in this repo: **a checklist the model grade
 
 The selftest **defeats every gate on purpose** to prove each one actually blocks.
 
+**Making cuts actually carry a `recipe` (optional producer side)**: `recipe-index` emits a machine-field-only compact index as pure JSON (`kind: recipe` cards only — technique cards also have `must_phrases` and must never enter a cutting prompt). Feed that into the cutting LLM's prompt, **never the card body** (it names specific works, props and example frames). `fix-recipes` is idempotent: whitelist → downgrade short multi-cut runs → append missing Chinese must-phrases to `frame`. It touches only `cut.recipe` and `cut.frame`, never `shot` / `h3Prompt`; unfixable references are cleared rather than faked, with transparent add/downgrade counts. This project's webapp wires both steps between step ⑦ cutting and `validate`, controlled by the `recipe_assign` config toggle (on by default; off reproduces the old behaviour byte-for-byte).
+
 **Shot recipes are an optional vocabulary layer.** A cut may carry an optional `recipe` — a card id from an external optional card library, **per cut, not per segment**, with **multi-cut recipes expressed as a run of consecutive cuts sharing the id** rather than an array. Without an external card library installed everything still runs: this skill is self-contained, down to its own 25-line restricted frontmatter parser instead of a cross-directory import. **This project ships shot-recipes**, and the webapp's validate / render calls mount `--shots` automatically, so the gate is actually checked instead of "unchecked". A must-phrase counts as landed when either the English `must_phrases` or its paired Chinese gloss `must_phrases_zh` appears verbatim in the frame prompt — Chinese frame prompts are not failed for lacking English wording. A card's suggested sizes and cameras are **deliberately not gated** — the report's Recipe column marks deviations with `≠` (hover for the suggestion) and `checkup` prints a note. A recipe is vocabulary, not law; make an optional mount stricter and nobody mounts it, and **a gate that blocks wrongly is worse than no gate**.
 
 ## Gate failures accumulate, and `stats` tells you which rule the model breaks most
@@ -106,6 +108,8 @@ node scripts/novel-storyboard.mjs seed script.json --eps 1 --staging staging.jso
 node scripts/novel-storyboard.mjs validate sb.json --script script.json --outline outline.json --cast cast.json
 node scripts/novel-storyboard.mjs checkup sb.json --script script.json
 node scripts/novel-storyboard.mjs validate sb.json --script script.json --shots /path/to/cards   # optional: the 18th gate
+node scripts/novel-storyboard.mjs recipe-index --shots /path/to/cards   # compact card index (pure JSON, recipe cards only)
+node scripts/novel-storyboard.mjs fix-recipes sb.json --shots /path/to/cards   # idempotent recipe repair, writes back
 node scripts/novel-storyboard.mjs validate sb.json --script script.json --char-refs /path/to/char-refs-root   # optional: the 19th gate
 node scripts/novel-storyboard.mjs render sb.json --html --script script.json --outline outline.json --art art.json > storyboard-report.html
 node scripts/novel-storyboard.mjs render sb.json --html --lang en --script script.json --outline outline.json --art art.json > storyboard-report.html   # English report UI

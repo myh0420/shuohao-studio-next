@@ -16,6 +16,7 @@
   "ten_view_mode": "composite",
   "ten_view_refs": "both",
   "ten_view_direct_priority": "img2img",
+  "recipe_assign": 1,
   "llm_concurrency": 3,
   "keyframe_concurrency": 4,
   "tenview_concurrency": 3,
