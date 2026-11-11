@@ -52,6 +52,8 @@ webapp/_locktest/
 .workbuddy/
 
 # 根目录测试/诊断残留
+# 出图/自检临时探针图（进程号命名，每次运行都可能重新生成）
+_probe_*.png
 smoke_image.png
 smoke_video.mp4
 character-qc-results.json

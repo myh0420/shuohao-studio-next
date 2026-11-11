@@ -342,7 +342,12 @@ export const segSeconds = (segment) => r1((segment?.cuts ?? []).reduce((n, c) =>
  * 由 shot-recipes 自己的 lint 负责，这边只管读得懂的部分。
  */
 
-const RECIPE_FIELDS = new Set(['id', 'name', 'name_en', 'cuts', 'must_phrases', 'sizes', 'cameras']);
+// must_phrases_zh 是必备短语的中文释义，与 must_phrases 一一对应。中文分镜图提示词
+// 不可能原样含英文短语——只认英文会把所有中文分镜误拦（shot-recipes 自己的 check
+// 遇到中文提示词是「跳过并计数」，这里改成查中文释义，是真检而不是放过）。
+const RECIPE_FIELDS = new Set([
+  'id', 'name', 'name_en', 'cuts', 'must_phrases', 'must_phrases_zh', 'sizes', 'cameras',
+]);
 const unquote = (s) => String(s).replace(/^['"](.*)['"]$/, '$1').trim();
 
 /** 受限 frontmatter 解析：只回机器字段，没有 id 就当不是卡片。 */
@@ -707,9 +712,15 @@ export function gateReport(board, ctx = {}) {
             bad.recipe.push(`${cid} 引用的配方「${cut.recipe}」不在配方库里`);
           } else {
             const lower = frame.toLowerCase();
-            for (const ph of card.must_phrases ?? []) {
-              if (!lower.includes(String(ph).toLowerCase())) {
-                bad.recipe.push(`${cid} 的分镜图提示词缺配方「${card.name}」的必备短语「${ph}」`);
+            const en = card.must_phrases ?? [];
+            const zh = card.must_phrases_zh ?? [];
+            // 逐条对齐：英文原词或对应中文释义，任一原样出现即算这条语汇落地。
+            // 中文分镜图提示词查中文释义、英文提示词查英文原词，两边都不误拦。
+            for (let k = 0; k < Math.max(en.length, zh.length); k += 1) {
+              const a = en[k] ? String(en[k]).toLowerCase() : '';
+              const b = zh[k] ? String(zh[k]).toLowerCase() : '';
+              if (!((a && lower.includes(a)) || (b && lower.includes(b)))) {
+                bad.recipe.push(`${cid} 的分镜图提示词缺配方「${card.name}」的必备短语「${zh[k] || en[k]}」`);
               }
             }
           }

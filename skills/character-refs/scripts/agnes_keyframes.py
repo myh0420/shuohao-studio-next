@@ -32,7 +32,7 @@ from PIL import Image
 
 
 # ── @角色名 精确注入 ─────────────────────────────────────
-# 提示词里写「@沈砚 持刀立于廊下」，后端解析出角色名 → 只注入该角色的圣经卡/参考图。
+# 提示词里写「@某角色 立于廊下」，后端解析出角色名 → 只注入该角色的圣经卡/参考图。
 # 比整目录 --refs 注入精确：每镜只带出场角色的参考图，避免多角色参考图互相干扰导致
 # 角色外观偏移。无 @ 时回退到 cut.characters + 名称匹配（向后兼容）。
 def parse_at_names(text):
@@ -133,30 +133,23 @@ FRAMING = {
 }
 
 # 画面文本里的泛称 → 角色 id（分镜常写「少女」「少年」而不写姓名）
-# 注意：不放「宗主」→C03，因为「青阳宗主殿」含「宗主」会误注入玄衡叟；
-#       玄衡叟改用其本名匹配（name loop 已覆盖），避免主殿镜头被错加人物。
-# 泛称 → 角色 id 的映射**不能写死**：旧版把「少女→C02(如意)」「弟子→C06」硬编码，
-# 换一本小说后这些 id 指向别人，画面就会凭空多出不相干角色。
-# 现在留空表，改为「角色名前 2 字命中」动态匹配（见 pick_cids），跨题材通用。
+# 泛称 → 角色 id 的映射**不能写死**：旧版把「少女→某 id」「弟子→另一 id」硬编码，
+# 换一部戏后这些 id 指向别人，画面就会凭空多出不相干角色。地点名里含角色泛称时
+# 同样不能按泛称补人，只按角色本名匹配（见主循环）。
+# 现在留空表，改为「角色名前 2 字命中」动态匹配，跨题材通用。
 ALIAS = []
 
-# 角色 id -> 角色名（与 character-refs 目录名一致）
-CID_NAME = {
-    "C01": "平安",
-    "C02": "如意",
-    "C03": "玄衡叟",
-    "C04": "执法长老",
-    "C05": "夺念死士",
-    "C06": "青阳宗弟子群",
-    "C07": "长老堂",
-}
+# 角色 id -> 角色名。**运行时由 load_cid_map() 从本剧 cast.json / 目录动态构建并覆盖**
+# （见 main()）；模块级刻意留空，绝不写死任何题材的角色名——旧版写死某部戏的主角表，
+# 换剧时 id 全部错位，分镜说 C01 却挂上上一部戏的定妆图。
+CID_NAME = {}
 
 NEG = (
     "拼贴, 分屏, 多格漫画, 多画面, 白底, 纯白背景, 影棚背景, 灰色背景, 背景留白, "
     "文字, 字幕, 台词, 水印, logo, 边框, 签名, "
     "重复人物, 同一个人出现两次, 双胞胎, 克隆人, 镜像人物, "
     "第三人, 第三个人, 额外人物, 多余人物, 旁观者, 路人, 路人甲乙, "
-    "额外老者, 额外年轻人, 额外深蓝色衣袍的人, 凭空出现的人物, 画外多余人物, "
+    "额外老者, 额外年轻人, 额外着装一致的路人, 凭空出现的人物, 画外多余人物, "
     "群体里多出来的人, 分身, 重复脸, 两个相同的人, 两个长得一样的人, "
     "多余肢体, 畸形手指, 六指, 断肢, "
     "卡通, 动漫, 插画, 3D渲染, CG感, 塑料皮肤, 磨皮, 网红脸, "
@@ -166,11 +159,11 @@ NEG = (
 # 空镜专用否定（仅 n==0 镜头追加，避免误禁正常镜头里的人物）
 EMPTY_NEG = "人物, 人影, 人形, 人形剪影, 雕像人物, 远处身影, 任何人, 人群"
 
-# 角色级硬约束（覆盖分镜 frame 文本里与定妆照冲突或会带偏的措辞）
-CHAR_OVERRIDE = {
-    "C01": "服装必须为灰蓝粗布长衫（绝非灰白、纯白或浅灰）；黑发低束的青年，绝非老者、光头或中年人；为正常人类，无利爪、兽爪或妖化特征。",
-    "C06": "群像：同框数名年轻男弟子，明确为「一名白衣弟子 + 数名深蓝/玄色弟子服弟子」的组合，白衣者立于人群之中；不得全员同色或只出现单一种颜色。",
-}
+# 角色级额外硬约束不再按 C 编号写死：旧版把某部戏主角的服装发型、群演配色
+# 直接拼进出图提示词，换剧后都市剧主角会被强加古装。
+# 现在通用护栏统一落在 build_prompt()（【服装锁定】以各自定妆照为准、群体多样性由
+# has_mob 提示负责）。若某角色确有额外硬约束，在其 asset.json 的 intake.promptLock
+# 显式声明，由 load_char_meta() 读出、随角色 meta 注入，跨题材通用。
 
 
 def _load_models_kf():
@@ -283,9 +276,10 @@ def b64_file(path):
 def load_cid_map(refs_dir):
     """从产物目录动态构建 角色id → 角色名 的映射。
 
-    旧版把本题材的角色（C01=平安、C02=如意…）写死在 CID_NAME 里，
-    换一本小说跑时 id 会全部错位：分镜说 C01，脚本却去挂「平安」的定妆图，
-    于是画面里出现的是上一部戏的人。这里优先读 Web 端产出的 characters/cast.json。
+    旧版把某部戏的角色表写死在 CID_NAME 里，换一部戏跑时 id 会全部错位：
+    分镜说 C01，脚本却去挂上一部戏主角的定妆图，于是画面里出现的是别人。
+    这里优先读 Web 端产出的 characters/cast.json，读不到就按目录名排序编号
+    （至少不会挂错人），连目录都列不出来时宁可返回空表也不回退写死表。
     """
     root = os.path.dirname(os.path.abspath(refs_dir.rstrip("/\\")))
     for cand in (os.path.join(root, "characters", "cast.json"),
@@ -309,11 +303,17 @@ def load_cid_map(refs_dir):
                        if os.path.isdir(os.path.join(refs_dir, d)))
         return {"C%02d" % (i + 1): n for i, n in enumerate(names)}
     except OSError:
-        return dict(CID_NAME)
+        # 连目录都列不出来时宁可返回空表（不出角色参考图），也绝不回退到任何
+        # 写死的角色名——把上一部戏的人挂进本剧比没有参考图更糟。
+        return {}
 
 
 def load_char_meta(refs_dir):
-    """读每个角色 asset.json，抽取外貌/服装描述（与出定妆图时的措辞保持一致）。"""
+    """读每个角色 asset.json，抽取外貌/服装描述（与出定妆图时的措辞保持一致）。
+
+    intake.promptLock 为可选的「角色级额外硬约束」，由本剧资产显式声明；
+    不声明就为空（通用护栏已足够），不再按 C 编号写死任何题材外观。
+    """
     meta = {}
     for cid, name in CID_NAME.items():
         ap = os.path.join(refs_dir, name, "asset.json")
@@ -322,6 +322,9 @@ def load_char_meta(refs_dir):
         a = json.load(open(ap, encoding="utf-8"))
         layers = a.get("layers") or {}
         outfit = (a.get("outfits") or {}).get("default") or {}
+        _lock = (a.get("intake") or {}).get("promptLock") or ""
+        if isinstance(_lock, (list, tuple)):
+            _lock = "；".join(str(x).strip() for x in _lock if str(x).strip())
         meta[cid] = {
             "name": name,
             "cid": cid,
@@ -334,6 +337,7 @@ def load_char_meta(refs_dir):
             "top": (outfit.get("top") or {}).get("en", ""),
             "bottom": (outfit.get("bottom") or {}).get("en", ""),
             "details": [d.get("en", "") for d in (outfit.get("details") or []) if d.get("en")],
+            "lock": str(_lock).strip(),
         }
     return meta
 
@@ -475,19 +479,25 @@ def build_prompt(cut, seg, scene_name, lighting, chars, ref_notes, has_scene=Tru
         lines.append("【人物（长相、年龄、发型、服装必须与各自参考图 100%% 一致，不得换脸换装）】")
         for m in chars:
             lines.append(char_roster(m))
-            ov = CHAR_OVERRIDE.get(m.get("cid"))
-            if ov:
-                lines.append("  · 锁定：%s" % ov)
+            # 角色级额外硬约束只从本剧 asset.json 的 intake.promptLock 动态读取；
+            # 不再按 C 编号写死任何题材外观（旧版 C01 古装 / C06 宗门弟子群）。
+            lock = m.get("lock") or ""
+            if lock:
+                lines.append("  · 锁定：%s" % lock)
         if n == 1:
             only = chars[0]["name"]
             lines.append("画面中只有「%s」一人，绝不可出现第二张脸、第二个人物、克隆或分身；"
                          "除「%s」外画面里不得有任何其他人。" % (only, only))
-            if chars[0].get("cid") != "C05":
-                lines.append("「%s」为正常人类，双手是普通人类双手，画面中严禁出现利爪、兽爪、妖化或非人特征。" % only)
+            # 旧版按某个 C 编号豁免「正常人类」护栏（那是某部戏的妖化角色）。
+            # 改为「以定妆照为准」的通用表述：定妆照里没有的非人特征一律不得凭空添加，
+            # 本剧是人是妖都成立，跨题材不再需要按编号豁免。
+            lines.append("「%s」的长相与双手严格以参考定妆照为准；不得凭空添加定妆照中没有的"
+                         "利爪、兽爪、妖化或其它非人特征。" % only)
         else:
             names = "、".join(m["name"] for m in chars)
             lines.append("画面中恰好是上述 %d 人（%s），每人各出现一次，一一对应，"
-                         "不得重复、不得克隆、不得凭空多出第三人（尤其不得多出深蓝色衣袍的老者或年轻人）。" % (n, names))
+                         "不得重复、不得克隆、不得凭空多出第三人"
+                         "（尤其不得多出与主角装束相似的老者或年轻人）。" % (n, names))
     lines.append(
         "【服装锁定】所有人物服装颜色与款式以各自参考定妆照为准；"
         "若画面描述文字与定妆照服装有冲突，一律以定妆照为准，忽略描述文字里的服装措辞。"
@@ -708,19 +718,19 @@ def main():
             # 【画内实际在场角色】= 分镜声明的 cut.characters（或 @角色精确注入）。
             # 与下面「补人」后的 cids 严格区分：cids 是「出图要注入哪些参考图」的清单，
             # ⑩ 漂移检测必须只检真正在场的人，否则会拿别人的圣经卡比对 → 整批假 fail。
-            # 实测「林玥公寓玄关」这类地点名会被当成角色「林玥」补进只有男主的画面。
+            # 实测「某公寓玄关」这类地点名会被当成同名角色补进只有主角的画面。
             declared_ids = list(cids)
             # 从画面描述里补出未列入 characters 但确实在场的人物（保证服装/长相锁定）
             # 【硬约束】所有补充进来的 cid 必须真的在 meta 里有资产：
-            # ⑥ 若某角色 intake-check 失败（如 cast/执法长老/asset.json 从未生成），
-            # CID_NAME 仍会有它，旧版补进来后 chars=[meta[c]...] 直接 KeyError 崩掉整集。
+            # ⑥ 若某角色 intake-check 失败（如 cast/<角色>/asset.json 从未生成），
+            # cid 映射仍会有它，旧版补进来后 chars=[meta[c]...] 直接 KeyError 崩掉整集。
             frame_txt = cut.get("frame") or ""
             for cid, nm in CID_NAME.items():
                 if len(cids) >= 2:
                     break
                 if cid in cids or cid not in meta:
                     continue
-                # 全长命中，或名字前 2 字命中（画面常写「沈砚」而 cast 里是「沈砚之」）
+                # 全长命中，或名字前 2 字命中（画面常写简称而 cast 里是全称）
                 if nm and (nm in frame_txt or (len(nm) > 2 and nm[:2] in frame_txt)):
                     cids.append(cid)
             for word, cid in ALIAS:

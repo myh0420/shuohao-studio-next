@@ -676,6 +676,38 @@ const withRecipe = () => {
   eq(validateStoryboard(doc, CTX).length, 0, '不挂卡库时 recipe 不进结构检查');
 }
 
+/* ---------------- 中文分镜图提示词：查中文释义，不被英文原词误拦 ---------------- */
+/*
+ * 本项目的分镜图提示词是中文（frame-prompt 门就要求中文）。旧逻辑逐条只认英文
+ * must_phrases，一旦 cut 引用配方就必挂——「挂了反而被拦，下次就不挂了」。
+ * 现在英文原词 / 中文释义任一落地即算过，是真检而不是跳过。
+ */
+{
+  const zhCards = new Map(CARDS);
+  zhCards.set('zh-demo', {
+    id: 'zh-demo', name: '中文短语演示', cuts: [1, 1],
+    must_phrases: ['blurred foreground shoulder'],
+    must_phrases_zh: ['前景肩虚化'],
+  });
+  const zhCtx = { ...CTX, recipes: zhCards };
+  const withZh = (tail) => {
+    const doc = clone(FIXTURE);
+    const cut = doc.episodes[0].segments.find((s) => s.id === 'E01-05').cuts[0];
+    cut.recipe = 'zh-demo';
+    cut.frame = `${cut.frame}，${tail}`;
+    return doc;
+  };
+  ok(gate(withZh('前景肩虚化'), 'shot-recipe', zhCtx).ok,
+    '中文释义进了中文分镜图提示词 → 门通过（旧逻辑只认英文会误拦）');
+  ok(gate(withZh('BLURRED FOREGROUND SHOULDER'), 'shot-recipe', zhCtx).ok,
+    '英文原词进了提示词也通过，且大小写不敏感');
+  const bad = gate(withZh('柔和前景'), 'shot-recipe', zhCtx);
+  ok(!bad.ok, '中英必备短语都没进 → 真拦，不是放过');
+  ok(bad.detail.includes('前景肩虚化'), '报错用中文释义点名，中文读者看得懂');
+  eq(parseCardFields('---\nid: z\nmust_phrases_zh: [前景肩虚化, 过肩取景]\n---\n').must_phrases_zh.length,
+    2, '受限 frontmatter 解析收得到中文释义');
+}
+
 /* ---------------- 门失败累积 ---------------- */
 
 // 每次 validate 的结果本来跑完就没了，「模型最常违反哪条规则」只能靠印象。

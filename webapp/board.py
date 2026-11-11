@@ -124,11 +124,36 @@ def _build_h3_zh(seg, line_beats):
     return f"{align}\n\n整体视听描述：\n{desc}\n\n整体音景：{sound}\n\n非叙事配乐：{music}"
 
 
+# ── 镜头配方卡库（shot-recipes，可选上游）────────────────────────────
+# 卡库装在 skills/shot-recipes/references/cards；装了就自动挂给 novel-storyboard
+# 的 validate / render，让 shot-recipe 门从「未检」变成真检。没装时不挂，行为零扰动。
+# 高级用法：SHUOHAO_SHOT_RECIPES_DIR 覆盖目录、SHUOHAO_SHOT_RECIPES=0 关闭挂载。
+def _shot_recipes_dir():
+    if os.environ.get("SHUOHAO_SHOT_RECIPES", "1").strip().lower() in ("0", "false", "off"):
+        return None
+    raw = os.environ.get("SHUOHAO_SHOT_RECIPES_DIR") or str(
+        SKILLS_DIR / "shot-recipes" / "references" / "cards")
+    d = Path(raw)
+    try:
+        if d.is_dir() and any(d.glob("*.md")):
+            return d
+    except OSError:
+        pass
+    return None
+
+
+def _shots_args():
+    """给 novel-storyboard 命令追加 --shots <卡片目录>；卡库不可用则不追加。"""
+    d = _shot_recipes_dir()
+    return ["--shots", str(d)] if d else []
+
+
 def _validate_board(board_file, script_file, outline_file, cast_file):
     """跑 novel-storyboard validate，返回违规列表（空=通过）。不传 --char-refs，
-    以免尚未出齐圣经卡的角色（如父亲）造成假失败。"""
+    以免尚未出齐圣经卡的角色造成假失败。装了 shot-recipes 卡库时自动挂 --shots，
+    让配方门真检（没有配方引用的分镜只提示、不算失败）。"""
     args = [NODE, str(SKILLS_DIR / "novel-storyboard" / "scripts" / "novel-storyboard.mjs"),
-            "validate", str(board_file), "--script", str(script_file)]
+            "validate", str(board_file), "--script", str(script_file)] + _shots_args()
     if Path(outline_file).exists():
         args += ["--outline", str(outline_file)]
     if Path(cast_file).exists():
@@ -1124,7 +1149,7 @@ def _render_run_reports(output_path, steps=None, tag="⑧报告", env=None, job_
     if board.exists() and script_json.exists():
         (output_path / "storyboard").mkdir(parents=True, exist_ok=True)
         args = [NODE, str(SKILLS_DIR / "novel-storyboard" / "scripts" / "novel-storyboard.mjs"),
-                "render", str(board), "--script", str(script_json), "--html", "--frames", str(frames)]
+                "render", str(board), "--script", str(script_json), "--html", "--frames", str(frames)] + _shots_args()
         if cast_dir.exists():
             args += ["--char-refs", str(cast_dir)]
         jobs.append((args, output_path / "storyboard" / "storyboard-report.html", True))

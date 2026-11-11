@@ -1406,6 +1406,19 @@ docker compose exec studio python scripts/runtime_deps.py check   # 进容器先
 > 动态取；不得把某部样例作品的角色名、道具、伤疤当成全局标准。新增判定档时同步检查
 > `qc_loop.py::_RANK`（未知 level 会 KeyError）与报告的 badge CSS。
 
+### 镜头配方卡库 shot-recipes 接入 + ⑧ 出图提示词去写死（2026-11-11 续修 13）
+
+续修 11 里 `shot-recipe` 门一直显示 ⊘「未挂载配方卡库」——因为 `skills/shot-recipes/` 当时没装、`webapp/` 全目录也没有 `--shots`。现在卡库已放到 `skills/shot-recipes/`，接线补齐：
+
+- `webapp/board.py` 新增 `_shot_recipes_dir()` / `_shots_args()`：只要 `skills/shot-recipes/references/cards/` 里有 `.md` 卡，就自动给 `novel-storyboard` 的 **validate（⑦ 切镜闭环）与 render（⑧ 分镜报告）**追加 `--shots <卡片目录>`。卡库没装／目录被移走时不追加，行为零扰动；高级用法 `SHUOHAO_SHOT_RECIPES=0` 关闭、`SHUOHAO_SHOT_RECIPES_DIR` 覆盖目录。
+- 实测最新 run：挂上后 `checkup` 第 18 道门从 `⊘ 未检` 变成 `✓ 本批分镜没有引用配方`，未检门数 3 → 2。**「没有引用配方」是诚实结论、不是假绿**：现有流水线 ⑦ 切镜不写 `recipe` 字段，门确实检了，只是没有引用可查。
+- **中文提示词兼容（挂卡库的必要前提）**：卡片 `must_phrases` 是英文，而本项目 `frame` 是中文（`frame-prompt` 门就要求中文）。旧门逐条只认英文原词，一旦 cut 引用配方就必挂 —— 「挂了反而被拦，下次就不挂了」。现在 `RECIPE_FIELDS` 增收 `must_phrases_zh`，逐条按「英文原词 **或** 对应中文释义任一原样出现」判定：中文 `frame` 写「过肩取景、前景肩虚化」即过，英文 `frame` 写原词也过，两者都没有才拦。与 shot-recipes 自己的 `checkRecipes`（遇中文提示词跳过并计数）同口径，但这里是**真检**而非放过。
+- 回归：novel-storyboard selftest 385 → **390/0**（新增 5 条中文释义断言）；真实卡库 71 张卡 `lint` 20 项全过、`selftest` 244/0，中英必备短语 71/71 一一对应。
+- **同批清掉 ⑧ 出图提示词里最后一处写死**：`skills/character-refs/scripts/agnes_keyframes.py` 的 `CHAR_OVERRIDE`（按 C01 写死古装长衫／黑发低束、按 C06 写死宗门弟子群配色）、`CID_NAME` 写死角色表、`cid != "C05"` 判非人，三条全清：`CID_NAME` 改空表、由 `load_cid_map()` 从本剧 `cast.json`／目录动态覆盖（读不到宁可空表也不回退写死名）；角色级额外硬约束改从各角色 `asset.json` 的 `intake.promptLock` 动态读，不声明就不注入；「非人特征」护栏改成通用的「以定妆照为准、不得凭空添加参考图中没有的特征」，不再按编号豁免。通用【服装锁定】与群体多样性护栏保持不变，跨题材零专属词残留。
+- **生效边界**：`webapp/board.py` 是后端 `.py`，**需重启 8765**；skill 的 `.mjs` / `.py` 是子进程现读、下次新跑即生效；旧 run 未动、旧报告不重渲染。
+- **尚未做（等确认）**：让 ⑦ 切镜主动按配方卡出分镜（给 LLM 卡清单、cut 写 `recipe`、修复端补必备短语并处理多格连排）会改变新跑分镜产物，属产品决策，未擅自改。要做时说一声即可。
+- 另：`skills/character-refs/scripts/render_keyframes.py`、`fix_char_face_consistency.py` 与 `scripts/` 下若干一次性脚本里仍有按某部戏写死的角色名／场景名，但它们是绑定特定 run 的历史脚本、不在主流水线调用链上，按「只改确认范围」未动。
+
 ### 角色性别、群演与十视图画面的常见坑（续修 10）
 
 - **角色性别以大纲为准**：`outline.json` 的 `characters[].from` 里写「女主 / 男主」是结构化事实，②角色档案会直接采用，并在 LLM 输出后由 `_fix_cast_gender()` 二次自愈。若发现角色被画成相反性别，先查 `characters/cast.json` 的 `persona.gender` 与 `cast/<角色>/asset.json` 的 `layers.identity.gender`，改对后重跑 ②→⑥。

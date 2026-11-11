@@ -1,0 +1,21 @@
+{
+  "title": "第18道门演示",
+  "shots": [
+    {
+      "recipe": "hands-tell",
+      "frame": "close-up of hands only, no face visible, a fist gripping the letter, side light on knuckles"
+    },
+    {
+      "recipe": "hands-tell",
+      "frame": "close-up shot of two hands on the table"
+    },
+    {
+      "recipe": "flying-monkey",
+      "frame": "a close-up shot of a hand, holding a letter, no face"
+    },
+    {
+      "recipe": "ots-shot-reverse",
+      "frame": "medium over-the-shoulder shot, blurred foreground shoulder, father speaking, son in focus"
+    }
+  ]
+}
