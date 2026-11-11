@@ -45,6 +45,15 @@ PROJECT_ROOT = HERE.parent
 MODELS_FILE = PROJECT_ROOT / "config" / "models.json"
 CREDENTIALS_FILE = PROJECT_ROOT / "webapp" / "credentials.json"
 
+# ── 失败感知 key 账本（P1）────────────────────────────
+# 与 webapp/app_state.py 共用同一份纯标准库实现，避免两份逻辑漂移。
+# 落盘路径由 webapp 通过 env SHUOHAO_KEYPOOL_STATE 注入（=<run>/.keypool-state.json），
+# 让「⑨ 每段视频一个子进程」之间也能记住哪个 key 坏了；未注入时退化为纯进程内账本
+# （直接手动跑本脚本、或单 key / 免 key 场景，行为与旧版逐字一致）。
+from keypool_ledger import (FailureLedger, classify_http, key_from_headers,
+                            is_placeholder)
+_LEDGER = FailureLedger(os.environ.get("SHUOHAO_KEYPOOL_STATE") or None)
+
 # ── 密文(key 存储) ───────────────────────────────────
 PLACEHOLDER_KEYS = {"", "test", "sk-test123", "fal-test"}
 MASTER_KEY_ENV = "SHUOHAO_MASTER_KEY"
@@ -126,15 +135,47 @@ def resolve_key(raw):
 
 
 class KeyPool:
+    """多 key 随机池 + 失败感知冷却。
+
+    行为逐字保持 backward-compatible 的部分：空池返回 ""、单 key 恒返回它自己
+    （坏了也没得换）、免 key 占位串不参与记账。仅当池里有 >=2 个真 key 时才
+    启用账本：pick 排除冷却中的 key；全池都冷却时返回最早到期者兜底，
+    **绝不返回空串**（返回空 key 会让整段出图/出视频静默跳过）。
+    """
+
     def __init__(self, keys):
         self._keys = [k for k in keys if k]
+        self._trackable = len(self._keys) > 1 and any(
+            not is_placeholder(k) for k in self._keys)
 
     def pick(self):
         if not self._keys:
             return ""
         if len(self._keys) == 1:
             return self._keys[0]
-        return random.choice(self._keys)
+        if not self._trackable:
+            return random.choice(self._keys)
+        cooling = _LEDGER.cooling_keys(self._keys)
+        avail = [k for k in self._keys if k not in cooling and not is_placeholder(k)]
+        if avail:
+            return random.choice(avail)
+        # 全是占位串（免 key 网关）或全池冷却：占位串按旧版照常随机；
+        # 真 key 全冷却则取最早到期的那个，绝不返回空串。
+        placeholders = [k for k in self._keys if is_placeholder(k)]
+        if placeholders:
+            return random.choice(placeholders)
+        return _LEDGER.earliest_cooling(self._keys) or random.choice(self._keys)
+
+    @staticmethod
+    def note_fail(key, kind, cooldown=0):
+        """供 _http 回传失败；kind ∈ {auth,quota,server,network,unknown}。"""
+        if not is_placeholder(key):
+            _LEDGER.note_fail(key, kind, cooldown)
+
+    @staticmethod
+    def note_success(key):
+        if not is_placeholder(key):
+            _LEDGER.note_success(key)
 
     def __bool__(self):
         return bool(self._keys)
@@ -147,6 +188,9 @@ class KeyPool:
 def _http(method, url, payload=None, headers=None, timeout=300, tries=4):
     import ssl
     last = None
+    # P1：从请求头反推本次请求用的真实上游 key。免 key 网关不带 Authorization →
+    # 反推出空串 → 记账全部跳过（「只记直连、经网关不记」，零调用点改动）。
+    _key = key_from_headers(headers)
     for i in range(tries):
         rem = _remaining()
         if rem <= 0:
@@ -158,6 +202,9 @@ def _http(method, url, payload=None, headers=None, timeout=300, tries=4):
         try:
             with urllib.request.urlopen(req, timeout=req_timeout) as resp:
                 raw = resp.read()
+                # 成功即清零该 key 的失败计数 / 冷却（网络抖动不误伤）
+                if _key:
+                    KeyPool.note_success(_key)
                 try:
                     return json.loads(raw.decode("utf-8"))
                 except Exception:
@@ -173,6 +220,10 @@ def _http(method, url, payload=None, headers=None, timeout=300, tries=4):
                 retry_after = int(err.get("retry_after_sec") or 0)
             except Exception:
                 pass
+            # P1：先按 HTTP 状态记账（在退避/抛异常之前，保证每次失败都被看到）
+            if _key:
+                _kind, _cd = classify_http(e.code, etype, retry_after)
+                KeyPool.note_fail(_key, _kind, _cd)
             # 网关在「配额耗尽 / 无可用上游」时返回的 429 是终态，退避重试只会白等；
             # 立即抛专用异常，让故障转移链切到下一个模型（或让上层熔断）。
             if e.code == 429 and etype in NON_RETRYABLE_429:
@@ -193,6 +244,10 @@ def _http(method, url, payload=None, headers=None, timeout=300, tries=4):
             raise
         except Exception as e:
             last = str(e)
+            # P1：网络层异常（超时 / 连接失败）也记账，走连败阈值
+            if _key and not isinstance(e, urllib.error.HTTPError):
+                _kind, _cd = classify_http(None)
+                KeyPool.note_fail(_key, _kind, _cd)
             w = 8 * (i + 1)
             if w >= _remaining():
                 raise RuntimeError("网络错误后需等待 %ds，预算不足：%s" % (w, last))

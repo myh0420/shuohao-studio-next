@@ -35,6 +35,10 @@ node_modules/
 # 门失败累积日志（用户在自己的输出目录里生成的）
 .gates.jsonl
 
+# 失败感知 key 账本（P1）：只含 key 哈希，仍不入库防泄露；随 run 走，可随时删除重建
+.keypool-state.json
+.keypool-state.json.*.tmp
+
 # 各 skill 的本机配置（character-refs 的出图模型选择等），每台机器不同
 skills/*/config.local.json
 

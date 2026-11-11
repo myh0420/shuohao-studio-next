@@ -304,10 +304,28 @@ def _llm_chat(prompt, cfg, spec, max_tokens=8192, temperature=0.7, tries=3):
                     else:
                         with urllib.request.urlopen(req, timeout=timeout) as resp:
                             body = resp.read().decode("utf-8")
+                    # P1：成功即清零该 key 的失败计数 / 冷却（网络抖动不误伤）
+                    # hasattr 防御：外部塞进来的旧 spec 可能用无 note_* 的 pool。
+                    if hasattr(sp["pool"], "note_success"):
+                        sp["pool"].note_success(api_key)
                     return _extract_llm_content(body)
                 except urllib.error.HTTPError as e:
-                    last_err = "HTTP %s: %s" % (e.code, e.read().decode("utf-8", "replace")[:200])
+                    # P1：按状态记账（401/403/quota 立即冷却），不改重试/deadline 逻辑
+                    _eb_full = e.read().decode("utf-8", "replace")
+                    _etype, _retry = "", 0
+                    try:
+                        _ej = json.loads(_eb_full).get("error") or {}
+                        _etype = str(_ej.get("type") or "")
+                        _retry = int(_ej.get("retry_after_sec") or 0)
+                    except Exception:
+                        pass
+                    if hasattr(sp["pool"], "note_fail"):
+                        sp["pool"].note_fail(api_key, e.code, _etype, _retry)
+                    last_err = "HTTP %s: %s" % (e.code, _eb_full[:200])
                 except Exception as e:
+                    # P1：网络层异常也记账，走连败阈值
+                    if hasattr(sp["pool"], "note_fail"):
+                        sp["pool"].note_fail(api_key, None)
                     last_err = str(e)[:200]
                 if attempt < tries - 1:
                     sys.stderr.write("[llm:%s] 第 %d 次调用失败（%s），重试中\n" % (sp.get("name"), attempt + 1, last_err))

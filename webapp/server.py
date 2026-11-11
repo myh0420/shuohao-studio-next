@@ -2568,6 +2568,9 @@ class Handler(BaseHTTPRequestHandler):
         if _pr:
             env["HTTPS_PROXY"] = _pr
             env["HTTP_PROXY"] = _pr
+        # P1 失败感知 key 账本：失败镜头重跑也拉 agnes_keyframes（复用 provider_gen 池），
+        # 与主流水线同口径落本任务目录，延续既有冷却记忆。
+        env["SHUOHAO_KEYPOOL_STATE"] = str(Path(out_dir) / ".keypool-state.json")
         try:
             _pool = resolve_profile_keys("agnes")
             if _pool:
@@ -3011,6 +3014,8 @@ class Handler(BaseHTTPRequestHandler):
                 if _proxy2:
                     env["HTTPS_PROXY"] = _proxy2
                     env["HTTP_PROXY"] = _proxy2
+                # P1 失败感知 key 账本：与主流程同口径落本任务目录，⑨ 视频子进程共享冷却记忆。
+                env["SHUOHAO_KEYPOOL_STATE"] = str(output_path / ".keypool-state.json")
                 # 先用当前 staging 刷新 board 的走位句（保留 segments 不动）
                 _refresh_board_blocking_from_staging(str(board_file), str(staging_file), str(script_file),
                                                      str(outline_file), str(art_file), str(cast_file),

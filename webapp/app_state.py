@@ -48,18 +48,68 @@ _proxy_probe_cache = {}       # {proxy_url: (alive: bool, checked_at: float)}
 _config_lock = threading.RLock()
 
 
+# ── 失败感知 key 账本（P1）────────────────────────────
+# 与 scripts/provider_gen.py 共用同一份纯标准库实现，避免两份冷却逻辑漂移。
+# webapp 是单进程长驻服务、LLM 调用时无 run 上下文，故用**进程内账本（不落盘）**；
+# 落盘账本只给 provider_gen 子进程链（⑧⑨③b，⑨ 每段一个子进程需跨进程记忆）。
+# import 失败一律退化为旧随机行为，绝不让记账拖垮主流程。
+try:
+    import sys as _sys
+    _SCRIPTS_FOR_LEDGER = str(PROJECT_ROOT / "scripts")
+    if _SCRIPTS_FOR_LEDGER not in _sys.path:
+        _sys.path.insert(0, _SCRIPTS_FOR_LEDGER)
+    from keypool_ledger import (FailureLedger as _FailureLedger,
+                                classify_http as _classify_http,
+                                is_placeholder as _kp_is_placeholder)
+    _KP_LEDGER = _FailureLedger()   # 无 state_path → 纯进程内
+except Exception:                   # pragma: no cover - 极端环境兜底
+    _KP_LEDGER = None
+    _classify_http = None
+    _kp_is_placeholder = lambda k: str(k).strip().lower() in ("", "local", "test")
+
+
 class KeyPool:
-    """多个 key 时按随机分配；单 key 直接返回；空池返回空串。"""
+    """多个 key 时随机分配 + 失败感知冷却；单 key 恒返回；空池返回空串。
+
+    与旧版逐字一致的部分：空池 ""、单 key 恒返回它自己（坏了也没得换）、
+    占位 key 不记账。仅当池里 >=2 个真 key 时启用冷却：pick 排除冷却中的 key，
+    全池冷却兜底返回最早到期者，**绝不返回空串**（返回空 key 会让整批 LLM 调用跳过）。
+    """
 
     def __init__(self, keys):
         self._keys = [k for k in keys if k]
+        self._trackable = (_KP_LEDGER is not None and len(self._keys) > 1
+                           and any(not _kp_is_placeholder(k) for k in self._keys))
 
     def pick(self):
         if not self._keys:
             return ""
         if len(self._keys) == 1:
             return self._keys[0]
-        return random.choice(self._keys)
+        if not self._trackable:
+            return random.choice(self._keys)
+        cooling = _KP_LEDGER.cooling_keys(self._keys)
+        avail = [k for k in self._keys
+                 if k not in cooling and not _kp_is_placeholder(k)]
+        if avail:
+            return random.choice(avail)
+        placeholders = [k for k in self._keys if _kp_is_placeholder(k)]
+        if placeholders:
+            return random.choice(placeholders)
+        return _KP_LEDGER.earliest_cooling(self._keys) or random.choice(self._keys)
+
+    @staticmethod
+    def note_fail(key, code, etype="", retry_after=0):
+        """供 llm.py 回传失败；code 为 HTTP 状态码或 None（网络异常）。"""
+        if _KP_LEDGER is None or _kp_is_placeholder(key):
+            return
+        kind, cd = _classify_http(code, etype, retry_after)
+        _KP_LEDGER.note_fail(key, kind, cd)
+
+    @staticmethod
+    def note_success(key):
+        if _KP_LEDGER is not None and not _kp_is_placeholder(key):
+            _KP_LEDGER.note_success(key)
 
     def __bool__(self):
         return bool(self._keys)

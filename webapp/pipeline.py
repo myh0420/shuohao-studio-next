@@ -143,6 +143,9 @@ def build_context(novel_text, output_dir, cfg, outline_data=None,
     env = os.environ.copy()
     # 门控日志落到本任务目录，多个任务同时跑时不再混进项目根的 .gates.jsonl。
     env["SHUOHAO_GATE_LOG_DIR"] = str(output_path)
+    # P1 失败感知 key 账本：落本任务目录，让 ③b/⑧/⑨ 各子进程（尤其 ⑨ 每段一个进程）
+    # 共享「哪个 key 坏了、冷却到几点」的记忆。只存 key 哈希、绝不落明文；文件随 run 走。
+    env["SHUOHAO_KEYPOOL_STATE"] = str(output_path / ".keypool-state.json")
 
     # ── agnes key 解析：配置优先，环境变量回退；支持多 key 随机分配 + 密文存储 ──
     # 1) 收集配置中的 key（单个 agnes_api_key 或列表 agnes_api_keys，支持 enc: 密文）
