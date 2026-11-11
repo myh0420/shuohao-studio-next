@@ -545,7 +545,10 @@ export function computeStats(board, script) {
 
 export function gateReport(board, ctx = {}) {
   const gates = [];
-  const add = (id, label, ok, detail = '') => gates.push({ id, label, ok, detail });
+  // 第 5 参 skipped：门因缺可选上游而「未检」，ok 仍为 true（不拖垮 validate/日志），
+  // 但报告渲染层据此画中性 ⊘ 而非绿色 ✓——「没检查」不能冒充「检查通过」。
+  const add = (id, label, ok, detail = '', skipped = false) =>
+    gates.push(skipped ? { id, label, ok, detail, skipped: true } : { id, label, ok, detail });
   const params = paramsOf(board);
   const script = ctx.script ?? null;
   const expanded = script ? expandScript(script) : null;
@@ -799,34 +802,35 @@ export function gateReport(board, ctx = {}) {
     }
   }
 
-  const SKIP_SCRIPT = '未提供 script.json，本门跳过（视为通过）';
-  const SKIP_NAMES = '未提供 outline/cast，本门跳过（视为通过）';
-  const SKIP_SHOTS = '未挂载配方卡库（--shots <卡片目录>），本门跳过（视为通过）';
+  const SKIP_SCRIPT = '未提供 script.json，本门跳过（未检，不参与判定）';
+  const SKIP_NAMES = '未提供 outline/cast，本门跳过（未检，不参与判定）';
+  const SKIP_SHOTS = '未挂载配方卡库（--shots <卡片目录>），本门跳过（未检，不参与判定）';
   const NO_RECIPE = '本批分镜没有引用配方';
 
-  add('coverage', '剧本节拍被恰好一次、按顺序、连续认领（分镜级）', bad.coverage.length === 0, script ? bad.coverage.join('；') : SKIP_SCRIPT);
+  add('coverage', '剧本节拍被恰好一次、按顺序、连续认领（分镜级）', bad.coverage.length === 0, script ? bad.coverage.join('；') : SKIP_SCRIPT, !script);
   add('segment-cap', `每段 0 < 总秒数 ≤ ${params.maxSegmentSeconds}（一次生成的上限）`, eps.length > 0 && bad.segCap.length === 0, bad.segCap.join('；'));
   add('cut-length', `每个分镜 ${params.minCutSeconds}–${params.maxCutSeconds} 秒——短剧的注意力节奏`, eps.length > 0 && bad.cutLen.length === 0, bad.cutLen.join('；'));
-  add('dialogue-fit', '认领节拍的台词装得进分镜秒数', bad.fit.length === 0, script ? bad.fit.join('；') : SKIP_SCRIPT);
-  add('ep-duration', `每集总时长在剧本目标 ±${Math.round(params.tolerance * 100)}% 内`, bad.duration.length === 0, script ? bad.duration.join('；') : SKIP_SCRIPT);
+  add('dialogue-fit', '认领节拍的台词装得进分镜秒数', bad.fit.length === 0, script ? bad.fit.join('；') : SKIP_SCRIPT, !script);
+  add('ep-duration', `每集总时长在剧本目标 ±${Math.round(params.tolerance * 100)}% 内`, bad.duration.length === 0, script ? bad.duration.join('；') : SKIP_SCRIPT, !script);
   add('crowd', `单个分镜同框 ≤ ${params.maxOnScreen} 人，超了必须带拆解说明`, bad.crowd.length === 0, bad.crowd.join('；'));
   add('segment-id', '段号 E01-01 格式、按顺序连号', bad.id.length === 0, bad.id.join('；'));
   add('size-phrase', '景别中文词写进分镜图提示词', bad.size.length === 0, bad.size.join('；'));
   add('camera-phrase', '运镜用 H3 官方词表，且出现在自己的 [Shot k] 段落里', bad.camera.length === 0, bad.camera.join('；'));
   add('h3-structure', 'H3 首行对齐指令由分镜结构推导逐字对账，切点时刻逐个对', eps.length > 0 && bad.h3s.length === 0, bad.h3s.join('；'));
-  add('h3-dialogue', '认领节拍的台词逐字进 H3 提示词的 <d> 块', bad.h3d.length === 0, script ? bad.h3d.join('；') : SKIP_SCRIPT);
+  add('h3-dialogue', '认领节拍的台词逐字进 H3 提示词的 <d> 块', bad.h3d.length === 0, script ? bad.h3d.join('；') : SKIP_SCRIPT, !script);
   add('h3-lang', `H3 提示词语言与设定一致（promptLang=${promptLang}，正文${promptLang === 'en' ? '全英文' : '中文'}、骨架 token 官方英文格式）`, bad.h3e.length === 0, bad.h3e.join('；'));
   add('frame-prompt', '分镜图提示词中文且非空', bad.frame.length === 0, bad.frame.join('；'));
-  add('prompt-no-names', '视频提示词不含角色名（H3 正文与 Seedance 镜头正文；分镜图提示词直呼其名放行）', bad.names.length === 0, banned.length ? bad.names.join('；') : SKIP_NAMES);
+  add('prompt-no-names', '视频提示词不含角色名（H3 正文与 Seedance 镜头正文；分镜图提示词直呼其名放行）', bad.names.length === 0, banned.length ? bad.names.join('；') : SKIP_NAMES, !banned.length);
   add('composition', '构图量化字段齐全（每段 blocking；每镜焦距／机位／构图／视线落点／焦点／稳定性）', eps.length > 0 && bad.comp.length === 0, bad.comp.join('；'));
   add('seedance-shot', 'Seedance 镜头正文中文非空，不写时间、镜头编号、图片引用和协议符号', eps.length > 0 && bad.sd.length === 0, bad.sd.join('；'));
-  add('refs', '场次／人物／道具对账剧本', bad.refs.length === 0, script ? bad.refs.join('；') : SKIP_SCRIPT);
+  add('refs', '场次／人物／道具对账剧本', bad.refs.length === 0, script ? bad.refs.join('；') : SKIP_SCRIPT, !script);
   // 可选挂载的门放最后：没给 --shots 就跳过；给了但全篇没引用配方也算通过，但要明说，不静默
   add(
     'shot-recipe',
     '引用的配方存在、必备短语进了分镜图提示词、多格配方连排够格数',
     bad.recipe.length === 0,
     recipes ? (bad.recipe.length ? bad.recipe.join('；') : recipeRefs ? '' : NO_RECIPE) : SKIP_SHOTS,
+    !recipes,
   );
 
   // 可选挂载：给了 --char-refs 才查——含人镜头的角色必须已生成十视图身份圣经卡（ten-view）
@@ -844,8 +848,13 @@ export function gateReport(board, ctx = {}) {
       }
     }
     add('char-refs', '含人镜头的角色已生成十视图身份圣经卡（--char-refs）', missing.length === 0, missing.length ? `缺圣经卡：${missing.join('；')}` : '');
+  } else if (ctx.charRefsRoot) {
+    // 传了 --char-refs 却扫不到任何卡：目录不存在 / 空目录 / 没一个角色出十视图。
+    // 与「压根没传」分开说，避免把「挂了但没卡」误报成「未提供」。
+    add('char-refs', '含人镜头的角色已生成十视图身份圣经卡（--char-refs）', true,
+      '已挂 --char-refs 但目录内未扫到任何十视图卡（目录不存在／空／角色未出卡），本门跳过（未检，不参与判定）', true);
   } else {
-    add('char-refs', '含人镜头的角色已生成十视图身份圣经卡（--char-refs）', true, '未提供 --char-refs，本门跳过（视为通过）');
+    add('char-refs', '含人镜头的角色已生成十视图身份圣经卡（--char-refs）', true, '未提供 --char-refs，本门跳过（未检，不参与判定）', true);
   }
 
   return gates;
@@ -1216,14 +1225,17 @@ const GATE_LABELS_EN = {
   'seedance-shot': 'Seedance shot text is Chinese and non-empty, with no timings, shot numbers, image references or protocol symbols',
   'refs': 'Scenes / characters / props audited against the script',
   'shot-recipe': 'Referenced recipes exist, their must-phrases are in the frame prompt, multi-cut recipes run long enough',
+  'char-refs': 'Every character in a shot with people has a ten-view identity bible card (--char-refs)',
 };
 const GATE_SKIPS_EN = {
-    '未提供 outline.json，本门跳过（视为通过）': 'outline.json not provided — gate skipped (treated as passing)',
-    '未提供 art.json，本门跳过（视为通过）': 'art.json not provided — gate skipped (treated as passing)',
-    '未提供 script.json，本门跳过（视为通过）': 'script.json not provided — gate skipped (treated as passing)',
-    '未提供 outline/cast，本门跳过（视为通过）': 'outline/cast not provided — gate skipped (treated as passing)',
-    '未提供 cast.json，本门跳过（视为通过）': 'cast.json not provided — gate skipped (treated as passing)',
-    '未挂载配方卡库（--shots <卡片目录>），本门跳过（视为通过）': 'no recipe card library mounted (--shots <cards dir>) — gate skipped (treated as passing)',
+    '未提供 outline.json，本门跳过（未检，不参与判定）': 'outline.json not provided — gate skipped (unchecked, not judged)',
+    '未提供 art.json，本门跳过（未检，不参与判定）': 'art.json not provided — gate skipped (unchecked, not judged)',
+    '未提供 script.json，本门跳过（未检，不参与判定）': 'script.json not provided — gate skipped (unchecked, not judged)',
+    '未提供 outline/cast，本门跳过（未检，不参与判定）': 'outline/cast not provided — gate skipped (unchecked, not judged)',
+    '未提供 cast.json，本门跳过（未检，不参与判定）': 'cast.json not provided — gate skipped (unchecked, not judged)',
+    '未挂载配方卡库（--shots <卡片目录>），本门跳过（未检，不参与判定）': 'no recipe card library mounted (--shots <cards dir>) — gate skipped (unchecked, not judged)',
+    '未提供 --char-refs，本门跳过（未检，不参与判定）': '--char-refs not provided — gate skipped (unchecked, not judged)',
+    '已挂 --char-refs 但目录内未扫到任何十视图卡（目录不存在／空／角色未出卡），本门跳过（未检，不参与判定）': '--char-refs mounted but no ten-view card found (dir missing / empty / characters have no card) — gate skipped (unchecked, not judged)',
     '本批分镜没有引用配方': 'no cut in this batch references a recipe',
 };
 /** 报告里的门文案：英文界面取映射，未命中或中文界面回落原文。 */
@@ -1243,9 +1255,10 @@ const I18N = {
     docTitle: (s, a, b) => `${s} · 分镜${a === b ? `（第 ${a} 集）` : `（第 ${a}–${b} 集）`}`,
     epRange: (a, b) => (a === b ? `第 ${a} 集` : `第 ${a}–${b} 集`),
     exportJson: '导出 JSON',
-    gatesPass: '全部通过',
+    gatesPass: (skipN = 0) => (skipN ? `已检全部通过 · 未检 ${skipN}` : '全部通过'),
     gatesFail: (n) => `${n} 项未过`,
     gatePill: (okN, total) => `质量门 ${okN} / ${total}`,
+    gateSkipExtra: (n) => (n ? ` · 未检 ${n}` : ''),
     kpi: {
       segments: '生成段', segmentsSub: (cap) => `一段一次调用，上限 ${cap} 秒`,
       cuts: '分镜', cutsSub: (avg) => `平均 ${avg} 秒一切`,
@@ -1309,9 +1322,10 @@ const I18N = {
     docTitle: (s, a, b) => `${s} · Storyboard (${a === b ? `Episode ${a}` : `Episodes ${a}–${b}`})`,
     epRange: (a, b) => (a === b ? `Episode ${a}` : `Episodes ${a}–${b}`),
     exportJson: 'Export JSON',
-    gatesPass: 'All passed',
+    gatesPass: (skipN = 0) => (skipN ? `All checked passed · ${skipN} skipped` : 'All passed'),
     gatesFail: (n) => `${n} failed`,
     gatePill: (okN, total) => `Quality gates ${okN} / ${total}`,
+    gateSkipExtra: (n) => (n ? ` · ${n} skipped` : ''),
     kpi: {
       segments: 'Segments', segmentsSub: (cap) => `one generation call each, capped at ${cap}s`,
       cuts: 'Cuts', cutsSub: (avg) => `${avg}s per cut on average`,
@@ -1541,6 +1555,11 @@ export function renderHtml(board, ctx = {}) {
   const stats = computeStats(board, ctx.script);
   const gates = gateReport(board, ctx);
   const failed = gates.filter((g) => !g.ok);
+  // 「未检」的门不计入通过数、也不混进分母——与 novel-art 同一口径，避免假通过
+  const skippedN = gates.filter((g) => g.skipped).length;
+  const checkedN = gates.length - skippedN;
+  const passN = gates.filter((g) => g.ok && !g.skipped).length;
+  const pillExtra = t.gateSkipExtra(skippedN);
   const eps = board.episodes;
   const params = stats.params;
   const fmtMin = t.fmtMin;
@@ -1712,8 +1731,10 @@ ${cards}
   const gateList = `<ul class="gate">
   ${gates
     .map(
+      // 三态：真过 ✓（绿）／真挂 ✗（红）／未检 ⊘（中性灰）。
+      // skipped 门 ok 仍为 true（不拖垮 validate），但绝不画成绿色 ✓——没检查不等于检查通过。
       // 通过的门只有跳过说明与「没有引用配方」这类备注带 detail——都要显示出来，不静默
-      (g) => `<li class="${g.ok ? 'ok' : 'bad'}"><span class="m">${g.ok ? '✓' : '✗'}</span><span>${esc(gateText(g, t.langCode).label)}${
+      (g) => `<li class="${g.skipped ? 'skip' : g.ok ? 'ok' : 'bad'}"><span class="m">${g.skipped ? '⊘' : g.ok ? '✓' : '✗'}</span><span>${esc(gateText(g, t.langCode).label)}${
         g.detail ? `<small>${esc(gateText(g, t.langCode).detail)}</small>` : ''
       }</span></li>`,
     )
@@ -1728,7 +1749,7 @@ ${cards}
 <style>
 :root{
   --paper:#eceded; --panel:#f5f6f5; --side:#e4e6e3; --ink:#191d21; --ink-2:#5b636a; --ink-3:#8c9298;
-  --rule:#d2d5d0; --rule-2:#c2c6bf; --seal:#8a3324; --seal-2:#c56a4e; --seal-soft:#8a332412; --ok:#3d6b4f;
+  --rule:#d2d5d0; --rule-2:#c2c6bf; --seal:#8a3324; --seal-2:#c56a4e; --seal-soft:#8a332412; --ok:#3d6b4f; --skip:#8c9298;
   --serif:"Songti SC","STSong","Source Han Serif SC","Noto Serif CJK SC",Georgia,serif;
   --sans:"PingFang SC","Hiragino Sans GB","Microsoft YaHei",system-ui,-apple-system,sans-serif;
   --mono:ui-monospace,"SF Mono",Menlo,Consolas,monospace;
@@ -1744,6 +1765,7 @@ h1,h2,h3{margin:0;font-weight:400}
 .hd .right{margin-left:auto;display:flex;align-items:center;gap:10px}
 .gatepill{display:inline-flex;align-items:center;gap:6px;font:500 12px/1 var(--sans);border-radius:99px;padding:6px 12px}
 .gatepill.pass{color:var(--ok);border:1px solid var(--ok)}
+.gatepill.partial{color:var(--ink-2);border:1px solid var(--rule-2)}
 .gatepill.fail{color:var(--seal);border:1px solid var(--seal);background:var(--seal-soft)}
 .expo{font:500 11px/1 var(--sans);color:var(--ink-2);background:var(--panel);
   border:1px solid var(--rule-2);border-radius:2px;padding:7px 11px;cursor:pointer;transition:.15s}
@@ -1901,6 +1923,8 @@ td.serif{font-family:var(--serif)}
 .gate .m{flex:none;font-weight:700}
 .gate li.ok .m{color:var(--ok)}
 .gate li.bad .m{color:var(--seal)}
+.gate li.skip .m{color:var(--skip)}
+.gate li.skip>span:last-child{color:var(--ink-2)}
 .gate li.bad{background:var(--seal-soft);border-radius:2px;padding-left:6px}
 .gate small{display:block;color:var(--ink-3)}
 .gsum{margin:10px 0 0;font-size:12px;color:var(--ink-2)}
@@ -1931,7 +1955,7 @@ td.serif{font-family:var(--serif)}
   <h1>${esc(board.source)}</h1>
   <span class="sub">${esc(t.kicker)} · ${esc(t.epRange(eps[0]?.ep, eps[eps.length - 1]?.ep))}</span>
   <span class="right">
-    <span class="gatepill ${failed.length ? 'fail' : 'pass'}">${failed.length ? '✗' : '✓'} ${esc(t.gatePill(gates.length - failed.length, gates.length))}</span>
+    <span class="gatepill ${failed.length ? 'fail' : skippedN ? 'partial' : 'pass'}">${failed.length ? '✗' : skippedN ? '⊘' : '✓'} ${esc(t.gatePill(passN, checkedN) + pillExtra)}</span>
     <button class="expo" data-name="${esc(slug(board.source))}-storyboard.json">${esc(t.exportJson)}</button>
   </span>
 </header>
@@ -1976,7 +2000,7 @@ ${dlgRows}
 <section class="top-sec" id="sec-gates">
   <div class="sec-h"><span class="no">05</span><h2>${esc(t.secGates)}</h2></div>
   ${gateList}
-  <p class="gsum">${failed.length ? `<b>${esc(t.gatesFail(failed.length))}</b>` : esc(t.gatesPass)}</p>
+  <p class="gsum">${failed.length ? `<b>${esc(t.gatesFail(failed.length))}</b>` : esc(t.gatesPass(skippedN))}</p>
 </section>
 
 <p class="foot">${esc(t.colophon)}</p>
@@ -2189,9 +2213,10 @@ async function main(argv) {
     if (cmd === 'checkup') {
       const gates = gateReport(board, ctx);
       logGates(gates);
-      for (const g of gates) console.log(`${g.ok ? '✓' : '✗'} ${g.label}${g.detail ? ` — ${g.detail}` : ''}`);
+      for (const g of gates) console.log(`${g.skipped ? '⊘' : g.ok ? '✓' : '✗'} ${g.label}${g.detail ? ` — ${g.detail}` : ''}`);
       const failedN = gates.filter((g) => !g.ok).length;
-      console.log(failedN ? `\n✗ ${failedN} 项未过` : '\n✓ 全部通过');
+      const skippedN = gates.filter((g) => g.skipped).length;
+      console.log(failedN ? `\n✗ ${failedN} 项未过` : skippedN ? `\n⊘ 已检全部通过 · ${skippedN} 门未检（不参与判定）` : '\n✓ 全部通过');
       // 建议景别／运镜的偏离只在这里提示，不进门——配方是语汇不是法条，
       // 而且可选挂载的东西一旦变严就没人挂了
       if (ctx.recipes) {

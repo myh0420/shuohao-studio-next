@@ -204,6 +204,68 @@ const ID2NAME = new Map([['C01', '沈知微'], ['C02', '陆行远'], ['C03', '�
     '胡二爷': { assetDir: '胡二爷', tenView: '胡二爷/default/ten-view.v1.png' },
   }) }).ok, '旧项目用中文名 id 时门照过（零扰动）');
 }
+/* ---------------- 跳过门诚实化：⊘ 未检 ≠ ✓ 通过（方案 A 回归） ----------------
+ * 可选门缺上游时 ok 仍为 true（不拖垮 validate/日志），但必须打 skipped 标记，
+ * 报告画中性 ⊘ 而非绿色 ✓，文案说「未检、不参与判定」，杜绝假通过观感。
+ */
+{
+  // CTX 给了 script/outline/cast/art，但两个「可选挂载门」仍缺上游——
+  // 这正是用户报告里看到的两条跳过，必须标成未检而非假 ✓。
+  const full = gateReport(FIXTURE, CTX);
+  const fullSkipped = full.filter((g) => g.skipped).map((g) => g.id);
+  eq(fullSkipped.join(','), 'shot-recipe,char-refs', '全上游样例：恰好两个可选门未检（配方卡库 + 十视图卡）');
+  eq(full.length - fullSkipped.length, 17, '其余 17 道门全真检');
+  const bare = gateReport(FIXTURE, {});
+  eq(bare.filter((g) => g.skipped).length, 8, '空上游样例：8 道门未检');
+  ok(bare.filter((g) => g.skipped).every((g) => g.ok), '未检门 ok 仍为 true，不拖垮整批校验');
+  ok(bare.filter((g) => g.skipped).every((g) => g.detail.includes('未检')), '未检门文案点明「未检」');
+  ok(bare.filter((g) => g.skipped).every((g) => g.detail.includes('不参与判定')), '未检门明说不参与判定');
+}
+{
+  // char-refs 三态：真检查 / 传了 --char-refs 但没扫到卡 / 压根没传
+  const fullCards = nameCards({ '胡二爷': { assetDir: '胡二爷', tenView: '胡二爷/default/ten-view.v1.png' } });
+  aliasCharRefsWithIds(fullCards, ID2NAME);
+  ok(!gate(FIXTURE, 'char-refs', { ...CTX, charRefs: fullCards, charRefsRoot: '/cast' }).skipped, '有卡：char-refs 真检查，不标未检');
+  const mountedEmpty = gate(FIXTURE, 'char-refs', { ...CTX, charRefsRoot: '/cast' });
+  ok(mountedEmpty.ok && mountedEmpty.skipped, '挂了 --char-refs 但空：标未检、ok 放行');
+  ok(mountedEmpty.detail.includes('未扫到任何十视图卡'), '挂了但没卡：文案点名「未扫到卡」，不误报成「未提供」');
+  const notMounted = gate(FIXTURE, 'char-refs', CTX);
+  ok(notMounted.ok && notMounted.skipped, '没传 --char-refs：标未检');
+  ok(notMounted.detail.includes('未提供 --char-refs'), '没传：文案是「未提供 --char-refs」');
+  ok(mountedEmpty.detail !== notMounted.detail, '「挂了没卡」与「没传」两种文案确实不同');
+}
+{
+  // 报告渲染：跳过门画 ⊘ + .skip 中性 class，真过门仍绿 ✓
+  const html = renderHtml(FIXTURE, {});
+  ok(html.includes('<li class="skip"><span class="m">⊘</span>'), '报告把未检门画成中性 ⊘ + skip class');
+  ok(!/<li class="skip"><span class="m">✓/.test(html), '未检门绝不画绿色 ✓');
+  ok(html.includes('.gate li.skip .m{color:var(--skip)}'), '报告 CSS 给未检门中性灰样式');
+  ok(html.includes('class="gatepill partial"'), '有未检门时页头徽章转中性 partial，不假绿');
+  ok(html.includes('未检'), '页头/文末带出「未检」计数说明');
+  ok(html.includes('质量门 11 / 11 · 未检 8'), '空上游：未检不进分母，11/11 真检 · 未检 8');
+  ok(html.includes('<p class="gsum">已检全部通过 · 未检 8</p>'), '文末小结：已检通过 + 未检计数，不写假「全部通过」');
+  const fullHtml = renderHtml(FIXTURE, CTX);
+  ok(fullHtml.includes('class="gatepill partial"') && fullHtml.includes('质量门 17 / 17 · 未检 2'), 'CTX 缺两个可选库：17/17 真检 · 未检 2，不假绿');
+  // 真·零跳过：挂上配方卡库 + 满十视图卡 → 徽章恢复绿、文末「全部通过」逐字节兼容
+  const allCards = nameCards({ '胡二爷': { assetDir: '胡二爷', tenView: '胡二爷/default/ten-view.v1.png' } });
+  aliasCharRefsWithIds(allCards, ID2NAME);
+  const zeroSkip = { ...CTX, recipes: loadRecipes(join(here, '../references/test-fixtures/shot-recipes')), charRefs: allCards, charRefsRoot: '/cast' };
+  const zeroHtml = renderHtml(FIXTURE, zeroSkip);
+  ok(!gateReport(FIXTURE, zeroSkip).some((g) => g.skipped), '挂齐两个可选库：19 门全部真检，零未检');
+  ok(zeroHtml.includes('class="gatepill pass"') && zeroHtml.includes('✓ 质量门 19 / 19'), '零未检：徽章恢复绿 ✓ 质量门 19/19（逐字节兼容）');
+  ok(zeroHtml.includes('<p class="gsum">全部通过</p>'), '零未检：文末仍是「全部通过」（零扰动）');
+  ok(!zeroHtml.includes('<li class="skip">'), '零未检：门清单没有 ⊘ 未检项');
+}
+{
+  // 英文报告：跳过文案翻译 + 未检计数也不能假绿（用缺上游 ctx 制造跳过门）
+  const en = renderHtml(FIXTURE, { lang: 'en' });
+  ok(en.includes('gate skipped (unchecked, not judged)'), 'EN 报告跳过说明翻译为 unchecked');
+  ok(en.includes('· 8 skipped'), 'EN 报告徽章/文末带 skipped 计数且未检不进分母');
+  ok(en.includes('gatepill partial'), 'EN 报告有未检门时徽章也转中性');
+  const enFull = renderHtml(FIXTURE, { ...CTX, lang: 'en' });
+  ok(enFull.includes('ten-view identity bible card (--char-refs)'), 'EN 报告补上 char-refs 门标签翻译');
+}
+
 /* ---------------- 质量门：逐门击穿 ---------------- */
 
 // coverage — 没人认领 / 重复认领 / 区间不合法 / 整场没分镜 / 顺序倒退
@@ -845,7 +907,7 @@ ok(html.includes('分镜节奏带'), '01 分镜节奏带');
 ok(html.includes('分集分镜表'), '02 分集分镜表');
 ok(html.includes('生成批次单'), '03 生成批次单');
 ok(html.includes('配音对齐单'), '04 配音对齐单');
-ok(html.includes('✓ 质量门 19 / 19'), '页眉徽章全绿');
+ok(html.includes('class="gatepill partial"') && html.includes('质量门 17 / 17 · 未检 2'), '页眉徽章中性 partial、未检不进分母（17/17 · 未检 2，不假绿）');
 // 提示词面板：H3 与 Seedance 两个页签并列，默认 H3；复制键跟着当前页签（前端切换时改 data-copy）
 eq((html.match(/<button class="ptab on" data-i="0">H3 提示词<\/button><button class="ptab" data-i="1">Seedance 提示词<\/button>/g) ?? []).length, 10, '每段都有 H3 / Seedance 两个页签');
 eq((html.match(/<pre class="pp">@\[图片1\] = /g) ?? []).length, 10, '每段都有程序拼好的 Seedance 提示词');
@@ -938,7 +1000,7 @@ ok(html.includes('老周'), 'html 里 ID 换成名字');
   const en = renderHtml(FIXTURE, { ...CTX, lang: 'en' });
   ok(en.includes('<html lang="en">'), 'en 报告的 html lang 属性跟着语言走');
   ok(en.includes('Export JSON'), 'en 界面：导出按钮英文');
-  ok(en.includes('Quality gates 19 / 19'), 'en 界面：页眉徽章英文');
+  ok(en.includes('Quality gates 17 / 17 · 2 skipped'), 'en 界面：页眉徽章英文、未检不进分母');
   ok(en.includes('>Seedance prompt</button>') && en.includes('<b>Blocking</b>') && en.includes('· slight shake</p>'), 'en 界面：页签、走位、稳定性都有英文标签');
   ok(en.includes('Cut rhythm strip'), 'en 界面：节奏带节标题英文');
   ok(en.includes('Segment cards'), 'en 界面：分镜表节标题英文');

@@ -1352,6 +1352,16 @@ docker compose exec studio python scripts/runtime_deps.py check   # 进容器先
 - 确实没给 `--cast` 时，该门显示 `⊘ 未检`，**不计入通过数与分母**，徽章追加「· 未检 1」，`checkup` CLI 同样显示 `⊘`。
 - 维护提示：新增依赖外部输入的门，务必给 `gateReport` 传 `skipped` 标记，别再用「跳过（视为通过）」冒充 ✓。
 
+### 分镜报告的两道跳过门不再假绿 ✓（2026-11-11 续修 11）
+
+`storyboard-report.html` 里 `shot-recipe` 与 `char-refs` 两道可选门以前显示 `✓ … 本门跳过（视为通过）`——语义是「未检」却画成绿色通过，和上面 novel-art 那条是同一类假通过。按上面的维护提示，这次在 novel-storyboard 落地对齐：
+
+- `gateReport()` 的 `add()` 加第 5 参 `skipped`；缺可选上游的门 `ok` 仍为 `true`（不拖垮 `validate` 与失败日志），但报告渲染画中性 `⊘`，文案改为「本门跳过（未检，不参与判定）」。
+- 徽章与 `checkup` CLI 同步三态：`质量门 17 / 17 · 未检 2`（未检**不计入通过数与分母**，与 novel-art 口径一致）、页头徽章转中性 `partial`、结尾「⊘ 已检全部通过 · 2 门未检（不参与判定）」，不再假称「全部通过」。
+- `char-refs` 门把「压根没传」与「挂了 `--char-refs` 但目录不存在／空／角色没出卡」分成两句文案，后者能直接指向 ⑥ 没出卡。
+- 中英 i18n 同步补齐（`char-refs` 英文标签与两条跳过说明原先缺失），`GATE_SKIPS_EN` 旧 key 全量更新；`renderMarkdown` / `validate` 不渲染门清单，无需改。
+- 回归：selftest 385/0（新增 28 条三态断言），CLI 与真实 HTML 报告实测 17 ✓ + 2 ⊘。
+
 ### 角色性别、群演与十视图画面的常见坑（续修 10）
 
 - **角色性别以大纲为准**：`outline.json` 的 `characters[].from` 里写「女主 / 男主」是结构化事实，②角色档案会直接采用，并在 LLM 输出后由 `_fix_cast_gender()` 二次自愈。若发现角色被画成相反性别，先查 `characters/cast.json` 的 `persona.gender` 与 `cast/<角色>/asset.json` 的 `layers.identity.gender`，改对后重跑 ②→⑥。

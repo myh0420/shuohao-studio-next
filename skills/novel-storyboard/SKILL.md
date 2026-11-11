@@ -9,7 +9,7 @@ description: |
   references/h3-prompt.md，不依赖外部 skill）。
   产出 storyboard.json + Markdown + 单页评审报告（分镜节奏带 / 分集分镜表 / 生成批次单 /
   配音对齐单，含导出 JSON）。不出图——交付的是每格的画面提示词和它该挂哪些参考图。
-  19 道质量门全部由脚本确定性检查（第 18 道 shot-recipe、第 19 道 char-refs 可选：分别挂上 shot-recipes 卡库 / 给 --char-refs 才查，不挂就明说跳过）；
+  19 道质量门全部由脚本确定性检查（第 18 道 shot-recipe、第 19 道 char-refs 可选：分别挂上 shot-recipes 卡库 / 给 --char-refs 才查，不挂就标 ⊘「未检」而不是 ✓ 通过）；
   export 一键导出 H3 投产包（每段提示词 + 按 Picture 序的分镜图清单）。零依赖、零 API key，用当前会话额度。
   Use when asked to 分镜、出分镜、镜头表、切镜、storyboard for AI short drama。
 allowed-tools:
@@ -192,7 +192,7 @@ node {baseDir}/scripts/novel-storyboard.mjs stats
 node {baseDir}/scripts/selftest.mjs
 ```
 
-336 项断言，不调模型、不花额度。19 道质量门每一道都有击穿用例。改完脚本先跑这个。
+全套断言，不调模型、不花额度。19 道质量门每一道都有击穿用例（含「未检 ⊘」三态）。改完脚本先跑这个。
 
 ## 自带样例
 
