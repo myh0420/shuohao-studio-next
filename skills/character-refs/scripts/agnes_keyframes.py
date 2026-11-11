@@ -705,6 +705,11 @@ def main():
                 continue
 
             cids = [c for c in (cut.get("characters") or []) if c in meta]
+            # 【画内实际在场角色】= 分镜声明的 cut.characters（或 @角色精确注入）。
+            # 与下面「补人」后的 cids 严格区分：cids 是「出图要注入哪些参考图」的清单，
+            # ⑩ 漂移检测必须只检真正在场的人，否则会拿别人的圣经卡比对 → 整批假 fail。
+            # 实测「林玥公寓玄关」这类地点名会被当成角色「林玥」补进只有男主的画面。
+            declared_ids = list(cids)
             # 从画面描述里补出未列入 characters 但确实在场的人物（保证服装/长相锁定）
             # 【硬约束】所有补充进来的 cid 必须真的在 meta 里有资产：
             # ⑥ 若某角色 intake-check 失败（如 cast/执法长老/asset.json 从未生成），
@@ -732,6 +737,7 @@ def main():
                            if cid in meta and nm and any(_name_hit(t, nm) for t in at_names)]
                 if matched:
                     cids = matched
+                    declared_ids = list(matched)  # @ 精确注入也是分镜明确声明的在场角色
                     sys.stderr.write("  @角色名 命中：%s\n" % "、".join(CID_NAME[c] for c in matched))
             chars = [meta[c] for c in cids]
             # 群体角色判定：用于注入「人群脸各异」指令 + 按镜头轮选不同成员参考图
@@ -806,6 +812,8 @@ def main():
                     "composition": cut.get("composition"),
                     "focus": cut.get("focus"),
                     "characters": [m["name"] for m in chars],
+                    # ⑩ 专用：只含分镜声明/@注入的在场角色，不含文本补人
+                    "onScreenCharacters": [meta[c]["name"] for c in declared_ids],
                     "frame": cut.get("frame"),
                     "shot": cut.get("shot"),
                     "bears": cut.get("beats"),

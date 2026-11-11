@@ -35,9 +35,14 @@ model painted it.
 - **Eight dimensions, each scored 0–5**; scoring notes live in `references/drift-dimensions.md`:
   face shape & bone / features / hair & hairwear / clothing / **signature accessories (heaviest weight)** /
   skin & makeup / age & temperament / body build.
-- **Accessories are the top trap**: any addition, removal, relocation or material change scores ≥3 immediately
-  (better a false positive than a miss). Shen Yan's stone knife + fire-patterned river stone, Su Ling's plain
-  jade pendant — missing either counts as drift.
+- **Accessories are the top trap, but only for accessories visible in both images**: a confirmed addition,
+  removal, relocation or material change scores ≥3. **Never hard-code props, scars or looks from any specific
+  work** — per-show accessory hints are extracted dynamically from `asset.json`'s `outfits.default.details`
+  and are hints, never a mandatory checklist. If neither image shows a comparable accessory, score 0 and write
+  "no comparable anchor" in the note → verdict `undetermined` (not drift).
+- **Frame → characters means only characters actually on screen**: the pipeline reads `onScreenCharacters`
+  (declared `cut.characters` / explicit `@name` injection) rather than `characters`, which is the list of
+  reference images injected at generation time and may include names scraped from scene text.
 - **Dual backends**: default `auto` = vision API primary, falling back to OmniStudio local vision on failure.
   Both are OpenAI-compatible vision chat completions, differing only in baseUrl / key / model.
   Missing key or offline is fine — `--dry-run` builds the request without sending.
@@ -74,6 +79,7 @@ report <result.json> [--out report.html]                 colour report
 | ✅ pass | every dimension ≤1 |
 | ⚠️ warn | max is 2, no dimension at the fail line |
 | ❌ fail | any dimension ≥4, **or** accessories ≥3 |
+| ⊘ undetermined | no real fail evidence, but ≥1 dimension has "no comparable anchor"; does not block or trigger regeneration |
 
 The report gives each frame × character eight colour-coded cells (green→red) plus per-item evidence.
 A `fail` frame goes back to novel-storyboard for regeneration, or back to character-refs for a new bible card

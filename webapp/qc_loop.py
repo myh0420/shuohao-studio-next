@@ -23,11 +23,22 @@ from pathlib import Path
 
 IMG_EXT = {".png", ".jpg", ".jpeg", ".webp", ".bmp"}
 FRAME_RE = re.compile(r"^(E\d{2}-\d{2})-c(\d+)\.png$", re.IGNORECASE)
-_RANK = {"pass": 0, "warn": 1, "fail": 2, "error": 3}
+# undetermined = 两图都无可比对锚点，⑩ 不判漂移、不阻断、不触发重出；
+# 与 pass 同档，但单独保留以便在报告里显示「证据不足」。
+_RANK = {"pass": 0, "undetermined": 0, "warn": 1, "fail": 2, "error": 3}
 
 
 def build_qc_manifest(frames_dir):
     """聚合 frames/E*/manifest.json 为 scan 需要的 {帧名: [角色]} 映射。
+
+    【帧→角色只认「画内实际在场角色」】
+    ⑧ 的 manifest.characters 是「出图要注入哪些参考图」的清单：除了分镜
+    声明的 cut.characters，它还会从画面描述文本里按角色名（甚至名字前 2 字）
+    「补人」最多 2 个以保证服装/长相锁定。实测「林玥公寓玄关」这类地点名
+    会把角色「林玥」补进只有男主陆沉的画面，⑩ 遂拿女性圣经卡去比男主帧 →
+    八维全 5/5 假 fail。新 run 由 agnes_keyframes.py 另写 onScreenCharacters
+    （= 分镜声明 / @角色 精确注入的角色），本函数优先读它；旧 run 没有该
+    字段才回退 characters，保证已落盘的 manifest 仍可用。
 
     同时写「带扩展名 / 不带扩展名」双键，兼容 scan 的两种查找方式。
     返回 (mapping, total_checks)；不写盘，由调用方决定落点。
@@ -43,9 +54,13 @@ def build_qc_manifest(frames_dir):
         if not isinstance(data, dict):
             continue
         for key, val in data.items():
-            if not isinstance(val, dict) or not val.get("characters"):
+            if not isinstance(val, dict):
                 continue
-            chars = [str(c) for c in val["characters"] if c]
+            src = (val.get("onScreenCharacters") if "onScreenCharacters" in val
+                   else val.get("characters"))
+            if not src:
+                continue
+            chars = [str(c) for c in src if c]
             if not chars:
                 continue
             total += len(chars)
@@ -171,7 +186,8 @@ def merge_results(base_path, recheck_path):
 def pick_first_frame(frames_dir, seg_id, qc_state=None, require_pass=True):
     """⑨ 视频首帧：找该段的第一张关键帧。
 
-    require_pass=True 且给了 qc_state 时，只接受 ⑩ 结论为 pass/warn 的帧；
+    require_pass=True 且给了 qc_state 时，只接受 ⑩ 结论为 pass/warn/undetermined 的帧；
+    undetermined = 两图都无可比对锚点、不判漂移，与 pass/warn 一样不阻断 ⑨；
     整段都不合格就返回 None（调用方回退文生视频，不拿漂移帧去生成视频）。
     """
     info = frame_to_cut(f"{seg_id}-c1.png")
@@ -187,7 +203,7 @@ def pick_first_frame(frames_dir, seg_id, qc_state=None, require_pass=True):
         if not require_pass:
             return str(p)
         state = (qc_state or {}).get(p.name)
-        if state and state.get("level") in ("pass", "warn"):
+        if state and state.get("level") in ("pass", "warn", "undetermined"):
             return str(p)
     return None
 

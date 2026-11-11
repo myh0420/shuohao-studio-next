@@ -458,15 +458,18 @@ def _creative_prompt(epno, scenes_ctx, N, cast_info, art_info, ep_warnings=None)
         '- size: 英文枚举，从 [extreme-wide, wide, medium, close, extreme-close] 选一\n'
         '- camera: 英文枚举，从 [Static Shot, Push In, Pull Out, Pan Left, Pan Right, Truck Left, Truck Right, Tilt Up, Tilt Down, Pedestal Up, Pedestal Down, Arc Shot, Tracking Shot, Shake Slightly, Shake Strongly, POV, Roll Clockwise, Roll Counterclockwise] 选一\n'
         '- characters: 该分镜画内人物，用本场 C 编号数组（如 ["C01","C02"]），空镜给 []\n'
-        '- frame: 分镜图提示词（中文，必含景别中文词：大远景/全景/中景/特写/大特写，以及角色名如「沈砚」「苏泠」），写构图、姿态、动作瞬间、光线氛围；不要重写外貌长相\n'
-        '- shot: Seedance 镜头正文（中文，通用身份，用「一名持石刀的男子」「颈悬素玉坠的女子」这类说法，禁止写角色真名、禁止写秒数/时间、禁止写「镜头1」之类编号、禁止写 {} <> （）符号）\n'
+        '- frame: 分镜图提示词（中文，必含景别中文词：大远景/全景/中景/特写/大特写，以及【角色资料】里本剧角色的中文名），写构图、姿态、动作瞬间、光线氛围；不要重写外貌长相\n'
+        '- shot: Seedance 镜头正文（中文，通用身份，用「一名短发男子」「一名戴帽女子」这类不带任何专属道具/外貌的指代，禁止写角色真名、禁止写秒数/时间、禁止写「镜头1」之类编号、禁止写 {} <> （）符号）\n'
         '- lens: 焦距说明，如 \'50mm 标准，中浅景深\'\n'
-        '- cameraPosition: 机位，如 \'沈砚+平视\'\n'
+        '- cameraPosition: 机位，如 \'C01+平视\'\n'
         '- composition: 构图，如 \'三分法\' / \'中心构图\' / \'对角线\' / \'对称\'\n'
         '- eyeline: 视线落点，如 \'对方面部\'\n'
-        '- focus: 焦点，如 \'锁定沈砚上半身\'\n'
+        '- focus: 焦点，如 \'锁定 C01 上半身\'\n'
         '- stability: 稳定性枚举，从 [stable, slight-shake, handheld] 选一\n'
-        '- note: 拆解说明（仅当 characters 超过 3 人时必填，其余留空字符串）：用一句话说明同框人物的前后景分组与出场顺序，例如「前排玄衡叟与执法长老对峙，后排死士首领隐于柱后，分组出镜」；≤3 人直接给空字符串 ""\n')
+        '- note: 拆解说明（仅当 characters 超过 3 人时必填，其余留空字符串）：用一句话说明同框人物的前后景分组与出场顺序，例如「前排 C01 与 C02 对峙，后排 C03 隐于柱后，分组出镜」；≤3 人直接给空字符串 ""\n')
+    # 【示例去小说化】旧版 few-shot 用某部样例小说的角色名与专属道具，
+    # LLM 会照抄进分镜正文，进而污染出图与 ⑩ 漂移检测。一律换成中性占位。
+    p.append('示例中的角色一律用【角色资料】里的真实中文名替换，切勿照抄任何示例人物或道具。\n')
     p.append(f'\n本集共 {N} 个分镜，请严格输出 {N} 个。\n')
     # 生成难点来自 outline.json 的 episodes[].warnings（由 novel-outline fix-warnings
     # 自动登记）。以前预警清单只出现在报告里、从不参与生成；这里把它变成切镜约束，
@@ -500,9 +503,9 @@ def _creative_prompt(epno, scenes_ctx, N, cast_info, art_info, ep_warnings=None)
             p.append(f'    [{b["n"]}] {b["kind"]}：{b["text"]}')
     p.append('\n只输出 JSON 数组，例：'
              '[{"size":"wide","camera":"Static Shot","characters":["C01"],'
-             '"frame":"全景，沈砚立于崖边","shot":"一名持石刀的男子缓步走向雾中",'
-             '"lens":"35mm 广角","cameraPosition":"沈砚+平视","composition":"三分法",'
-             '"eyeline":"前方雾气","focus":"锁定沈砚全身","stability":"stable"}, ...]')
+             '"frame":"全景，本场主角立于崖边","shot":"一名短发男子缓步走向雾中",'
+             '"lens":"35mm 广角","cameraPosition":"C01+平视","composition":"三分法",'
+             '"eyeline":"前方雾气","focus":"锁定 C01 全身","stability":"stable"}, ...]')
     return '\n'.join(p)
 
 

@@ -3,7 +3,7 @@ name: character-qc
 description: |
   生成后角色漂移自动检测：把每一张生成帧 / 分镜图，和 character-refs 出的「十视图身份圣经卡」逐维度比对，
   用视觉大模型（VLM）打 0–5 分，自动标出脸型 / 五官 / 发型 / 服装 / 标志性配饰 / 肤色 / 年龄气质 / 身材体态 的漂移，
-  产出 pass / warn / fail 报告。专治「沈砚漂移」这类视频生成里角色认不出人的老大难。
+  产出 pass / warn / fail / undetermined 报告。专治视频生成里「角色认不出人」的老大难，与具体作品设定无关。
   双做后端：视觉 API 主力 + OmniStudio 本地视觉兜底（可插拔，离线也能跑）。
   只检测、不出图；出图与出圣经卡用 character-refs，分镜编排用 novel-storyboard。
   Use when asked to 查角色漂移、角色一致性检测、脸变了没有、配饰对不对、character drift check、QA 角色。
@@ -32,7 +32,7 @@ metadata:
 
 ## character-qc
 
-视频 / 短剧生成里最气的就是：第一镜沈砚还是沈砚，第十镜变成路人甲，腰间石刀变玉佩。
+视频 / 短剧生成里最气的就是：第一镜还是那个人，第十镜变成路人甲，身上的标志性配饰也不见了。
 这个 skill 不重新出图，只做**生成后质检**——拿成品帧去比对角色「身份圣经卡」，逐维度判断有没有漂。
 
 `{baseDir}` = 本文件所在目录。脚本 `{baseDir}/scripts/character-qc.mjs`，零依赖，`node` 直接跑。
@@ -54,7 +54,12 @@ character-refs（出十视图圣经卡）  ──┐
 - **比对基准只有一张：十视图身份圣经卡。**它把正脸、三身站姿、六格表情、底部配饰拆解带压进一张卡，单卡锁全貌。QC 拿它当「标准答案」，不拿别的帧当基准（帧之间互比会越比越漂）。
 - **八维度逐维打分 0–5**，加分项在 `references/drift-dimensions.md`：
   脸型骨相 / 五官 / 发型发饰 / 服装 / **标志性配饰（权重最高）** / 肤色妆容 / 年龄气质 / 身材体态。
-- **配饰是头号雷区**：任何增减、移位、换材质直接 ≥3 分（宁可误报不可漏报）。沈砚的石刀+火纹河石、苏泠的素玉小坠，少一个就算漂移。
+- **配饰是头号雷区，但只对「两图都看得见的同一配饰」严格**：确认增减 / 移位 / 换材质才 ≥3 分。
+  **严禁写死任何具体作品/角色的专属物件或伤疤**——本剧配饰线索从 `asset.json` 的
+  `outfits.default.details` 动态提取，只作参考、不是必备清单；两图都没出现不得扣分。
+  两图都看不到可比对配饰时给 0 分并写「无可比对锚点」，判 `undetermined`（不判漂移）。
+- **帧→角色只认画内实际在场角色**：流水线读 ⑧ manifest 的 `onScreenCharacters`
+  （= 分镜 `cut.characters` / `@角色` 精确注入），不复用为出图注入参考图而补人的 `characters`。
 - **双做后端**：默认 `auto` = 视觉 API 主力，失败自动回 OmniStudio 本地视觉兜底。两者都是 OpenAI 兼容的 vision chat completions，只差 baseUrl / key / model。无 key、无网也不崩——`--dry-run` 只构造请求不发送。
 
 ### 子命令
@@ -71,7 +76,7 @@ report <结果.json> [--out 报告.html]                     出彩色报告
 
 - `--char-refs` 指向 character-refs 的 cast 根：`<根>/<角色名>/asset.json` + `<根>/<角色名>/default/ten-view.v<N>.png`。
 - `--manifest`（可选）：`{ "帧文件名": ["角色A","角色B"] }`，只比对框定的角色；不给则每帧对全部角色（自行筛误报）。
-  - **注意**：`seedance-manifest.json` 是 ⑨ export 的段级附件清单（列表）不是这个格式，别当角色映射用（会退化成每帧×全角色）。webapp / `scripts/qc_loop_cli.py` 会自动聚合 `frames/E*/manifest.json` 生成 `frames/qc-manifest.json`。2026-11-09 起 ⑩ 已前移到 ⑧关键帧之后、⑨视频之前，不再依赖 ⑨ 的任何产物；未通过帧会由闭环自动重出并用只含这些帧的临时 manifest 复检。
+  - **注意**：`seedance-manifest.json` 是 ⑨ export 的段级附件清单（列表）不是这个格式，别当角色映射用（会退化成每帧×全角色）。webapp / `scripts/qc_loop_cli.py` 会自动聚合 `frames/E*/manifest.json` 生成 `frames/qc-manifest.json`。2026-11-09 起 ⑩ 已前移到 ⑧关键帧之后、⑨视频之前，不再依赖 ⑨ 的任何产物；未通过帧会由闭环自动重出并用只含这些帧的临时 manifest 复检。2026-11-11 起聚合时优先取各帧的 `onScreenCharacters`（分镜声明的画内在场角色），只有旧 run 无此字段才回退 `characters`。
 - `--manifest-only`：有 manifest 时只检 manifest 里列出的帧（场景图、`*_thumb.webp` 缩略图自动跳过，不浪费 API）。不带则退化为全角色比对（旧行为）。
 - `--concurrency N`：并发比对（默认 1=串行）。vision 单次 5~20s，60 帧批扫建议 `--concurrency 3`。
 - `--dry-run`：打印将要发给 VLM 的 baseUrl / model / 图片路径 / 消息数，**不联网**，用来在没配 key 时验证管线。
@@ -83,8 +88,9 @@ report <结果.json> [--out 报告.html]                     出彩色报告
 | ✅ pass | 所有维度 ≤1 |
 | ⚠️ warn | 最高 2，但无维度达 fail 线 |
 | ❌ fail | 任一维度 ≥4，**或** 配饰维度 ≥3 |
+| ⊘ undetermined | 无真实 fail 依据，但存在「无可比对锚点」维度；不阻断、不触发重出 |
 
-报告里每帧每角色给八维度色块（绿→红）和逐条证据。`fail` 的帧回 novel-storyboard 重出，或回 character-refs 重出该角色圣经卡（尤其配饰画歪了就重出圣经卡，单张坏了单独重出、不连锁）。
+报告里每帧每角色给八维度色块（绿→红）和逐条证据，证据不足的维度单列标灰。`fail` 的帧回 novel-storyboard 重出，或回 character-refs 重出该角色圣经卡（尤其配饰画歪了就重出圣经卡，单张坏了单独重出、不连锁）。
 
 ### 配置（可选，不落盘）
 

@@ -5,8 +5,9 @@ import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import {
   DRIFT_DIMS, DIM_BY_ID, verdict, parseVerdict, loadBibleCards, selectBackends,
+  systemPrompt, userPrompt, buildAccessoryHint, NO_ANCHOR_RE,
 } from './core.mjs';
-import { cmdScan } from './character-qc.mjs';
+import { cmdScan, cmdReport } from './character-qc.mjs';
 
 let passed = 0;
 const ok = (c, m) => { assert.ok(c, m); passed++; };
@@ -95,6 +96,81 @@ writeFileSync(join(tmp, '阿禾', 'asset.json'), JSON.stringify({ name: '阿禾'
   eq(res.length, 3, '两帧按 manifest 共 3 条（沈砚×2 + 苏泠×1）');
   ok(res.every((r) => r.dryRun), '全部为 dryRun（未联网）');
   ok(res.every((r) => r.backend), '每条标了后端');
+}
+
+/* ---- A：提示词去小说化 + 本剧配饰线索动态注入（2026-11-11 续修 12）---- */
+{
+  const sys = systemPrompt();
+  const plain = userPrompt('任意角色');
+  const all = sys + plain + DRIFT_DIMS.map((d) => d.ask).join('');
+  for (const kw of ['石刀', '火纹河石', '素玉', '左额角旧疤', '沈砚', '苏泠']) {
+    ok(!all.includes(kw), `提示词不含样例小说专属设定「${kw}」`);
+  }
+  ok(plain.includes('不要预设任何具体物件'), '无清单时明确要求按两图实际可见比对');
+  ok(sys.includes('严禁引用任何其它作品'), 'systemPrompt 禁止引用其它作品设定');
+  ok(sys.includes('无可比对锚点'), 'systemPrompt 要求无锚点时写标记');
+
+  const asset = { outfits: { default: { details: [
+    { slot: 'neck', text: '胸前悬挂一枚古朴玉佩，以粗麻绳系挂。' },
+    { slot: 'feet', text: '皂色古制软底布靴，无系带，无金属配件。' },
+    { slot: 'sleeve', text: '广袖褙子袖口松挽露出纤细双手。' },
+    '一枚素银发簪',
+  ] } } };
+  const hint = buildAccessoryHint(asset);
+  eq(hint.length, 2, '动态配饰线索只收配饰条目（neck + 字符串发簪）');
+  ok(hint.some((x) => x.includes('玉佩')), '线索含本剧真实配饰');
+  ok(!hint.some((x) => x.includes('软底布靴')), '纯服装/鞋履描述不进配饰线索');
+  eq(buildAccessoryHint({}).length, 0, '无 asset 时线索为空');
+  eq(buildAccessoryHint({ outfits: { default: { details: 'bad' } } }).length, 0,
+     'details 非数组优雅降级');
+  eq(buildAccessoryHint({ outfits: { default: { details: ['一枚素银发簪', '一枚素银发簪'] } } }).length,
+     1, '线索去重');
+  const withHint = userPrompt('陆沉', { accessories: hint });
+  ok(withHint.includes('古朴玉佩'), '本剧配饰线索注入 userPrompt');
+  ok(withHint.includes('不是必备项清单'), '明确标注线索不是必备清单');
+  ok(!userPrompt('陆沉', { accessories: 'bad' }).includes('【本剧该角色外观细节参考】'),
+     '非数组 accessories 优雅降级');
+}
+
+/* ---- B：无可比对锚点 → undetermined，不判漂移 ---- */
+{
+  ok(NO_ANCHOR_RE.test('两图均未见配饰 · 无可比对锚点'), '锚点标记可识别');
+  const v1 = verdict({ accessory: { score: 5, note: '两图均未见配饰 · 无可比对锚点' },
+                        face_shape: { score: 0 } });
+  eq(v1.level, 'undetermined', '配饰 5/5 但无锚点 → 不判 fail');
+  eq(v1.max, 0, '无锚点维度不计入 max');
+  eq(v1.reasons.length, 0, '无锚点维度不进 reasons');
+  eq(v1.undetermined.length, 1, '单列 undetermined 数组');
+  const v2 = verdict({ accessory: { score: 0 }, face_shape: { score: 0 } });
+  eq(v2.level, 'pass', '正常全 0 仍是 pass（零扰动）');
+  eq(v2.undetermined.length, 0, '正常结果无 undetermined');
+  const v3 = verdict({ accessory: { score: 5, note: '无可比对锚点' },
+                       face_shape: { score: 4, note: '脸型完全变了' } });
+  eq(v3.level, 'fail', '同帧另有真实漂移仍判 fail');
+  eq(v3.undetermined.length, 1, '真实漂移与无锚点可共存');
+  eq(verdict({ accessory: { score: 3, note: '配饰消失了' } }).level, 'fail',
+     '配饰 ≥3 且无锚点标记时仍 fail（旧行为保留）');
+  const p = parseVerdict(JSON.stringify({ scores: {
+    accessory: { score: 5, note: '两图都看不到可比对配饰，无可比对锚点' },
+  }, summary: '证据不足' }));
+  eq(p.verdict.level, 'undetermined', 'parseVerdict 透传 undetermined');
+  eq(p.verdict.undetermined[0].id, 'accessory', 'undetermined 标明维度 id');
+}
+
+/* ---- 报告：undetermined 中性徽章 + 证据不足标注 ---- */
+{
+  const src = join(tmp, 'res-undetermined.json');
+  const rep = join(tmp, 'report-undetermined.html');
+  writeFileSync(src, JSON.stringify([{
+    frame: 'E01-05-c1.png', charName: '陆沉', level: 'undetermined', max: 0,
+    reasons: [], scores: {}, summary: '两图都看不到可比对配饰',
+    undetermined: [{ id: 'accessory', score: 0, note: '两图均未见配饰 · 无可比对锚点' }],
+  }]));
+  cmdReport([src, '--out', rep]);
+  const h = readFileSync(rep, 'utf8');
+  ok(h.includes('.undetermined{'), '报告 CSS 含 undetermined 中性样式');
+  ok(h.includes('UNDETERMINED'), '报告 badge 显示 UNDETERMINED');
+  ok(h.includes('证据不足 1 维（不判漂移）'), '报告标出证据不足维度数');
 }
 
 rmSync(tmp, { recursive: true, force: true });

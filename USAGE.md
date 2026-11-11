@@ -367,6 +367,13 @@ done
 > `webapp/job_runtime.py::run_checked` 的 `progress_label` 模式逐行读并解析，主线程回填 `job["progress"]`
 > 供前端轮询（进度写入与 `cb()` 写 steps 都在主线程，无并发竞态；不传 `progress_label` 的其余步骤零扰动）。
 > 进度写入同时兼做看门狗心跳，受控长子进程不会再因 45 分钟无进度被误杀。
+>
+> **2026-11-11 起修掉两条整批假阳性**：① `character-qc` 的 VLM 提示词里严禁写死任何具体作品/角色的
+> 专属物件与伤疤（曾把某部样例小说的石刀 / 火纹河石 / 素玉坠 / 左额角旧疤当成所有剧集的必检清单，
+> 都市现代剧 190 行 fail 里 158 行由配饰维度触发）；本剧配饰线索改由 `asset.json` 的
+> `outfits.default.details` 动态提取，只作参考、不是必备清单。② 新增 `undetermined`（无可比对锚点）档：
+> 两图都看不到该维度依据时不判漂移、不触发配饰硬 fail、不阻断 ⑨/⑪。同时帧→角色改按分镜声明的
+> 画内在场角色（见下方 manifest 说明）。`board.py` 切镜 few-shot 里同类的专属人名/道具也一并换成中性占位。
 
 ```bash
 # 手动批量扫描（可用参数：--concurrency N 并发数；--manifest-only 只扫 manifest 里有的帧，
@@ -380,7 +387,10 @@ node character-qc/scripts/character-qc.mjs scan "$WORK/frames/" \
 node character-qc/scripts/character-qc.mjs report "$WORK/frames/qc-results.json" --out "$WORK/frames/qc-report.html"
 ```
 
-manifest 格式：`{"E01-01-c1.png": ["沈砚", "苏泠"], ...}`（键为帧文件名，值为该帧实际出场的角色）。
+manifest 格式：`{"E01-01-c1.png": ["角色甲", "角色乙"], ...}`（键为帧文件名，值为该帧**实际出场的角色**；示例名只是占位，不要照抄）。
+⑩ 聚合 ⑧ 的 `frames/E*/manifest.json` 时优先取每帧的 `onScreenCharacters`（= 分镜 `cut.characters` / `@角色` 精确注入），
+只有旧 run 无此字段才回退 `characters`。**不要直接把 `characters` 当在场清单**：⑧ 为出图注入参考图会从画面描述文本里
+按角色名（甚至名字前 2 字）「补人」，实测地点名「林玥公寓玄关」把角色林玥补进只有男主的画面 → ⑩ 拿女性圣经卡比男主帧、八维全 5/5。
 ⚠️ 不要把 `seedance-manifest.json`（段级附件清单）当角色映射用——查不到映射会退化成每帧×全部角色，
 比对次数爆炸。视觉后端必须能看图（agnes-2.5-flash 已验证支持 images），key 用环境变量注入、不落盘。
 
@@ -1361,6 +1371,40 @@ docker compose exec studio python scripts/runtime_deps.py check   # 进容器先
 - `char-refs` 门把「压根没传」与「挂了 `--char-refs` 但目录不存在／空／角色没出卡」分成两句文案，后者能直接指向 ⑥ 没出卡。
 - 中英 i18n 同步补齐（`char-refs` 英文标签与两条跳过说明原先缺失），`GATE_SKIPS_EN` 旧 key 全量更新；`renderMarkdown` / `validate` 不渲染门清单，无需改。
 - 回归：selftest 385/0（新增 28 条三态断言），CLI 与真实 HTML 报告实测 17 ✓ + 2 ⊘。
+
+### 角色漂移检测整批假 fail 的三条根因（2026-11-11 续修 12）
+
+⑩ 报告里出现「圣经卡未展示石刀 / 火纹河石 / 素玉坠 → 配饰漂移 5/5 · 认人依据完全丢失」，
+以及「分镜 E01-05-c1 描述是男主陆沉，报告却拿女性角色林玥的圣经卡比对 → 八维全 5/5」。
+这两类都不是真漂移，是三条独立缺陷叠加：
+
+1. **提示词写死了样例小说的专属设定**：`character-qc/scripts/core.mjs` 的 `accessory.ask`
+   写着「腰间石刀+火纹河石、颈间素玉小坠」，`skin_makeup.ask` 写着「如左额角旧疤」，
+   `references/drift-dimensions.md` / `SKILL.md` / `README.md` 也写死沈砚、苏泠。
+   `userPrompt()` 把这些 `ask` 逐条拼进 VLM 请求 → VLM 当成所有剧集的必检清单。
+   最新 run 335 行结果里 190 行 fail、**158 行由配饰维度触发**、113 行理由直接出现这些物件名。
+   修复：维度定义改通用口径；本剧配饰线索由 `buildAccessoryHint(asset)` 从 `asset.json` 的
+   `outfits.default.details` 动态提取，`userPrompt(charName, {accessories})` 注入，并明确
+   「只是线索、不是必备清单，两图没出现不得扣分」。
+2. **帧→角色复用了出图用的「补人」清单**：⑧ `agnes_keyframes.py` 除 `cut.characters` 外还会从画面描述
+   文本里按角色名（甚至名字前 2 字）补人最多 2 个，用于「保证服装/长相锁定」；这份 `characters`
+   被 `qc_loop.py::build_qc_manifest()` 原样搬进 `qc-manifest.json`。实测 `E01-05 c1` 分镜声明
+   `['C01']`（陆沉），但画面写「林玥公寓玄关」→ 地点名把林玥补进来 → ⑩ 拿女性圣经卡比男主帧。
+   修复：⑧ 另写 `onScreenCharacters`（分镜声明 / `@角色` 精确注入），⑩ 优先读它；旧 run 无该字段
+   才回退 `characters`，已落盘 manifest 仍可用。
+3. **判定档只有 pass / warn / fail，缺「无锚点」**：`verdict()` 里 `accessory >= 3` 直接 `level='fail'`
+   且该维度权重 2.0。VLM 明知「圣经卡和待检帧都没有某配饰」也没有「不可判定」这一档，只能给 5/5。
+   修复：新增 `NO_ANCHOR_RE` + `undetermined` 数组，`note` 含「无可比对锚点 / 两图均未见 / 证据不足」
+   等字样的维度不参与 `max`、不进 reasons、不触发配饰硬 fail；结果标 `level='undetermined'`
+   （`qc_loop.py::_RANK` 与 pass 同档、不阻断），报告标灰显示「证据不足 N 维（不判漂移）」。
+   `systemPrompt()` 同步要求 VLM 在这种情况下给 0 分并写明无锚点，不要猜测。
+
+顺带把 `webapp/board.py` 切镜生成 few-shot 里同类的专属人名/道具（沈砚、苏泠、石刀、素玉坠、
+玄衡叟、执法长老、死士首领）换成中性占位与 C 编号——那是给 LLM 的示例，会被照抄进分镜正文。
+
+> 维护提示：任何写进 VLM / LLM 提示词的「举例」都必须中性，或用占位符、或从本剧 `asset.json`
+> 动态取；不得把某部样例作品的角色名、道具、伤疤当成全局标准。新增判定档时同步检查
+> `qc_loop.py::_RANK`（未知 level 会 KeyError）与报告的 badge CSS。
 
 ### 角色性别、群演与十视图画面的常见坑（续修 10）
 

@@ -108,10 +108,11 @@ async function chatVision(endpoint, model, key, messages) {
   throw lastErr;
 }
 
-// opts: { mode, frame: absolutePath, bible: absolutePath, charName, dryRun }
+// opts: { mode, frame: absolutePath, bible: absolutePath, charName, dryRun, accessories? }
+// accessories = 本剧该角色的配饰线索（asset.json 动态提取），只作参考、不是必备清单
 // 返回 { charName, frame, backend, raw, parsed, error }
 export async function runQC(opts) {
-  const { mode = 'auto', frame, bible, charName, dryRun = false } = opts;
+  const { mode = 'auto', frame, bible, charName, dryRun = false, accessories = [] } = opts;
   const cfg = loadConfig();
   // 显式 --backend api/local 始终优先（CLI 单测 / 强制本地视觉）；
   // 否则若流水线注入了链就按链顺序，没注入才走旧的 auto（api → local）。
@@ -122,7 +123,7 @@ export async function runQC(opts) {
 
   for (const backend of backendOrder) {
     const bc = cfg.backends[backend] || {};
-    const messages = buildMessages(systemPrompt(), userPrompt(charName), [
+    const messages = buildMessages(systemPrompt(), userPrompt(charName, { accessories }), [
       { path: bible, role: 'bible' },
       { path: frame, role: 'frame' },
     ]);

@@ -14,7 +14,7 @@
 import { readdirSync, existsSync, readFileSync, writeFileSync, statSync } from 'node:fs';
 import { join, resolve, basename, extname } from 'node:path';
 import { pathToFileURL } from 'node:url';
-import { DRIFT_DIMS, DIM_BY_ID, loadBibleCards } from './core.mjs';
+import { DRIFT_DIMS, DIM_BY_ID, loadBibleCards, buildAccessoryHint } from './core.mjs';
 import { runQC } from './backends.mjs';
 
 const IMG_EXT = new Set(['.png', '.jpg', '.jpeg', '.webp', '.bmp']);
@@ -71,7 +71,9 @@ export async function cmdCheck(args) {
   if (!card) bad(`cast 里没有角色「${opt.char}」`);
   if (!card.bible) bad(`角色「${opt.char}」还没出十视图圣经卡（先去 character-refs 出图）`);
   const bible = join(resolve(opt['char-refs']), card.bible);
-  const r = await runQC({ mode: opt.backend || 'auto', frame, bible, charName: opt.char, dryRun: !!opt['dry-run'] });
+  const accessories = buildAccessoryHint(card.asset);
+  const r = await runQC({ mode: opt.backend || 'auto', frame, bible, charName: opt.char,
+                          dryRun: !!opt['dry-run'], accessories });
   if (r.dryRun) {
     console.log(`[dry-run] 将用后端 ${r.backend} 发送比对请求：`);
     console.log(`  baseUrl = ${r.request.baseUrl}\n  model   = ${r.request.model}\n  圣经卡  = ${bible}\n  待检帧  = ${frame}`);
@@ -93,6 +95,8 @@ export async function cmdScan(args) {
     const c = cards.get(name);
     return c && c.bible ? join(resolve(opt['char-refs']), c.bible) : null;
   };
+  // 本剧该角色的配饰线索：从 asset.json 动态提取，只作参考（严禁把任何作品的专属物件写死进提示词）
+  const hintsOf = (name) => buildAccessoryHint(cards.get(name)?.asset);
   const frames = listFrames(framesDir);
   if (frames.length === 0) bad('帧图目录里没有图片');
 
@@ -120,7 +124,7 @@ export async function cmdScan(args) {
     for (const cn of chars) {
       const bible = bibleOf(cn);
       if (!bible) { console.warn(`  ⚠ ${name}：角色「${cn}」无圣经卡，跳过`); continue; }
-      tasks.push({ frame, name, cn, bible });
+      tasks.push({ frame, name, cn, bible, accessories: hintsOf(cn) });
     }
   }
   if (skippedNoManifest) console.log(`  （--manifest-only：${skippedNoManifest} 张不在 manifest 的图片已跳过，如场景图/缩略图）`);
@@ -139,7 +143,8 @@ export async function cmdScan(args) {
       // [done/total] 是 webapp job_runtime 识别的结构化进度标记（_QC_PROGRESS_RE），
       // 同时对人可读。total 恒定，done 单调递增到 total（含 dryRun/error 分支）。
       process.stdout.write(`  [${done}/${total}] ${t.name} × ${t.cn} … `);
-      const r = await runQC({ mode: backend, frame: t.frame, bible: t.bible, charName: t.cn, dryRun });
+      const r = await runQC({ mode: backend, frame: t.frame, bible: t.bible, charName: t.cn,
+                              dryRun, accessories: t.accessories || [] });
       if (r.dryRun) { console.log(`[dry-run ${r.backend}]`); results[idx] = { frame: t.name, charName: t.cn, dryRun: true, backend: r.backend }; continue; }
       if (r.error) { console.log('失败：' + r.error); results[idx] = { frame: t.name, charName: t.cn, error: r.error }; continue; }
       const v = r.parsed?.verdict;
@@ -147,6 +152,7 @@ export async function cmdScan(args) {
       results[idx] = {
         frame: t.name, charName: t.cn, backend: r.backend,
         level: v?.level, max: v?.max, reasons: v?.reasons || [],
+        undetermined: v?.undetermined || [],
         scores: r.parsed?.scores, summary: r.parsed?.summary || '',
       };
     }
@@ -168,6 +174,10 @@ function printResult(r) {
     console.log(`  ${d.zh.padEnd(6)} ${s.score}/5  ${s.note}`);
   }
   if (v?.reasons?.length) { console.log('问题：'); for (const x of v.reasons) console.log('  - ' + x); }
+  if (v?.undetermined?.length) {
+    console.log(`证据不足 ${v.undetermined.length} 维（不判漂移）：`);
+    for (const u of v.undetermined) console.log(`  - ${DIM_BY_ID[u.id]?.zh || u.id}：${u.note}`);
+  }
   if (r.parsed?.summary) console.log('结论：' + r.parsed.summary);
 }
 
@@ -181,7 +191,9 @@ export function cmdReport(args) {
   const rows = results.map((r, i) => {
     const badge = r.dryRun ? '<span class="b warn">DRY-RUN</span>'
       : r.error ? `<span class="b fail">ERR</span> <small>${esc(r.error)}</small>`
-      : `<span class="b ${r.level}">${esc((r.level || '?').toUpperCase())}</span> <b>max ${r.max}/5</b>`;
+      : `<span class="b ${r.level}">${esc((r.level || '?').toUpperCase())}</span> <b>max ${r.max}/5</b>`
+        + ((r.undetermined || []).length
+          ? ` <small>证据不足 ${r.undetermined.length} 维（不判漂移）</small>` : '');
     const reasons = (r.reasons || []).map((x) => `<li>${esc(x)}</li>`).join('');
     const scoreRows = DRIFT_DIMS.map((d) => {
       const s = r.scores?.[d.id];
@@ -201,12 +213,13 @@ table{border-collapse:collapse;width:100%;margin:12px 0;background:#fff}
 td,th{border:1px solid #e3e3e3;padding:6px 8px;font-size:13px;vertical-align:top}
 td{border-top:none;border-bottom:none}
 .b{display:inline-block;padding:1px 8px;border-radius:10px;font-size:12px;font-weight:700;color:#fff}
-.pass{background:#2e9e4f}.warn{background:#c08a00}.fail{background:#c0392b}
+.pass{background:#2e9e4f}.warn{background:#c08a00}.fail{background:#c0392b}.undetermined{background:#6f7780}
 .s0{background:#eaf7ee}.s1{background:#e7f4ea}.s2{background:#fff6e0}.s3{background:#ffe9cc}.s4{background:#ffd9cc}.s5{background:#ffccc0}
 .c{color:#888;font-size:12px}.reasons{color:#b03}.sum{color:#555;font-style:italic}
 </style></head><body>
 <h1>角色漂移检测报告</h1>
 <h2>比对基准：character-refs 十视图身份圣经卡 · 双做后端（视觉 API 主力 + OmniStudio 本地兜底）</h2>
+<h2>本剧配饰线索按角色 asset.json 动态提取，只作参考；两图都看不到可比依据的维度记为「证据不足」，不判漂移</h2>
 <table><tr><th>帧</th><th>结论</th><th>维度</th><th>分</th><th>证据</th></tr>
 ${rows}
 </table></body></html>`;
