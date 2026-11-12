@@ -1167,26 +1167,56 @@ def generate_videos_for_board(board_file, frames_dir, script_file, cast_dir, cfg
                     _consec_fail += 1
                     if _consec_fail >= VIDEO_FAIL_CIRCUIT:
                         _verr = (steps[-1].get("stderr") or steps[-1].get("stdout") or "")[:220]
+                        # 余下段数按「本次实际会跑的范围」算，不能按整本 manifest 算：
+                        # 单集重跑 only_eps 锁死本集（如 E01 共 10 段），整本 110 段里余下
+                        # 105 段本就不属于本次任务，报「跳过余下 105 段」会被误读成
+                        # 「在跑全部/漏了 105 段」。allowed 为 None（全量跑）时才用整本口径。
+                        if allowed is None:
+                            _remaining = max(0, len(manifest) - _seg_i - 1)
+                        else:
+                            _remaining = sum(1 for _s in manifest[_seg_i + 1:]
+                                             if _s.get("segment") in allowed)
                         steps.append({
                             "name": "⑨视频·熔断",
                             "status": "warn",
                             "stderr": (f"连续 {_consec_fail} 段视频生成失败，最后一因：{_verr}。"
-                                       f"视频上游多半是配额耗尽 / 队列满，已跳过余下 "
-                                       f"{max(0, len(manifest) - _seg_i - 1)} 段，避免逐段空等。"
+                                       f"视频上游多半是配额耗尽 / 队列满，本次任务余下 "
+                                       f"{_remaining} 段已跳过，避免逐段空等。"
                                        "修好上游后可用「单集重跑」续跑，或勾「跳过视频生成」先出关键帧。"),
                         })
                         _notify()
                         break
                 # ⑨后加：若 video_grade 开，则对单段再叠加电影质感（_GRADE 三层：eq + vignette + noise）
+                # 前置门：只有视频真正产出 mp4 才叠加质感。上游配额耗尽/队列满时 out_video
+                # 根本不存在，旧代码无条件跑 ffmpeg 降级阶梯 → 3 条 "No such file" 噪声；
+                # 更糟的是 _step(..., []) 传空命令给 run_checked，Windows 上 subprocess 空
+                # argv 直接抛 [WinError 87]，把「视频没生成」伪装成「质感报错」，误导排查。
+                # 视频失败时只记一条 skip，交由熔断逻辑统一提示，绝不启动 ffmpeg。
                 if cfg.get("video_grade", True):
-                    vid_path = out_video.resolve()
-                    _ffmpeg = _find_ffmpeg()
-                    if _ffmpeg:
-                        _step(f"⑨质感-{seg_id}", [])
-                        _grade_single_clip(_ffmpeg, vid_path, vid_path, steps, f"⑨质感-{seg_id}", True)
+                    if _vstat == "ok" and out_video.exists() and out_video.stat().st_size > 0:
+                        vid_path = out_video.resolve()
+                        _ffmpeg = _find_ffmpeg()
+                        if _ffmpeg:
+                            # 不用 _step(..., [])：空 argv 交给 run_checked → subprocess
+                            # 在 Windows 抛 [WinError 87]，凭空多一条 error step。这里手动
+                            # 插一条占位，成功标 ok；失败降级阶梯由 _grade_single_clip 自行
+                            # append warn，再把占位标 warn（不再有空命令异常）。
+                            _qname = f"⑨质感-{seg_id}"
+                            _qstep = {"name": _qname, "status": "running",
+                                      "started_at": time.strftime("%Y-%m-%d %H:%M:%S")}
+                            steps.append(_qstep)
+                            _notify()
+                            _qok = _grade_single_clip(_ffmpeg, vid_path, vid_path, steps, _qname, True)
+                            _qstep["status"] = "ok" if _qok else "warn"
+                            _qstep["finished_at"] = time.strftime("%Y-%m-%d %H:%M:%S")
+                            _notify()
+                        else:
+                            steps.append({"name": f"⑨质感-{seg_id}", "status": "warn",
+                                          "stderr": "未找到 ffmpeg，跳过单段重编码"})
                     else:
-                        steps.append({"name": f"⑨质感-{seg_id}", "status": "warn",
-                                      "stderr": "未找到 ffmpeg，跳过单段重编码"})
+                        steps.append({"name": f"⑨质感-{seg_id}", "status": "skip",
+                                      "stderr": "视频未产出（上游失败/预算耗尽），跳过质感，待修好上游后续跑"})
+                        _notify()
         if _vff_mode != "off":
             steps.append({"name": "⑨首帧模式", "status": "ok",
                           "stdout": (f"video_first_frame={_vff_mode}：{_ff_used} 段使用首帧参考图，"
