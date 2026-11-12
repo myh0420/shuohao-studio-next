@@ -172,7 +172,9 @@ export function resolveLayers(asset, outfitId = 'default') {
   const extraFields = { outer: outfit.outer, skirt: outfit.skirt, cape: outfit.cape, hairpin: outfit.hairpin };
   let topStr = en(outfit.top);
   if (extraFields.outer) topStr = `${topStr}; over it ${bare(en(extraFields.outer))}`;
-  if (extraFields.skirt) topStr = `${topStr}; below ${bare(en(outfit.bottom ?? {}))}`;
+  // 【修复】skirt 字段存在时下身是「下裙」而不是 bottom（旧版误写成 bottom，导致 front-full
+  // 与 derive_spec 对「下身穿什么」措辞分叉）。bottom 仍在穿戴句里单独出现（裤/内衬）。
+  if (extraFields.skirt) topStr = `${topStr}; below ${bare(en(extraFields.skirt))}`;
   if (extraFields.cape) topStr = `${topStr}; with ${bare(en(extraFields.cape))}`;
   return {
     identity: c.identity, face: c.face, hair: c.hair, build: c.build ?? null,
@@ -187,6 +189,109 @@ export function resolveLayers(asset, outfitId = 'default') {
 }
 
 /** 文字层指纹：只算参与出图的英文。改了它，照旧文字出的图就过期。 */
+/* ------------------------------------------------------------------ */
+/* 全量人物描述 —— 所有出图链路的唯一事实源（Node 写 asset，Python 读）        */
+/* ------------------------------------------------------------------ */
+// 背景/光/介质属于「所有视图共享」的画风层；look.clean 里的
+// "Exactly one person / no props / no text" 是主体数量约束，属于各视图骨架
+// （三视图/六表情/微距本来就是多分区，一个人会打架），故不并进共享层。
+const _ETHNICITY_KEYS = [
+  'East Asian', 'Southeast Asian', 'South Asian', 'Central Asian', 'East-Asian',
+  'Chinese', 'Han Chinese', 'Korean', 'Japanese', 'Caucasian', 'European',
+  'Slavic', 'Mediterranean', 'African', 'Black', 'Middle Eastern', 'Arab',
+  'Hispanic', 'Latino',
+];
+function _ethnicity(layers) {
+  const blob = [layers?.identity, layers?.face].map((f) => `${en(f)} ${human(f)}`).join(' ').toLowerCase();
+  for (const e of _ETHNICITY_KEYS) if (blob.includes(e.toLowerCase())) return e;
+  return '';
+}
+/**
+ * 把 look 拆成可共享的画风三层，供 front-full 与十视图/direct 完全一致地复用。
+ * - texture 质感/介质/光（look.style）
+ * - backdrop 背景+光（look.clean 首句，剥掉 exactly-one-person 数量约束）
+ * - neg 反向词；medium 决定皮肤层进不进 prompt
+ */
+export function resolveLookLayer(look) {
+  const L = look ?? DEFAULT_LOOK;
+  const texture = String(L.style ?? '').trim();
+  const clean = String(L.clean ?? '').trim();
+  let backdrop = clean.split(/(?<=\.)\s+/)[0] || clean;
+  backdrop = backdrop.replace(/\bExactly one\s+(person|character|figure)\b[^.]*\.?/gi, '')
+    .replace(/\s{2,}/g, ' ').trim().replace(/[;,\.\s]+$/, '');
+  return {
+    medium: L.medium ?? 'photo',
+    texture, backdrop,
+    neg: String(L.neg ?? ''),
+    label: L.label ?? null,
+    id: L.id ?? '',
+  };
+}
+/**
+ * 从 asset.json 派生「全量人物描述」——所有出图视图（front-full/face-front/
+ * side-full/back-full 与 Python 十视图 composite/direct）消费的同一份结构化文字。
+ * 字段一个不删：身份/脸/发/身形/皮肤/服装全层/全部 details/backCue/画风三层。
+ * 落进 asset.outfits[oid].resolvedDescription；Python 优先读它，读不到才等价回退。
+ */
+export function resolveDescription(asset, oid = 'default') {
+  const outfit = asset?.outfits?.[oid];
+  if (!outfit) return null;
+  const L = resolveLayers(asset, oid);           // 已应用 overrides + 补 skin/backCue + 修 skirt
+  const c = L.identity;
+  const { s, o, p } = pronouns(c.gender);
+  const noun = nounOf(c.age, c.gender);
+  const look = outfit.look ?? DEFAULT_LOOK;
+  const ll = resolveLookLayer(look);
+
+  // 规范穿戴句：与 buildPrompt 的 look_ 同源（L.top.en 已含 outer/skirt/cape 层次）
+  const wearing = [en(L.top), en(L.bottom)].filter(Boolean).join('; ');
+  // 上半身可见穿戴（左区/表情格用）：top + outer + cape，不含 skirt/bottom/hairpin
+  const upper = [en(outfit.top)];
+  if (L.outer) upper.push(`over it ${bare(en(L.outer))}`);
+  if (L.cape) upper.push(`with ${bare(en(L.cape))}`);
+  const upperWearing = upper.filter(Boolean).join('; ');
+
+  const details = (L.details ?? []).map((d) => ({
+    slot: d.slot ?? '',
+    part: d.slot === 'custom' ? (d.part ?? 'body') : (DETAIL_SLOTS[d.slot]?.part ?? 'body'),
+    en: en(d),
+    ...(d.id ? { id: d.id } : {}),
+  }));
+
+  const desc = {
+    schema: 1,
+    role: asset.name ?? '',
+    identity: {
+      en: en(c), age: c.age ?? null, gender: c.gender ?? '', noun,
+      pronouns: { s, o, p }, ethnicity: _ethnicity(asset.layers ?? {}),
+    },
+    face: { en: en(L.face) },
+    hair: { en: en(L.hair) },
+    ...(L.build ? { build: { en: en(L.build) } } : {}),
+    skin: { en: en(L.skin), auto: L.skin?.auto ?? false },
+    garment: {
+      top: { en: en(outfit.top) },
+      bottom: { en: en(outfit.bottom) },
+      ...(L.outer ? { outer: { en: en(L.outer) } } : {}),
+      ...(L.skirt ? { skirt: { en: en(L.skirt) } } : {}),
+      ...(L.cape ? { cape: { en: en(L.cape) } } : {}),
+      ...(L.hairpin ? { hairpin: { en: en(L.hairpin) } } : {}),
+      wearing, upperWearing,
+    },
+    details,
+    backCue: { en: en(L.backCue) },
+    look: { ...ll, id: look.id ?? '', label: look.label ?? null },
+  };
+  // 文字指纹：任一参与出图的英文改了，三条链路一起过期
+  const flat = [
+    desc.identity.en, desc.face.en, desc.hair.en, desc.build?.en ?? '', desc.skin.en,
+    wearing, upperWearing, desc.backCue.en, ll.texture, ll.backdrop, ll.neg,
+    ...details.map((d) => `${d.slot}|${d.part}|${d.en}`),
+  ];
+  desc.hash = sha256(JSON.stringify(flat)).slice(0, 16);
+  return desc;
+}
+
 /**
  * 某一张图的文字指纹：人本身的描述（身份、脸、头发、身形、皮肤、上下装、背面）+ 细节图自己那一条细节。
  * 细节只决定「拍哪些特写」，不算进其他视图——加一个细节只多出一张图，不会让整组过期；

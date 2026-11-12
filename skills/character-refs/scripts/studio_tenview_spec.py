@@ -247,11 +247,210 @@ def _strip_smile(face_en):
     return re.sub(r'\s{2,}', ' ', _SMILE_CLAUSE_RE.sub('', face_en or '')).strip().strip(',; ')
 
 
+# ---------------------------------------------------------------- 单一事实源：消费 Node 落盘的 resolvedDescription
+def look_layers(asset, oid='default'):
+    """从造型的 look 派生共享画风三层，与 Node core.mjs::resolveLookLayer 同规则。
+    返回 (texture, backdrop, neg)。resolvedDescription 里有就直接读，缺则现场拆。
+    """
+    outfit = (asset.get('outfits') or {}).get(oid) or {}
+    rd = outfit.get('resolvedDescription') or {}
+    if rd.get('look'):
+        lk = rd['look']
+        return (str(lk.get('texture') or ''), str(lk.get('backdrop') or ''), str(lk.get('neg') or ''))
+    look = outfit.get('look') or {}
+    texture = str(look.get('style') or '').strip()
+    clean = str(look.get('clean') or '').strip()
+    import re as _re
+    backdrop = _re.split(r'(?<=\.)\s+', clean, maxsplit=1)[0] or clean
+    backdrop = _re.sub(r'\bExactly one\s+(?:person|character|figure)\b[^.]*\.?', '', backdrop, flags=_re.I)
+    backdrop = _re.sub(r'\s{2,}', ' ', backdrop).strip().rstrip(';,. ')
+    return (texture, backdrop, str(look.get('neg') or ''))
+
+
+def compose_style_suffix(texture, backdrop):
+    """把角色 look 的共享画风三层拼成十视图各格通用的画风尾句。
+    与 front-full（core.mjs buildPrompt 用 look.style + look.clean）同源：texture = style
+    原文、backdrop = clean 首句原文；数量约束（一人/无字/居中）由各格骨架自己带，不重复。
+    版式/构图与此无关，故不影响已定稿的六格定义与分栏。
+    """
+    bits = [b.rstrip('. ') + '.' for b in [texture.strip(), backdrop.strip()] if b]
+    # 十视图分格为拼贴服务，补一条统一的中性背景/居中/8K（不含具体色，颜色由 backdrop 定）
+    core = ('No text, no watermark, no border, centered subject, 8K detail.')
+    return ' '.join(bits + [core]).strip()
+
+
+def _spec_from_resolved(asset, oid='default'):
+    """优先路径：asset.json 里已有 Node 写的 resolvedDescription（全量、唯一事实源），
+    直接映射成十视图/direct 需要的规格，不再从 layers 各自派生 —— 从根上保证
+    front-full / composite / direct 三条链路的人物描述与画风完全一致。
+
+    字段一个不删：身份/脸/发/身形/皮肤/服装全层/全部 details/backCue/画风三层都在
+    resolvedDescription 里；本函数只按各视图取景需要引用相应层，绝不因取景而丢弃字段。
+    缺 resolvedDescription 时返回 None，由 derive_spec 回退到等价的旧派生。
+    """
+    outfit = (asset.get('outfits') or {}).get(oid) or {}
+    rd = outfit.get('resolvedDescription')
+    if not rd or not isinstance(rd, dict):
+        return None
+    idn = rd.get('identity') or {}
+    face_en = str((rd.get('face') or {}).get('en') or '')
+    hair_en = str((rd.get('hair') or {}).get('en') or '')
+    build_en = str((rd.get('build') or {}).get('en') or '')
+    skin_en = str((rd.get('skin') or {}).get('en') or '')
+    garment = rd.get('garment') or {}
+    top_en = str((garment.get('top') or {}).get('en') or '')
+    wearing = str(garment.get('wearing') or '')
+    upper_wearing = str(garment.get('upperWearing') or '')
+    details = rd.get('details') or []
+    back_en = str((rd.get('backCue') or {}).get('en') or '')
+    noun = str(idn.get('noun') or _gender_noun(asset))
+    age = idn.get('age')
+    age_band = f'{age} years old ' if isinstance(age, int) else ''
+    eth = str(idn.get('ethnicity') or '')
+    eth_prefix = f'{eth} ' if eth else ''
+    face_clean = _strip_smile(face_en)
+
+    # —— 中区全身三视图：身份 + 脸 + 发 + 身形 + 皮肤 + 全身穿戴（单一事实源原文）
+    full_parts = [p for p in [str(idn.get('en') or ''), face_en, hair_en, build_en, skin_en] if p]
+    identity_full = ' '.join(full_parts).strip()
+    if wearing:
+        identity_full = (identity_full + '. Wearing ' + wearing + '.').strip()
+
+    # —— 左区大头照：身份 + 脸 + 发 + 上半身穿戴（坚决不含下装/鞋/下摆）
+    upper_parts = [p for p in [str(idn.get('en') or ''), face_en, hair_en] if p]
+    identity_upper = ' '.join(upper_parts).strip()
+    if upper_wearing:
+        identity_upper = (identity_upper + '. Wearing ' + upper_wearing + '.').strip()
+
+    # —— 表情格/锚图精简身份：族裔 + 年龄性别 + 脸/发/发饰 + 上半身穿戴，脸剥微笑词
+    hair_acc = collar_acc = ''
+    for d in details:
+        de = str(d.get('en') or '')
+        if not de:
+            continue
+        slot = str(d.get('slot') or d.get('part') or '').strip().lower()
+        if slot == 'hair' and not hair_acc:
+            hair_acc = de
+        elif slot in ('neck', 'collar') and not collar_acc:
+            collar_acc = de
+    identity_face = (f'a {age_band}{eth_prefix}{noun} with {face_clean}, '
+                     f'{hair_en}'
+                     + (f', {hair_acc}' if hair_acc else '')
+                     + (f', wearing {upper_wearing}' if upper_wearing else '')
+                     + '. '
+                     + (f'Fixed hair accessory: {hair_acc}. ' if hair_acc else '')
+                     + (f'Fixed neck/collar accessory: {collar_acc}. ' if collar_acc else '')
+                     + f'This is ONE single individual with ONE fixed hairstyle and ONE fixed '
+                     f'accessory: the SAME person, SAME hair, SAME collar and SAME outfit stay '
+                     f'unchanged in every portrait; only the facial expression muscles change.')
+
+    # —— 左区可见特征锁
+    neck_acc = ''
+    for d in details:
+        if (d.get('slot') in ('neck', 'hair')) or (d.get('part') in ('neck', 'hair')):
+            neck_acc = f", the {d.get('slot', d.get('part'))} accessory clearly visible"
+            break
+    left_desc = ("Chest-up frontal portrait, face fills the frame, crisp focus on the eyes"
+                 + neck_acc + ".")
+
+    # —— 背面：resolvedDescription 的 backCue 已含 Node 的 defaultBackCue（头/衣/脚跟）
+    _BACK_LOCK = ("The head faces DIRECTLY AWAY from the camera: only the back of the head is "
+                  "visible - the hairstyle seen from behind and any hair ornaments seen from "
+                  "behind. The face is completely hidden: NO profile, NO cheek, NO nose, NO eye, "
+                  "NO chin visible, NOT turned to the side, NOT looking back over the shoulder. "
+                  "A pure 180-degree rear view, head and body both facing away.")
+    if back_en:
+        mid_back = (f"BACK view from directly behind: {back_en}. {_BACK_LOCK} "
+                    "No front-facing embroidery or ornaments appear on the back; only real back "
+                    "elements show.")
+    else:
+        mid_back = (f"BACK view from directly behind: the back of {hair_en} and of {top_en}, "
+                    f"the robe falling to {str((garment.get('bottom') or {}).get('en') or '')}. "
+                    f"{_BACK_LOCK} No front-facing embroidery or ornaments appear on the back; "
+                    f"only real back elements show.")
+
+    # —— 底部微距：从 resolvedDescription 的 details 派生（沿用旧白名单/鞋类剔除/pad 规则）
+    macro = _macro_from_details(details, top_en, str((garment.get('bottom') or {}).get('en') or ''))
+
+    texture, backdrop, _neg = look_layers(asset, oid)
+    style_suffix = compose_style_suffix(texture, backdrop) if texture else STYLE_SUFFIX
+    # 表情格/锚图：把写死的 neutral-gray 背景换成角色自己的 backdrop（画风全统一），
+    # 六格之间仍锁同一个背景，故彼此一致性不受影响；texture 决定质感（真人/动漫）。
+    if texture:
+        bg_desc = backdrop or 'a clean neutral seamless studio backdrop'
+        expr_prefix = (
+            "Use the uploaded reference image as the single identity source and keep exactly the same "
+            "person, face shape, bone structure, facial feature layout, hairline, hairstyle, hair "
+            "accessory, collar, chest accessories and clothing. Keep the same head-on frontal camera, "
+            "the same head-and-shoulders framing, the same soft even studio lighting and the same "
+            f"{bg_desc}. "
+        )
+        expr_suffix = (
+            " One single output is required: one portrait of one person, one head, one expression. "
+            f"Frame the shot tightly from the shoulders upward: only the head, neck and shoulders are "
+            f"in view. {texture} 8K detail."
+        )
+    else:
+        expr_prefix, expr_suffix = EXPR_AGENT_PREFIX, EXPR_AGENT_SUFFIX
+    return {
+        'identity': identity_full,
+        'identity_upper': identity_upper,
+        'identity_face': identity_face,
+        'left_desc': left_desc,
+        'macro': macro,
+        'mid_back': mid_back,
+        'skin_en': skin_en,
+        'resolved': True,
+        'style_suffix': style_suffix,
+        'expr_prefix': expr_prefix,
+        'expr_suffix': expr_suffix,
+    }
+
+
+def _macro_from_details(details, top_en, bottom_en):
+    """把 resolvedDescription 的 details 列表转成脱离人体的独立物件微距（六格，不足织物补）。
+    与旧 derive_spec 的微距段同规则：剔除鞋类、加时代锁、pad 循环补齐。
+    """
+    _FOOT_SLOTS = {'feet', 'foot', 'shoes', 'shoe', 'boots', 'boot', 'socks', 'sock',
+                   'footwear', 'legs', 'leg'}
+    _FOOT_RE = re.compile(
+        r'\b(shoes?|boots?|footwear|soles?|slippers?|sandals?|socks?|'
+        r'leather\s+(?:shoes?|boots?)|cloth[\s-]*soled\s+shoes?)\b', re.I)
+    _ERA_LOCK = (
+        " The object must strictly match the character's established costume era and style - "
+        "NO anachronistic modern objects, NO contemporary leather footwear, NO zippers, "
+        "NO plastic, NO printed logos, NO metal hardware from another period.")
+    macro = []
+    for d in details:
+        de = str(d.get('en') or '')
+        slot = str(d.get('slot') or d.get('part') or '').strip().lower()
+        if not de or slot in _FOOT_SLOTS or _FOOT_RE.search(de):
+            continue
+        macro.append(
+            f"Studio product photography of ONE DETACHED costume prop: {de}. "
+            f"The object lies alone on a plain gray surface, entirely removed from the body, "
+            f"shown as a standalone object. Absolutely NO skin, hair, face, neck, fingers, "
+            f"arm or torso - the object alone fills the frame.{_ERA_LOCK}")
+    pad = [
+        f"Extreme macro of the {top_en or 'robe'} fabric showing the woven texture and color" + _ERA_LOCK,
+        "Extreme macro of the robe back panel showing the woven ground weave" + _ERA_LOCK,
+        f"Extreme macro of the {bottom_en or 'trouser'} fabric showing the woven texture" + _ERA_LOCK,
+    ]
+    i = 0
+    while len(macro) < BOTTOM_CELLS and pad:
+        macro.append(pad[i % len(pad)]); i += 1
+    return macro[:BOTTOM_CELLS]
+
+
 # ---------------------------------------------------------------- 核心：从 asset.json 派生角色规格
-def derive_spec(asset):
+def derive_spec(asset, oid='default'):
     """把 character-refs 的 asset.json 转成本生成器需要的角色规格字典。
     返回字段：identity / identity_upper / identity_face / left_desc / macro(list) / mid_back。
+    优先消费 Node 落盘的 resolvedDescription（单一事实源）；缺则回退到等价旧派生。
     """
+    _resolved = _spec_from_resolved(asset, oid)
+    if _resolved is not None:
+        return _resolved
     layers = asset.get('layers', {})
     identity = layers.get('identity', {}) or {}
     face = layers.get('face', {}) or {}
@@ -414,4 +613,9 @@ def derive_spec(asset):
         'left_desc': left_desc,
         'macro': macro,
         'mid_back': mid_back,
+        'skin_en': str((layers.get('skin') or {}).get('en') or ''),
+        'resolved': False,
+        'style_suffix': STYLE_SUFFIX,   # 旧 asset 无 resolvedDescription：写死仙侠浅灰，零扰动
+        'expr_prefix': EXPR_AGENT_PREFIX,
+        'expr_suffix': EXPR_AGENT_SUFFIX,
     }

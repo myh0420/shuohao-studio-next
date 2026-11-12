@@ -8,7 +8,7 @@ import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import {
   ANCHOR, DEFAULT_LOOK, DEFAULT_TIER, DETAIL_SLOTS, SOURCES, VIEWS, allViews, anchorUsable, assetFromIntake, buildPrompt, confirmTable, confirmTableMarkdown, current,
-  human, intakeProblems, padDisplay, recordVersion, resolveLayers, resolveRefs, skinBand, staleCodes, staleReasons, staleText, tenViewRefs, viewsOfTier,
+  human, intakeProblems, padDisplay, recordVersion, resolveDescription, resolveLayers, resolveLookLayer, resolveRefs, skinBand, staleCodes, staleReasons, staleText, tenViewRefs, viewsOfTier,
 } from './core.mjs';
 import { recommendLook, subjectLookDescription, STYLE_NAMES, SUBJECT_TYPES } from './subject-look-mapping.mjs';
 import { BUILTIN, fmt, uiFor, uiTemplate } from './i18n.mjs';
@@ -86,6 +86,14 @@ async function genViews(assetPath, viewIds, opts) {
   const oid = opts.outfit;
   const outfit = asset.outfits[oid];
   if (!outfit) throw new Error(`没有造型 ${oid}`);
+  // 单一事实源：出图前先把「全量人物描述」写进 asset.json。Node front-full 与
+  // Python 十视图（composite/direct，后跑）读同一份，从根上消灭两套描述派生。
+  // 对所有造型都落，Python 读哪个 oid 都拿得到；只写变了的，避免无谓改写文件。
+  for (const key of Object.keys(asset.outfits)) {
+    const d = resolveDescription(asset, key);
+    if (d) asset.outfits[key].resolvedDescription = d;
+  }
+  writeJson(assetPath, asset);
   let failed = 0;
   for (const view of viewIds) {
     const isAnchor = view === ANCHOR;
@@ -352,6 +360,11 @@ const USAGE = `character-refs.mjs —— 角色参考图
   looks                                    列出画风预设
   look-template [预设]                     打印一个预设的画风层，改完存成文件用 --look 传入
   restyle <asset.json> --look 画风 [--outfit id]   给已有角色换画风；已有的图全部标过期
+  describe <asset.json> [--outfit id] [--write]
+                                          打印角色的「全量人物描述」（所有出图链路的唯一事实源：
+                                          身份/脸/发/身形/皮肤/服装全层/全部 details/backCue/画风三层 + hash）。
+                                          --write：把结果写进 asset.json 的 outfits[oid].resolvedDescription
+                                          （Python 十视图 composite/direct 优先读它，不传则读已存的）。
   prompt <asset.json> <视图> [--outfit id]  打印这张图的提示词、反向词、比例、参考图
   gen <asset.json> [<视图>... | --tier N]  出图；不给视图和档位 = 补齐默认的第二档（锚点、大头照、侧面、背面）；
                                            已有的视图再出一次就是新版本（重出）
@@ -540,13 +553,41 @@ async function main(argv) {
         const oldO = old.outfits?.[oid];
         if (oldO?.views) { o.views = oldO.views; o.upgrades = oldO.upgrades ?? []; }
       }
+      for (const key of Object.keys(fresh.outfits)) {
+        const d = resolveDescription(fresh, key);
+        if (d) fresh.outfits[key].resolvedDescription = d;
+      }
       writeJson(path, fresh);
       console.log(`✓ ${path}（已用新设定更新元数据，保留已生成视图；下一步重出图即生效）`);
       return;
     }
     mkdirSync(dir, { recursive: true });
-    writeJson(path, assetFromIntake(x, look));
+    const _fresh = assetFromIntake(x, look);
+    for (const key of Object.keys(_fresh.outfits)) {
+      const d = resolveDescription(_fresh, key);
+      if (d) _fresh.outfits[key].resolvedDescription = d;
+    }
+    writeJson(path, _fresh);
     console.log(`✓ ${path}（画风：${lookName(look)}）\n  下一步：gen ${path}（先出锚点，再出大头照、侧面、背面）`);
+    return;
+  }
+
+  if (cmd === 'describe') {
+    const [p] = posArgs(rest);
+    if (!p) throw new Error('用法：describe <asset.json> [--outfit id] [--write]');
+    const asset = readJson(p);
+    const d = resolveDescription(asset, oid);
+    if (!d) throw new Error(`没有造型 ${oid}`);
+    if (rest.includes('--write')) {
+      for (const key of Object.keys(asset.outfits)) {
+        const one = resolveDescription(asset, key);
+        if (one) asset.outfits[key].resolvedDescription = one;
+      }
+      writeJson(p, asset);
+      console.log(`✓ 已写入 ${p}（${Object.keys(asset.outfits).length} 个造型的 resolvedDescription）`);
+    } else {
+      console.log(JSON.stringify(d, null, 2));
+    }
     return;
   }
 

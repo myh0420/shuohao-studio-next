@@ -233,12 +233,14 @@ def build_tasks(spec):
     """产出 [(kind, filename, prompt, ratio), ...]，完全基于派生出的 spec，不写死任何角色。"""
     ident = spec['identity']
     ident_upper = spec['identity_upper']
+    # 画风层来自角色 look（单一事实源），旧 asset 回退到写死的 STYLE_SUFFIX；版式骨架不变。
+    style = spec.get('style_suffix') or STYLE_SUFFIX
     tasks = []
 
     # 左区大头照：用上半身身份 + 可见特征景别锁
     tasks.append(('left', 'left.png',
                   f"{LEFT_FRAMING} Portrait of {ident_upper}. {spec['left_desc']} "
-                  f"{STYLE_SUFFIX}",
+                  f"{style}",
                   CELL_RATIO['left']))
 
     # 中区全身三视图（mid3 使用派生出的背面描述）
@@ -246,7 +248,7 @@ def build_tasks(spec):
         if fname == 'mid3':
             desc = spec['mid_back']
         tasks.append(('mid', fname + '.png',
-                      f"Single framed shot, one person only. {ident} {desc} {STYLE_SUFFIX}",
+                      f"Single framed shot, one person only. {ident} {desc} {style}",
                       CELL_RATIO['mid']))
 
     # 右区六格表情：锚图驱动。expr1 = 锚图本身（不单独生成），expr2-6 以锚图为参考图。
@@ -255,17 +257,19 @@ def build_tasks(spec):
     # 正向短 prompt 实测表情明显更到位，且完全不提 grid/collage/duplicate heads。
     # 身份仍显式写明（族裔/年龄/性别/脸型/服装/发饰），与参考图双重锁定 ——
     # 只靠参考图时模型会把脸漂成另一个人（实测：左区亚裔、表情格漂成深目高鼻）。
+    expr_prefix = spec.get('expr_prefix') or EXPR_AGENT_PREFIX
+    expr_suffix = spec.get('expr_suffix') or EXPR_AGENT_SUFFIX
     for fname, desc in EXPR_CELLS:
         if desc is None:
             continue
         tasks.append(('expr', fname + '.png',
-                      f"{EXPR_AGENT_PREFIX}The subject is {spec['identity_face']}. "
-                      f"Change ONLY the facial expression to {desc}.{EXPR_AGENT_SUFFIX}",
+                      f"{expr_prefix}The subject is {spec['identity_face']}. "
+                      f"Change ONLY the facial expression to {desc}.{expr_suffix}",
                       CELL_RATIO['expr']))
 
     # 底部六格物品微距（已在 spec 里处理成「脱离人体的独立物件」）
     MACRO_SUFFIX = (". Absolutely NO skin, NO scalp, NO hair strands, NO face, NO neck, NO fingers, "
-                    "NO arm, NO torso, NO person - the object alone fills the frame. " + STYLE_SUFFIX)
+                    "NO arm, NO torso, NO person - the object alone fills the frame. " + style)
     for i, desc in enumerate(spec['macro'], 1):
         tasks.append(('macro', f'macro{i}.png', desc + MACRO_SUFFIX, CELL_RATIO['macro']))
     return tasks
@@ -500,15 +504,28 @@ def ensure_anchor(asset_dir, force, spec, ref_path=None):
         return anchor, 'skip'
     # 与 expr2-6 同款正向单输出 prompt（不堆 NEG 否定词）；纯文生图时不指代
     # 「uploaded reference image」，避免指向不存在的图。
-    _prefix = (EXPR_AGENT_PREFIX if ref_path else
-               "Use the following description as the single identity source and keep exactly the "
-               "same person, face shape, bone structure, facial feature layout, hairline, "
-               "hairstyle, hair accessory, collar and clothing. Keep the same head-on frontal "
-               "camera, head-and-shoulders framing, soft even studio lighting and clean neutral "
-               "gray seamless background. ")
+    # 画风全统一：背景句/质感从角色 look 派生（spec.expr_prefix/expr_suffix），
+    # 只替换指代源（reference image vs following description），六格与锚图仍锁同一背景。
+    _ep_prefix = spec.get('expr_prefix') or EXPR_AGENT_PREFIX
+    _ep_suffix = spec.get('expr_suffix') or EXPR_AGENT_SUFFIX
+    if ref_path:
+        _prefix = _ep_prefix
+    else:
+        # 纯文生图：only 把「uploaded reference image」指代换成「following description」，
+        # 背景句/质感照用角色同源画风，不另拆句，避免正则误伤。
+        _prefix = re.sub(r'the uploaded reference image', 'the following description',
+                         _ep_prefix, flags=re.I)
+    # 锚图尾句用 expr_suffix 的质感句（含角色 texture），去掉其中的取景/单输出约束
+    # （那些由本 prompt 自己的 One single output 句负责），只留「质感 …8K detail」。
+    _tail = 'Photorealistic cinematic portrait, 8K detail.'
+    # expr_suffix 形如 " One single output is required: ... {texture} 8K detail."
+    _sm = re.search(r'([^.]*?(?:portrait|photograph|render|illustration|cinematic|real photograph)[^.]*?8K detail\.)',
+                    _ep_suffix, re.I)
+    if _sm:
+        _tail = _sm.group(1).strip()
     prompt = (f"{_prefix}Portrait of {spec['identity_face']}. "
               f"{EXPR_ANCHOR_DESC} One single output is required: one portrait of one person, "
-              f"one head, one neutral expression. Photorealistic cinematic portrait, 8K detail.")
+              f"one head, one neutral expression. {_tail}")
     # 锚图是全表情区的参考源，也强制 agnes 直连：网关故障转移会让锚图身份漂移，
     # 漂移会经参考图传染给全部表情格（实测 expr5/6 走故障转移后发型/脸全变）。
     bk = None
@@ -917,9 +934,10 @@ def main():
     os.makedirs(asset_dir, exist_ok=True)
     char_name = asset.get('name', os.path.basename(os.path.dirname(asset_path)))
 
-    spec = derive_spec(asset)
+    spec = derive_spec(asset, oid)
     print(f'角色: {char_name}  | 身份(截前80字): {spec["identity"][:80]}...')
     print(f'  表情格精简身份: {spec["identity_face"][:80]}')
+    print(f'  人物描述来源: {"resolvedDescription（单一事实源）" if spec.get("resolved") else "旧派生（asset 无 resolvedDescription，零扰动）"}')
 
     tasks = build_tasks(spec)
     # 把 ⑥ 已确认的定妆图接进十视图参考链：

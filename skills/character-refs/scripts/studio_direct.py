@@ -56,7 +56,7 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from PIL import Image, ImageStat, ImageOps
 
 # 复用「成功逻辑」的规格派生与 profile 解析，保证与 composite 同源数据、同协议分流。
-from studio_tenview_spec import derive_spec, _en, _gender_noun, _ethnicity, _strip_smile
+from studio_tenview_spec import derive_spec, look_layers, _en, _gender_noun, _ethnicity, _strip_smile
 from studio_tenview import _resolve_image_backend, find_confirmed_view
 
 CANVAS_W, CANVAS_H = 1920, 1080
@@ -121,6 +121,24 @@ _STYLE_LINE = ("Realistic photographic character design with a subtle clean fini
                "— realistic fabric texture and lighting, NOT anime, NOT cartoon, NOT 3D render.")
 _SETTING_LINE = ("Seamless light grey / off-white studio backdrop, soft even studio lighting, "
                  "subtle soft floor shadow, clean character-catalogue composition.")
+
+
+def style_lines_for(asset, oid='default'):
+    """画风全统一：direct 的 STYLE/SETTING 两行从角色 look 派生（与 front-full/composite
+    同源的 texture + backdrop）。旧 asset 无 resolvedDescription / 无 look 时回落写死常量，
+    零扰动。版式骨架（ABSOLUTE_LAYOUT / ZONE_*）不在此列，一字不动。
+    """
+    outfit = (asset.get('outfits') or {}).get(oid) or {}
+    rd = outfit.get('resolvedDescription') or {}
+    look = rd.get('look') if isinstance(rd, dict) else None
+    texture, backdrop, neg = look_layers(asset, oid)
+    if not (rd and look and texture):
+        return _STYLE_LINE, _SETTING_LINE, ''
+    style_line = (f"{texture} Not anime, not cartoon, not 3D render."
+                  if look.get('medium') == 'photo' else texture)
+    setting_line = (f"{backdrop}, subtle soft floor shadow, clean character-catalogue composition."
+                    if backdrop else _SETTING_LINE)
+    return style_line, setting_line, neg
 
 # ---------------------------------------------------------------- 题材自适应 ERA 锁（2026-11-10）
 # 回归根因：上一轮为修「现代资产被禁 contemporary leather footwear / zippers」，把共享 spec 里
@@ -344,8 +362,10 @@ def _back_view_band4(asset):
               "NO hair lengthened beyond how this character wears it in the other panels.")
 
 
-def build_character_source(asset, spec):
-    """纯文本版的 <<<CHARACTER SOURCE>>> 段：8 个子段从 asset.json 动态生成。"""
+def build_character_source(asset, spec, oid='default'):
+    """纯文本版的 <<<CHARACTER SOURCE>>> 段：8 个子段从 asset.json 动态生成。
+    画风全统一：STYLE/SETTING 两行按角色 look 派生（与 front-full/composite 同源）。"""
+    _style_line, _setting_line, _ = style_lines_for(asset, oid)
     layers = asset.get('layers') or {}
     identity = layers.get('identity') or {}
     face = layers.get('face') or {}
@@ -365,7 +385,7 @@ def build_character_source(asset, spec):
     gender_phrase = ('an ' if _noun.startswith('old') else 'a ') + _noun
     # face/build 句末可能自带逗号或句号，统一收敛成一个句点，避免出现游离的 " ."
     desc = ' '.join(x.strip().strip('.,; ') for x in (_en(face), _en(build)) if x and x.strip())
-    subject = (f"SUBJECT: {gender_phrase} {age_phrase}, {desc}. {_STYLE_LINE}")
+    subject = (f"SUBJECT: {gender_phrase} {age_phrase}, {desc}. {_style_line}")
 
     # 发饰具体样式注入（纯文生图无参考图，必须文字锚定，否则六格发饰漂移）。
     # 回归坑：asset 的 hair 条目可能写的是「无发饰」(None / No visible / nothing)，
@@ -401,7 +421,9 @@ def build_character_source(asset, spec):
     back_en = _en(back)
     if back_en:
         parts.append(f"BACK VIEW CUE: {back_en}")
-    parts.append(f"SETTING: {_SETTING_LINE}")
+    parts.append(f"SETTING: {_setting_line}")
+    # 注：look.neg 是负面词，direct 整卡走单正向 prompt，没有独立负面词通道，
+    # 混进 CHARACTER SOURCE 会被当正面画出来（实测风险），故不注入。
     return "\n".join(parts)
 
 
@@ -647,14 +669,14 @@ def _accessory_suffix(asset):
     return (" " + " ".join(acc)) if acc else ""
 
 
-def build_prompt(asset, spec, mode):
+def build_prompt(asset, spec, mode, oid='default'):
     """拼出完整整卡 prompt。mode = 'img2img' | 'txtonly'。骨架一字不动，只填三个插槽。"""
     is_txt = mode == 'txtonly'
     blocks = []
     if is_txt:
         blocks.append(CARD_HEAD_TXT)
         blocks.append("<<<CHARACTER SOURCE — full written description of the character, "
-                      "replacing the reference image>>>\n" + build_character_source(asset, spec))
+                      "replacing the reference image>>>\n" + build_character_source(asset, spec, oid))
     else:
         blocks.append(CARD_HEAD_IMG)
     blocks.append(ABSOLUTE_LAYOUT)
@@ -940,7 +962,8 @@ def run_direct(asset_path, force=False, profile=None, outfit=None, attempts=3,
         print(f"ERR: 缺少 {profile or backend['engine']} 的 API Key（本机网关免 key）")
         return 1
 
-    spec = derive_spec(asset)
+    spec = derive_spec(asset, oid)
+    print(f"  人物描述来源: {'resolvedDescription（单一事实源）' if spec.get('resolved') else '旧派生（asset 无 resolvedDescription，零扰动）'}", flush=True)
     face_ref = find_confirmed_view(asset_dir, 'face-front')
     _mode_cn = {'img2img': '图生图', 'txtonly': '纯文本'}
     _step_label = ['①', '②']
@@ -968,7 +991,7 @@ def run_direct(asset_path, force=False, profile=None, outfit=None, attempts=3,
                             'problems': ['未找到 face-front 定妆图，跳过图生图']})
             print(f"{label} 图生图：未找到 face-front 定妆图，跳过", flush=True)
             continue
-        prompt = build_prompt(asset, spec, mode)
+        prompt = build_prompt(asset, spec, mode, oid)
         _head = ('带定妆图' if mode == 'img2img'
                  else '不传图，CHARACTER SOURCE 动态生成')
         print(f"{label} {_mode_cn[mode]}（{_head}，prompt {len(prompt)} 字符）", flush=True)
