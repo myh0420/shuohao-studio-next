@@ -43,10 +43,10 @@ def check(name, cond, detail=''):
 
 
 def node_describe(asset_obj, write=False):
-    """把 asset 写到临时文件，调 node describe 拿 Node 权威派生；write 时回写磁盘。"""
-    fd, path = tempfile.mkstemp(suffix='.json', dir=HERE)
-    os.close(fd)
-    try:
+    """把 asset 写到临时目录（系统级清理，Windows 下比单文件 remove 可靠），
+    调 node describe 拿 Node 权威派生；write 时回写磁盘并返回整份 asset。"""
+    with tempfile.TemporaryDirectory(prefix='resolved_consistency_') as tdir:
+        path = os.path.join(tdir, 'asset.json')
         with open(path, 'w', encoding='utf-8') as f:
             json.dump(asset_obj, f, ensure_ascii=False)
         cmd = [NODE, MJS, 'describe', path]
@@ -59,11 +59,6 @@ def node_describe(asset_obj, write=False):
             with open(path, 'r', encoding='utf-8') as f:
                 return json.load(f)
         return json.loads(r.stdout)
-    finally:
-        try:
-            os.remove(path)
-        except OSError:
-            pass
 
 
 def fixture(modern=False, with_overrides=False):
