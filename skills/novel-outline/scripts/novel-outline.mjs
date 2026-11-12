@@ -202,6 +202,60 @@ export function fixWarnings(outline) {
   return { outline, added };
 }
 
+/**
+ * 幂等修复「主场景上限」与「三人以上同框拆解方案」两门（G2 / G8）。
+ *
+ * 为什么需要它：gateReport 只诊断，LLM 生成大纲时常把「全剧只出现 1 次」的一次性
+ * 场景也标成 primary=true（schema 明明规定一次性场景 primary=false + reusePlan），
+ * 以及漏写多人群集的 crowdPlan —— 带病一路跑到分镜才在报告里看到红叉。本函数在
+ * ① 收尾、checkup 之前跑，把「能确定性纠正的标注错误」就地修掉，让门在下游之前就绿。
+ *
+ * 只改两处标注字段（scenes[].primary / episodes[].crowdPlan），不碰任何剧情文本、
+ * 不改 thresholds（不放宽门）、不编 variantOf（那是 art 层概念，这里造会污染场景图）。
+ * 幂等：重复执行不再改动。修不动的（如全是高频主场景仍超限）如实返回 unresolved，
+ * 交回 LLM 重切，绝不伪造通过。
+ */
+export function fixGates(outline) {
+  const th = thresholdsOf(outline);
+  const scenes = Array.isArray(outline?.scenes) ? outline.scenes : [];
+  const eps = Array.isArray(outline?.episodes) ? outline.episodes : [];
+  const demoted = [];
+  const crowdAdded = [];
+  const unresolved = [];
+
+  // ---- G2 scene-cap：把「用 1 次 + 已有 reusePlan」的伪主场景降级 ----
+  const sceneUse = new Map(scenes.map((s) => [s?.id, 0]));
+  for (const e of eps) for (const id of e?.sceneIds ?? []) if (sceneUse.has(id)) sceneUse.set(id, sceneUse.get(id) + 1);
+  let primaryN = scenes.filter((s) => s?.primary).length;
+  const cap = th.maxPrimaryScenes;
+  if (primaryN > cap) {
+    // 只降级确实满足「一次性场景」定义的：用 1 次 + 有复用方案。按 id 顺序，稳定可复现。
+    for (const s of scenes) {
+      if (primaryN <= cap) break;
+      if (s?.primary === true && sceneUse.get(s.id) === 1 && thText(s.reusePlan)) {
+        s.primary = false;
+        primaryN -= 1;
+        demoted.push({ id: s.id, name: s.name ?? s.id });
+      }
+    }
+    if (primaryN > cap) {
+      unresolved.push(`主场景 ${primaryN} 个仍超上限 ${cap}（剩余均为跨集高频场景，需 LLM 合并/砍场景，脚本不臆造变体）`);
+    }
+  }
+
+  // ---- G8 crowd-plan：给多人群集补一条客观拆解方案（不编剧情）----
+  for (const e of eps) {
+    if (!e || typeof e !== 'object') continue;
+    const n = e?.characterIds?.length ?? 0;
+    if (n < 3 || thText(e.crowdPlan)) continue;
+    // 复述人数这个客观事实 + 通用拆解手法，符合 episode-pass.md「分处两场/分场拍」的许可写法。
+    e.crowdPlan = `本集出场 ${n} 人：按分场拍处理，能用正反打、过肩与背影分摊的就不凑同框全景；若需同框，先分组错峰入场并区分着装站位，避免多人崩脸。`;
+    crowdAdded.push({ ep: e.ep, n });
+  }
+
+  return { outline, demoted, crowdAdded, unresolved };
+}
+
 export function gateReport(outline) {
   const th = thresholdsOf(outline);
   const gates = [];
@@ -1590,6 +1644,8 @@ const USAGE = `novel-outline.mjs — novel-outline skill 的确定性工具
                                       stage: skeleton / beats / full（默认 full）
   checkup <outline.json>              体检模式：只打印质量门 ✓/✗，有未过项 exit 1
   fix-warnings <outline.json>         自动把扫到的生成难点补登进该集 warnings（写回文件）
+  fix-gates <outline.json>            幂等修两门标注：一次性场景降 primary、多人群集补 crowdPlan（写回文件）
+                                      只纠正确定性标注错误，不放宽阈值、不造变体；修不动的如实报告
   render <outline.json> [--html|--md] 渲染大纲报告到 stdout（默认 --md）
          [--lang zh|en]               报告界面语言：--lang 优先，其次 outline.json 的
                                       lang 字段，默认 zh；数据内容不翻译
@@ -1670,6 +1726,22 @@ function main(argv) {
     } else {
       console.log('生成难点预警清单已完整，无需补登');
     }
+    return;
+  }
+
+  if (cmd === 'fix-gates') {
+    const [path] = rest;
+    if (!path) throw new Error('用法：fix-gates <outline.json>');
+    const outline = readJson(path);
+    const { demoted, crowdAdded, unresolved } = fixGates(outline);
+    if (demoted.length || crowdAdded.length) {
+      writeFileSync(resolve(path), `${JSON.stringify(outline, null, 2)}\n`, 'utf8');
+    }
+    const bits = [];
+    if (demoted.length) bits.push(`主场景降级 ${demoted.length} 个：${demoted.map((d) => `${d.name}（一次性场景，改用复用方案）`).join('、')}`);
+    if (crowdAdded.length) bits.push(`补登拆解方案 ${crowdAdded.length} 集：第 ${crowdAdded.map((c) => `${c.ep}集(${c.n}人)`).join('、')}`);
+    if (unresolved.length) bits.push(`未自动修复：${unresolved.join('；')}`);
+    console.log(bits.length ? `fix-gates：${bits.join('；')}` : 'fix-gates：两门标注已合规，无需修复');
     return;
   }
 

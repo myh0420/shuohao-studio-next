@@ -261,11 +261,14 @@ def _S1_outline(ctx):
                           "stderr": str(_te)[:160]})
             _notify()
 
-    # ── 统一收尾：三条分支都做「自动补登生成难点 → 体检」。
+    # ── 统一收尾：三条分支都做「自动补登生成难点 → 修两门标注 → 体检」。
     #    关键词规则由 novel-outline.mjs 的 RISK_PATTERNS 单一维护，Python 不复刻；
+    #    fix-gates 幂等纠正「一次性场景误标 primary / 多人群集漏写 crowdPlan」（确定性标注错误，
+    #    不放宽阈值、不造变体、不碰剧情），避免带病一路跑到分镜才在报告里看到红叉；
     #    checkup 有未过项时 run(strict=False) 记 warn，任务详情的告警里能看见。
     if outline_file.exists():
         run("①生成难点预警", [NODE, str(_mjs), "fix-warnings", str(outline_file)], strict=False)
+        run("①大纲标注修复", [NODE, str(_mjs), "fix-gates", str(outline_file)], strict=False)
         run("①大纲校验", [NODE, str(_mjs), "checkup", str(outline_file)], strict=False)
 
     ctx.episodes_n = episodes_n

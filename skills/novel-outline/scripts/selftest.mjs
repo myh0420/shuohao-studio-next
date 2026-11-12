@@ -17,6 +17,7 @@ import {
   chunkVolumes,
   computeAssets,
   detectChapters,
+  fixGates,
   fmtEps,
   gateReport,
   primarySceneCap,
@@ -232,6 +233,80 @@ eq(primarySceneCap(undefined), 8, '没有集数信息给居中值 8');
   o.params.thresholds = { maxPrimaryScenes: 3 };
   o.params.episodes = 60;
   ok(!gate(o, 'scene-cap').ok, '显式覆盖优先于动态值——收紧也一样');
+}
+
+// fixGates —— ① 收尾幂等修两门（scene-cap / crowd-plan），不改剧情、不放宽阈值、不造变体
+{
+  // 复刻《门没锁》的真实病征：6 场景全 primary，其中 3 个只出现 1 次；5 集群集缺 crowdPlan
+  const o = clone();
+  o.params.episodes = 10; // 上限 5
+  o.scenes = [
+    { id: 'S01', name: '主景', primary: true, reusePlan: '贯穿全剧' },
+    { id: 'S02', name: '一次性A', primary: true, reusePlan: '复用主景改时段' },
+    { id: 'S03', name: '一次性B', primary: true, reusePlan: '复用主景改天气' },
+    { id: 'S04', name: '一次性C', primary: true, reusePlan: '复用主景换机位' },
+    { id: 'S05', name: '高频', primary: true },
+    { id: 'S06', name: '高频2', primary: true },
+  ];
+  const epText = (e) => [e.synopsis, e.hook, e.suspense].join('|');
+  const mk = (ep, sceneIds, characterIds) => ({ ep, synopsis: `梗概${ep}`, hook: `钩${ep}`, suspense: `悬${ep}`, sceneIds, characterIds, propIds: [], warnings: [] });
+  o.episodes = [
+    mk(1, ['S01', 'S02'], ['C01']),
+    mk(2, ['S01'], ['C01', 'C02', 'C04']),   // 3 人缺方案
+    mk(3, ['S03'], ['C01', 'C02']),
+    mk(4, ['S05'], ['C01']),
+    mk(5, ['S01', 'S05'], ['C01', 'C02', 'C04']), // 3 人缺方案
+    mk(6, ['S06'], ['C01']),
+    mk(7, ['S01'], ['C01']),
+    mk(8, ['S06'], ['C01', 'C02', 'C03', 'C04']),
+    mk(9, ['S05'], ['C01', 'C02', 'C04', 'C05']),
+    mk(10, ['S01'], ['C01', 'C02', 'C03', 'C04', 'C05', 'C06']),
+  ];
+  const textBefore = o.episodes.map(epText).join('\n');
+  const idsBefore = JSON.stringify(o.episodes.map((e) => [e.sceneIds, e.characterIds]));
+  ok(!gate(o, 'scene-cap').ok && !gate(o, 'crowd-plan').ok, '修复前两门确实红');
+
+  const r = fixGates(o);
+  eq(r.demoted.length, 1, '降级 1 个一次性场景即可达标（6→5，改到刚好不超）');
+  eq(r.crowdAdded.length, 5, '5 集群集补了拆解方案');
+  eq(r.unresolved.length, 0, '无修不动项');
+  ok(gate(o, 'scene-cap').ok && gate(o, 'crowd-plan').ok, '修复后两门全绿');
+  eq(o.episodes.map(epText).join('\n'), textBefore, '剧情文本逐字未改');
+  eq(JSON.stringify(o.episodes.map((e) => [e.sceneIds, e.characterIds])), idsBefore, 'sceneIds/characterIds 引用未改');
+  ok(o.scenes.find((s) => s.id === 'S02').primary === false, '被降级的场景 primary=false');
+  ok(o.scenes.find((s) => s.id === 'S02').reusePlan, '被降级的场景仍保留 reusePlan');
+  ok(!('variantOf' in o.scenes.find((s) => s.id === 'S02')), '不臆造 variantOf（art 层概念）');
+  ok(o.scenes.filter((s) => s.primary).every((s) => s.id !== 'S02'), '降级场景不再计入主场景');
+  ok(o.episodes.every((e) => (e.characterIds?.length ?? 0) < 3 || (e.crowdPlan || '').trim()), '所有多人群集都有 crowdPlan');
+  ok(o.episodes.find((e) => e.ep === 2).crowdPlan.includes('3 人'), '兜底方案复述了客观人数');
+  ok(o.params.thresholds === undefined || o.params.thresholds.maxPrimaryScenes === undefined, '不放宽/改写 maxPrimaryScenes 阈值');
+
+  const r2 = fixGates(o);
+  eq(r2.demoted.length + r2.crowdAdded.length, 0, '二次执行零改动（幂等）');
+  ok(gate(o, 'scene-cap').ok && gate(o, 'crowd-plan').ok, '幂等后仍全绿');
+}
+
+{
+  // 修不动：全是跨集高频主场景、无一次性场景可降 → 如实报 unresolved，不伪造、不硬砍
+  const o = clone();
+  o.params.episodes = 6; // 上限 5
+  o.scenes = Array.from({ length: 7 }, (_, i) => ({ id: `S0${i + 1}`, name: `高频${i + 1}`, primary: true }));
+  o.episodes = Array.from({ length: 6 }, (_, i) => ({ ep: i + 1, synopsis: 'x', hook: 'y', suspense: 'z', sceneIds: ['S01', 'S02', 'S03', 'S04', 'S05', 'S06', 'S07'], characterIds: ['C01'], propIds: [], warnings: [] }));
+  const r = fixGates(o);
+  eq(r.demoted.length, 0, '没有一次性场景可降时不乱降级');
+  eq(r.unresolved.length, 1, '如实回报 1 条修不动项');
+  ok(r.unresolved[0].includes('超上限'), 'unresolved 说明超限原因');
+  ok(o.scenes.every((s) => s.primary), '修不动时保持原样，不伪造通过');
+  ok(!gate(o, 'scene-cap').ok, '门仍红——把决定权交回 LLM 重切，而非掩盖');
+}
+
+{
+  // 已合规数据零改动
+  const o = clone();
+  const before = JSON.stringify(o);
+  const r = fixGates(o);
+  eq(r.demoted.length + r.crowdAdded.length + r.unresolved.length, 0, '合规数据零修复');
+  eq(JSON.stringify(o), before, '合规数据完全不被改写');
 }
 
 // G3 一次性场景没有规避方案
