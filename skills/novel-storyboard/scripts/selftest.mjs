@@ -4,7 +4,8 @@
 // 证明它真的会拦，不是一个永远为真的假测试。
 
 import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
+import { mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import {
@@ -16,6 +17,7 @@ import {
   SHOT_SIZES,
   computeStats,
   cutStarts,
+  detectUpstream,
   expandScript,
   GATE_LOG,
   gateLogEntries,
@@ -1203,4 +1205,44 @@ ok(html.includes('老周'), 'html 里 ID 换成名字');
   ok(renderMarkdown(doc, CTX).includes('| ots-shot-reverse |'), '不挂卡库时配方列退回裸 id');
   ok(renderMarkdown(FIXTURE, CTX).includes('| — |'), '没引用配方的切在配方列写 —');
 }
+/* ---------------- 上游自动探测（消除「未检」灰区） ---------------- */
+// 造一个最小 run 目录，验证按约定能命中各上游；临时目录，测完删除，不碰任何真实 run。
+{
+  const root = mkdtempSync(join(tmpdir(), 'sb-detect-'));
+  try {
+    for (const d of ['storyboard', 'script', 'outline', 'characters', 'cast/阿甲/default']) {
+      mkdirSync(join(root, d), { recursive: true });
+    }
+    writeFileSync(join(root, 'storyboard/board.json'), '{}');
+    writeFileSync(join(root, 'script/script.json'), '{}');
+    writeFileSync(join(root, 'outline/outline.json'), '{}');
+    writeFileSync(join(root, 'characters/cast.json'), '{}');
+    writeFileSync(join(root, 'cast/阿甲/asset.json'), JSON.stringify({ name: '阿甲' }));
+    writeFileSync(join(root, 'cast/阿甲/default/ten-view.v1.png'), 'fake');
+
+    const d = detectUpstream(join(root, 'storyboard/board.json'));
+    ok(d.script && d.script.endsWith(join('script', 'script.json')), '探测：script/script.json 命中');
+    ok(d.outline && d.outline.endsWith(join('outline', 'outline.json')), '探测：outline/outline.json 命中');
+    ok(d.cast && d.cast.endsWith(join('characters', 'cast.json')), '探测：characters/cast.json 命中（人名表）');
+    ok(d.charRefsRoot && d.charRefsRoot.endsWith('cast'), '探测：cast/ 命中（十视图圣经卡根）');
+    // 没造 art/art.json，应为 null（探测不到就留空，不伪造）
+    ok(d.art === null, '探测：缺 art.json → null，零扰动');
+    ok(typeof d.shots === 'string' || d.shots === null, '探测：卡库字段要么是真实目录要么是 null');
+
+    // 空目录：一个都探不到，全 null——不能抛、不能造路径
+    const empty = mkdtempSync(join(tmpdir(), 'sb-detect-empty-'));
+    try {
+      writeFileSync(join(empty, 'board.json'), '{}');
+      const e = detectUpstream(join(empty, 'board.json'));
+      for (const k of ['script', 'outline', 'cast', 'art', 'charRefsRoot']) {
+        ok(e[k] === null, `空 run 探测：${k} 为 null（不臆造上游）`);
+      }
+    } finally { rmSync(empty, { recursive: true, force: true }); }
+
+    // 无 board 路径：直接返回全 null，不抛
+    const n = detectUpstream(null);
+    ok(Object.values(n).every((v) => v === null), '没给 board 路径：全 null，不抛异常');
+  } finally { rmSync(root, { recursive: true, force: true }); }
+}
+
 console.log(`✓ ${passed} 项自测全部通过`);

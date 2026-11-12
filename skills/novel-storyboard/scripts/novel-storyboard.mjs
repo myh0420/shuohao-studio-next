@@ -2221,7 +2221,7 @@ const USAGE = `novel-storyboard.mjs — novel-storyboard skill 的确定性工�
            [--outline] [--cast] [--art] [--char-refs <目录>]   outline/cast 查提示词人名；art 只管显示名字；char-refs 接十视图圣经卡
            [--shots <卡片目录>]                挂载镜头配方卡库，开 shot-recipe 门（不给就跳过）
   checkup <sb.json> --script <script.json>    只打印质量门 ✓/✗，有未过项 exit 1
-          [--shots <卡片目录>]
+          [--shots <卡片目录>] [--fix]        --fix：配方门不过时自动幂等修补并写回，用修后的重检
   render <sb.json> --script <script.json>     渲染报告到 stdout（默认 --md）
          [--html|--md] [--outline] [--art]
          [--frames <dir>]                     分镜图目录，找 <dir>/<段号>/f<切序>.png（默认当前目录）
@@ -2242,6 +2242,21 @@ const USAGE = `novel-storyboard.mjs — novel-storyboard skill 的确定性工�
   recipe-index --shots <卡片目录>          输出配方卡紧凑索引（JSON，只含 kind: recipe）
   fix-recipes <sb.json> --shots <目录>    幂等修补配方引用并写回：白名单 / 连排降级 / 中文必备短语补全
   slug <name>                                 剧名转安全文件名
+
+上游自动探测（消除「未检」灰区）
+  validate / checkup / render / export 只要给了 <sb.json>，就会按 run 目录约定
+  自动探测同批产出：script/script.json、outline/outline.json、characters/cast.json、
+  art/art.json、cast/<角色>/default/ten-view.vN.png（十视图）、以及同仓的
+  shot-recipes/references/cards（配方卡库）。显式传的参数一律优先；探测不到就
+  保持「未检」原样。目的：让所有能检的门真的检，不再因为调用方漏传参数而 ⊘ 跳过
+  ——未检的门进不了「检验→不过→自动修」闭环，等于把问题藏起来。
+  设 SHUOHAO_SB_AUTODETECT=0 可整体关闭探测，回到纯显式参数行为。
+
+检验不过就自动修（checkup / validate --fix）
+  配方门（shot-recipe）有确定性修复端：--fix 会在检出该门不过时自动清非法引用、
+  补中文必备短语、连排不足整组降级，原子写回后用修后的分镜重检。只修配方门；
+  时长／覆盖／台词／构图等 LLM 生成门修不动也不伪造，保留 ✗ 交回重切。
+  默认只读，只有显式 --fix 才写盘（报告渲染永远只读，不动旧 run）。
 
 validate 与 checkup 每次都会把门的结果追加到当前目录的 .gates.jsonl。
 积累几十次之后跑 stats，就知道模型最常违反哪条规则——那条规则的措辞该改。
@@ -2270,24 +2285,101 @@ function loadShots(dir) {
   return cards;
 }
 
-function loadCtx(rest) {
-  const get = (name) => {
-    const path = flag(rest, name);
+/**
+ * 从 board.json 所在的 run 目录，按约定探测同批产出的上游文件。
+ *
+ * 为什么需要：分镜有几道「可选挂载」的门（shot-recipe 要 --shots、char-refs 要
+ * --char-refs、prompt-no-names 要 --outline/--cast）。调用方漏传任何一个，门就
+ * 显示 ⊘ 未检——而**未检的门进不了「检验→不过→自动修」的闭环**：不判不过、
+ * 也不触发修复，等于把问题藏起来。报告合成器与独立报告曾各漏一半参数，
+ * 同一份分镜在两处报告里出现不同的 ⊘，就是这么来的。
+ *
+ * 这里让 skill 自己按 run 目录约定兜底探测：只要给了 board 路径，就把能找到的
+ * 上游自动挂上，所有入口（根报告/独立报告/手动 checkup）行为一致。
+ * 零扰动原则：调用方显式给的参数一律优先；探测不到的保持「未检」原样。
+ *
+ * @returns {{script,outline,cast,art,charRefsRoot,shots}} 只含探测到的路径，未找到为 null
+ */
+export function detectUpstream(boardPath) {
+  const none = { script: null, outline: null, cast: null, art: null, charRefsRoot: null, shots: null };
+  if (!boardPath) return none;
+  let runDir;
+  try { runDir = dirname(resolve(boardPath)); } catch { return none; }
+  // board 固定在 <run>/storyboard/board.json；也兼容直接放在 <run>/ 下的历史布局
+  const roots = [runDir, dirname(runDir)];
+  const first = (...rel) => {
+    for (const r of roots) for (const x of rel) {
+      const p = join(r, x);
+      try { if (existsSync(p)) return p; } catch { /* ignore */ }
+    }
+    return null;
+  };
+  const out = {
+    script: first('script.json', 'script/script.json'),
+    outline: first('outline.json', 'outline/outline.json'),
+    cast: first('cast.json', 'characters/cast.json', 'cast/cast.json'),
+    art: first('art.json', 'art/art.json'),
+    charRefsRoot: first('cast', 'ten-views', 'character-refs'),
+    shots: null,
+  };
+  // 卡库：优先环境变量覆盖，其次从 skill 自身位置推导
+  // scripts/ 在 <skills>/novel-storyboard/scripts/，卡库在 <skills>/shot-recipes/references/cards
+  const shotCandidates = [
+    process.env.SHUOHAO_SHOT_RECIPES_DIR,
+    join(dirname(fileURLToPath(import.meta.url)), '..', '..', 'shot-recipes', 'references', 'cards'),
+  ].filter(Boolean);
+  for (const d of shotCandidates) {
+    try {
+      if (existsSync(d) && readdirSync(d).some((f) => /\.md$/i.test(f))) { out.shots = d; break; }
+    } catch { /* ignore */ }
+  }
+  return out;
+}
+
+/** loadCtx：显式参数优先；缺的上游按 run 目录约定自动探测补齐。 */
+function loadCtx(rest, boardPath = null) {
+  const explicit = (name) => flag(rest, name);
+  const probing = boardPath && process.env.SHUOHAO_SB_AUTODETECT?.trim().toLowerCase() !== '0';
+  const found = probing ? detectUpstream(boardPath) : {};
+  const get = (name, detected) => {
+    const path = explicit(name) ?? detected;
     return path ? readJson(path) : null;
   };
-  const shots = flag(rest, '--shots');
+  const shots = explicit('--shots') ?? found.shots;
   // Seedance 的全局约束：一行一条，行首编号可有可无（程序会重新编号）
-  const cons = flag(rest, '--constraints');
+  const cons = explicit('--constraints');
   const constraints = cons
     ? readFileSync(resolve(cons), 'utf8').split('\n').map((l) => l.trim().replace(/^\d+\s*[.、)）]\s*/, '')).filter(Boolean)
     : [];
-  const charRefsRoot = flag(rest, '--char-refs');
+  const charRefsRoot = explicit('--char-refs') ?? found.charRefsRoot;
+  // 显式 --shots 解析失败照旧抛错（用户明确要求挂）；探测来的卡库解析失败则
+  // 静默回落成「未挂」——自动探测是增强项，绝不能把报告渲染整条链搞崩。
+  let recipes = null;
+  if (shots) {
+    try { recipes = loadShots(shots); }
+    catch (e) {
+      if (explicit('--shots')) throw e;
+      console.error(`⚠️ 自动探测到卡库 ${shots} 但读不出卡片，按未挂载处理：${e.message}`);
+    }
+  }
   return {
-    script: get('--script'), outline: get('--outline'), cast: get('--cast'), art: get('--art'),
+    script: get('--script', found.script),
+    outline: get('--outline', found.outline),
+    cast: get('--cast', found.cast),
+    art: get('--art', found.art),
     charRefsRoot,
     charRefs: loadCharRefs(charRefsRoot),
-    recipes: shots ? loadShots(shots) : null,
+    recipes,
     constraints,
+    // 标记哪些是探测来的，供报告/checkup 顶部说明，避免「为什么没传却检了」的困惑
+    autodetected: {
+      script: !explicit('--script') && !!found.script,
+      outline: !explicit('--outline') && !!found.outline,
+      cast: !explicit('--cast') && !!found.cast,
+      art: !explicit('--art') && !!found.art,
+      charRefs: !explicit('--char-refs') && !!found.charRefsRoot,
+      shots: !explicit('--shots') && !!found.shots,
+    },
   };
 }
 
@@ -2352,9 +2444,35 @@ async function main(argv) {
     const [path] = rest;
     if (!path) throw new Error(`用法：${cmd} <storyboard.json> --script <script.json> [--outline] [--cast]`);
     const board = readJson(path);
-    const ctx = loadCtx(rest);
+    const ctx = loadCtx(rest, path);
     if (!ctx.script) throw new Error('分镜离开剧本没有意义——必须给 --script <script.json>');
     if (!ctx.outline && !ctx.cast) console.error('⚠️ 没给 --outline / --cast，跳过提示词人名检查');
+
+    // ── 「检验不过就自动修」显式开关 ──────────────────────────────
+    // 生成链（board.py::_validate_board）在 validate 前已经常驻跑 fix-recipes；
+    // 这里给手动 checkup / recut 一个同样的自愈入口。默认只读——写回只发生在
+    // 显式 --fix 时，避免报告渲染或体检旧 run 产生副作用（旧 run 不动红线）。
+    // 只修「有确定性修复端」的配方门；时长/覆盖/台词/构图这些 LLM 生成门
+    // 修不动、也绝不伪造，如实保留 ✗ 交回重切。
+    if (rest.includes('--fix')) {
+      if (!ctx.recipes) {
+        console.error('⚠️ --fix 需要可用的配方卡库（--shots 或同 run 自动探测），当前未挂载，配方门无法自愈');
+      } else {
+        const pre = gateReport(board, ctx).find((g) => g.id === 'shot-recipe');
+        if (pre && !pre.ok) {
+          const r = fixRecipes(board, ctx.recipes);   // 原地改 board
+          if (r.changes.length) {
+            const file = resolve(path);
+            const tmp = `${file}.fix-gates.tmp`;
+            writeFileSync(tmp, `${JSON.stringify(r.doc, null, 2)}\n`, 'utf8');
+            renameSync(tmp, file);
+            console.error(`🔧 配方门自动修复并写回 ${basename(file)}：${r.refs} 处引用 · 补 ${r.added.length} 处短语 · 降级 ${r.dropped.length} 处`);
+            for (const c of r.changes.slice(0, 12)) console.error(`   · ${c}`);
+            if (r.changes.length > 12) console.error(`   … 其余 ${r.changes.length - 12} 处省略`);
+          }
+        }
+      }
+    }
 
     // 门的结果追加到 .gates.jsonl——validate 与 checkup 都记，
     // 这样「跑过多少次」这个分母才是全的
@@ -2369,6 +2487,14 @@ async function main(argv) {
     if (cmd === 'checkup') {
       const gates = gateReport(board, ctx);
       logGates(gates);
+      // 说明哪些上游是同 run 目录自动探测补齐的——让「没传参数却真检了」有据可查，
+      // 而不是凭空变绿。走 stderr，不改 stdout 的门列表契约。
+      const ad = ctx.autodetected ?? {};
+      const adNames = Object.entries(ad).filter(([, v]) => v).map(([k]) => ({
+        script: '剧本', outline: '大纲', cast: '角色表', art: '美术',
+        charRefs: '十视图卡', shots: '配方卡库',
+      }[k])).filter(Boolean);
+      if (adNames.length) console.error(`ⓘ 已从同 run 目录自动探测并挂载上游：${adNames.join('、')}（显式参数优先；SHUOHAO_SB_AUTODETECT=0 可关闭）`);
       for (const g of gates) console.log(`${g.skipped ? '⊘' : g.ok ? '✓' : '✗'} ${g.label}${g.detail ? ` — ${g.detail}` : ''}`);
       const failedN = gates.filter((g) => !g.ok).length;
       const skippedN = gates.filter((g) => g.skipped).length;
@@ -2411,7 +2537,7 @@ async function main(argv) {
     const [path] = rest;
     if (!path) throw new Error('用法：render <storyboard.json> --script <script.json> [--html|--md] [--lang zh|en] [--outline] [--art]');
     const board = readJson(path);
-    const ctx = loadCtx(rest);
+    const ctx = loadCtx(rest, path);
     if (!ctx.script) throw new Error('分镜离开剧本没有意义——必须给 --script <script.json>');
     // 界面语言：--lang > JSON 顶层 lang 字段 > 'zh'（后两级在渲染器里兜底）
     const langFlag = flag(rest, '--lang');
@@ -2484,7 +2610,7 @@ async function main(argv) {
     const [path] = rest;
     if (!path) throw new Error('用法：export <storyboard.json> --script <script.json> [--protocol h3|seedance] [--out h3] [--frames <dir>] [--images <dir>]');
     const board = readJson(path);
-    const ctx = loadCtx(rest);
+    const ctx = loadCtx(rest, path);
     if (!ctx.script) throw new Error('分镜离开剧本没有意义——必须给 --script <script.json>');
     const dir = flag(rest, '--out', '.');
     const protocol = flag(rest, '--protocol', 'h3');
