@@ -2337,32 +2337,42 @@ def _trim_script_agnes(script_file, problems, cfg, spec):
     except Exception as e:
         return False, f"读取 script.json 失败: {e}"
 
-    need = "\n".join(
-        f"- 第 {p['ep']} 集：现在估 {p['est']} 秒 / 目标 {p['target']} 秒，超出 {p['over']} 秒"
-        for p in problems)
-    # 每集开头给一份「场次 → 节拍下标」清单，避免模型数错位置
+    # 逐集算配额（旧 bug：用 max(over) 对多集一刀切 → 模型按最大那集的数全局乱删，
+    # 实测 86 拍全砸在别的集、没命中最省事的超标集）。现在每集自己算、只列超标集。
+    # 模型一般只删掉要求的 6~7 成，故按 1.5 倍向上取整多要一点，少删下轮补、多删落欠时长有补拍兜底。
+    quota = {}
+    need_lines = []
+    for p in problems:
+        k = int(round(float(p['over']) / 2.5 * 1.5)) + 1
+        quota[int(p['ep'])] = k
+        need_lines.append(
+            f"- 第 {p['ep']} 集：现估 {p['est']} 秒 / 目标 {p['target']} 秒，超上限 {p['over']} 秒 → **本集最多删 {k} 拍**（只删这一集，别动其它集）")
+    need = "\n".join(need_lines)
+    total_cap = sum(quota.values())
+
+    # 只给超标集的场次清单——达标集/欠时集一律不列，从源头杜绝删错集。
     index_lines = []
     for ep in script.get("episodes") or []:
+        ep_no = int(ep.get("ep", -1))
+        if ep_no not in quota:
+            continue
         for si, sc in enumerate(ep.get("scenes") or []):
             flow = sc.get("flow") or []
             sidx = si + 1
             index_lines.append(
-                f"第 {ep.get('ep')} 集 场次序号{sidx}({sc.get('sceneId')})：共 {len(flow)} 拍，下标 0~{max(0, len(flow) - 1)} —— "
+                f"第 {ep_no} 集 场次序号{sidx}({sc.get('sceneId')})：共 {len(flow)} 拍，下标 0~{max(0, len(flow) - 1)} —— "
                 + " / ".join((b.get("action") or b.get("line") or "")[:14] for b in flow)[:400])
     index_txt = "\n".join(index_lines)
-    # 模型通常不会如数全删（实测只删掉要求的 6~7 成），这里按比例多要一些；
-    # 少删了下一轮再来，多删了会落到「欠时长」，闭环里还有补拍兜底。
-    need_beats = int(round(max(p['over'] for p in problems) / 2.5 * 1.5)) + 2
 
-    prompt = f"""你写的短剧剧本有几集写太长了，需要删掉一部分动作节拍。
+    prompt = f"""你写的短剧剧本有 {len(quota)} 集写太长了，需要各删一小部分动作节拍。
 
-超出情况：
+超出情况（**逐集独立，删够本集就停**）：
 {need}
 
 估时口径：动作节拍约 2.5 秒/拍，台词约 4.5 字/秒（每字约 0.22 秒）。
-所以要删掉大约 {need_beats} 拍动作节拍。
+全剧合计最多删 {total_cap} 拍；每集上限见上，宁可少删也不要删过头——少删下一轮再补，多删会掉进「欠时长」要另行补拍。
 
-下面是当前剧本的「场次 → 节拍下标」清单：
+下面是**仅超标集**的「场次 → 节拍下标」清单（没列出来的集达标或偏短，一个字都不许删）：
 {index_txt}
 
 只输出要**删除**的节拍，严格 JSON，不要 Markdown 围栏、不要解释。结构：
@@ -2375,11 +2385,12 @@ def _trim_script_agnes(script_file, problems, cfg, spec):
 ```
 
 硬规则：
-1. beatIndex 用 **0 开始的数组下标**（第一拍是 0）
-2. ep、sceneId、sceneIndex 照抄上面的清单（sceneIndex 是该场在集内的 1-based 序号，同集重复 sceneId 时用来区分不同场次），不要新造
-3. 只删**动作**节拍（action），不要删台词节拍——台词是信息，动作重复才是冗余
-4. 绝对不要删每一集的最后一拍（那是悬念收尾）和第一拍（那是钩子具象）
-5. 优先删同义反复的环境描写、重复的位置移动这一类没有信息增量的动作"""
+1. **只处理上面列出的超标集；每集删除拍数 ≤ 该集「最多删 N 拍」；不删没列出的集**
+2. beatIndex 用 **0 开始的数组下标**（第一拍是 0）
+3. ep、sceneId、sceneIndex 照抄上面的清单（sceneIndex 是该场在集内的 1-based 序号，同集重复 sceneId 时用来区分不同场次），不要新造
+4. 只删**动作**节拍（action），不要删台词节拍——台词是信息，动作重复才是冗余
+5. 绝对不要删每一集的第一拍（钩子具象）、最后一集的最后一拍（悬念收尾），以及每场只删得剩下的那一个动作（每场至少一个动作）
+6. 优先删同义反复的环境描写、重复的位置移动这一类没有信息增量的动作；带情绪反应（抬头/眼神/眼眶/皱眉）与关键道具动作的拍尽量留"""
 
     try:
         content = _call_agnes_text(prompt, cfg, spec)
@@ -2397,6 +2408,7 @@ def _trim_script_agnes(script_file, problems, cfg, spec):
         return False, "裁剪返回为空或格式不对"
 
     removed = 0
+    removed_by_ep = {}
     for item in items:
         if not isinstance(item, dict):
             continue
@@ -2404,6 +2416,11 @@ def _trim_script_agnes(script_file, problems, cfg, spec):
             ep_no = int(item.get("ep"))
         except (TypeError, ValueError):
             continue
+        # 只认超标集；没列出的集（达标/欠时）一律拒删——这是从源头防「删错集」的硬闸。
+        if ep_no not in quota:
+            continue
+        if removed_by_ep.get(ep_no, 0) >= quota[ep_no]:
+            continue  # 该集已删够本集上限，宁少勿多
         idxs = item.get("beatIndex")
         if not isinstance(idxs, list) or not idxs:
             continue
@@ -2424,26 +2441,45 @@ def _trim_script_agnes(script_file, problems, cfg, spec):
         if not isinstance(flow, list) or len(flow) <= 2:
             continue  # 太短，删了会伤结构
         is_last_scene = tgt_scene is scenes[-1]
+        # hookBeat [场(1-based), 拍(1-based)]：钩子认领拍不删，免得钩子漂移/索引错位。
+        hb = tgt_ep.get("hookBeat") if isinstance(tgt_ep.get("hookBeat"), list) else None
+        hook_scene_1based = hb[0] if hb and len(hb) >= 2 else None
+        hook_beat_0based = (hb[1] - 1) if hb and len(hb) >= 2 else None
+        scene_1based = scenes.index(tgt_scene) + 1
+        # 每场至少保留 1 个动作拍 + 总拍数 > 1（has-action 门）
+        action_n = sum(1 for b in flow if isinstance(b.get("action"), str) and not isinstance(b.get("line"), str))
+        room = max(0, quota[ep_no] - removed_by_ep.get(ep_no, 0))
         drop = set()
         for i in idxs:
             try:
                 i = int(i)
             except (TypeError, ValueError):
                 continue
+            if len(drop) >= room:
+                break  # 该集本轮配额已满
             if i < 0 or i >= len(flow):
                 continue
             if i == 0:
                 continue                      # 第一拍是钩子具象，不删
             if is_last_scene and i == len(flow) - 1:
                 continue                      # 最后一拍是悬念收尾，不删
+            if scene_1based == hook_scene_1based and i == hook_beat_0based:
+                continue                      # 钩子认领拍，不删
+            # 只删动作拍，且删后该场仍留 ≥1 个动作
+            b = flow[i]
+            if not (isinstance(b.get("action"), str) and not isinstance(b.get("line"), str)):
+                continue
+            if action_n - len(drop) < 1:
+                continue
             drop.add(i)
         if not drop:
             continue
         tgt_scene["flow"] = [b for i, b in enumerate(flow) if i not in drop]
         removed += len(drop)
+        removed_by_ep[ep_no] = removed_by_ep.get(ep_no, 0) + len(drop)
 
     if not removed:
-        return False, "没有可删的节拍（下标对不上或都在保护位）"
+        return False, "没有可删的节拍（下标对不上／不在超标集／都在保护位或超本集上限）"
 
     _sync_scene_characters(script)
     Path(script_file).write_text(json.dumps(script, ensure_ascii=False, indent=2), encoding="utf-8")

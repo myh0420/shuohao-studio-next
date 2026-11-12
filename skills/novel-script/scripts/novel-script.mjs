@@ -3,8 +3,8 @@
 // Zero dependencies on purpose: the skill must work in any directory
 // without an npm install. Node 18+ (stdlib only).
 
-import { readFileSync, realpathSync } from 'node:fs';
-import { resolve } from 'node:path';
+import { readFileSync, realpathSync, renameSync, writeFileSync } from 'node:fs';
+import { basename, dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 /* ------------------------------------------------------------------ */
@@ -320,6 +320,118 @@ export function validateScript(doc, ctx = {}) {
     if (!g.ok) p(`质量门未过：${g.label}${g.detail ? `（${g.detail}）` : ''}`);
   }
   return problems;
+}
+
+/* ------------------------------------------------------------------ */
+/* fix-gates — ④ 时长门的确定性修复端                                    */
+/* ------------------------------------------------------------------ */
+/*
+ * 为什么需要：时长门（duration）是 ±15% 估算门。主流程 ④ 已有 LLM 定向补拍／裁剪
+ * 闭环（webapp/creative.py::_extend/_trim_script_agnes），但 LLM 产出长度波动大、
+ * 多集混合时容易删错集／删过头，跑满 3 轮仍可能残留一两个超标的集。修复端就是
+ * 这道「LLM 没收敛时的确定性兜底」，与 ① 大纲 fixGates、⑦ fixRecipes 同构。
+ *
+ * 红线（不可越）：
+ *  1. 只修「超上限」——欠时长一律不补。确定性造动作＝注水重复，正是门自己禁止的。
+ *  2. 只删动作节拍，绝不碰台词（台词是信息），不改 targetSeconds、不放宽 tolerance、
+ *     不改估算参数（charsPerSecond/actionSeconds）——那都是伪造过门，不是修复。
+ *  3. 每删一拍都跑全门 gateReport 复检：只有「duration 确实变好 且 其它门零退化」
+ *     才保留这一删，否则立刻回滚。这一条自动兜住 hook-open（钩子拍位／前 3 拍窗口）、
+ *     has-action（每场至少一个动作）、speaker、beats-claimed 等所有连锁——不需要
+ *     在这里手数每条规则，质量门引擎本身就是护栏。
+ *  4. 删不动（无安全拍／删到下限仍超）如实进 unresolved，交回 LLM 重切，不硬删硬凑。
+ *
+ * 候选拍顺序：按动作字数升序（最短＝最可能是低信息量的过场／重复描写先删），但注意
+ * 这只是「尝试顺序」，真正能否删由第 3 条的全门复检裁定——即使最短拍若正卡在钩子
+ * 位或删后触发别的门退化，也会被回滚，跳过它继续试下一个。
+ */
+export function fixGates(doc, ctx = {}) {
+  const removed = [];
+  const unresolved = [];
+  if (!doc || !Array.isArray(doc?.episodes)) {
+    return { doc, removed, unresolved: ['script.json 无 episodes，无法修复'] };
+  }
+  const params = paramsOf(doc);
+  const eps = doc.episodes;
+  // 语义降权：带情绪／表演／关键道具线索的动作拍，删它损失的信息大，排序时靠后。
+  // 只影响「先试删谁」的顺序，不是硬禁删——最终能否删仍由全门复检裁定。
+  const MEANINGFUL = /抬头|低头|眼神|目光|眼眶|瞳孔|瞥|泪|眉|唇|嘴角|脸色|神色|表情|笑|愣|怔|攥|握紧|收紧|发抖|颤|屏息|呼吸|点头|摇头|伸手|掏出|抓起|夺过|按下|翻开|递给|看向|盯着|紧绷|一凛/;
+  const weight = (action) => (MEANINGFUL.test(action) ? 1 : 0);
+  const estOf = (ep) => computeStats({ episodes: [ep], params: doc.params }).episodes[0].est;
+  // 「其它门零退化」= 删前后逐门 ok 状态完全一致（不要求原本就全 ok，
+  // 这样即使输入里别的门红着，也只拦「被这一删弄更红」的情况）。
+  const otherSig = (gates) => gates.filter((g) => g.id !== 'duration').map((g) => `${g.id}:${g.ok}`).join('|');
+
+  for (let ei = 0; ei < eps.length; ei++) {
+    const ep = eps[ei];
+    if (!(ep?.targetSeconds > 0)) continue;
+    const hi = ep.targetSeconds * (1 + params.tolerance);
+    // 每集独立算估时（不跨集、不用 max）——这是相对旧 _trim_script_agnes 的关键修正。
+    if (!(estOf(ep) > hi)) continue; // 欠时或达标都不动：欠时不伪造，达标无需修
+
+    const label = `第 ${ep.ep} 集`;
+    let epRemoved = 0;
+    let guards = 0;
+
+    // 循环：每轮基于「当前」flow 重新收集候选、只删一拍、全门复检。
+    // 删成功后带着最新 flow 重进下一轮——彻底避开「预收集索引删一拍就漂移」的坑；
+    // 接受判据用「本集估时下降 + 其它门签名不变」，不用全局 duration 门
+    //（那个门跨集聚合，本集达标但别的集还超时会死锁，导致本集一拍都不敢删）。
+    while (estOf(ep) > hi && guards++ < 500) {
+      const estBefore = estOf(ep);
+      const sigBefore = otherSig(gateReport(doc, ctx));
+      const candidates = [];
+      for (let si = 0; si < (ep.scenes ?? []).length; si++) {
+        const sc = ep.scenes[si];
+        const flow = sc?.flow ?? [];
+        const isLastScene = si === (ep.scenes?.length ?? 0) - 1;
+        const hb = Array.isArray(ep.hookBeat) ? ep.hookBeat : null;
+        const actionN = flow.filter((b) => typeof b?.action === 'string' && typeof b?.line !== 'string').length;
+        if (flow.length <= 2 || actionN <= 1) continue; // 删了会伤结构／has-action（每场至少一个动作）
+        for (let bi = 0; bi < flow.length; bi++) {
+          const b = flow[bi];
+          if (typeof b?.action !== 'string' || typeof b?.line === 'string') continue; // 只动作拍，绝不动台词
+          if (bi === 0 || bi === flow.length - 1) continue; // 场景首／尾拍不动（首尾常担钩子／转场／悬念）
+          if (isLastScene && bi === flow.length - 1) continue;
+          // hookBeat [场(1-based), 拍(1-based)]：钩子认领拍不删，免得钩子漂移／索引错位。
+          if (hb && hb[0] === si + 1 && bi === hb[1] - 1) continue;
+          candidates.push({ si, bi, len: lineChars(b.action), w: weight(b.action) });
+        }
+      }
+      // 尝试顺序：先删「无情绪／道具线索的纯环境／位移废话」（w=0），同级再按最短优先。
+      // 只是顺序——能否真删由下面的「本集改善 + 其它门零退化」裁定；带信息拍排最后，
+      // 只有删无可删时才会轮到它，尽量保住表演与关键动作。
+      candidates.sort((a, b) => a.w - b.w || a.len - b.len || a.si - b.si || a.bi - b.bi);
+
+      let deletedThisRound = false;
+      for (const c of candidates) {
+        const flow = ep.scenes[c.si].flow;
+        const savedBeat = flow[c.bi];
+        flow.splice(c.bi, 1);
+        const sigAfter = otherSig(gateReport(doc, ctx));
+        const estAfter = estOf(ep);
+        if (estAfter < estBefore && sigAfter === sigBefore) {
+          removed.push({ ep: ep.ep, sceneIndex: c.si + 1, beatIndex: c.bi, action: savedBeat.action, estAfter });
+          epRemoved += 1;
+          deletedThisRound = true;
+          break; // 保留这一删，带最新 flow 重进 while
+        }
+        flow.splice(c.bi, 0, savedBeat); // 这一删没改善或伤到别的门 → 回滚，试下一个候选
+      }
+      if (!deletedThisRound) break; // 没有任何安全拍可删 → 停，报 unresolved
+    }
+
+    const after = estOf(ep);
+    if (after > hi) {
+      unresolved.push(
+        `${label}仍超 ${r1(after - hi)} 秒（估 ${after}s / 上限 ${r1(hi)}s）：` +
+        `${epRemoved === 0 ? '无安全可删的动作拍（避免误伤钩子／台词／每场动作）' : `已删 ${epRemoved} 拍仍超`}，` +
+        `确定性不删台词、不放宽目标，交回 LLM 精简台词或重切`,
+      );
+    }
+  }
+
+  return { doc, removed, unresolved };
 }
 
 /* ------------------------------------------------------------------ */
@@ -1004,6 +1116,9 @@ const USAGE = `novel-script.mjs — novel-script skill 的确定性工具（剧�
   validate <script.json> [--outline o.json] 校验；有违规逐条打印并 exit 1
            [--art a.json]                   给了上游才做对账（角色 / 场景光照道具 / 爽点认领）
   checkup <script.json> [--outline] [--art] 只打印质量门 ✓/✗，有未过项 exit 1
+  fix-gates <script.json> [--outline]        时长门确定性兜底：逐集删「安全可删」动作拍，
+           [--art] [--write]                 每删一拍全门复检零退化才保留；默认只诊断不写盘，
+                                            传 --write 才原子写回。欠时／高密度不伪造，如实报未修
   render <script.json> [--html|--md]        渲染报告到 stdout（默认 --md）
          [--lang zh|en]                     报告界面语言（默认中文，或跟 script.json 的 lang 字段）
          [--outline o.json] [--art a.json]  给了上游就把 ID 显示成名字
@@ -1074,6 +1189,36 @@ function main(argv) {
     }
     const st = computeStats(doc);
     console.log(`✓ ${st.totals.episodes} 集 / ${st.totals.scenes} 场 / ${st.totals.lines} 句台词全部通过校验（预估 ${st.totals.estSeconds}s / 目标 ${st.totals.targetSeconds}s）`);
+    return;
+  }
+
+  if (cmd === 'fix-gates') {
+    const [path] = rest;
+    if (!path) throw new Error('用法：fix-gates <script.json> [--outline o.json] [--art a.json] [--write]');
+    const doc = readJson(path);
+    const ctx = loadCtx(rest);
+    if (!ctx.outline) console.error('⚠️ 没给 --outline，跳过角色引用与爽点认领检查（对账门不参与退化比对）');
+    if (!ctx.art) console.error('⚠️ 没给 --art，跳过场景／光照／道具对账（对账门不参与退化比对）');
+    const { removed, unresolved } = fixGates(doc, ctx);
+    const bits = [];
+    if (removed.length) {
+      bits.push(`删 ${removed.length} 个冗余动作拍：${removed.map((r) => `第${r.ep}集S${r.sceneIndex}#${r.beatIndex}`).join('、')}`);
+    }
+    if (unresolved.length) bits.push(`未自动修复：${unresolved.join('；')}`);
+    const write = rest.includes('--write');
+    if (write && removed.length) {
+      // 原子写回：tmp + rename，避免中途崩把 script.json 写坏（旧 run 修复尤其不能留半截文件）。
+      const abs = resolve(path);
+      const tmp = join(dirname(abs), `.${basename(abs)}.fixgates.tmp`);
+      writeFileSync(tmp, `${JSON.stringify(doc, null, 2)}\n`, 'utf8');
+      renameSync(tmp, abs);
+      bits.push(`已原子写回 ${path}`);
+    } else if (!write && removed.length) {
+      bits.push('（未传 --write，仅诊断未落盘）');
+    }
+    console.log(bits.length ? `fix-gates：${bits.join('；')}` : 'fix-gates：时长门已达标或无安全可删拍，无需修复');
+    // 有未修项时 exit 1，让编排能捕获并记 warn（与 checkup 语义一致）；纯诊断模式也据实报告。
+    if (unresolved.length) process.exitCode = 1;
     return;
   }
 

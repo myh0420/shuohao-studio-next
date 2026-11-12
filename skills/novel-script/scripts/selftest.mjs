@@ -10,6 +10,7 @@ import { fileURLToPath } from 'node:url';
 import {
   DEFAULT_PARAMS,
   computeStats,
+  fixGates,
   gateReport,
   lineChars,
   paramsOf,
@@ -446,4 +447,100 @@ ok(html.includes('lang="zh"'), '默认报告 html lang 是 zh');
   ok(gateEn.includes('Episode duration within'), 'EN 报告的质量门标签翻译且阈值原样保留');
   ok(!gateEn.includes('每集时长在目标'), 'EN 报告不再出现中文门标签');
 }
+
+/* ---------------- fix-gates：④ 时长门确定性修复端 ---------------- */
+// 程序化构造：每个 action 拍 2.5s，每句台词按字数计。targetSeconds 精确控超标/欠时。
+const act = (t) => ({ action: t });
+const lineBeat = (speaker, t) => ({ speaker, line: t });
+const mkScene = (actions, tail = 0) => ({
+  sceneId: 'S01', lighting: '', characters: ['C01'], props: [],
+  flow: [act('钩子具象拍'), ...actions.map((a) => act(a)), ...Array.from({ length: tail }, (_, i) => act('尾拍' + i))],
+});
+const mkScript = (ep) => ({
+  source: '测试剧',
+  episodes: [{
+    ep: 1, targetSeconds: ep.target, hook: '钩子', cliff: '悬念', beatsClaimed: [], hookBeat: [1, 1],
+    scenes: ep.scenes,
+  }],
+});
+
+// ① 超标且有一堆冗余动作 → 删到达标，台词/钩子/目标逐字不动
+{
+  const redundant = ['重复的过场描写一二三', '他又站起身来四顾', '镜头扫过窗台和桌角', '无信息增量的移动', '随手合上文件夹', '再看一眼手机', '把杯子推到一边', '原地踱了两步', '抬手理了理袖口'];
+  const doc = mkScript({ target: 20, scenes: [mkScene(redundant)] });
+  const scriptLines = () => JSON.stringify(doc.episodes[0].scenes[0].flow.filter((b) => typeof b.line === 'string'));
+  const linesBefore = scriptLines();
+  const before = gateReport(doc).find((g) => g.id === 'duration').ok;
+  ok(!before, '构造样例确实超标（门会拦）');
+  const r = fixGates(doc);
+  ok(r.removed.length > 0, '超标集删掉了冗余动作拍');
+  ok(r.unresolved.length === 0, '可修样例不报未修');
+  ok(gateReport(doc).find((g) => g.id === 'duration').ok, '修复后时长门通过');
+  eq(scriptLines(), linesBefore, 'fix-gates 绝不碰台词（逐字不变）');
+  eq(doc.episodes[0].targetSeconds, 20, 'fix-gates 不改目标秒数');
+  eq(doc.episodes[0].hookBeat[1], 1, 'hookBeat 认领拍索引不变');
+  const r2 = fixGates(doc);
+  eq(r2.removed.length, 0, 'fix-gates 幂等——第二次无需再删');
+}
+
+// ② 欠时长 → 一律不补（确定性造动作＝注水，门自己禁止）
+{
+  const doc = mkScript({ target: 60, scenes: [mkScene(['只有一个动作拍'])] });
+  const nBefore = doc.episodes[0].scenes[0].flow.length;
+  const r = fixGates(doc);
+  eq(doc.episodes[0].scenes[0].flow.length, nBefore, '欠时不自动加拍（不伪造）');
+  eq(r.removed.length, 0, '欠时无删除');
+}
+
+// ③ 超标但无安全可删拍（每场只剩首/尾拍 + 钩子认领拍）→ 如实报 unresolved，不硬删
+{
+  // 首拍(钩子) + 认领拍(hb[1]=2) + 尾拍，全部受保护；再垫高估时只能靠这些受保护拍。
+  const ep = {
+    ep: 1, targetSeconds: 2, hook: '钩子', cliff: '悬念', beatsClaimed: [], hookBeat: [1, 2],
+    scenes: [{ sceneId: 'S01', lighting: '', characters: ['C01'], props: [],
+      flow: [act('首拍'), act('钩子认领拍'), act('尾拍')] }],
+  };
+  const doc = { source: '测试剧', episodes: [ep] };
+  ok(!gateReport(doc).find((g) => g.id === 'duration').ok, '构造样例确实超标');
+  const r = fixGates(doc);
+  eq(r.removed.length, 0, '无可删候选时一拍不删（不硬删受保护拍）');
+  ok(r.unresolved.length > 0, '无安全拍时如实报 unresolved');
+  ok(r.unresolved[0].includes('交回 LLM'), 'unresolved 给出交回 LLM 的建议');
+  eq(ep.scenes[0].flow.length, 3, '受保护拍一个不少');
+}
+
+// ④ 其它门零退化：删拍若会让 hook-open 或 has-action 变红，必须回滚
+{
+  // 钩子落在第 3 拍（hookBeat [1,3]），前 3 拍窗口很紧；若删了钩子前的拍会改变位置。
+  // 这里让 flow 只有恰好够用的动作，任何删除要么伤 has-action、要么动钩子位 → 应保守不删。
+  const ep = {
+    ep: 1, targetSeconds: 5, hook: '钩子', cliff: '悬念', beatsClaimed: [], hookBeat: [1, 3],
+    scenes: [{ sceneId: 'S01', lighting: '', characters: ['C01'], props: [],
+      flow: [act('首拍'), act('第二拍'), act('钩子认领拍'), act('尾拍')] }],
+  };
+  const doc = { source: '测试剧', episodes: [ep] };
+  const sigBefore = gateReport(doc).filter((g) => g.id !== 'duration').map((g) => `${g.id}:${g.ok}`).join('|');
+  fixGates(doc);
+  const sigAfter = gateReport(doc).filter((g) => g.id !== 'duration').map((g) => `${g.id}:${g.ok}`).join('|');
+  eq(sigAfter, sigBefore, 'fix-gates 不让任何非时长门退化');
+}
+
+// ⑤ 多集独立：A 集超标删、B 集欠时不补、C 集达标不动（不跨集用 max）
+{
+  const doc = {
+    source: '测试剧',
+    episodes: [
+      { ep: 1, targetSeconds: 20, hook: 'h', cliff: 'c', beatsClaimed: [], hookBeat: [1, 1], scenes: [mkScene(Array.from({ length: 8 }, (_, i) => '冗余' + i))] },
+      { ep: 2, targetSeconds: 100, hook: 'h', cliff: 'c', beatsClaimed: [], hookBeat: [1, 1], scenes: [mkScene(['一个动作'])] },
+      { ep: 3, targetSeconds: 15, hook: 'h', cliff: 'c', beatsClaimed: [], hookBeat: [1, 1], scenes: [mkScene(['甲', '乙', '丙', '丁', '戊'])] },
+    ],
+  };
+  const ep3FlowN = doc.episodes[2].scenes[0].flow.length;
+  const ep2FlowN = doc.episodes[1].scenes[0].flow.length;
+  const r = fixGates(doc);
+  ok(r.removed.every((x) => x.ep === 1), '只有超标的第 1 集被删（不跨集误伤）');
+  eq(doc.episodes[1].scenes[0].flow.length, ep2FlowN, '欠时的第 2 集一拍不动');
+  eq(doc.episodes[2].scenes[0].flow.length, ep3FlowN, '达标的第 3 集一拍不动');
+}
+
 console.log(`✓ ${passed} 项自测全部通过`);

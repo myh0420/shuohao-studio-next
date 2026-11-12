@@ -616,6 +616,19 @@ def _S7_script(ctx):
                     steps.append({"name": f"④剧本{label}(第{attempt + 1}轮)", "status": "ok",
                                   "stdout": str(note)[:300]})
                     _notify()
+                # ④时长门确定性兜底：LLM 补拍/裁剪跑满 3 轮仍可能残留一两个超标集
+                #（实测 86 拍删错集、没命中最省事的集）。这里按 skill 层 fixGates 逐集删
+                #「安全可删」动作拍，每删一拍全门复检零退化才保留；欠时/高密度不伪造，
+                # 报 unresolved（exit 1→run strict=False 记 warn），交回 LLM 重切。与 ① fix-gates、
+                # ⑦ fix-recipes 同构。--write 才原子写回；带上游让对账门参与退化比对。
+                if script_file.exists():
+                    _fix_gates_cmd = [NODE, str(SKILLS_DIR / "novel-script" / "scripts" / "novel-script.mjs"),
+                                      "fix-gates", str(script_file), "--write"]
+                    if Path(outline_file).exists():
+                        _fix_gates_cmd += ["--outline", str(outline_file)]
+                    if Path(art_file).exists():
+                        _fix_gates_cmd += ["--art", str(art_file)]
+                    run("④剧本时长修复", _fix_gates_cmd, strict=False)
                 # 重新校验填充（含补拍）后的剧本
                 _validate_cmd = [NODE, str(SKILLS_DIR / "novel-script" / "scripts" / "novel-script.mjs"), "validate", str(script_file)]
                 if Path(outline_file).exists():
