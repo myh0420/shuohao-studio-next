@@ -189,19 +189,86 @@ function renderCapTable(profiles) {
   };
   box.innerHTML = '<table style="width:100%;border-collapse:collapse;font-size:12px;">'
     + '<thead><tr style="border-bottom:2px solid var(--border);text-align:left;color:var(--text2);">'
-    + '<th style="padding:6px 8px;">模型</th><th style="padding:6px 8px;">对话</th><th style="padding:6px 8px;">图片</th>'
-    + '<th style="padding:6px 8px;">视频</th><th style="padding:6px 8px;">Key</th><th style="padding:6px 8px;">连通</th><th style="padding:6px 8px;"></th></tr></thead>'
+    + '<th style="padding:6px 8px;">模型</th><th style="padding:6px 8px;">启用</th><th style="padding:6px 8px;">对话</th><th style="padding:6px 8px;">图片</th>'
+    + '<th style="padding:6px 8px;">视频</th><th style="padding:6px 8px;">Key</th><th style="padding:6px 8px;">连通</th><th style="padding:6px 8px;">API Base</th><th style="padding:6px 8px;"></th></tr></thead>'
     + '<tbody>'
     + profiles.map(p => `<tr style="border-bottom:1px solid var(--border);" data-profile="${esc(p.name)}">
         <td style="padding:6px 8px;white-space:nowrap;"><b>${esc(p.label || p.name)}</b>${p.tag ? ` <span style="font-size:10px;color:var(--text2);">【${esc(p.tag)}】</span>` : ''}</td>
+        <td style="padding:6px 8px;"><input type="checkbox" ${p.enabled === false ? '' : 'checked'} onchange="toggleModelEnabled('${esc(p.name)}', this.checked)" title="停用后该模型不参与任何生成链路"></td>
         <td style="padding:6px 8px;">${cap(p.supports_llm, p.is_default_llm)}</td>
         <td style="padding:6px 8px;">${cap(p.supports_image, p.is_default_image)}</td>
         <td style="padding:6px 8px;">${cap(p.supports_video, p.is_default_video)}</td>
         <td style="padding:6px 8px;">${keyBadge(p)}</td>
         <td style="padding:6px 8px;" class="probe-cell" id="probe-${esc(p.name)}"><span style="color:var(--text2);">未测</span></td>
-        <td style="padding:6px 8px;"><button class="btn btn-secondary btn-sm" style="font-size:11px;padding:2px 10px;" onclick="probeModel('${esc(p.name)}', this)">探测</button></td>
+        <td id="apibase-cell-${esc(p.name)}" style="padding:6px 8px;max-width:200px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;" title="${esc(p.api_base||'')}">${esc(p.api_base||'—')}</td>
+        <td style="padding:6px 8px;"><button class="btn btn-secondary btn-sm" style="font-size:11px;padding:2px 10px;" onclick="probeModel('${esc(p.name)}', this)">探测</button> <button class="btn btn-secondary btn-sm" style="font-size:11px;padding:2px 10px;" onclick="editModelApiBase('${esc(p.name)}')">改Base</button></td>
       </tr>`).join('')
     + '</tbody></table>';
+}
+
+// 模型启停开关：停用的模型不参与任何生成链路（后端 get_fallback_chain /
+// profile_usable 强制过滤，agnes_keyframes 旁路也已堵住）。
+async function toggleModelEnabled(name, enabled) {
+  try {
+    const res = await fetch(API + '/api/models/enabled', {
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ profile: name, enabled: !!enabled }),
+    });
+    const d = await res.json();
+    if (!res.ok) throw new Error(d.error || '操作失败');
+  } catch (e) {
+    alert('切换模型启用状态失败: ' + e.message);
+    loadModels();  // 失败则刷新还原
+  }
+}
+
+// 修改单个模型的 API Base：行内编辑（Electron 下 prompt 不可靠，改用 input）。
+// 后端 /api/models/api-base 仅持久化该字段，其余配置不动。
+function editModelApiBase(name) {
+  const prof = (modelProfiles || []).find(x => x.name === name);
+  const current = prof ? (prof.api_base || '') : '';
+  const cell = document.getElementById('apibase-cell-' + name);
+  if (!cell) return;
+  cell.dataset.savedHtml = cell.innerHTML;                      // 取消时还原内容
+  cell.dataset.savedStyle = cell.getAttribute('style') || '';   // 还原单元格样式
+  // 解除单元格溢出裁剪，否则按钮会被 max-width/overflow:hidden 裁掉（上一轮只见输入框、不见按钮）
+  cell.style.whiteSpace = 'normal';
+  cell.style.overflow = 'visible';
+  cell.style.maxWidth = 'none';
+  cell.style.textOverflow = 'clip';
+  cell.innerHTML = '<div style="display:flex;flex-wrap:wrap;gap:4px;align-items:center;">'
+    + '<input id="apibase-input-' + name + '" type="text" style="flex:1 1 100px;min-width:80px;font-size:12px;box-sizing:border-box;" placeholder="留空则清空，回落默认地址">'
+    + '<button class="btn btn-primary btn-sm" style="font-size:11px;padding:2px 8px;" onclick="saveModelApiBaseFromCell(this)">保存</button>'
+    + '<button class="btn btn-secondary btn-sm" style="font-size:11px;padding:2px 8px;" onclick="cancelApiBaseEditFromCell(this)">取消</button>'
+    + '</div>';
+  const inp = document.getElementById('apibase-input-' + name);
+  if (inp) { inp.value = current; inp.focus(); inp.select(); }  // 直接赋值，规避引号转义
+}
+function cancelApiBaseEditFromCell(btn) {
+  const cell = btn.closest('td');
+  if (cell && cell.dataset.savedHtml !== undefined) {
+    cell.innerHTML = cell.dataset.savedHtml;
+    cell.setAttribute('style', cell.dataset.savedStyle || '');
+  }
+}
+async function saveModelApiBaseFromCell(btn) {
+  const cell = btn.closest('td');
+  const name = cell ? cell.id.replace('apibase-cell-', '') : '';
+  const inp = cell ? cell.querySelector('input') : null;
+  const apiBase = inp ? inp.value.trim() : '';
+  try {
+    const res = await fetch(API + '/api/models/api-base', {
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ profile: name, api_base: apiBase }),
+    });
+    const d = await res.json();
+    if (!res.ok) throw new Error(d.error || '保存失败');
+    toast('已更新「' + name + '」的 API Base');
+    loadModels();  // 刷新整表（含新 Base、重置探测）
+  } catch (e) {
+    alert('修改 API Base 失败: ' + e.message);
+    cancelApiBaseEditFromCell(btn);
+  }
 }
 
 async function probeModel(name, btn) {
@@ -403,7 +470,7 @@ async function renderModelKeys() {
         <div style="display:flex;gap:8px;align-items:center;margin:4px 0">
           <code style="flex:1;font-size:11px;background:var(--surface2);padding:4px 8px;border-radius:6px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${m}</code>
           <button class="btn btn-secondary btn-sm" onclick="editModelKey('${p.name}', ${i})">编辑</button>
-          <button class="btn btn-secondary btn-sm" onclick="testModelKey('${p.name}', ${i})">测试</button>
+          <button class="btn btn-secondary btn-sm" onclick="testModelKey('${p.name}', ${i}, this)">测试</button>
           <button class="btn btn-secondary btn-sm" onclick="deleteModelKey('${p.name}', ${i})">删除</button>
         </div>`).join('')
       : '<div style="font-size:11px;color:var(--text2);margin:4px 0">（暂无 Key）</div>';
@@ -478,30 +545,112 @@ async function batchAddKeys(profile) {
   } catch (e) { toast('批量导入失败: ' + e.message, 'error'); }
 }
 
-async function testModelKey(profile, index) {
-  // 需要从服务端取到该 key 的明文才能测试——但服务端不返回明文。
-  // 策略：让用户输入要测试的 key（因为密文不离服务端，只能让用户重新输入明文来测）
-  const key = prompt(`测试 ${profile}[${index}] 的 API Key：\n（请重新输入该 Key 明文，服务端不会存储明文）`);
-  if (!key) return;
-  const keyVal = key.trim();
-  if (!keyVal) return;
+// ── 自定义输入弹窗 ─────────────────────────────────
+// Electron 不支持 window.prompt（同步原生对话框），调用后不会弹窗也不报错，
+// 表现为「按钮点了没反应」。这里用 DOM 覆盖层实现 Promise 化输入框：
+// resolve(输入字符串) / resolve(null) 表示取消。
+function uiPrompt(opts) {
+  opts = opts || {};
+  return new Promise((resolve) => {
+    const overlay = document.createElement('div');
+    overlay.style.cssText = 'position:fixed;inset:0;z-index:10000;background:rgba(0,0,0,.55);display:flex;align-items:center;justify-content:center;padding:16px;';
+    const box = document.createElement('div');
+    box.style.cssText = 'width:min(460px,100%);background:var(--surface2,#232733);border:1px solid var(--border,#2e3345);border-radius:12px;padding:18px 20px;box-shadow:0 16px 48px rgba(0,0,0,.45);color:var(--text,#e8e8f0);';
+    const h = document.createElement('div');
+    h.textContent = opts.title || '输入';
+    h.style.cssText = 'font-size:14px;font-weight:600;margin-bottom:8px;';
+    box.appendChild(h);
+    if (opts.message) {
+      const p = document.createElement('div');
+      p.textContent = opts.message;
+      p.style.cssText = 'font-size:12px;color:var(--text2,#8888a0);line-height:1.6;white-space:pre-wrap;margin-bottom:12px;';
+      box.appendChild(p);
+    }
+    const input = document.createElement('input');
+    input.type = opts.password ? 'password' : 'text';
+    input.value = opts.value || '';
+    input.placeholder = opts.placeholder || '';
+    input.style.cssText = 'width:100%;box-sizing:border-box;padding:8px 10px;font-size:13px;border-radius:8px;border:1px solid var(--border,#2e3345);background:var(--surface,#1a1d27);color:var(--text,#e8e8f0);font-family:inherit;';
+    box.appendChild(input);
+    const row = document.createElement('div');
+    row.style.cssText = 'display:flex;gap:8px;justify-content:flex-end;margin-top:16px;';
+    const cancel = document.createElement('button');
+    cancel.className = 'btn btn-secondary btn-sm';
+    cancel.textContent = '取消';
+    const ok = document.createElement('button');
+    ok.className = 'btn btn-primary btn-sm';
+    ok.textContent = opts.confirmText || '确定';
+    row.appendChild(cancel);
+    row.appendChild(ok);
+    box.appendChild(row);
+    overlay.appendChild(box);
+    document.body.appendChild(overlay);
+
+    let done = false;
+    const cleanup = (result) => {
+      if (done) return;
+      done = true;
+      document.removeEventListener('keydown', onKey);
+      overlay.remove();
+      resolve(result);
+    };
+    const onKey = (e) => {
+      if (e.key === 'Escape') { e.preventDefault(); cleanup(null); }
+      else if (e.key === 'Enter') { e.preventDefault(); cleanup(input.value); }
+    };
+    document.addEventListener('keydown', onKey);
+    cancel.onclick = () => cleanup(null);
+    ok.onclick = () => cleanup(input.value);
+    overlay.onclick = (e) => { if (e.target === overlay) cleanup(null); };
+    input.focus();
+    input.select();
+  });
+}
+
+async function testModelKey(profile, index, btn) {
+  // 「测试」= 用已保存的当前 Key 发一次最小请求验证能否正常工作，无需用户重新输入。
+  // 只传 (profile,index)，服务端自行解密当前凭据；明文不出服务端。
+  toast('正在用当前 Key 测试 ' + profile + '[' + index + '] …');
+  if (btn) btn.disabled = true;
   try {
     const res = await fetch(API + '/api/models/credentials/test', {
       method: 'POST', headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ profile, key: keyVal }),
+      body: JSON.stringify({ profile, index }),
     });
     const d = await res.json();
+    if (!res.ok) throw new Error(d.error || '测试失败');
     if (d.ok) {
-      toast(`✓ ${profile} Key 测试通过（HTTP ${d.status}）`, 'success');
+      toast(`✓ ${profile}[${index}] 测试通过（HTTP ${d.status}${d.type ? ', ' + d.type : ''}）`, 'success');
     } else {
-      toast(`✗ ${profile} Key 测试失败（HTTP ${d.status || '?'}: ${(d.error || '').slice(0, 80)}）`, 'error');
+      toast(`✗ ${profile}[${index}] 测试失败（HTTP ${d.status || '?'}: ${(d.error || '').slice(0, 80)}）`, 'error');
     }
   } catch (e) { toast('测试失败: ' + e.message, 'error'); }
+  finally { if (btn) btn.disabled = false; }
 }
 
 async function editModelKey(profile, index) {
-  const key = prompt(`修改 ${profile}[${index}] 的 API Key（输入新明文覆盖）:`);
-  if (!key) return;
+  // 「编辑」= 先回显该 Key 的原有明文，用户在此基础上修改替换。
+  let current = '';
+  try {
+    const r = await fetch(API + '/api/models/credentials/reveal', {
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ profile, index }),
+    });
+    const rd = await r.json();
+    if (r.ok && rd.ok) current = rd.key || '';
+    else toast('读取原 Key 失败：' + (rd.error || '服务端可能未重启') + '（可手动输入新值）', 'error');
+  } catch (e) {
+    toast('读取原 Key 失败：' + e.message + '（可手动输入新值）', 'error');
+  }
+  const key = await uiPrompt({
+    title: '修改 ' + profile + '[' + index + '] 的 API Key',
+    message: current ? '已回填原有 Key，可直接修改后点「保存」替换' : '输入新的 API Key 明文覆盖该 Key',
+    value: current,
+    placeholder: 'API Key 明文',
+    confirmText: '保存',
+  });
+  if (key === null) return;
+  if (!key.trim()) { toast('Key 不能为空', 'error'); return; }
   try {
     const res = await fetch(API + '/api/models/credentials', {
       method: 'POST', headers: { 'Content-Type': 'application/json' },

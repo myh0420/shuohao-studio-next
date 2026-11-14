@@ -111,6 +111,21 @@ def load_creds_raw(profile):
     return []
 
 
+def visible_creds(profile):
+    """配置页展示口径的 key 列表：[(原始下标, 明文), ...]。
+
+    过滤规则与 server._h_get_credentials 逐字一致（仅剔除占位符），
+    因此前端列表的 index 可直接用于 测试 / 回填 / 编辑 / 删除，
+    统一口径，避免凭据里混有占位符时「展示下标」与「原始下标」错位改错行。
+    """
+    out = []
+    for i, r in enumerate(load_creds_raw(profile)):
+        k = resolve_key(r)
+        if k not in PLACEHOLDER_KEYS:
+            out.append((i, k))
+    return out
+
+
 # ── 模型配置 ──────────────────────────────────────────
 def load_models():
     with _config_lock:
@@ -195,6 +210,7 @@ def list_profiles():
             "label": p.get("label", name),
             "tag": p.get("tag", ""),
             "api_base": p.get("api_base", ""),
+            "enabled": p.get("enabled", True),
             "supports_image": has_img,
             "supports_video": has_vid,
             "supports_llm": has_llm,
@@ -219,6 +235,9 @@ def profile_usable(name, model_type, models_cfg=None):
     """
     cfg = models_cfg or load_models()
     p = (cfg.get("profiles") or {}).get(name) or {}
+    # 停用的模型一律视为不可用，强制不被选用
+    if not p.get("enabled", True):
+        return False
     spec = p.get(model_type)
     if not spec:
         return False
@@ -251,25 +270,35 @@ def get_fallback_chain(model_type, models_cfg=None):
     顺序 = failover.<type>_order（若配置且非空）
            否则 [默认 profile] + 其他「支持该类型且有可用 key」的 profile。
     若 failover.enabled=false，则只返回默认 profile（不转移）。
+    停用的模型（profile.enabled=false）一律从链中剔除。
     """
     models_cfg = models_cfg or load_models()
     defaults = models_cfg.get("defaults", {}) or {}
     fo = models_cfg.get("failover", {}) or {}
     cap = _CAP_KEY.get(model_type, model_type)
     primary = _primary_profile(model_type, defaults)
+    profiles = models_cfg.get("profiles", {}) or {}
+
+    def _enabled(name):
+        pp = profiles.get(name)
+        return isinstance(pp, dict) and pp.get("enabled", True)
+
     if not fo.get("enabled", True):
-        return [primary] if primary else []
+        # 故障转移关闭：只用默认 profile（若被停用则整链为空）
+        return [primary] if (primary and _enabled(primary)) else []
     explicit = fo.get(f"{model_type}_order") or []
     if explicit:
-        return [p for p in explicit if p]
+        return [n for n in explicit if n and _enabled(n)]
     out = []
-    if primary:
+    if primary and _enabled(primary):
         out.append(primary)
-    profiles = models_cfg.get("profiles", {}) or {}
     for name, p in profiles.items():
         if name == primary:
             continue
         if not isinstance(p, dict) or not p.get(cap):
+            continue
+        # 停用的模型不准使用
+        if not p.get("enabled", True):
             continue
         # 需要有可用 key（credentials 或环境变量）
         pool = resolve_profile_keys(name)

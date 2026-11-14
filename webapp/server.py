@@ -76,6 +76,7 @@ from text_utils import (  # noqa: E402
 from creds import (  # noqa: E402
     get_master_key, _agnes_keymaterial, encrypt_secret, decrypt_secret, resolve_key,
     mask_key, resolve_profile_keys, load_creds_raw, load_creds, load_models,
+    visible_creds,
     _proxy_alive, list_profiles, profile_usable, get_fallback_chain,
 )
 from llm import (  # noqa: E402
@@ -89,6 +90,9 @@ from grade_concat import (  # noqa: E402  (import 依赖 SCRIPTS_DIR 已就位)
     _write_episodes_html, _grade_single_clip, _encode_episode_graded,
     concatenate_episode_videos,
 )
+# ⑩ QC 判定与重出清单构造（纯函数、无网络/子进程）；「重试失败镜头」在
+# tasks 表无生成失败记录时，用它把「QC 未通过」的帧补进重出清单。
+from qc_loop import parse_qc_results, plan_regen  # noqa: E402
 # 运行时依赖解析 / 预检（ffmpeg、node、Pillow 的可移植定位）。/api/system/deps 用它。
 import runtime_deps as _runtime_deps  # noqa: E402
 # 世界观设定锚（story bible）：题材/年代/服制/禁现代元素的**单一来源**。
@@ -1521,11 +1525,14 @@ _POST_ROUTES = [
     ('exact', '/api/config', '_h_post_config'),
     ('exact', '/api/models/default', '_h_post_model_default'),
     ('exact', '/api/models/failover', '_h_post_failover'),
+    ('exact', '/api/models/enabled', '_h_post_models_enabled'),
+    ('exact', '/api/models/api-base', '_h_post_models_apibase'),
     ('exact', '/api/models/profile', '_h_post_model_profile'),
     ('exact', '/api/models/master-key', '_h_post_master_key'),
     ('exact', '/api/models/credentials', '_h_post_credentials'),
     ('exact', '/api/models/credentials/batch', '_h_post_credentials_batch'),
     ('exact', '/api/models/credentials/test', '_h_post_credentials_test'),
+    ('exact', '/api/models/credentials/reveal', '_h_post_credentials_reveal'),
     ('exact', '/api/models/probe', '_h_post_models_probe'),
     ('regex', '^/api/skills/([A-Za-z0-9_-]+)/save$', '_h_post_skill_save'),
     ('regex', '^/api/skills/([A-Za-z0-9_-]+)/restore$', '_h_post_skill_restore'),
@@ -1701,16 +1708,12 @@ class Handler(BaseHTTPRequestHandler):
         if self.command == "GET":
             creds = load_creds()
             out = {}
-            for name, raw in creds.items():
-                if isinstance(raw, str):
-                    raw = [raw]
-                if not isinstance(raw, list):
-                    raw = []
-                # 过滤占位符，只展示真实 key
-                real = [r for r in raw if resolve_key(r) not in PLACEHOLDER_KEYS]
+            for name in creds.keys():
+                # 统一走 visible_creds，与测试/回填/编辑/删除共用同一套展示下标
+                vis = visible_creds(name)
                 out[name] = {
-                    "count": len(real),
-                    "masked": [mask_key(resolve_key(r)) for r in real],
+                    "count": len(vis),
+                    "masked": [mask_key(k) for _, k in vis],
                 }
             self._send_json({
                 "master_key_set": bool(get_master_key()),
@@ -2084,6 +2087,44 @@ class Handler(BaseHTTPRequestHandler):
         self._send_json({"ok": True, "failover": fo})
         return
 
+    def _h_post_models_enabled(self, ctx):
+        path, qs, data, body, content_type, m = ctx.path, ctx.qs, ctx.data, ctx.body, ctx.content_type, ctx.m
+        name = (data.get("profile") or "").strip()
+        if not name:
+            self._send_json({"error": "profile 必填"}, 400)
+            return
+        enabled = bool(data.get("enabled", True))
+        cfg = load_models()
+        profiles = cfg.get("profiles") or {}
+        if name not in profiles:
+            self._send_json({"error": "未知的 profile: %s" % name}, 404)
+            return
+        # 停用的模型不参与任何生成链路（creds.py 的 get_fallback_chain /
+        # profile_usable 已强制过滤）；这里只负责持久化该开关。
+        profiles[name]["enabled"] = enabled
+        save_models(cfg)
+        self._send_json({"ok": True, "profile": name, "enabled": enabled})
+        return
+
+    def _h_post_models_apibase(self, ctx):
+        path, qs, data, body, content_type, m = ctx.path, ctx.qs, ctx.data, ctx.body, ctx.content_type, ctx.m
+        name = (data.get("profile") or "").strip()
+        if not name:
+            self._send_json({"error": "profile 必填"}, 400)
+            return
+        api_base = (data.get("api_base") or "").strip()
+        cfg = load_models()
+        profiles = cfg.get("profiles") or {}
+        if name not in profiles:
+            self._send_json({"error": "未知的 profile: %s" % name}, 404)
+            return
+        # 仅修改该模型的 API Base（留空则清空，回落协议族默认地址）。
+        # 不动该 profile 的其它配置（key、能力、标签等）。
+        profiles[name]["api_base"] = api_base
+        save_models(cfg)
+        self._send_json({"ok": True, "profile": name, "api_base": api_base})
+        return
+
     def _h_post_model_profile(self, ctx):
         path, qs, data, body, content_type, m = ctx.path, ctx.qs, ctx.data, ctx.body, ctx.content_type, ctx.m
         name = (data.get("name") or "").strip()
@@ -2175,11 +2216,15 @@ class Handler(BaseHTTPRequestHandler):
         if not isinstance(raw, list):
             raw = []
         master = get_master_key() or ""
+        # 前端 index 是「展示下标」（已滤占位符），映射回原始 raw 下标，
+        # 保证编辑/删除精确命中用户看到的那一条（凭据混有占位符时不会错位）。
+        vis = visible_creds(profile_name)
         if action == "clear":
             raw = []
         elif action == "delete" and isinstance(index, int):
-            if 0 <= index < len(raw):
-                raw = raw[:index] + raw[index + 1:]
+            if 0 <= index < len(vis):
+                ri = vis[index][0]
+                raw = raw[:ri] + raw[ri + 1:]
             else:
                 self._send_json({"error": "index 越界"}, 400)
                 return
@@ -2188,16 +2233,20 @@ class Handler(BaseHTTPRequestHandler):
                 self._send_json({"error": "未配置主密钥 SHUOHAO_MASTER_KEY，无法加密保存（密钥将以明文形式被拒绝）"}, 400)
                 return
             enc = encrypt_secret(api_key, master)
-            if isinstance(index, int) and 0 <= index < len(raw):
-                raw[index] = enc
+            if isinstance(index, int):
+                if not (0 <= index < len(vis)):
+                    self._send_json({"error": "index 越界"}, 400)
+                    return
+                raw[vis[index][0]] = enc  # 替换指定行
             else:
-                raw.append(enc)
+                raw.append(enc)          # 新增
         else:
             self._send_json({"error": "Missing key or valid action"}, 400)
             return
         creds[profile_name] = raw
         save_creds(creds)
-        self._send_json({"ok": True, "count": len(raw), "masked": [mask_key(resolve_key(r)) for r in raw]})
+        shown = [mask_key(resolve_key(r)) for r in raw if resolve_key(r) not in PLACEHOLDER_KEYS]
+        self._send_json({"ok": True, "count": len(shown), "masked": shown})
         return
 
     def _h_post_credentials_batch(self, ctx):
@@ -2241,14 +2290,26 @@ class Handler(BaseHTTPRequestHandler):
     def _h_post_credentials_test(self, ctx):
         path, qs, data, body, content_type, m = ctx.path, ctx.qs, ctx.data, ctx.body, ctx.content_type, ctx.m
         profile_name = data.get("profile")
-        key_val = (data.get("key") or "").strip()
-        if not profile_name or not key_val:
-            self._send_json({"error": "Missing profile or key"}, 400)
+        if not profile_name:
+            self._send_json({"error": "Missing profile"}, 400)
             return
         cfg = load_models()
         profiles = cfg.get("profiles", {})
         if profile_name not in profiles:
             self._send_json({"error": "Profile not found"}, 404)
+            return
+        # key 来源：① 显式传 key（兼容「测一段新 key」）；
+        # ② 只传 index → 用已保存的当前 key（配置页「测试」按钮的默认行为）。
+        key_val = (data.get("key") or "").strip()
+        index = data.get("index")
+        if not key_val and isinstance(index, int):
+            vis = visible_creds(profile_name)
+            if not (0 <= index < len(vis)):
+                self._send_json({"error": "index 越界"}, 400)
+                return
+            key_val = vis[index][1]
+        if not key_val:
+            self._send_json({"error": "Missing key or valid index"}, 400)
             return
         profile = profiles[profile_name]
         # 优先用请求里指定的类型；没指定就按 image → video → llm 的顺序找该 profile 支持的第一个
@@ -2325,6 +2386,22 @@ class Handler(BaseHTTPRequestHandler):
         except Exception as e:
             self._send_json({"ok": False, "profile": profile_name, "type": model_type,
                              "error": str(e)[:300]})
+        return
+
+    def _h_post_credentials_reveal(self, ctx):
+        path, qs, data, body, content_type, m = ctx.path, ctx.qs, ctx.data, ctx.body, ctx.content_type, ctx.m
+        profile_name = data.get("profile")
+        index = data.get("index")
+        if not profile_name or not isinstance(index, int):
+            self._send_json({"error": "Missing profile or index"}, 400)
+            return
+        vis = visible_creds(profile_name)
+        if not (0 <= index < len(vis)):
+            self._send_json({"error": "index 越界"}, 400)
+            return
+        # 仅供配置页「编辑」弹窗回填当前明文；走 POST，明文不出现在 URL / 访问日志。
+        self._send_json({"ok": True, "profile": profile_name, "index": index,
+                         "key": vis[index][1], "masked": mask_key(vis[index][1])})
         return
 
     def _h_post_models_probe(self, ctx):
@@ -2519,20 +2596,17 @@ class Handler(BaseHTTPRequestHandler):
         if not job:
             self._send_json({"error": "任务不存在"}, 404)
             return
-        failed = JOBDB.get_failed_tasks(jid, action="keyframe_gen") if JOBDB.ok else []
-        if not failed:
-            self._send_json({"ok": True, "retried": 0, "msg": "没有失败的关键帧镜头"})
-            return
         out_dir = job.get("output_dir") or (
             str(PROJECT_ROOT / job["output_rel"]) if job.get("output_rel") else "")
         board = os.path.join(out_dir, "storyboard", "board.json")
         cast = os.path.join(out_dir, "cast")
         scenes = os.path.join(out_dir, "scene-props")
-        if not os.path.exists(board):
-            self._send_json({"error": "找不到 board.json，无法重试"}, 400)
-            return
+
+        # ── 来源 A：生成阶段失败（tasks.status='failed'）──────────────
         # shot_key 形如 E01-01-c1 → 按集分组，cut 参数 = E01-01:1
+        failed = JOBDB.get_failed_tasks(jid, action="keyframe_gen") if JOBDB.ok else []
         by_ep = {}
+        n_gen = 0
         for t in failed:
             sk = t.get("shot_key") or ""
             seg_part, _, idx_part = sk.rpartition("-c")
@@ -2542,9 +2616,41 @@ class Handler(BaseHTTPRequestHandler):
                 ep = int(seg_part.split("-")[0].lstrip("E"))
             except Exception:
                 continue
-            by_ep.setdefault(ep, []).append("%s:%s" % (seg_part, idx_part))
+            spec = "%s:%s" % (seg_part, idx_part)
+            bucket = by_ep.setdefault(ep, [])
+            if spec not in bucket:
+                bucket.append(spec)
+                n_gen += 1
+
+        # ── 来源 B：QC 质检未通过（qc-results.json level=fail）────────
+        # 旧逻辑只查 tasks.failed，而详情里「N 帧未通过」是 ⑩ 漂移检测的
+        # 结论：那些帧图片已成功生成、tasks 里是 success，于是按钮秒回
+        # retried=0、不启动任何子进程 → 网关零调用、观感「点了没反应」。
+        # 这里复用 ⑩ 自动重出同一套 parse_qc_results + plan_regen 补清单。
+        n_qc = 0
+        qc_file = os.path.join(out_dir, "qc-results.json")
+        if os.path.exists(qc_file):
+            try:
+                _by_frame, _qc_fails, _qc_warns = parse_qc_results(qc_file)
+                _qc_plan = plan_regen(_qc_fails, os.path.join(out_dir, "frames"))
+                for ep, specs in _qc_plan.items():
+                    bucket = by_ep.setdefault(ep, [])
+                    for spec in specs:
+                        if spec not in bucket:
+                            bucket.append(spec)
+                            n_qc += 1
+            except Exception as e:
+                sys.stderr.write("retry-failed-shots qc-plan error: %s\n" % e)
+
         if not by_ep:
-            self._send_json({"ok": True, "retried": 0, "msg": "无有效失败镜头 key"})
+            self._send_json({
+                "ok": True, "retried": 0, "gen_failed": 0, "qc_failed": 0,
+                "msg": "没有可重跑的镜头（生成失败 0 个、QC 未通过 0 个）",
+                "hint": "「生成失败」= 出图报错的镜头；「QC 未通过」= 漂移检测判 fail 的帧，两者分开记账。",
+            })
+            return
+        if not os.path.exists(board):
+            self._send_json({"error": "找不到 board.json，无法重试"}, 400)
             return
         n_total = sum(len(v) for v in by_ep.values())
         # 失败镜头重跑同样要占用产出目录：主任务还在跑时允许（同一 jid 重入），
@@ -2599,8 +2705,16 @@ class Handler(BaseHTTPRequestHandler):
                 release_run(out_dir, jid)
 
         threading.Thread(target=_run_retry, daemon=True).start()
-        self._send_json({"ok": True, "retried": n_total,
-                         "msg": "已启动重跑 %d 个失败镜头" % n_total})
+        _parts = []
+        if n_gen:
+            _parts.append("生成失败 %d 个" % n_gen)
+        if n_qc:
+            _parts.append("QC 未通过 %d 个" % n_qc)
+        self._send_json({
+            "ok": True, "retried": n_total,
+            "gen_failed": n_gen, "qc_failed": n_qc,
+            "msg": "已启动重跑 %d 个镜头（%s）" % (n_total, "、".join(_parts) or "来源未分类"),
+        })
         return
 
     def _h_post_job_keyframes(self, ctx):

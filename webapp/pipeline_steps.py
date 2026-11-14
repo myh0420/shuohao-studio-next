@@ -432,7 +432,12 @@ def _S6_art(ctx):
         # ③a′ 质量门自动修补 + 复检：必须在 ③b 出图「之前」。
         # 否则场景/道具图已经按缺禁人词、混中文、缺尺度短语的提示词生成了，
         # 事后改 art.json 只是把报告刷绿，图还是废的（关键帧会拿它当参考图）。
-        _repair_art_gates(ctx, "③a′美术质检自动修补")
+        # refill=True：③a 的 LLM 填充是逐场景调用，偶发失败会把某个场景（尤其
+        # primary 主场景）的 image.prompt 留空；③b 遇到空提示词只写 stderr 后
+        # continue、退出码仍是 0 → 步骤假 ✓、该张图永久缺失（c7450189 实测 S01）。
+        # 这里在 fix-gates 之前再补登一次空项：_fill_art_scenes 只补空 prompt，
+        # 正常任务零额外 LLM 调用；补登失败仍由下面 ③b 缺图检测兜底告警。
+        _repair_art_gates(ctx, "③a′美术质检自动修补", refill=True)
 
         # ③b 场景/道具出图（按配置的图像 profile 多 key 随机；默认 agnes）
         if has_img and not cfg.get("skip_scene_props", False):
@@ -456,12 +461,15 @@ def _S6_art(ctx):
                 timeout=_img_timeout)
             # 静默跳过检测：provider_gen 遇到空提示词只写 stderr、退出码仍是 0，
             # 不检查就会出现「步骤 ok、实际 0 张图」的假成功（实测踩过）。
+            # ⚠ 分母必须数「全部 scenes+props 条目」，不能只数「有 prompt 的条目」：
+            # 后者恰好把因无提示词被跳过的那一项从分母里剔掉，于是
+            # want=10 / got=10 不报警，主场景 S01 缺图却仍显示 ✓（c7450189 实测）。
             try:
                 _art_now = json.loads(art_file.read_text(encoding="utf-8"))
-                _want = sum(1 for s in (_art_now.get("scenes") or [])
-                            if ((s.get("image") or {}).get("prompt") or "").strip())
-                _want += sum(1 for s in (_art_now.get("props") or [])
-                             if ((s.get("image") or {}).get("prompt") or "").strip())
+                _all_items = list(_art_now.get("scenes") or []) + list(_art_now.get("props") or [])
+                _want = len(_all_items)
+                _no_prompt = [str(_s.get("id") or "?") for _s in _all_items
+                              if not ((_s.get("image") or {}).get("prompt") or "").strip()]
                 _got = len(list((output_path / "scene-props").glob("*.png"))) \
                     if (output_path / "scene-props").exists() else 0
                 if _want and _got < _want:
@@ -479,6 +487,7 @@ def _S6_art(ctx):
                     _hint = _diagnose_img_failure(_b_err)
                     steps.append({"name": "③b场景道具(缺图)", "status": "warn",
                                   "stderr": (f"应出 {_want} 张，实出 {_got} 张。\n"
+                                             f"【无提示词条目】{'、'.join(_no_prompt) if _no_prompt else '（无，属出图失败）'}\n"
                                              f"【原因】{_brief or '（子进程未输出错误）'}\n"
                                              f"【怎么处理】{_hint}")})
                     _notify()

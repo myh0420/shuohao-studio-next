@@ -216,6 +216,9 @@ def build_keyframe_providers(profile_arg, fallback_arg):
         if not p or not p.get("image"):
             sys.stderr.write("  [provider] 跳过 %s（无 image 配置）\n" % name)
             continue
+        if not p.get("enabled", True):
+            sys.stderr.write("  [provider] 跳过 %s（已停用）\n" % name)
+            continue
         prov = p.get("provider", name)
         if prov == "media-gateway":
             # 本地网关免 key；先探针，挂了直接跳过（避免每帧 80s 重试浪费）

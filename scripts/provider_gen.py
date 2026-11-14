@@ -1240,10 +1240,12 @@ def _is_image_path(v):
     return bool(re.search(r"\.(png|jpe?g|webp|gif|bmp)(\?.*)?$", str(v or "").strip(), re.I))
 
 
-def gen_images_from_art(gen_func, art_file, outdir, scene_size="1280x720", prop_size="1024x1024"):
+def gen_images_from_art(gen_func, art_file, outdir, scene_size="1280x720", prop_size="1024x1024",
+                        only_ids=None):
     """gen_func(prompt, neg, size) -> bytes（内部已含故障转移：主模型失败自动切下一个）。
 
     早期版本这里直接吃一个 provider；改为吃生成函数，便于在调用方做多模型故障转移。
+    only_ids：非空时只出这些 id（补图用），避免把已成功的图整批重出、白烧配额。
     """
     art = json.load(open(art_file, encoding="utf-8"))
     os.makedirs(outdir, exist_ok=True)
@@ -1251,6 +1253,7 @@ def gen_images_from_art(gen_func, art_file, outdir, scene_size="1280x720", prop_
     succeeded = []
     consecutive_fail = 0
     aborted = False
+    _only = set(str(x).strip() for x in (only_ids or []) if str(x).strip())
 
     def walk(group, kind, size):
         nonlocal consecutive_fail, aborted
@@ -1258,6 +1261,8 @@ def gen_images_from_art(gen_func, art_file, outdir, scene_size="1280x720", prop_
             if aborted:
                 break
             sid = item.get("id")
+            if _only and sid not in _only:
+                continue
             img = item.get("image", {})
             prompt = (img.get("prompt") or "").strip()
             if not prompt:
@@ -1318,6 +1323,8 @@ def main():
     pi.add_argument("--outdir", required=True)
     pi.add_argument("--scene-size", default="1280x720")
     pi.add_argument("--prop-size", default="1024x1024")
+    pi.add_argument("--only", default="",
+                    help="只出指定 id（逗号分隔，如 S01 或 S01,P02）；补图用，避免整批重出")
     # 显式覆盖
     pi.add_argument("--api-base")
     pi.add_argument("--endpoint")
@@ -1464,7 +1471,9 @@ def main():
         if args.cmd == "image":
             def _img_gen(prompt, neg, size):
                 return _gen_with_fallback(lambda p: p.generate(prompt, neg, size))
-            gen_images_from_art(_img_gen, args.art, args.outdir, args.scene_size, args.prop_size)
+            _only_ids = [x.strip() for x in (getattr(args, "only", "") or "").split(",") if x.strip()]
+            gen_images_from_art(_img_gen, args.art, args.outdir, args.scene_size, args.prop_size,
+                                only_ids=_only_ids)
         else:
             # 视频：把首帧参考图应用到每个 provider（不支持时该 provider 内部会自动回落文生视频）
             ref = getattr(args, "ref_image", None)

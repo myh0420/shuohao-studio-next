@@ -762,21 +762,44 @@ async function loadEpRegen(job) {
     + '</div>';
 }
 
-// ── 重试失败的关键帧镜头（只重跑 tasks 表中 failed + keyframe_gen 的镜头）────
+// ── 重试失败的关键帧镜头 ──────────────────────────────────────
+// 两个来源：① tasks 表 status='failed' 的生成失败镜头；② qc-results.json
+// 里 ⑩漂移检测判 fail 的帧（图片已生成、tasks 里是 success）。后端把两套
+// 清单合并去重，前端据 retried / gen_failed / qc_failed 给出可见反馈。
+// 注意：CSS 只定义了 .toast.success / .toast.error，传 'ok' 是无样式的。
 async function retryFailedShots(jid, btn) {
   if (btn) btn.disabled = true;
   const msg = document.getElementById('retryMsg');
+  const setMsg = (text, color) => {
+    if (!msg) return;
+    msg.textContent = text;
+    msg.style.color = color;
+    msg.style.fontSize = '13px';
+    msg.style.fontWeight = '600';
+  };
   try {
     const res = await fetch(API + '/api/job/' + jid + '/retry-failed-shots', { method: 'POST' });
     const d = await res.json();
     if (!res.ok) throw new Error(d.error || '重试失败');
-    if (msg) msg.textContent = d.msg || '已启动';
-    toast(d.msg || '已启动重跑失败镜头', 'ok');
-    if (d.retried > 0 && msg) {
-      msg.textContent += '（后台重跑中，完成后可刷新画廊）';
+    if (!d.retried) {
+      // 旧版这里只写一行 12px 灰字 + 一个无样式的 toast('ok')，
+      // 用户几乎看不见 → 观感「点了没反应」。改成常驻醒目提示 + toast error。
+      const why = d.hint
+        ? ' — ' + d.hint
+        : ' — 「生成失败」= 出图报错的镜头；「QC 未通过」= 漂移检测判 fail 的帧，两者分开记账。';
+      setMsg('⚠ ' + (d.msg || '没有可重跑的镜头') + why, 'var(--warn, #e6a700)');
+      toast(d.msg || '没有可重跑的镜头', 'error');
+      return;
     }
+    const parts = [];
+    if (d.gen_failed) parts.push('生成失败 ' + d.gen_failed + ' 个');
+    if (d.qc_failed) parts.push('QC 未通过 ' + d.qc_failed + ' 个');
+    setMsg('▶ ' + (d.msg || ('已启动重跑 ' + d.retried + ' 个镜头'))
+      + (parts.length ? ' [' + parts.join(' + ') + ']' : '')
+      + '，后台重跑中，完成后可刷新画廊', 'var(--success, #3ecf8e)');
+    toast(d.msg || '已启动重跑失败镜头', 'success');
   } catch (e) {
-    if (msg) msg.textContent = '失败: ' + e.message;
+    setMsg('✕ 重试失败: ' + e.message, 'var(--danger, #ff6b6b)');
     toast('重试失败: ' + e.message, 'error');
   } finally {
     if (btn) btn.disabled = false;

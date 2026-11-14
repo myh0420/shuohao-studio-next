@@ -109,6 +109,27 @@ class Runner:
         # _step_mode 由 server 按 job.mode 注入 cfg；只在步进模式启用尾部跳过抑制。
         plan_keys = self._plan_keys(ctx) if ctx.cfg.get("_step_mode") else None
         for idx, step in enumerate(self.steps):
+            # 取消门禁（Step 边界）：用户点「停止」后主循环必须立刻中断。
+            # 此前只有 ctx.run() 内部检查取消，且命中时只是「记一条 cancelled 后
+            # return None」的软跳过，主循环仍会把剩余 Step 全部走一遍；Step 里的
+            # 内联代码（⓪编排自检 / ②b③a LLM 填充 / ③c场景图归位 / ⑥圣经卡 /
+            # ⑦分镜切镜）没有取消门禁，取消后照样执行，又因上游产物被跳过而报
+            # Errno 2 / board.json 不存在，看起来像「取消了还在往下跑」。
+            # 现在在 Step 边界统一检查：命中即补一条汇总并 break，_finish() 正常
+            # 收尾，server.run_job 的 _cancel 分支仍会把任务落 cancelled。
+            _is_cancelled = getattr(ctx, "is_cancelled", None)
+            if callable(_is_cancelled) and _is_cancelled():
+                _steps = getattr(ctx, "steps", None)
+                if _steps is not None:
+                    _steps.append({
+                        "name": "任务已取消，后续步骤已全部跳过",
+                        "status": "cancelled",
+                        "stderr": "流水线在「%s」之前终止" % (step.label or step.name),
+                    })
+                _notify = getattr(ctx, "notify", None)
+                if callable(_notify):
+                    _notify()
+                break
             if not step.should_run(ctx):
                 if self._skip_reachable(self.steps, idx, plan_keys):
                     ctx.stage_skip(step.label, step.gate)
