@@ -188,6 +188,15 @@ def list_profiles():
         has_img = bool(p.get("image"))
         has_vid = bool(p.get("video"))
         has_llm = bool(p.get("llm"))
+        has_tts = bool(p.get("tts"))
+        llm_spec = p.get("llm") if isinstance(p.get("llm"), dict) else {}
+        # vision 能力不再简单等价 has_llm：⑩ 漂移检测发的是带 image_url 的
+        # vision chat，profile 的 llm 段用 `vision` 显式标注是否接受图片输入。
+        # 未标注（老配置）保持旧行为=可选，显式 false 才排除（如 deepseek-chat）。
+        vision_flag = llm_spec.get("vision", None)
+        supports_vision = has_llm and vision_flag is not False
+        vision_capable = has_llm and vision_flag is True
+        tts_engine = (p.get("tts") or {}).get("engine") if has_tts else ""
         pool_img = resolve_profile_keys(name) if p.get("image") else None
         pool_vid = resolve_profile_keys(name) if p.get("video") else None
         pool_llm = resolve_profile_keys(name) if p.get("llm") else None
@@ -203,8 +212,12 @@ def list_profiles():
                 key_source = "credentials"
             else:
                 key_source = "env"
+        elif has_tts and tts_engine in ("edge-tts", "gateway"):
+            # 本地 TTS（edge-tts / 8796 网关）本来免 Key，能力表别误报「✗ 无Key」
+            key_source = "local"
         else:
             key_source = "none"
+        has_api_key = bool(img_key or vid_key or llm_key) or key_source == "local"
         result.append({
             "name": name,
             "label": p.get("label", name),
@@ -214,12 +227,17 @@ def list_profiles():
             "supports_image": has_img,
             "supports_video": has_vid,
             "supports_llm": has_llm,
-            "supports_vision": has_llm,  # 漂移检测走 vision chat（= llm 能力）
+            "supports_tts": has_tts,
+            "tts_engine": tts_engine,
+            "supports_vision": supports_vision,
+            "vision_capable": vision_capable,
+            "vision_model_id": llm_spec.get("model_id", "") if has_llm else "",
             "is_default_image": defaults.get("image_profile") == name,
             "is_default_video": defaults.get("video_profile") == name,
             "is_default_llm": defaults.get("llm_profile") == name,
             "is_default_vision": defaults.get("vision_profile") == name,
-            "has_api_key": img_key or vid_key or llm_key,
+            "is_default_tts": defaults.get("tts_profile") == name,
+            "has_api_key": has_api_key,
             "key_source": key_source,
         })
     return result
@@ -241,6 +259,11 @@ def profile_usable(name, model_type, models_cfg=None):
     spec = p.get(model_type)
     if not spec:
         return False
+    # ⑩ vision chat：显式标注 vision:false 的纯文本对话模型不得进视觉链。
+    if model_type == "vision":
+        llm_spec = p.get("llm") if isinstance(p.get("llm"), dict) else {}
+        if llm_spec.get("vision", None) is False:
+            return False
     prov = p.get("provider") or name
     if prov in ("media-gateway", "comfyui_local"):
         return True
@@ -253,6 +276,9 @@ def profile_usable(name, model_type, models_cfg=None):
 
 # vision（⑩ 漂移检测）走 OpenAI 兼容 vision chat，profile 里复用 `llm` 段，
 # 并不存在 `vision` 键。故障转移链必须按 llm 能力筛选，否则链会退化成只有默认模型。
+# 2026-11-15 评测补充：⑩ 发的是带 image_url 的双图请求，链里若混入
+# llm.vision=false 的纯文本模型（如 deepseek-chat），失败回落时会退化成「假视觉」，
+# 因此 get_fallback_chain / profile_usable 都要额外按显式标记过滤。
 _CAP_KEY = {"vision": "llm"}
 
 
@@ -297,6 +323,11 @@ def get_fallback_chain(model_type, models_cfg=None):
             continue
         if not isinstance(p, dict) or not p.get(cap):
             continue
+        # ⑩ 视觉链：显式标注 vision:false 的纯文本模型不参与，避免回落到「假视觉」。
+        if model_type == "vision":
+            llm_spec = p.get("llm") if isinstance(p.get("llm"), dict) else {}
+            if llm_spec.get("vision", None) is False:
+                continue
         # 停用的模型不准使用
         if not p.get("enabled", True):
             continue

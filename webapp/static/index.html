@@ -257,7 +257,7 @@
       <div class="panel" id="page-config">
         <div class="card">
           <div class="card-title">🤖 模型选择</div>
-          <p style="color:var(--text2);font-size:12px;margin-bottom:16px">为对话（大纲/角色/剧本等）、图片和视频生成选择默认 API 模型，随时可切换</p>
+          <p style="color:var(--text2);font-size:12px;margin-bottom:16px">为对话（大纲/角色/剧本等）、图片、视频、漂移检测视觉与 ⑫ 配音选择默认模型，随时可切换</p>
           <div class="form-row">
             <div class="form-group">
               <label class="form-label">对话模型（大纲 / 角色设定 / 剧本）</label>
@@ -284,7 +284,16 @@
               <select class="form-select" id="visionModel" onchange="switchModel('vision')">
                 <option value="">-- 选择 --</option>
               </select>
-              <div class="form-hint">角色漂移检测用的视觉大模型，独立于对话/图片/视频，可单独指定（默认回退到对话模型）。</div>
+              <div class="form-hint">⑩ 漂移检测发的是「身份圣经卡 + 待检帧」双图 vision chat，模型必须真能看图。<b>👁</b> = 配置里已显式标注视觉能力，<b>?</b> = 未标注（老配置，兼容保留）。默认回退到对话模型；建议选带 👁 的。</div>
+            </div>
+          </div>
+          <div class="form-row" style="margin-top:12px">
+            <div class="form-group">
+              <label class="form-label">TTS 配音模型（⑫ 成片配音）</label>
+              <select class="form-select" id="ttsModel" onchange="switchModel('tts')">
+                <option value="">-- 选择 --</option>
+              </select>
+              <div class="form-hint">⑫ finalize 的配音引擎：edge-tts（本地免费免 Key，默认）/ 本机 8796 TTS 网关 / Agnes 云端。切换后下次成片自动带上对应引擎、音色与模型 ID；若任务 config.json 显式写了 <code>tts_engine</code>，仍以它为准。</div>
             </div>
           </div>
         <div id="modelStatus" style="margin-top:12px;font-size:12px;color:var(--text2)"></div>

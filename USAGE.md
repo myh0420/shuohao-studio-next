@@ -12,7 +12,7 @@
 | `AGNES_API_KEY`                                     | Agnes 图片 / 视频 / LLM 引擎密钥                               | 用 `agnes` profile 时 | 见 Step 3b / Step 9 及各技能 README                                             |
 | `ARK_API_KEY`                                       | 火山 Ark（豆包 Seedream / Seedance）密钥                       | 用 `ark` profile 时   | 见「多模型配置中心 / 故障转移」                                                          |
 | `CQ_API_KEY` / `CQ_API_BASE` / `CQ_API_MODEL`       | character-qc 漂移检测「远端视觉后端」——默认由配置中心 `vision_profile` 注入（不再硬绑 agnes） | 跑漂移检测时（或想手工覆盖 vision_profile 时） | `INTEGRATION.md` 有详述；`vision_profile` 可在「模型选择」卡片单独设           |
-| `CQ_LOCAL_BASE` / `CQ_LOCAL_MODEL` / `CQ_LOCAL_KEY` | 漂移检测「本地视觉网关」（默认 8797，`omnistudio-vision` 由网关路由）      | 可选，不设走远端            | 例：`http://localhost:8797/v1`                                               |
+| `CQ_LOCAL_BASE` / `CQ_LOCAL_MODEL` / `CQ_LOCAL_KEY` | 漂移检测「本地视觉网关」（默认 8797）      | 可选，不设走远端            | 例：`http://localhost:8797/v1`。**注意**：默认模型名 `omnistudio-vision` 不在 8797 `/v1/models` 里，实测会被 `route=unknown_model` 改路由到别的模型；这条只在远端 api 链全挂时兜底，建议把 `CQ_LOCAL_MODEL` 改成 `/v1/models` 里真实存在且实测能看图的多模态模型 |
 | `CQ_HTTP_TIMEOUT` / `CQ_HTTP_RETRIES`               | 漂移检测单次超时(秒) / 每后端重试                                    | 可选，默认 `120` / `2`   | —                                                                          |
 | `CQ_BACKENDS`                                       | 漂移检测「视觉后端故障转移链」：JSON 数组，由流水线按配置页「故障转移 → 漂移检测」顺序注入 | 可选，流水线自动注入 | 每项 `{label,baseUrl,model,key}`；未设 / 空 / 坏 JSON 均退回 `api → local` 旧行为；CLI 显式 `--backend api\|local` 优先于链 |
 | `OPENAI_API_KEY`                                    | character-refs 的 `openai` 引擎 / character-qc 兜底         | 可选                  | —                                                                          |
@@ -29,7 +29,7 @@
 | `FFMPEG_BIN` / `FFMPEG_PATH`（及 `FFPROBE_BIN` / `FFPROBE_PATH`） | ffmpeg / ffprobe 可执行路径                         | 可选                            | 不设则按 `vendor/ffmpeg/` → `ffmpeg-static` → 系统 PATH 查找                                                              |
 | `FONT_PATH`                                                    | 中文字体路径（合成字幕 / 水印用）                             | 可选                            | 不设则按系统（Win msyh/simhei、mac PingFang、Linux Noto CJK / 文泉驿）                                                         |
 | `TEN_VIEW_REFS`                                                | 角色十视图「参考图模式」开关（`both`/`expr`/`mid`/`back`）     | 可选，覆盖 config                  | `skills/character-refs/references/ten-view-prompt.md`                                                             |
-| `TTS_GATEWAY`                                                  | `finalize.py` 合成有声成片时的 TTS 网关基址                | 可选，默认 `http://127.0.0.1:8797` | `scripts/finalize.py`                                                                                             |
+| `TTS_GATEWAY`                                                  | `finalize.py` 合成有声成片时的 TTS 网关基址（环境变量级覆盖） | 可选，默认 `http://127.0.0.1:8796` | 独立 enhanced-tts-gateway；配置页「模型选择 → TTS 配音模型」选的 profile 优先（`--gateway-base`），环境变量仅在 `gateway` 引擎且未传 `--gateway-base` 时兜底。见 `scripts/finalize.py` |
 | `CHAR_REFS_DIR`                                                | `fix_char_face_consistency.py` 的角色参考图目录        | 可选，默认 `character-refs`        | —                                                                                                                 |
 | `CHARACTER_REFS_CONFIG`                                        | character-refs 配置文件路径                          | 自测用，默认 `config.local.json`    | —                                                                                                                 |
 | `HTTPS_PROXY`                                                  | 出网代理（部分网络需要）                                   | 可选                            | 失效端口会拖死全流程，见 `scripts/README.md`                                                                                  |
@@ -770,19 +770,21 @@ outline.json ──→ cast.json ──→ character-refs (gen ten-view)
 
 ## 多模型配置中心
 
-项目通过 `config/models.json` 统一管理对话(llm)/图片(image)/视频(video)/漂移检测视觉(vision) 四类 profile，所有出图/出视频/漂移检测步骤都跟随各自 profile 走（互不干扰，可单独切换）：
+项目通过 `config/models.json` 统一管理对话(llm)/图片(image)/视频(video)/漂移检测视觉(vision)/配音 TTS(tts) **五类** profile，各步骤跟随各自 profile 走（互不干扰，可单独切换）。配置页「🤖 模型选择」卡片有五个对应下拉：
 
 ```bash
 # 查看当前默认 profile
 python webapp/model-config.py get image    # 输出当前 image_profile 及 key 状态
 python webapp/model-config.py get video    # 输出当前 video_profile 及 key 状态
 python webapp/model-config.py get vision   # 输出当前 vision_profile（⑩ 漂移检测用的视觉模型）及 key 状态
-python webapp/model-config.py list         # 列出所有已配置 profile
+python webapp/model-config.py get tts      # 输出当前 tts_profile（⑫ 配音引擎）及 key 状态
+python webapp/model-config.py list         # 列出所有已配置 profile（含视觉/TTS 能力标记与默认值）
 
 # 切换默认 profile
 python webapp/model-config.py set image ark    # 图片切到火山方舟
 python webapp/model-config.py set video ark    # 视频切到火山方舟
 python webapp/model-config.py set vision openai  # 漂移检测视觉模型切到 OpenAI（如 gpt-4o）
+python webapp/model-config.py set tts tts-gateway  # ⑫ 配音切到本机 8796 TTS 网关
 
 # 设置 API Key（支持多 key 池）
 python webapp/model-config.py credentials ark "sk-volc-xxx"
@@ -791,6 +793,14 @@ python webapp/model-config.py credentials ark "sk-volc-xxx"
 python webapp/model-config.py test image
 python webapp/model-config.py test video
 ```
+
+> **⑩ 视觉模型的能力判定（2026-11-15 实测修订）**：⑩ 发的是「身份圣经卡 + 待检帧」双图 `image_url` vision chat，所以**模型必须真能看图**。早期 `supports_vision = has_llm` 把所有对话 profile 都标成「视觉」，是错的；现在 profile 的 `llm` 段用 `vision: true/false` 显式标注，配置页下拉以 **👁**（已标注）/ **?**（老配置未标注，兼容保留）区分，能力表新增「视觉⑩」列，`get_fallback_chain("vision")` 与 `profile_usable` 会剔除 `vision: false` 的纯文本模型，避免主模型失败时回落到「假视觉」。
+>
+> **但不要只看模型名**：本机 8797 增强网关的 `route_audit` 会把部分模型名改路由（`enhanced_route.reason=upstream_fallback` / `unknown_model`），实际服务的模型与请求里的名字可能完全不同。三轮实测（单图简答题 / 项目真实 `runQC` / 双图 JSON 严格对照）结论：当前默认 `free-llm-gateway`（`agnes-2.5-flash`）在 ⑩ 的真实契约下**稳定看图且未被改路由**，语义判定也最细，因此默认保持不变；`glm-4v-flash` 同样稳定，已作为可选专用 VLM 加进 `free-vision-gateway` profile。带 `:free` 后缀或被改路由的模型表现不稳定（时而读图、时而空正文），不建议作 ⑩ 主模型。
+>
+> 另外 `backends.mjs::chatVisionOnce` 现在会兜底 `message.reasoning_content`：推理型上游在短 `max_tokens` 下可能把答案全写进 reasoning、`content` 为空，旧版会误判成「后端不可用」而整批跳过 ⑩。
+
+> **⑫ TTS 模型选择**：配置页第五个下拉「TTS 配音模型」写的是 `defaults.tts_profile`，可选 `tts-edge`（edge-tts 本地免费，默认）/ `tts-gateway`（本机 8796 网关）/ `tts-agnes`（云端）。⑫ 从该 profile 读出 engine / voice / model_id / api_base，自动拼 `--tts` / `--voice` / `--tts-model` / `--gateway-base`；任务 `config.json` 里若显式写了 `tts_engine` / `tts_voice` / `tts_key`，仍以任务级为准（向后兼容）。详见「⑫ 成片」小节。
 
 **支持的 profile**：
 
@@ -837,7 +847,7 @@ python webapp/model-config.py test video
 | 鉴权 | 8798 **不读取入站 `Authorization`**，上游 key 一律取组内成员自己的凭证；本适配器不发该头（旧注释说「原样转发、失效 key 会 401」已更正） |
 | 连通性探针 | `is_reachable()` 对纯 host 优先 `GET /healthz`（现 8797/8798/8799；`/healthz` 返回 200 并带 `service` 标识），失败回退 `/`；若调用方已给具体路径（ComfyUI `/system_stats`、网关 `/status`）则原样探测，不改写 URL |
 | **`--size 1280x720` 实测** | 直连 agnes 上游发「`extra_body.image` 数组 + dataURI + `1280x720`」，**HTTP 200 / 42.5s**，返回 1312×736 PNG（上游按 16 的倍数重对齐，比例仍约 16:9），输出与红色参考图一致。即 `image-config.json` 声明的 5 档**不是硬性拒绝条件**，无需加尺寸映射；继续依赖 `normalize_16x9()` 事后裁到 16:9，不要删 |
-| `--tts gateway` | 旧网关实测**没有** `/v1/audio/speech`（现 8797 端点未验证，仍会先探一次）：GET 404，POST 被 `free_llm_gateway.py::do_POST` 当 chat 处理并返回「field messages is required」。`finalize.py` 现在合成前探一次，404 就明确告警并跳过整集配音，不再对每行对白发注定失败的 POST。默认 `edge-tts` 与 `agnes` 不受影响；将来网关补了端点会自动恢复 |
+| `--tts gateway` | **已改指独立 TTS 网关 8796**（8797 是 LLM 网关，本来就没有 TTS 端点）。2026-11-15 实测：8796 `GET /v1/audio/speech` 200、`/v1/models` 列出 `tts-1` / `higgs-tts-v3` / `zh-CN-XiaoxiaoNeural` / `kokoro`；用项目 `finalize.py::_tts_http` 指定 `zh-CN-XiaoxiaoNeural`（网关内 edge-tts 引擎、零付费消耗）真实合成出 **15,500 字节 ID3 MP3**，`gateway_tts_supported()` 探测通过。`finalize.py` 仍保留合成前 GET 探测：404 就明确告警并跳过整集配音，不逐行白发注定失败的 POST；默认 `edge-tts` 与 `agnes` 不受影响 |
 
 #### ComfyUI IP-Adapter（代码就绪，默认关闭）
 
@@ -878,7 +888,8 @@ IP-Adapter 是「事前」锁身份：给扩散模型加一条独立的图像特
 - **⑩ 漂移检测走同一套链**：`vision_order` 的默认项来自「模型选择」里的 `vision_profile`。
   profile 里没有独立的 `vision` 能力段（vision chat 复用 `llm` 段），所以
   `get_fallback_chain("vision")` 与 `POST /api/models/failover` 都按 `llm` 能力筛选，
-  纯图片 / 视频 profile 不会混进这一列。流水线 ⑩ 把整条链序列化成 `CQ_BACKENDS`
+  纯图片 / 视频 profile 不会混进这一列；**2026-11-15 起额外剔除 `llm.vision=false` 的纯文本对话模型**，
+  避免主视觉后端失败时回落到「假视觉」（`profile_usable` 同步加了这个过滤）。流水线 ⑩ 把整条链序列化成 `CQ_BACKENDS`
   交给 `character-qc`，主后端报错时由 `backends.mjs` 自动切下一个，步骤日志会写出
   「后端 A → B → …」。单任务若显式设了 `drift_qc_api_base` / `drift_qc_model`，
   则不启用链，避免用户指定的端点被悄悄换掉。
@@ -1072,8 +1083,10 @@ assert server.init_runtime(jobs_dir=<临时目录>) is True
 
 **⑫ 成片（finalize，两种模式共用）**：⑪ 合集只做无声 ffmpeg 拼接，⑫ 在其后补"配音 + 字幕"产出真正可发布的成片（`<run>/final/E0x_final.mp4` + 播放页 `final/episodes.html`）。TTS 引擎可插拔、可配置：
 
-- `edge-tts`（默认，免费免密钥，最稳）、`agnes`（apihub 网关）、`gateway`（本机 TTS 网关）、`none`（仅烧录字幕、不出声）。
-- 配置项：`tts_engine`（默认 `edge-tts`）、`tts_voice`（音色）、`tts_key`（agnes/gateway 用）、`skip_finalize_audio`（只出字幕版）。
+- `edge-tts`（默认，免费免密钥，最稳）、`agnes`（apihub 网关）、`gateway`（本机 8796 TTS 网关）、`none`（仅烧录字幕、不出声）。
+- **配置页「模型选择 → TTS 配音模型」**：写的是 `config/models.json` 的 `defaults.tts_profile`（默认 `tts-edge`）。可选 `tts-edge`（本地 edge-tts，免费免 Key）/ `tts-gateway`（8796 网关）/ `tts-agnes`（Agnes 云端）。⑫ 自动把选中 profile 的 `tts.engine` / `voice` / `model_id` 与 profile 的 `api_base` 映射成 `--tts` / `--voice` / `--tts-model` / `--gateway-base`；`--tts-model` 会进 TTS 请求体的 `model` 字段（缺省仍是 `tts-1`）。`tts-gateway` 的模型 ID 可填 `tts-1`（引擎链自动）/ `higgs-tts-v3` / `kokoro` / `zh-CN-XiaoxiaoNeural`。
+- **优先级**：任务 `config.json` 显式写的 `tts_engine` / `tts_voice` / `tts_key` > 配置中心 `tts_profile` > 代码默认 `edge-tts`。旧版只认 `config.json` 的做法保留为兼容路径。
+- 其余配置项：`skip_finalize_audio`（只出字幕版）。2026-11-15 实测 8796 网关 `--tts gateway --tts-model zh-CN-XiaoxiaoNeural` 真实出 15,500 字节 MP3。
 - 字幕按集时长均分、从 `script.json` 抽取对白自动生成 ASS；任意环节失败均**优雅降级**（无 TTS→仅字幕；无对白→透传；单集失败→跳过该集），不会让整片作废。
 
 ### 主任务 / 子任务层级 与 任务存储（2026-11-06）
@@ -1287,7 +1300,7 @@ docker compose exec studio python scripts/runtime_deps.py check   # 进容器先
 | `drift_qc_concurrency`                 | 3                | 并发比对数（越大越快，也越吃并发配额）                 |
 | `drift_qc_per_check_timeout`           | 60               | 单组「帧×角色」比对的超时秒数                     |
 | `drift_qc_timeout`                     | 按规模动态算           | 整步超时；不填则按 `组数 ÷ 并发 × 单组超时 + 300` 计算 |
-| `drift_qc_api_base` / `drift_qc_model` | 跟随 `vision_profile`（默认 agnes，配置中心可单独改；缺省回退 llm_profile） | 覆盖 QC 用的 vision 端点与模型（单任务级，优先级高于 vision_profile） |
+| `drift_qc_api_base` / `drift_qc_model` | 跟随 `vision_profile`（当前默认 `free-llm-gateway` / `agnes-2.5-flash`，配置中心可单独改；缺省回退 `llm_profile`） | 覆盖 QC 用的 vision 端点与模型（单任务级，优先级高于 `vision_profile`） |
 
 **LLM 调用（大纲 / 剧本 / 切镜 / 补拍裁剪都走这套）**
 

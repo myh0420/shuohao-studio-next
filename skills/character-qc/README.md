@@ -89,7 +89,7 @@ report <结果.json> [--out 报告.html]                     出彩色报告
 ```json
 { "backends": {
     "api":   { "baseUrl": "https://your-vision-api/v1", "model": "gpt-4o",        "key": "env:YOUR_KEY" },
-    "local": { "baseUrl": "http://localhost:8797/v1",     "model": "omnistudio-vision", "key": "" }
+    "local": { "baseUrl": "http://localhost:8797/v1",     "model": "glm-4v-flash", "key": "" }
 } }
 ```
 
@@ -97,6 +97,23 @@ key 不写进文件——用环境变量覆盖最稳：`CQ_API_KEY`（或 `OPENA
 
 > 注意：这里的 `api` 后端是**质检用的 VLM**，与出图侧的 `image_profile` 是两套独立配置，
 > 切换出图引擎不会影响 QC 打分所用的模型。
+
+> **模型必须真能看图（2026-11-15 实测）**：本 skill 的每次请求都是
+> `content=[text, image_url(dataURI), text, image_url(dataURI)]` 的**双图** vision chat
+> （外加 `response_format: json_object`），纯文本 LLM 若收不到图像信息会按护栏给全 0
+> 「无可比对锚点」，等于把漂移帧全放过。配置页「漂移检测视觉模型」下拉现在只列
+> `llm.vision !== false` 的 profile，👁=已显式标注、?=老配置未标注（建议先实测）。
+>
+> - 例里的 `omnistudio-vision` 是**不存在的模型名**：8797 网关实测会以
+>   `enhanced_route.reason=unknown_model` 把它改路由到别的模型，已换成真实存在且
+>   双图实测稳定的 `glm-4v-flash`。改 `CQ_LOCAL_MODEL` / `CQ_API_MODEL` 前请先看
+>   `GET /v1/models`，并尽量选**不会被 `upstream_fallback` 改路由**的模型；
+>   带 `:free` 后缀的模型实测时而读图、时而返回空正文，不宜作 ⑩ 主后端。
+> - 当前流水线默认 `vision_profile=free-llm-gateway`（`agnes-2.5-flash`）：三轮实测
+>   （单图 / 真实 `runQC` / 双图 JSON 严格对照）均稳定看图且未被改路由，语义判定最细，故默认不改；
+>   `glm-4v-flash` 作为可选专用 VLM 放在 `free-vision-gateway` profile。
+> - `backends.mjs::chatVisionOnce` 会兜底 `message.reasoning_content`：推理型上游在短
+>   `max_tokens` 下把答案全写进 reasoning、`content` 为空时，旧版会误判「后端不可用」整批跳过 ⑩。
 
 **流水线注入的多后端链**：webapp 的 ⑩ 步骤会按配置页「故障转移 → 漂移检测」的顺序设置
 `CQ_BACKENDS`（JSON 数组，每项 `{"label","baseUrl","model","key"}`，key 走 env 不落盘）。

@@ -1339,6 +1339,43 @@ def _S15_qc(ctx):
         _stage_skip("⑩漂移检测", "qc")
 
 
+def _tts_profile_settings():
+    """⑫ 从配置中心 defaults.tts_profile 解析 finalize.py 所需参数。
+
+    配置页「模型选择 → TTS 模型」写的是 config/models.json 的 defaults.tts_profile；
+    profile 的 `tts` 段给 engine / model_id / voice / endpoint / env_key，
+    api_base 取 profile 顶层（gateway 引擎用作 --gateway-base）。
+    找不到 / 未配置时返回 {}，调用方回落旧的 cfg.tts_engine（零扰动兼容）。
+    """
+    try:
+        from creds import load_models, resolve_profile_keys
+        cfg = load_models()
+        name = (cfg.get("defaults") or {}).get("tts_profile") or ""
+        p = (cfg.get("profiles") or {}).get(name) or {}
+        t = p.get("tts")
+        if not isinstance(t, dict) or not t.get("engine"):
+            return {}
+        key = ""
+        if t.get("env_key"):
+            key = os.environ.get(t["env_key"], "") or ""
+        if not key:
+            try:
+                pool = resolve_profile_keys(name)
+                key = pool.pick() if pool else ""
+            except Exception:
+                key = ""
+        return {
+            "profile": name,
+            "engine": str(t.get("engine") or "edge-tts"),
+            "voice": str(t.get("voice") or ""),
+            "key": key or "",
+            "gateway_base": str(p.get("api_base") or ""),
+            "model": str(t.get("model_id") or ""),
+        }
+    except Exception:
+        return {}
+
+
 def _S16_finalize(ctx):
     _notify = ctx.notify
     _stage_on = ctx.stage_on
@@ -1353,15 +1390,28 @@ def _S16_finalize(ctx):
     if _stage_on("finalize"):
         # ⑫ 成片(finalize)：TTS 配音 + 字幕烧录 + 音轨混流 → 有声成片。
         # 放在所有视觉步骤之后；无 TTS 引擎时自动降级为「仅字幕烧录」静默成片。
+        # TTS 引擎以配置页「模型选择 → TTS 模型」(defaults.tts_profile) 为准；
+        # 旧 cfg.tts_engine / tts_voice / tts_key 仍作单任务级显式覆盖，优先级更高。
+        _tts = _tts_profile_settings()
+        _engine = str(cfg.get("tts_engine") or "") or (_tts.get("engine") or "edge-tts")
         _fin_args = [sys.executable, str(SCRIPTS_DIR / "finalize.py"),
                      "--board", str(board_file), "--script", str(script_file),
                      "--frames", str(output_path / "frames"),
                      "--out", str(output_path / "final"),
-                     "--tts", str(cfg.get("tts_engine") or "edge-tts")]
-        if cfg.get("tts_voice"):
-            _fin_args += ["--voice", str(cfg.get("tts_voice"))]
-        if cfg.get("tts_key"):
-            _fin_args += ["--tts-key", str(cfg.get("tts_key"))]
+                     "--tts", _engine]
+        _voice = str(cfg.get("tts_voice") or "") or _tts.get("voice") or ""
+        if _voice:
+            _fin_args += ["--voice", _voice]
+        _tts_key = str(cfg.get("tts_key") or "") or _tts.get("key") or ""
+        if _tts_key:
+            _fin_args += ["--tts-key", _tts_key]
+        if _engine == "gateway" and _tts.get("gateway_base"):
+            _fin_args += ["--gateway-base", _tts["gateway_base"]]
+        if _tts.get("model"):
+            _fin_args += ["--tts-model", _tts["model"]]
+        _tts_desc = "TTS: %s%s" % (
+            _tts.get("profile") or "cfg.tts_engine",
+            " / " + _tts["model"] if _tts.get("model") else "")
         if cfg.get("skip_finalize_audio"):
             _fin_args += ["--no-audio"]
         _eps_dir = output_path / "frames" / "episodes"
@@ -1370,11 +1420,11 @@ def _S16_finalize(ctx):
             run("⑫成片(finalize)", _fin_args, timeout=1800)
             if (output_path / "final").exists() and any((output_path / "final").glob("*.mp4")):
                 steps.append({"name": "⑫成片", "status": "ok",
-                              "stdout": "已生成带字幕/配音的成品到 final/（详见 final/final.log）"})
+                              "stdout": "已生成带字幕/配音的成品到 final/（%s；详见 final/final.log）" % _tts_desc})
                 _notify()
             else:
                 steps.append({"name": "⑫成片(finalize)", "status": "warn",
-                              "stderr": "finalize.py 未产出 mp4（可能 TTS/字幕均不可用，已降级跳过音频）"})
+                              "stderr": "finalize.py 未产出 mp4（%s；可能 TTS/字幕均不可用，已降级跳过音频）" % _tts_desc})
                 _notify()
         else:
             steps.append({"name": "⑫成片(finalize)", "status": "skip",

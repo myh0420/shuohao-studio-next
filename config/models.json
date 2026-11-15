@@ -8,7 +8,8 @@
       "llm": {
         "model_id": "agnes-2.5-flash",
         "endpoint": "/v1/chat/completions",
-        "env_key": "AGNES_API_KEY"
+        "env_key": "AGNES_API_KEY",
+        "vision": true
       },
       "image": {
         "model_id": "agnes-image-2.5-flash",
@@ -28,7 +29,8 @@
       "llm": {
         "model_id": "gpt-4o-mini",
         "endpoint": "/chat/completions",
-        "env_key": "OPENAI_API_KEY"
+        "env_key": "OPENAI_API_KEY",
+        "vision": true
       },
       "image": {
         "model_id": "gpt-image-2",
@@ -44,7 +46,8 @@
       "llm": {
         "model_id": "deepseek-chat",
         "endpoint": "/chat/completions",
-        "env_key": "DEEPSEEK_API_KEY"
+        "env_key": "DEEPSEEK_API_KEY",
+        "vision": false
       },
       "image": null,
       "video": null
@@ -133,7 +136,8 @@
       "llm": {
         "model_id": "agnes-2.5-flash",
         "endpoint": "/v1/chat/completions",
-        "env_key": null
+        "env_key": null,
+        "vision": true
       },
       "image": null,
       "video": null
@@ -166,13 +170,77 @@
         "env_key": null,
         "note": "OpenAI 兼容本地网关，异步提交+轮询；入站 key 不校验"
       }
+    },
+    "tts-edge": {
+      "label": "edge-tts（本地·免费免 Key）",
+      "tag": "本地·免Key",
+      "api_base": "",
+      "provider": "tts",
+      "llm": null,
+      "image": null,
+      "video": null,
+      "tts": {
+        "engine": "edge-tts",
+        "model_id": "zh-CN-XiaoxiaoNeural",
+        "voice": "zh-CN-XiaoxiaoNeural",
+        "endpoint": "",
+        "note": "⑫ finalize 默认引擎：本地 Python 包合成，免费、免凭据；voice 可改成任意 edge-tts 音色"
+      }
+    },
+    "tts-gateway": {
+      "label": "TTS 网关（本机 8796）",
+      "tag": "本地·免Key",
+      "api_base": "http://127.0.0.1:8796",
+      "provider": "tts",
+      "llm": null,
+      "image": null,
+      "video": null,
+      "tts": {
+        "engine": "gateway",
+        "model_id": "tts-1",
+        "voice": "zh-CN-XiaoxiaoNeural",
+        "endpoint": "/v1/audio/speech",
+        "note": "独立 enhanced-tts-gateway（8796）。model_id 可选 tts-1（引擎链自动）/ higgs-tts-v3 / kokoro / zh-CN-XiaoxiaoNeural；bosonai 需 BOSON_API_KEY，否则回落到网关内 edge-tts"
+      }
+    },
+    "tts-agnes": {
+      "label": "Agnes 云端 TTS",
+      "api_base": "https://apihub.agnes-ai.com",
+      "provider": "tts",
+      "llm": null,
+      "image": null,
+      "video": null,
+      "tts": {
+        "engine": "agnes",
+        "model_id": "tts-1",
+        "voice": "",
+        "endpoint": "/v1/audio/speech",
+        "env_key": "AGNES_API_KEY",
+        "note": "云端引擎，需 AGNES_API_KEY（可在「API Key 管理」给 tts-agnes 配置，或设环境变量）"
+      }
+    },
+    "free-vision-gateway": {
+      "label": "视觉模型·网关（本机 8797）",
+      "tag": "本地·免Key",
+      "api_base": "http://127.0.0.1:8797",
+      "provider": "openai",
+      "llm": {
+        "model_id": "glm-4v-flash",
+        "endpoint": "/v1/chat/completions",
+        "env_key": null,
+        "vision": true,
+        "note": "⑩ 漂移检测专用：明确带视觉能力的 VLM。2026-11-15 实测双图 JSON 契约下稳定读图且 enhanced_route=None（未被网关改路由）。可换成任意 8797 已验证的视觉模型 ID"
+      },
+      "image": null,
+      "video": null
     }
   },
   "defaults": {
     "image_profile": "media-gateway-image",
     "video_profile": "media-gateway-video",
     "llm_profile": "free-llm-gateway",
-    "vision_profile": "free-llm-gateway"
+    "vision_profile": "free-llm-gateway",
+    "tts_profile": "tts-edge"
   },
   "credentials": {
     "agnes": "",
@@ -184,7 +252,11 @@
     "ark": "",
     "free-llm-gateway": "local",
     "media-gateway-image": "local",
-    "media-gateway-video": "local"
+    "media-gateway-video": "local",
+    "tts-edge": "local",
+    "tts-gateway": "local",
+    "tts-agnes": "",
+    "free-vision-gateway": "local"
   },
   "proxy": {
     "enabled": false,
@@ -213,6 +285,12 @@
       "ark",
       "minimax_h3",
       "comfyui_local"
+    ],
+    "vision_order": [
+      "free-llm-gateway",
+      "free-vision-gateway",
+      "agnes",
+      "openai"
     ]
   }
 }

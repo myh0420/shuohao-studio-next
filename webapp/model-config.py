@@ -5,17 +5,20 @@ model-config.py —— 多模型配置管理工具
 
 用法：
   python model-config.py list                   # 列出所有模型
-  python model-config.py get <type>             # 获取当前默认模型（llm/image/video）
+  python model-config.py get <type>             # 获取当前默认模型
   python model-config.py set <type> <profile>   # 设置默认模型
   python model-config.py credentials <profile>  # 设置 API Key
   python model-config.py test <type>            # 测试模型连接
 
+<type> 取值：llm / image / video / vision（⑩ 漂移检测，复用 llm 段）/ tts（⑫ 配音）
 支持 profile：
-  - agnes           Agnes AI（图片+视频）
-  - openai          OpenAI GPT Image（图片）
+  - agnes           Agnes AI（对话+图片+视频）
+  - openai          OpenAI GPT Image（对话+图片）
   - seedance        ByteDance Seedance（视频）
   - minimax_h3      MiniMax H3（视频）
   - comfyui_local   ComfyUI 本地部署（图片）
+  - tts-edge / tts-gateway / tts-agnes   TTS 引擎（⑫）
+  - free-vision-gateway                 ⑩ 专用视觉模型
 """
 import sys
 import os
@@ -25,6 +28,11 @@ from pathlib import Path
 
 CONFIG_FILE = Path(__file__).parent.parent / "config" / "models.json"
 CREDENTIALS_FILE = Path(__file__).parent / "credentials.json"
+
+MODEL_TYPES = ["llm", "image", "video", "vision", "tts"]
+# vision（⑩）复用 profile 的 llm 段，不存在独立的 `vision` 键。
+def _cap_key(model_type):
+    return "llm" if model_type == "vision" else model_type
 
 
 def load_config():
@@ -62,7 +70,7 @@ def get_active_model(model_type):
         return None
 
     profile = profiles[profile_name]
-    model_cfg = profile.get(model_type)
+    model_cfg = profile.get(_cap_key(model_type))
     if not model_cfg:
         return None
 
@@ -107,15 +115,23 @@ def list_models():
         llm_ok = "✓" if profile.get("llm") else "✗"
         image_ok = "✓" if profile.get("image") else "✗"
         video_ok = "✓" if profile.get("video") else "✗"
+        tts_ok = "✓" if profile.get("tts") else "✗"
+        vis = (profile.get("llm") or {}).get("vision", None)
+        vis_ok = "✓" if vis is True else ("✗" if vis is False else "?")
         active_llm = " ← 对话默认" if defaults.get("llm_profile") == name else ""
         active_img = " ← 图片默认" if defaults.get("image_profile") == name else ""
         active_vid = " ← 视频默认" if defaults.get("video_profile") == name else ""
-        print(f"  [{name}] {label}  对话:{llm_ok}  图片:{image_ok}  视频:{video_ok}{active_llm}{active_img}{active_vid}")
+        active_vis = " ← ⑩视觉默认" if defaults.get("vision_profile") == name else ""
+        active_tts = " ← ⑫TTS默认" if defaults.get("tts_profile") == name else ""
+        print(f"  [{name}] {label}  对话:{llm_ok}  图片:{image_ok}  视频:{video_ok}  视觉:{vis_ok}  TTS:{tts_ok}"
+              f"{active_llm}{active_img}{active_vid}{active_vis}{active_tts}")
 
     print("\n⚙️  当前默认:")
     print(f"  对话生成: {defaults.get('llm_profile', '未设置')}")
     print(f"  图片生成: {defaults.get('image_profile', '未设置')}")
     print(f"  视频生成: {defaults.get('video_profile', '未设置')}")
+    print(f"  ⑩ 漂移检测视觉: {defaults.get('vision_profile', '未设置')}")
+    print(f"  ⑫ 配音 TTS: {defaults.get('tts_profile', '未设置')}")
     print()
 
 
@@ -130,7 +146,7 @@ def set_default(model_type, profile_name):
         return False
 
     profile = profiles[profile_name]
-    if not profile.get(model_type):
+    if not profile.get(_cap_key(model_type)):
         print(f"错误: profile '{profile_name}' 不支持 {model_type}", file=sys.stderr)
         return False
 
@@ -241,11 +257,11 @@ def main():
 
     # get
     get_p = sub.add_parser("get", help="获取当前默认模型")
-    get_p.add_argument("type", choices=["llm", "image", "video"], help="模型类型")
+    get_p.add_argument("type", choices=MODEL_TYPES, help="模型类型")
 
     # set
     set_p = sub.add_parser("set", help="设置默认模型")
-    set_p.add_argument("type", choices=["llm", "image", "video"], help="模型类型")
+    set_p.add_argument("type", choices=MODEL_TYPES, help="模型类型")
     set_p.add_argument("profile", help="Profile 名称")
 
     # credentials
@@ -256,7 +272,7 @@ def main():
 
     # test
     test_p = sub.add_parser("test", help="测试模型连接")
-    test_p.add_argument("type", choices=["llm", "image", "video"], help="模型类型")
+    test_p.add_argument("type", choices=MODEL_TYPES, help="模型类型")
 
     args = ap.parse_args()
 

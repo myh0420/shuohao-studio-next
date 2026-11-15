@@ -6,8 +6,9 @@ finalize.py — 把静音短片拼成「有声成片」。
 职责：
   1. 从 script.json 抽取每集对白/旁白（按集聚合），作为字幕 + 配音文本。
   2. 用可插拔 TTS 引擎把每行文本合成语音（edge-tts 免费免密钥默认 / agnes / 本机网关 gateway / none）。
-     ⚠️ gateway 模式依赖 LLM 网关（现 8797）提供 /v1/audio/speech；旧 free-llm-gateway 实测
-     只有 chat 端点：GET 404、POST 被当成 chat 返回 400。新网关端点未验证，启动先探一次。
+     ⚠️ gateway 模式依赖独立的 TTS 网关（现 8796，tts/tts-gateway.py）提供 /v1/audio/speech；
+     引擎链：远端 OpenAI 兼容 TTS（agnes，复用 AGNES_API_KEY）主链路 -> 本地 edge-tts 兜底。
+     合成前先 GET 探测一次：404 则明确告警并跳过整集配音；网络异常不妄判，保留逐行降级。
   3. 生成 ASS 字幕，并用 ffmpeg 烧录字幕 + 混流配音 → 输出 final/E0x_final.mp4。
 
 降级策略（保证总能出"成片"）：
@@ -18,7 +19,8 @@ finalize.py — 把静音短片拼成「有声成片」。
 用法（由 server.py 的 ⑫ 步骤调用）：
   python finalize.py --board <board.json> --script <script.json> \
       --frames <run/frames> --out <run/final> --tts edge-tts \
-      [--voice ...] [--tts-key ...] [--no-audio] [--sub-only]
+      [--voice ...] [--tts-key ...] [--tts-model ...] [--gateway-base ...] \
+      [--no-audio] [--sub-only]
 """
 import argparse
 import glob
@@ -30,6 +32,8 @@ import sys
 import tempfile
 
 LOG = []
+# 由 main() 填充；配置页「模型选择 → TTS 模型」的 model_id 经 --tts-model 传进来。
+ARGS = None
 
 
 def log(msg):
@@ -136,7 +140,8 @@ def _tts_edge(text, out_path, voice):
 def _tts_http(text, out_path, url, api_key, voice):
     import urllib.request
     payload = json.dumps({"input": text, "voice": voice or "default",
-                          "model": "tts-1", "response_format": "mp3"}).encode("utf-8")
+                          "model": (getattr(ARGS, "tts_model", "") or "tts-1"),
+                          "response_format": "mp3"}).encode("utf-8")
     req = urllib.request.Request(url, data=payload, headers={
         "Content-Type": "application/json",
         "Authorization": "Bearer " + (api_key or ""),
@@ -153,7 +158,7 @@ _GATEWAY_TTS_CACHE = {}
 
 
 def gateway_tts_supported(gateway_base=None):
-    """TTS 网关（默认 8797）是否真的提供 /v1/audio/speech（一次 GET 探测 + 进程内缓存）。
+    """TTS 网关（默认 8796，独立 TTS 网关）是否真的提供 /v1/audio/speech（一次 GET 探测 + 进程内缓存）。
 
     旧 free-llm-gateway 实测：do_POST 除 admin 路径外把**所有**路径都当 chat
     completions 处理，GET /v1/audio/speech 直接 404 not found，POST 过去则回
@@ -162,7 +167,7 @@ def gateway_tts_supported(gateway_base=None):
     跳过整集配音；网络异常时不擅自判定端点不存在，保留原来的逐行降级行为。
     """
     base = (gateway_base or os.environ.get("TTS_GATEWAY")
-            or "http://127.0.0.1:8797").rstrip("/")
+            or "http://127.0.0.1:8796").rstrip("/")
     if base in _GATEWAY_TTS_CACHE:
         return _GATEWAY_TTS_CACHE[base]
     import urllib.request
@@ -189,7 +194,7 @@ def synth_line(text, out_path, engine, voice, api_key, gateway_base):
                              "https://apihub.agnes-ai.com/v1/audio/speech",
                              api_key or os.environ.get("AGNES_API_KEY", ""), voice)
         if engine in ("gateway",):
-            base = gateway_base or os.environ.get("TTS_GATEWAY", "http://127.0.0.1:8797")
+            base = gateway_base or os.environ.get("TTS_GATEWAY", "http://127.0.0.1:8796")
             return _tts_http(text, out_path, base.rstrip("/") + "/v1/audio/speech",
                              api_key or "", voice)
         # none / 未知 → 不合成
@@ -279,7 +284,13 @@ def finalize_episode(ep_mp4, cues, out_path, engine, voice, api_key, gateway_bas
 
     vf = []
     if sub_file:
-        vf.append("subtitles=%s" % sub_file.replace("\\", "/").replace(":", "\\:"))
+        # 用相对路径（去掉 Windows 盘符冒号，避免 ffmpeg filtergraph 把冒号当成选项分隔符，
+        # 否则绝对路径 E:/... 必现 original_size 解析错误）；跨盘时退化为绝对路径（单引号包裹）
+        try:
+            sub_path = os.path.relpath(sub_file, os.getcwd()).replace("\\", "/")
+        except ValueError:
+            sub_path = sub_file.replace("\\", "/").replace("'", "'\\''")
+        vf.append("subtitles=filename='%s'" % sub_path)
     cmd = ["ffmpeg", "-y", "-i", str(ep_mp4)]
     if has_audio:
         cmd += ["-i", audio_wav]
@@ -287,7 +298,8 @@ def finalize_episode(ep_mp4, cues, out_path, engine, voice, api_key, gateway_bas
         cmd += ["-vf", ",".join(vf)]
     cmd += ["-map", "0:v:0"]
     if has_audio:
-        cmd += ["-map", "1:a:0", "-filter_complex",
+        # 仅映射滤波后的音频 [a]，避免与原始 1:a:0 重复成两条音轨
+        cmd += ["-filter_complex",
                 "[1:a]apad,atrim=0:%f[a]" % dur, "-map", "[a]", "-c:a", "aac"]
     else:
         cmd += ["-c:a", "copy"]
@@ -309,6 +321,7 @@ def main():
     ap.add_argument("--tts", default="edge-tts", help="edge-tts / agnes / gateway / none")
     ap.add_argument("--voice", default="")
     ap.add_argument("--tts-key", default="")
+    ap.add_argument("--tts-model", default="", help="TTS 模型 ID（配置页 tts_profile 的 model_id；缺省 tts-1）")
     ap.add_argument("--gateway-base", default="")
     ap.add_argument("--no-audio", action="store_true", help="只烧字幕不出声")
     apargs = ap.parse_args()
@@ -326,7 +339,7 @@ def main():
     cues_by_ep = extract_cues(apargs.script)
     log("从 script.json 抽取到对白集数：%d" % len(cues_by_ep))
     if apargs.tts != "none" and not apargs.no_audio:
-        log("TTS 引擎：%s（不可用时自动降级为仅字幕）" % apargs.tts)
+        log("TTS 引擎：%s（模型 %s，不可用时自动降级为仅字幕）" % (apargs.tts, apargs.tts_model or "tts-1"))
     else:
         log("音频：关闭（仅字幕/透传）")
 

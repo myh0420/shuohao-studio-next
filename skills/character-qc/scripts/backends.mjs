@@ -99,8 +99,16 @@ async function chatVisionOnce(endpoint, model, key, messages, timeoutMs) {
   const res = await fetch(url, { method: 'POST', headers, body: JSON.stringify(body), signal: AbortSignal.timeout(timeoutMs) });
   if (!res.ok) throw new Error(`HTTP ${res.status}: ${(await res.text().catch(() => '')).slice(0, 200)}`);
   const json = await res.json();
-  const text = json?.choices?.[0]?.message?.content;
-  if (!text) throw new Error('响应里没有 content');
+  const msg = json?.choices?.[0]?.message || {};
+  // 推理型上游（agnes-2.5-flash / qwen3.8-27b 等）在短 max_tokens 或 JSON 模式下
+  // 可能把答案全写进 reasoning_content、content 为空。与 webapp/text_utils.py
+  // 的 _extract_llm_content() 兜底同理，这里也兜一层，避免 ⑩ 把「响应里没有 content」
+  // 当成后端不可用而整批跳过漂移检测。
+  const text = (typeof msg.content === 'string' && msg.content.trim())
+    ? msg.content
+    : (typeof msg.reasoning_content === 'string' && msg.reasoning_content.trim()
+        ? msg.reasoning_content : '');
+  if (!text) throw new Error('响应里没有 content / reasoning_content');
   return text;
 }
 

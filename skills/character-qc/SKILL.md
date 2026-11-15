@@ -104,7 +104,14 @@ report <结果.json> [--out 报告.html]                     出彩色报告
 ```json
 { "backends": {
     "api":   { "baseUrl": "https://your-vision-api/v1", "model": "gpt-4o",        "key": "env:YOUR_KEY" },
-    "local": { "baseUrl": "http://localhost:8797/v1",     "model": "omnistudio-vision", "key": "" }
+    "local": { "baseUrl": "http://localhost:8797/v1",     "model": "glm-4v-flash", "key": "" }
 } }
 ```
 key 不写进文件——用环境变量覆盖最稳：`CQ_API_KEY`（或 `OPENAI_API_KEY`，或 `AGNES_API_KEY`——agnes 端点 OpenAI 兼容，流水线注入的图片 key 就是这个名字）；`CQ_API_BASE` / `CQ_API_MODEL` 选端点和模型；本地兜底后端用 `CQ_LOCAL_BASE` / `CQ_LOCAL_MODEL` / `CQ_LOCAL_KEY`；`CQ_HTTP_TIMEOUT`（秒，默认 120）/ `CQ_HTTP_RETRIES`（默认 2）控制单次请求超时与重试（抗服务端 SSL 偶发抖动）。没配置也能跑 dry-run。
+
+> **模型必须真能看图**：每次请求都是双图 `image_url` vision chat + `response_format: json_object`。
+> 2026-11-15 实测：`omnistudio-vision` 不在 8797 `/v1/models` 里，会被 `route=unknown_model` 改路由，
+> 示例已换成真实存在且双图稳定的 `glm-4v-flash`；`:free` 后缀模型与被 `upstream_fallback` 改路由的
+> 模型表现不稳定。配置页「漂移检测视觉模型」以 👁/? 标注能力，`get_fallback_chain("vision")` 会剔除
+> `llm.vision=false` 的纯文本模型。`chatVisionOnce` 已兜底 `reasoning_content`，避免推理型上游空
+> `content` 导致整批误判「后端不可用」。详见 `README.md`「模型必须真能看图」。

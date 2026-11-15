@@ -127,10 +127,12 @@ async function loadModels() {
     const imgSel = document.getElementById('imgModel');
     const vidSel = document.getElementById('vidModel');
     const visionSel = document.getElementById('visionModel');
+    const ttsSel = document.getElementById('ttsModel');  // 旧页面缓存可能没有，下面都做空值保护
     llmSel.innerHTML = '<option value="">-- 选择 --</option>';
     imgSel.innerHTML = '<option value="">-- 选择 --</option>';
     vidSel.innerHTML = '<option value="">-- 选择 --</option>';
     visionSel.innerHTML = '<option value="">-- 选择 --</option>';
+    if (ttsSel) ttsSel.innerHTML = '<option value="">-- 选择 --</option>';
 
     for (const p of modelProfiles) {
       const tagTxt = p.tag ? `【${p.tag}】` : '';
@@ -152,12 +154,25 @@ async function loadModels() {
         opt.textContent = `${p.label}${tagTxt} ${p.is_default_video ? '✓' : ''}`;
         vidSel.appendChild(opt);
       }
-      // 漂移检测视觉模型 = 具备 llm（vision chat）能力的 profile
+      // ⑩ 漂移检测视觉模型 = 能接受 image_url 的 vision chat profile。
+      // 👁 = 配置里显式标注 llm.vision=true；? = 老配置未标注（兼容保留，建议先实测）。
       if (p.supports_vision) {
         const opt = document.createElement('option');
         opt.value = p.name;
-        opt.textContent = `${p.label}${tagTxt} ${p.is_default_vision ? '✓' : ''}`;
+        const vTag = p.vision_capable ? '👁' : '?';
+        const mid = p.vision_model_id ? ' · ' + p.vision_model_id : '';
+        opt.textContent = `${vTag} ${p.label}${tagTxt}${mid} ${p.is_default_vision ? '✓' : ''}`;
+        opt.title = p.vision_capable
+          ? '已显式标注视觉能力（llm.vision=true）'
+          : '未标注视觉能力（老配置兼容保留；用于 ⑩ 前建议先用双图测试确认能看图）';
         visionSel.appendChild(opt);
+      }
+      // ⑫ TTS 配音模型 = 带 tts 段的 profile（edge-tts / 8796 网关 / Agnes 云端）
+      if (p.supports_tts && ttsSel) {
+        const opt = document.createElement('option');
+        opt.value = p.name;
+        opt.textContent = `${p.label}${tagTxt}${p.tts_engine ? ' · ' + p.tts_engine : ''} ${p.is_default_tts ? '✓' : ''}`;
+        ttsSel.appendChild(opt);
       }
     }
 
@@ -166,6 +181,7 @@ async function loadModels() {
     imgSel.value = data.defaults?.image_profile || '';
     vidSel.value = data.defaults?.video_profile || '';
     visionSel.value = data.defaults?.vision_profile || '';
+    if (ttsSel) ttsSel.value = data.defaults?.tts_profile || '';
     
     updateModelStatus(data);
     renderFailover(data);
@@ -177,12 +193,18 @@ async function loadModels() {
 }
 
 // ── 模型能力表：全 profile × 对话/图片/视频 × Key 状态 + 轻量探测 ──────
-const CAP_KEY_BADGE = { credentials: '🔑配置', env: '🌱环境变量', none: '✗ 无Key' };
+const CAP_KEY_BADGE = { credentials: '🔑配置', env: '🌱环境变量', local: '🆓本地免Key', none: '✗ 无Key' };
 function renderCapTable(profiles) {
   const box = document.getElementById('capTable');
   if (!box) return;
   if (!profiles.length) { box.innerHTML = '<div style="color:var(--text2);font-size:13px;">暂无模型配置。</div>'; return; }
   const cap = (ok, star) => ok ? `<span style="color:var(--ok,#3d8b4f);">✓${star ? '★' : ''}</span>` : '<span style="color:var(--text2);opacity:.4;">—</span>';
+  // ⑩ 视觉列：👁=显式标注能看图，?=老配置未标注（兼容保留），—=不具备
+  const visCap = (p) => p.vision_capable
+    ? `<span style="color:var(--ok,#3d8b4f);" title="llm.vision=true，已显式标注视觉能力">👁${p.is_default_vision ? '★' : ''}</span>`
+    : (p.supports_vision
+        ? '<span style="color:var(--text2);" title="未标注视觉能力，用于 ⑩ 前建议实测">?</span>'
+        : '<span style="color:var(--text2);opacity:.4;">—</span>');
   const keyBadge = (p) => {
     if (!p.has_api_key) return `<span style="color:var(--danger,#c33);font-size:11px;">${CAP_KEY_BADGE.none}</span>`;
     return `<span style="color:var(--ok,#3d8b4f);font-size:11px;">${CAP_KEY_BADGE[p.key_source] || '✓'}</span>`;
@@ -190,7 +212,7 @@ function renderCapTable(profiles) {
   box.innerHTML = '<table style="width:100%;border-collapse:collapse;font-size:12px;">'
     + '<thead><tr style="border-bottom:2px solid var(--border);text-align:left;color:var(--text2);">'
     + '<th style="padding:6px 8px;">模型</th><th style="padding:6px 8px;">启用</th><th style="padding:6px 8px;">对话</th><th style="padding:6px 8px;">图片</th>'
-    + '<th style="padding:6px 8px;">视频</th><th style="padding:6px 8px;">Key</th><th style="padding:6px 8px;">连通</th><th style="padding:6px 8px;">API Base</th><th style="padding:6px 8px;"></th></tr></thead>'
+    + '<th style="padding:6px 8px;">视频</th><th style="padding:6px 8px;">视觉⑩</th><th style="padding:6px 8px;">TTS⑫</th><th style="padding:6px 8px;">Key</th><th style="padding:6px 8px;">连通</th><th style="padding:6px 8px;">API Base</th><th style="padding:6px 8px;"></th></tr></thead>'
     + '<tbody>'
     + profiles.map(p => `<tr style="border-bottom:1px solid var(--border);" data-profile="${esc(p.name)}">
         <td style="padding:6px 8px;white-space:nowrap;"><b>${esc(p.label || p.name)}</b>${p.tag ? ` <span style="font-size:10px;color:var(--text2);">【${esc(p.tag)}】</span>` : ''}</td>
@@ -198,6 +220,8 @@ function renderCapTable(profiles) {
         <td style="padding:6px 8px;">${cap(p.supports_llm, p.is_default_llm)}</td>
         <td style="padding:6px 8px;">${cap(p.supports_image, p.is_default_image)}</td>
         <td style="padding:6px 8px;">${cap(p.supports_video, p.is_default_video)}</td>
+        <td style="padding:6px 8px;">${visCap(p)}</td>
+        <td style="padding:6px 8px;">${cap(p.supports_tts, p.is_default_tts)}</td>
         <td style="padding:6px 8px;">${keyBadge(p)}</td>
         <td style="padding:6px 8px;" class="probe-cell" id="probe-${esc(p.name)}"><span style="color:var(--text2);">未测</span></td>
         <td id="apibase-cell-${esc(p.name)}" style="padding:6px 8px;max-width:200px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;" title="${esc(p.api_base||'')}">${esc(p.api_base||'—')}</td>
@@ -310,11 +334,14 @@ async function probeAllModels(btn) {
 }
 
 async function switchModel(type) {
-  const elId = type === 'image' ? 'imgModel' : type === 'video' ? 'vidModel' : type === 'vision' ? 'visionModel' : 'llmModel';
+  const elId = type === 'image' ? 'imgModel' : type === 'video' ? 'vidModel'
+             : type === 'vision' ? 'visionModel' : type === 'tts' ? 'ttsModel' : 'llmModel';
   const sel = document.getElementById(elId);
+  if (!sel) return;  // 旧页面缓存没有该下拉时静默跳过
   const profile = sel.value;
   if (!profile) return;
-  const label = type === 'llm' ? '对话' : type === 'image' ? '图片' : type === 'video' ? '视频' : '漂移检测视觉';
+  const label = type === 'llm' ? '对话' : type === 'image' ? '图片' : type === 'video' ? '视频'
+              : type === 'tts' ? 'TTS 配音' : '漂移检测视觉';
   
   try {
     const res = await fetch(API + '/api/models/default', {
@@ -447,6 +474,16 @@ function updateModelStatus(data) {
   if (data.current_video) {
     const t = data.current_video.tag ? `【${data.current_video.tag}】` : '';
     parts.push(`🎬 视频: ${data.current_video.label}${t}${data.current_video.api_key_set ? ' ✓' : ' (无Key)'}`);
+  }
+  const _ttsName = (lastModelsData.defaults || {}).tts_profile;
+  if (_ttsName) {
+    const _p = (modelProfiles || []).find(x => x.name === _ttsName);
+    parts.push(`🔊 配音: ${_p ? _p.label : _ttsName}`);
+  }
+  const _visName = (lastModelsData.defaults || {}).vision_profile;
+  if (_visName) {
+    const _p = (modelProfiles || []).find(x => x.name === _visName);
+    parts.push(`👁 漂移检测: ${_p ? _p.label : _visName}${_p && _p.vision_capable ? '（已标注视觉）' : '（未标注，建议实测）'}`);
   }
   el.textContent = parts.join('  |  ') || '未配置模型';
 }

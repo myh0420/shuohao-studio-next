@@ -97,7 +97,7 @@ A `fail` frame goes back to novel-storyboard for regeneration, or back to charac
 ```json
 { "backends": {
     "api":   { "baseUrl": "https://your-vision-api/v1", "model": "gpt-4o",        "key": "env:YOUR_KEY" },
-    "local": { "baseUrl": "http://localhost:8797/v1",     "model": "omnistudio-vision", "key": "" }
+    "local": { "baseUrl": "http://localhost:8797/v1",     "model": "glm-4v-flash", "key": "" }
 } }
 ```
 
@@ -112,6 +112,14 @@ Dry-run works with no configuration at all.
 
 > Note: this `api` backend is the **QC vision model**, a separate configuration from the generation side's
 > `image_profile`. Switching the image engine does not change which model does the scoring.
+>
+> **The model must actually see images** (verified 2026-11-15): every call sends two `image_url` data URIs
+> plus `response_format: json_object`. `omnistudio-vision` is not in the 8797 `/v1/models` list and was
+> silently rerouted (`enhanced_route.reason=unknown_model`), so the example now uses the real, stable
+> `glm-4v-flash`. Models with a `:free` suffix or those hitting `upstream_fallback` rerouting were
+> unreliable (empty `content` on some calls). The config page marks profiles with 👁 (declared vision) /
+> ? (legacy, unmarked), and `get_fallback_chain("vision")` excludes `llm.vision=false` text-only profiles.
+> `chatVisionOnce` now falls back to `message.reasoning_content` when `content` is empty.
 
 ## Layout
 

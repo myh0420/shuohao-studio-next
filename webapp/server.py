@@ -320,6 +320,9 @@ _PIPELINE_CFG_KEYS = [
     # 漂移检测（⑩）预算：按规模动态算的基础上允许手动覆盖
     "drift_qc_timeout", "drift_qc_concurrency", "drift_qc_per_check_timeout",
     "drift_qc_api_base", "drift_qc_model",
+    # ⑫ 成片 TTS：配置中心 defaults.tts_profile 为准；任务级显式覆盖要在续跑时保住。
+    # 注意 tts_key 是密钥，绝不在此持久化（沿用上方「密钥由 load_config 重新提供」的约定）。
+    "tts_engine", "tts_voice", "skip_finalize_audio",
     # ⑩ QC 闭环：自动重出轮数 / 未通过时的门禁策略 / 误报容忍帧数
     "qc_regen_rounds", "qc_fail_action", "qc_block_max_fails",
     # LLM 调用超时/重试/总预算；逐集并发路数（④剧本 / ⑦分镜切镜，1=串行）
@@ -1203,7 +1206,8 @@ DEFAULT_CONFIG = {
     # drift_qc_per_check_timeout 单组比对超时秒数（默认 60）
     # drift_qc_timeout           整步超时秒数（默认 = 组数 ÷ 并发 × 单组超时 + 300）
     # drift_qc_api_base/model    覆盖 QC 用的 vision 端点与模型
-    # drift_qc_api_base/model 默认走 config/models.json 的 llm_profile（agnes-2.5-flash）
+    # drift_qc_api_base/model 默认走 config/models.json 的 vision_profile（缺省回退 llm_profile），
+    # 当前默认 free-llm-gateway / agnes-2.5-flash；⑩ 会按 failover.vision_order 注入整条视觉链
     "drift_qc_concurrency": 3,
     "drift_qc_per_check_timeout": 60,
     # ⑩ QC 闭环（前移到 ⑧ 之后才成立）：
@@ -2053,7 +2057,7 @@ class Handler(BaseHTTPRequestHandler):
         path, qs, data, body, content_type, m = ctx.path, ctx.qs, ctx.data, ctx.body, ctx.content_type, ctx.m
         model_type = data.get("type")
         profile_name = data.get("profile")
-        if model_type in ("image", "video", "llm", "vision") and profile_name:
+        if model_type in ("image", "video", "llm", "vision", "tts") and profile_name:
             cfg = load_models()
             cfg.setdefault("defaults", {})
             cfg["defaults"][f"{model_type}_profile"] = profile_name

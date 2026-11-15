@@ -54,6 +54,14 @@ def _llm_spec():
         if env_val and env_val not in PLACEHOLDER_KEYS:
             pool = KeyPool([env_val])
     if not pool:
+        # 本地免 Key 网关（127.0.0.1 / localhost）且未声明 env_key 时用占位 key 建池：
+        # 否则配置页新选的本地 profile 会因「无 key」被 spec / 故障转移链整条跳过。
+        # 与 creds.profile_usable 对 media-gateway / comfyui_local 的免 Key 特判同理。
+        _base = (profile.get("api_base") or "").lower()
+        if (_base.startswith("http://127.0.0.1") or _base.startswith("http://localhost")) \
+                and not (m.get("env_key") or ""):
+            pool = KeyPool(["local"])
+    if not pool:
         return None
     return {
         "name": name,
@@ -79,6 +87,15 @@ def _llm_spec_for(profile_name):
         env_val = os.environ.get(env_name, "") if env_name else ""
         if env_val and env_val not in PLACEHOLDER_KEYS:
             pool = KeyPool([env_val])
+    if not pool:
+        # 本地免 Key 网关（127.0.0.1 / localhost）且未声明 env_key 时，
+        # 用占位 key 建池：否则配置页新选的本地视觉 profile 会因「无 key」被
+        # _vision_specs() 整条跳过（历史上靠 credentials.json 里的 "local" 占位串侥幸生效）。
+        # 与 creds.profile_usable 对 media-gateway / comfyui_local 的免 Key 特判同理。
+        _base = (profile.get("api_base") or "").lower()
+        if (_base.startswith("http://127.0.0.1") or _base.startswith("http://localhost")) \
+                and not (m.get("env_key") or ""):
+            pool = KeyPool(["local"])
     if not pool:
         return None
     return {
@@ -120,6 +137,14 @@ def _vision_spec():
         env_val = os.environ.get(env_name, "") if env_name else ""
         if env_val and env_val not in PLACEHOLDER_KEYS:
             pool = KeyPool([env_val])
+    if not pool:
+        # 本地免 Key 网关（127.0.0.1 / localhost）且未声明 env_key 时用占位 key 建池：
+        # 否则配置页新选的本地 profile 会因「无 key」被 spec / 故障转移链整条跳过。
+        # 与 creds.profile_usable 对 media-gateway / comfyui_local 的免 Key 特判同理。
+        _base = (profile.get("api_base") or "").lower()
+        if (_base.startswith("http://127.0.0.1") or _base.startswith("http://localhost")) \
+                and not (m.get("env_key") or ""):
+            pool = KeyPool(["local"])
     if not pool:
         return None
     return {

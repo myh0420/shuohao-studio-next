@@ -435,7 +435,7 @@ bun x electrobun dev
 
 **`scripts/finalize.py`（新建，可插拔 TTS 成片）**
 - 从 `script.json` 抽取对白 → 按引擎合成配音：`edge-tts`（默认，免费免密钥）/ `agnes`（apihub）/ `gateway`（本机网关）/ `none`（仅字幕）；字幕按集时长均分生成 ASS。任意环节失败均优雅降级，不废整片。
-- CLI：`--board --script --frames --out --tts(默认edge-tts) --voice --tts-key --gateway-base --no-audio`。
+- CLI：`--board --script --frames --out --tts(默认edge-tts) --voice --tts-key --tts-model --gateway-base --no-audio`。`--tts-model` 由配置页「模型选择 → TTS 配音模型」（`config/models.json` 的 `defaults.tts_profile`）自动注入，进 TTS 请求体的 `model` 字段；TTS 网关是独立的 **8796**（不是 LLM 网关 8797）。任务 `config.json` 显式写的 `tts_engine` / `tts_voice` / `tts_key` 优先级高于配置中心。
 
 **前端（`webapp/static/index.html`）**
 - 起始面板新增「一键成片 / 步进手动」互斥单选（`getMode()`）；提交时 `mode==='step'` 走 `submitStepJob()`（建目录 + ①大纲，置 `_stepMode`，渲染步进器并轮询）。
