@@ -6,8 +6,8 @@ finalize.py — 把静音短片拼成「有声成片」。
 职责：
   1. 从 script.json 抽取每集对白/旁白（按集聚合），作为字幕 + 配音文本。
   2. 用可插拔 TTS 引擎把每行文本合成语音（edge-tts 免费免密钥默认 / agnes / 本机网关 gateway / none）。
-     ⚠️ gateway 模式依赖 8787 提供 /v1/audio/speech；当前 free-llm-gateway 只有 chat 端点，
-     实测该路径 GET 404、POST 被当成 chat 返回 400。启动时会探一次并直接跳过配音。
+     ⚠️ gateway 模式依赖 LLM 网关（现 8797）提供 /v1/audio/speech；旧 free-llm-gateway 实测
+     只有 chat 端点：GET 404、POST 被当成 chat 返回 400。新网关端点未验证，启动先探一次。
   3. 生成 ASS 字幕，并用 ffmpeg 烧录字幕 + 混流配音 → 输出 final/E0x_final.mp4。
 
 降级策略（保证总能出"成片"）：
@@ -153,16 +153,16 @@ _GATEWAY_TTS_CACHE = {}
 
 
 def gateway_tts_supported(gateway_base=None):
-    """8787 是否真的提供 /v1/audio/speech（一次 GET 探测 + 进程内缓存）。
+    """TTS 网关（默认 8797）是否真的提供 /v1/audio/speech（一次 GET 探测 + 进程内缓存）。
 
-    实测 free-llm-gateway 的 do_POST 除 admin 路径外把**所有**路径都当 chat
+    旧 free-llm-gateway 实测：do_POST 除 admin 路径外把**所有**路径都当 chat
     completions 处理，GET /v1/audio/speech 直接 404 not found，POST 过去则回
     「field messages is required」。旧版 --tts gateway 会对每行对白发一次注定
     失败的 POST，最后静默降级成无配音。这里在合成前先判定，404 就明确告警并
     跳过整集配音；网络异常时不擅自判定端点不存在，保留原来的逐行降级行为。
     """
     base = (gateway_base or os.environ.get("TTS_GATEWAY")
-            or "http://127.0.0.1:8787").rstrip("/")
+            or "http://127.0.0.1:8797").rstrip("/")
     if base in _GATEWAY_TTS_CACHE:
         return _GATEWAY_TTS_CACHE[base]
     import urllib.request
@@ -189,7 +189,7 @@ def synth_line(text, out_path, engine, voice, api_key, gateway_base):
                              "https://apihub.agnes-ai.com/v1/audio/speech",
                              api_key or os.environ.get("AGNES_API_KEY", ""), voice)
         if engine in ("gateway",):
-            base = gateway_base or os.environ.get("TTS_GATEWAY", "http://127.0.0.1:8787")
+            base = gateway_base or os.environ.get("TTS_GATEWAY", "http://127.0.0.1:8797")
             return _tts_http(text, out_path, base.rstrip("/") + "/v1/audio/speech",
                              api_key or "", voice)
         # none / 未知 → 不合成

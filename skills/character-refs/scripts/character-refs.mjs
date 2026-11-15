@@ -382,7 +382,7 @@ const USAGE = `character-refs.mjs —— 角色参考图
                   img2img=图生图优先（默认，带 face-front 定妆图锁身份，1923 合格 / 1312 换桶）→ 纯文本兜底；
                   txtonly=纯文本优先（不传图、更干净省请求）→ 图生图兜底。默认零扰动=img2img。
       --concurrency：仅「回退 gen-studio」时分格并发出图数（direct 整卡本身不并发），默认 3。
-      --attempts：图生图换桶最多尝试次数（默认 3）。默认 profile=media-gateway-image(8788)。
+      --attempts：图生图换桶最多尝试次数（默认 3）。默认 profile=media-gateway-image(8798)。
   confirm <asset.json> [--outfit id]       确认锚点
   check <asset.json> [--outfit id]         检查门与过期；有问题 exit 1
   render <asset.json>... [--out report.html] [--lang 代码] [--ui ui.json]

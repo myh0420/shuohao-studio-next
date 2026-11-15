@@ -228,7 +228,7 @@ def list_profiles():
 def profile_usable(name, model_type, models_cfg=None):
     """判断某个 profile 在该类型上是否真的能被调用（供故障转移链过滤）。
 
-    免 key 引擎（本机 8788/8789 媒体网关、ComfyUI）压根没有外部凭据，
+    免 key 引擎（本机 8798/8799 媒体网关、ComfyUI）压根没有外部凭据，
     不能用「key 池非空」判定 —— 历史上 has_vid = bool(vid_pool) 全靠
     credentials.json 里的 "local" 占位串恰好没被 PLACEHOLDER_KEYS 收进去
     才侥幸为 True；一旦把 "local" 当占位符过滤，⑨视频/⑪合集会被整段跳过。

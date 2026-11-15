@@ -264,7 +264,7 @@ def _download(url, headers, timeout=600):
 def _extract_image_bytes(resp, headers):
     """从生成响应里取出图片字节，所有候选来源逐一兜底，任一失败不再直接抛错。
 
-    8788 会把上游图片落盘，并同时返回 data[].url、saved[].local_path、
+    8798 会把上游图片落盘，并同时返回 data[].url、saved[].local_path、
     saved[].local_url。旧版只试 data[0].url 一次就抛异常 —— 而网关拼 local_url
     时依赖 CFG['host']（comfyui 分支的默认值曾写成 ``127.0.0.`` 少一位），
     host 配错就会让整帧生成失败。现在按「内联 → 各 URL → 本地路径」逐项尝试：
@@ -430,7 +430,7 @@ class ArkImageProvider(ImageProvider):
 def _gw_ref_uri(ref):
     """把 ⑧ 的 refs_b64（裸 base64）规范成本地媒体网关接受的 dataURI。
 
-    8788 入站契约是顶层 image / image_url，值可为 base64 字符串、URL 或本地绝对路径；
+    8798 入站契约是顶层 image / image_url，值可为 base64 字符串、URL 或本地绝对路径；
     ⑥ 十视图一直传 ``data:image/png;base64,...``，这里与它对齐，避免上游把一长串
     裸 base64 误判成本地路径。已是 dataURI / URL / 本地路径的原样返回，方便以后混用。
     """
@@ -448,9 +448,9 @@ def _gw_ref_uri(ref):
 
 
 class MediaGatewayImageProvider(ImageProvider):
-    """本地 media-gateway 图片服务（8788）。OpenAI/Agnes 兼容 /v1/images/generations。
+    """本地 media-gateway 图片服务（8798）。OpenAI/Agnes 兼容 /v1/images/generations。
 
-    关键差异（与视频网关不同）：8788 **不读取入站 Authorization** —— 上游 key 一律取组内
+    关键差异（与视频网关不同）：8798 **不读取入站 Authorization** —— 上游 key 一律取组内
     成员自己的凭证（image-gateway.py::handle_image 里 headers["Authorization"] 来自
     m["_key"]）。因此本适配器不发送 Authorization 头，避免把无意义的 key 混进请求；
     MediaGatewayVideoProvider 则需要一个非空占位 key，两者策略相反。
@@ -469,7 +469,7 @@ class MediaGatewayImageProvider(ImageProvider):
         return _extract_image_bytes(resp, headers)
 
     def generate_with_refs(self, prompt, neg, size, refs_b64):
-        """本地网关带参考图：8788 的**入站**契约是顶层 image / image_url 数组。
+        """本地网关带参考图：8798 的**入站**契约是顶层 image / image_url 数组。
 
         image-config.json → agnes-image.img2img = {"field":"extra_body.image",
         "as_array":true, "collect_from":["image","image_url"]}：网关自己调用
@@ -495,7 +495,7 @@ class MediaGatewayImageProvider(ImageProvider):
 def is_reachable(base_url, timeout=3):
     """轻量连通性检查：网关挂了就不浪费每帧重试。返回 True/False。
 
-    三个本地网关（8787/8788/8789）的官方健康检查都是 ``GET /healthz``，会返回
+    三个本地网关（8797/8798/8799）的官方健康检查都是 ``GET /healthz``，会返回
     ``{"ok": true, "service": ...}``；``/`` 只是端点索引页。纯 host 入参时优先探
     /healthz、失败再回退 /（兼容老版本/自建服务）。若调用方已经给了具体路径
     （如 ComfyUI 的 /system_stats、网关的 /status），则原样探测，绝不改写 URL。
@@ -948,7 +948,7 @@ class AgnesVideoProvider(VideoProvider):
         payload = {"model": self.model_id, "prompt": prompt, "mode": "text",
                    "seconds": str(max(4, min(12, duration))), "size": resolution, "aspect_ratio": aspect}
         if getattr(self, "ref_image", None):
-            # Agnes 上游契约（与 8789 网关 normalize_video_params 的推断一致）：
+            # Agnes 上游契约（与 8799 网关 normalize_video_params 的推断一致）：
             # 图生视频 mode="reference"（不是 "image"），image 是 **string**
             # （dataURI / URL / 本地路径），不是数组。旧版 mode="image" +
             # image=[...] 会被上游拒绝，再被 VideoProvider.generate() 的兜底
@@ -1034,7 +1034,7 @@ class MinimaxVideoProvider(VideoProvider):
 
 
 class MediaGatewayVideoProvider(VideoProvider):
-    """本地 media-gateway 视频服务（8789）。OpenAI 兼容 /v1/videos：
+    """本地 media-gateway 视频服务（8799）。OpenAI 兼容 /v1/videos：
     异步提交立即拿 id，再 GET /v1/videos/<id> 轮询结果（网关也支持 ?wait= 同步模式兜底）。
     key 不校验，传任意非空串即可。结果含 local_url / url / local_path。"""
     def _generate_with_key(self, key, prompt, duration, resolution, aspect):
@@ -1048,7 +1048,7 @@ class MediaGatewayVideoProvider(VideoProvider):
             "aspect_ratio": aspect or "16:9",
         }
         if getattr(self, "ref_image", None):
-            # 8789 入站契约：image / image_url 是 **string**（文档「常用参数速查」）。
+            # 8799 入站契约：image / image_url 是 **string**（文档「常用参数速查」）。
             # 刻意**不传 mode**：normalize_video_params() 只在未显式指定 mode 时
             # 才走 elif 自动推断 reference 并把 image 一并写进上游 payload；
             # 显式传 mode 会走另一分支、反而把 image 丢掉。
@@ -1500,7 +1500,7 @@ def main():
         if "401" in _msg or "Unauthorized" in _msg:
             _hints.append("凭据失效(401) → 在 webapp/credentials.json 更新 agnes / 对应 profile 的 API key")
         if "429" in _msg or "配额" in _msg or "QuotaExhausted" in _msg or "上游" in _msg:
-            _hints.append("网关上游配额耗尽(429) → 8788 网关当前无可用图片上游，需配上游 key 或启动 local-comfyui")
+            _hints.append("网关上游配额耗尽(429) → 8798 网关当前无可用图片上游，需配上游 key 或启动 local-comfyui")
         if "400" in _msg or "checkpoint" in _msg or "Bad Request" in _msg:
             _hints.append("工作流被拒(400) → 确认 ComfyUI 已加载 checkpoint 且 /object_info 可读")
         if "comfyui" in _msg.lower() or "ComfyUI" in _msg:

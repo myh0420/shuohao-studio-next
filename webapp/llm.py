@@ -182,9 +182,9 @@ def _diagnose_img_failure(err_text):
     hints = []
     if "401" in t or "unauthorized" in low:
         hints.append("云端凭据 401：在 webapp/credentials.json（或配置中心）更新 agnes 的 API key；"
-                     "本机 8787/8788 网关的免 Key 链路不受影响")
+                     "本机 8797/8798 网关的免 Key 链路不受影响")
     if "429" in t or "配额" in t or "配额耗尽" in t or "insufficient_quota" in low or "所有图片上游均不可用" in t:
-        hints.append("本地媒体网关 429 上游配额耗尽：8788 当前没有可用图片上游（常见是只剩一个已挂的 "
+        hints.append("本地媒体网关 429 上游配额耗尽：8798 当前没有可用图片上游（常见是只剩一个已挂的 "
                      "local-comfyui 成员），需配上游 key 或修复 local-comfyui 后重启网关；"
                      "注意网关 /v1/models 列出的模型名只是路由表，不代表真有可用上游")
     if "400" in t or "bad request" in low or "checkpoint" in low:
@@ -195,7 +195,7 @@ def _diagnose_img_failure(err_text):
     if "无提示词" in t or "跳过" in t and "prompt" in low:
         hints.append("存在空提示词：重跑 ③美术设定补 image.prompt（大纲→③→③b 链路）")
     if not hints:
-        hints.append("检查 ③b 步骤的完整 stderr；若三层出图模型全挂，优先修 agnes key 与 8788 网关上游")
+        hints.append("检查 ③b 步骤的完整 stderr；若三层出图模型全挂，优先修 agnes key 与 8798 网关上游")
     hints.append("修好后可用「单步重跑 ③b」补图，无需整本重跑（沿用同一 run 目录）")
     return "；".join(hints)
 
@@ -351,7 +351,7 @@ def _call_agnes_text(prompt, cfg, spec, max_tokens=16384):
 # ④ 剧本填充 / ⑦ 分镜切镜都是「每集一次 LLM 调用，最后统一写文件」，
 # 且单集 prompt 只吃该集自身的大纲/剧本资料 + 静态 id 字典，彼此没有上下文依赖
 # （没有「承接上一集」这种引用），因此可以在不改变输出语义的前提下并发。
-# 注意：并发收益还取决于上游 —— 8787 free-llm-gateway 对未配置
+# 注意：并发收益还取决于上游 —— 8797 free-llm-gateway 对未配置
 # max_concurrency 的组用 threading.Lock() 包住整个上游请求，会自行串行化。
 
 def llm_concurrency(cfg=None, default=3, cap=6):

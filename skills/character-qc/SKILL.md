@@ -104,7 +104,7 @@ report <结果.json> [--out 报告.html]                     出彩色报告
 ```json
 { "backends": {
     "api":   { "baseUrl": "https://your-vision-api/v1", "model": "gpt-4o",        "key": "env:YOUR_KEY" },
-    "local": { "baseUrl": "http://localhost:8787/v1",     "model": "omnistudio-vision", "key": "" }
+    "local": { "baseUrl": "http://localhost:8797/v1",     "model": "omnistudio-vision", "key": "" }
 } }
 ```
 key 不写进文件——用环境变量覆盖最稳：`CQ_API_KEY`（或 `OPENAI_API_KEY`，或 `AGNES_API_KEY`——agnes 端点 OpenAI 兼容，流水线注入的图片 key 就是这个名字）；`CQ_API_BASE` / `CQ_API_MODEL` 选端点和模型；本地兜底后端用 `CQ_LOCAL_BASE` / `CQ_LOCAL_MODEL` / `CQ_LOCAL_KEY`；`CQ_HTTP_TIMEOUT`（秒，默认 120）/ `CQ_HTTP_RETRIES`（默认 2）控制单次请求超时与重试（抗服务端 SSL 偶发抖动）。没配置也能跑 dry-run。

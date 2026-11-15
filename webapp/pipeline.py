@@ -192,7 +192,7 @@ def build_context(novel_text, output_dir, cfg, outline_data=None,
     has_agnes = bool(llm_spec)
     # character-refs 等子脚本（⑥圣经卡/十视图）直连 apihub.agnes-ai.com，必须拿
     # 「agnes 官方 profile」的 key。绝不能用 llm_spec["pool"]：默认对话模型已切到本机
-    # 8787 免 Key 网关（free-llm-gateway），其池里是占位串 "local"，注入后官方 API 会回
+    # 8797 免 Key 网关（free-llm-gateway），其池里是占位串 "local"，注入后官方 API 会回
     # HTTP 401 Invalid token —— 表现为 ⑥gen-* 全部失败、face-front 报「还没有锚点」、
     # 十视图补跑空转十几分钟，而前端只看到被截断的「HTTP 40」，极难定位。
     agnes_pool = resolve_profile_keys("agnes")

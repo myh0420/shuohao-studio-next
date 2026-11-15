@@ -97,7 +97,7 @@ A `fail` frame goes back to novel-storyboard for regeneration, or back to charac
 ```json
 { "backends": {
     "api":   { "baseUrl": "https://your-vision-api/v1", "model": "gpt-4o",        "key": "env:YOUR_KEY" },
-    "local": { "baseUrl": "http://localhost:8787/v1",     "model": "omnistudio-vision", "key": "" }
+    "local": { "baseUrl": "http://localhost:8797/v1",     "model": "omnistudio-vision", "key": "" }
 } }
 ```
 

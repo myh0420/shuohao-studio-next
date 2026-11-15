@@ -28,7 +28,7 @@ export function loadConfig() {
   cfg.backends.api.baseUrl ||= process.env.CQ_API_BASE || 'https://api.openai.com/v1';
   cfg.backends.api.model ||= process.env.CQ_API_MODEL || 'gpt-4o';
   cfg.backends.api.key ||= process.env.CQ_API_KEY || process.env.OPENAI_API_KEY || process.env.AGNES_API_KEY || '';
-  cfg.backends.local.baseUrl ||= process.env.CQ_LOCAL_BASE || 'http://localhost:8787/v1';
+  cfg.backends.local.baseUrl ||= process.env.CQ_LOCAL_BASE || 'http://localhost:8797/v1';
   cfg.backends.local.model ||= process.env.CQ_LOCAL_MODEL || 'omnistudio-vision';
   cfg.backends.local.key ||= process.env.CQ_LOCAL_KEY || '';
   // 流水线注入的视觉后端链（配置页「故障转移 → 漂移检测」的优先级顺序）。

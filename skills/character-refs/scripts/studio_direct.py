@@ -12,7 +12,7 @@ studio_direct.py —— 十视图「直接生成（自动档）」生成器（�
 保持历史行为零扰动；2026-11-11 用户要求「优先级也能设置」后加）：
 
   priority=img2img（默认，图生图优先；带 face-front 定妆图锁身份最稳）：
-    ① 图生图出整卡（payload 带 face-front 定妆图，走 8788 网关 / 配置 profile）
+    ① 图生图出整卡（payload 带 face-front 定妆图，走 8798 网关 / 配置 profile）
          宽度 ≥1900 且非空白且 via 正确 → PIL 重采样到 1920×1080 → 落盘 → 完成
          宽度 <1900（1312 降级档会崩）  → prompt 前缀加空格换桶重试 ≤3 次
          仍不合格 / 无定妆图           → ②
@@ -723,7 +723,7 @@ def _post_raw(prompt, size, ref_path, backend):
     """发一次出图请求，返回解析后的 dict（含 _gateway / saved / data / model）。
 
     协议按 backend['ref_style'] 分流，与 studio_tenview.call_api 保持一致：
-      - top_image（8788 / ark / openai）：本机网关认顶层 image = 本地路径字符串（用户实测
+      - top_image（8798 / ark / openai）：本机网关认顶层 image = 本地路径字符串（用户实测
         能出 1923 档，与 generate_tenview_via_gateway.py 逐字一致）；外部网关认 Data URI 数组。
       - extra_body（agnes 直连）：参考图放 extra_body.image（数组），文生图走 ratio 字段。
       - comfyui：direct 不支持（无 via / 换桶语义，且 8188 常未起）→ 上层回退 composite。

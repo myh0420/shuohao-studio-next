@@ -106,7 +106,7 @@ class KeyframeTaskRecorder:
 
 # ── 配置驱动：复用 provider_gen 的 profile + 多 key 池 + 故障转移机制 ──
 # 这样关键帧就不再是「硬编码直连 agnes」，而是：
-#   1) 读 config/models.json 的 defaults.image_profile（默认，当前=media-gateway-image 即本机 8788 免 key 网关）；
+#   1) 读 config/models.json 的 defaults.image_profile（默认，当前=media-gateway-image 即本机 8798 免 key 网关）；
 #   2) 主模型失败自动切到备用 profile（默认 agnes，带多 key 池 → 自动轮询）。
 # 参考图协议按引擎分流：agnes / media-gateway → extra_body.image；ark / openai → 顶层 image。
 THIS_FILE = Path(__file__).resolve()
@@ -191,7 +191,7 @@ def build_keyframe_providers(profile_arg, fallback_arg):
     """构造关键帧出图的 provider 链（故障转移顺序）。
 
     顺序 = [主 profile] + [备用 profile]。
-    主 profile 默认读 config/models.json 的 defaults.image_profile（当前=media-gateway-image，本机 8788 免 key）；
+    主 profile 默认读 config/models.json 的 defaults.image_profile（当前=media-gateway-image，本机 8798 免 key）；
     备用默认 agnes（带多 key 池，自动轮询）。
     注意：本地网关（media-gateway）做一次连通性探针，挂了直接跳过，不浪费每帧重试。
     """
@@ -606,7 +606,7 @@ def main():
                     help="并发出图数：同一集内各镜头互不依赖，可同时请求。默认 1（串行，完全兼容旧行为）；"
                          "可由环境变量 SHUOHAO_KEYFRAME_CONCURRENCY 覆盖，上限 8")
     ap.add_argument("--profile", default=None,
-                    help="图片 profile（默认读 config/models.json 的 defaults.image_profile；当前=media-gateway-image 即本机 8788 免 key 网关）")
+                    help="图片 profile（默认读 config/models.json 的 defaults.image_profile；当前=media-gateway-image 即本机 8798 免 key 网关）")
     ap.add_argument("--fallback-profiles", default="",
                     help="备用 profile（逗号分隔），主模型失败自动切换；默认 agnes（带多 key 池，自动轮询）")
     ap.add_argument("--jobdb", default=None,
@@ -623,7 +623,7 @@ def main():
     args.concurrency = max(1, min(8, int(raw_conc)))
     rec = KeyframeTaskRecorder(args.jobdb, args.job_id)
 
-    # 配置驱动的 provider 链：默认 profile 在前（当前=8788 免 key），agnes 在后（带 key 自动轮询）。
+    # 配置驱动的 provider 链：默认 profile 在前（当前=8798 免 key），agnes 在后（带 key 自动轮询）。
     providers = build_keyframe_providers(args.profile, args.fallback_profiles)
     if not providers:
         sys.stderr.write("无任何可用图片模型（默认 profile 与 agnes 均不可用）\n")

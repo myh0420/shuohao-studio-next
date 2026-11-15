@@ -264,7 +264,7 @@ def _strip_cjk_from_en(obj):
 def _extract_llm_content(body_text):
     """从 chat completions 响应里取正文，兼容「推理型模型只给 reasoning_content」的情况。
 
-    实测：本机轮询网关（8787）会自行换模型（如 google/gemma-4-31b-it 这类推理模型），
+    实测：本机轮询网关（8797）会自行换模型（如 google/gemma-4-31b-it 这类推理模型），
     当 max_tokens 偏小时全部预算被 reasoning_content 吃掉，message.content 为空 →
     原来的 `["message"]["content"]` 直接 KeyError，错误信息还误导成「调用失败」。
     现在按 content → reasoning_content → 报错 的顺序兜底，并在报错里点明真正原因。

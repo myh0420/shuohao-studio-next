@@ -12,7 +12,7 @@
 | `AGNES_API_KEY`                                     | Agnes 图片 / 视频 / LLM 引擎密钥                               | 用 `agnes` profile 时 | 见 Step 3b / Step 9 及各技能 README                                             |
 | `ARK_API_KEY`                                       | 火山 Ark（豆包 Seedream / Seedance）密钥                       | 用 `ark` profile 时   | 见「多模型配置中心 / 故障转移」                                                          |
 | `CQ_API_KEY` / `CQ_API_BASE` / `CQ_API_MODEL`       | character-qc 漂移检测「远端视觉后端」——默认由配置中心 `vision_profile` 注入（不再硬绑 agnes） | 跑漂移检测时（或想手工覆盖 vision_profile 时） | `INTEGRATION.md` 有详述；`vision_profile` 可在「模型选择」卡片单独设           |
-| `CQ_LOCAL_BASE` / `CQ_LOCAL_MODEL` / `CQ_LOCAL_KEY` | 漂移检测「本地视觉网关」（如 OmniStudio 8787）                        | 可选，不设走远端            | 例：`http://localhost:8787/v1`                                               |
+| `CQ_LOCAL_BASE` / `CQ_LOCAL_MODEL` / `CQ_LOCAL_KEY` | 漂移检测「本地视觉网关」（默认 8797，`omnistudio-vision` 由网关路由）      | 可选，不设走远端            | 例：`http://localhost:8797/v1`                                               |
 | `CQ_HTTP_TIMEOUT` / `CQ_HTTP_RETRIES`               | 漂移检测单次超时(秒) / 每后端重试                                    | 可选，默认 `120` / `2`   | —                                                                          |
 | `CQ_BACKENDS`                                       | 漂移检测「视觉后端故障转移链」：JSON 数组，由流水线按配置页「故障转移 → 漂移检测」顺序注入 | 可选，流水线自动注入 | 每项 `{label,baseUrl,model,key}`；未设 / 空 / 坏 JSON 均退回 `api → local` 旧行为；CLI 显式 `--backend api\|local` 优先于链 |
 | `OPENAI_API_KEY`                                    | character-refs 的 `openai` 引擎 / character-qc 兜底         | 可选                  | —                                                                          |
@@ -29,7 +29,7 @@
 | `FFMPEG_BIN` / `FFMPEG_PATH`（及 `FFPROBE_BIN` / `FFPROBE_PATH`） | ffmpeg / ffprobe 可执行路径                         | 可选                            | 不设则按 `vendor/ffmpeg/` → `ffmpeg-static` → 系统 PATH 查找                                                              |
 | `FONT_PATH`                                                    | 中文字体路径（合成字幕 / 水印用）                             | 可选                            | 不设则按系统（Win msyh/simhei、mac PingFang、Linux Noto CJK / 文泉驿）                                                         |
 | `TEN_VIEW_REFS`                                                | 角色十视图「参考图模式」开关（`both`/`expr`/`mid`/`back`）     | 可选，覆盖 config                  | `skills/character-refs/references/ten-view-prompt.md`                                                             |
-| `TTS_GATEWAY`                                                  | `finalize.py` 合成有声成片时的 TTS 网关基址                | 可选，默认 `http://127.0.0.1:8787` | `scripts/finalize.py`                                                                                             |
+| `TTS_GATEWAY`                                                  | `finalize.py` 合成有声成片时的 TTS 网关基址                | 可选，默认 `http://127.0.0.1:8797` | `scripts/finalize.py`                                                                                             |
 | `CHAR_REFS_DIR`                                                | `fix_char_face_consistency.py` 的角色参考图目录        | 可选，默认 `character-refs`        | —                                                                                                                 |
 | `CHARACTER_REFS_CONFIG`                                        | character-refs 配置文件路径                          | 自测用，默认 `config.local.json`    | —                                                                                                                 |
 | `HTTPS_PROXY`                                                  | 出网代理（部分网络需要）                                   | 可选                            | 失效端口会拖死全流程，见 `scripts/README.md`                                                                                  |
@@ -284,7 +284,7 @@ priority=txtonly（2026-11-11 可配置）：
 - **ZONE B 微距区重构**（2026-11-11，用户选「保留六格 + 织物多角度/空白」退路；诊断见项目根 `ZONE_B_微距区诊断清单.md`）：旧 `build_zone_b` 三处硬伤——① pad 用 `fabrics[fi%len]` 取模复制，同款布一字不差重复（诊断 15/15 角色有重复行）；② `split('.',1)[0]` 砍掉共享 spec 的 `Absolutely NO skin/arm/...` 护栏；③ details 的 hair/neck/sleeve 槽混着否定句/发型/袖型/around the neck/revealing skin，被当独立道具喂进去，与 ZONE_B 头 `NO body parts` 正面冲突。新逻辑（全收敛 `studio_direct.py::build_zone_b`，**共享 spec 与六格布局定稿一字不动、composite 零扰动**）：真物件走白名单（玉佩/发簪/发冠/工牌/卡包/腕表/眼镜/钢笔等）→ 剥掉穿戴语境、只留物件核心、补回护栏，纯否定/袖型/发型句整条丢弃；凑不满 6 格改用同角色织物「6 角度（纹理/内衬/走线/衣摆/纽扣/色卡）× 衣物名」正交组合，同款布也不重样；织物本身不足才退「空白背景无物体」panel。修复后 15/15 角色「重复 0 / 身体词 0 / 否定句 0 / 恒 6 行」。回归锁 `output/_tests/_zone_b_test/verify.py`（116 项）。**首次真用仍需出图冒烟**：本轮未烧真实出图请求。
 - **题材一致性双锁 + 穿越剧**（2026-11-10 补）：为解决「古代角色被画上现代皮靴 / 拉链」，CONSISTENCY 段注入两条锁——① **中性 wardrobe 锁（恒注入，所有题材）**：只要求「每个分区照抄 asset 原文的衣服/鞋/发/配饰、全卡一致、不自行脑补异时空单品」，措辞纯正向、不点名任何具体服饰（防扩散模型反向激活）；② **方向锁（可选叠加）**：题材明确且非穿越时才加，古装禁现代 / 现代禁古装做双保险。题材判定 `_era_profile()` 优先读显式 `asset.era / genre / period`（含 `穿越` / `重生` / `crossover` / `time-travel` 直接判 `crossover`），否则按「身份声明 → 服装/鞋投票」派生；**自动穿越检测**：身份↔穿着古今反差且两侧各 ≥2 票 → `crossover`。`crossover` / `neutral` **只留中性锁、不叠加方向锁**——穿越剧（现代穿古代 / 古代穿现代）本就身份与穿着错时空，硬套方向禁会误伤其「混搭」。回归锁 t15（21 真实资产零误判 + 显式/自动穿越双向退化 + `suitable`/`hairpin` 词边界 + `neutral` 兜底 + 三锁避开 t14 红线）。上游若要把大纲 `params.genre` 透传成 `asset.genre`，direct 侧零改动即自动采信。
 - **为什么默认图生图优先**（2026-11-10 用户定，2026-11-11 改为可配置）：带定妆图做身份锚，比纯文字描述更能保证与已产出的 `front-full` / `face-front` 一致；纯文本易漂脸。若某引擎/题材下纯文本出图更稳（实测纯文本 1312 档布局反而更完整、且省一次换桶），可在配置页或 CLI 切 `txtonly` 优先。
-- **代价**：direct 未达标前会先烧 1~3 次请求才回退（比直接 composite 多花）；失去 `--only` 单格补跑；`comfyui_local` 不支持 direct（自动回退）；建议仅 agnes 系（默认 `media-gateway-image` / 8788）使用。
+- **代价**：direct 未达标前会先烧 1~3 次请求才回退（比直接 composite 多花）；失去 `--only` 单格补跑；`comfyui_local` 不支持 direct（自动回退）；建议仅 agnes 系（默认 `media-gateway-image` / 8798）使用。
 - CLI：`node character-refs.mjs gen-direct "$char/asset.json" [--profile p] [--attempts 3] [--priority img2img|txtonly] [--force]`。
 - 排障：每角色 `default/ten-view-direct.json` 记录本次 `priority` 配置值 / 最终子模式 `final_mode` / 各次 via / 宽度 / 尝试次数；`records` 按实际执行顺序罗列，能直接看出先跑了哪个子模式。
 
@@ -815,11 +815,13 @@ python webapp/model-config.py test video
 
 上面是 ⑥ 十视图的协议；**⑧ 关键帧与 ⑨ 视频走 `scripts/provider_gen.py`，是另一套链，协议不能混用**。以 `E:\mayuh\AI\gateways\三网关API使用示例.md` 的入站契约为准：
 
+> **端口口径（2026-11-15）**：Enhanced Gateways 把 LLM / 图片 / 视频网关从 `8787/8788/8789` 迁到 `8797/8798/8799`（面板 `8897`；唯一源 `config/enhanced-config.json`，`EG_*_PORT` 环境变量优先，改端口需重启该组件）。本项目的 `config/models.json` 三条 `api_base` 与 label、`TTS_GATEWAY` / `CQ_LOCAL_BASE` 两处旁路默认值、以及全部当前配置说明均已同步为新端口。**下文带日期的「续修 / 历史 bug」引用块仍保留当时的旧端口，属历史记录，不是当前配置**。网关端口现可配置，项目侧目前仍是固定值：若下次再改端口，需同步 `config/models.json` + `scripts/finalize.py`（TTS） + `skills/character-qc/scripts/backends.mjs`（漂移 QC）三处；项目侧暂未实现自动读取网关配置或 `EG_*_PORT` 覆盖。
+
 | 通道 | 端点 | 参考图 / 首帧字段 | 说明 |
 | --- | --- | --- | --- |
-| `media-gateway-image`（8788，**默认出图**） | `/v1/images/generations` | 顶层 `image`：dataURI **数组** | 网关按 `agnes-image.img2img` 用 `pack_img2img()` 从顶层 `image` / `image_url` 收集，再翻译成上游 `extra_body.image`。**入站直接写 `extra_body` 会被整段忽略** |
-| `media-gateway-video`（8789，**默认出图视频**） | `/v1/videos` | 顶层 `image`：dataURI **字符串**，且**不传 `mode`** | `normalize_video_params()` 只在未显式指定 `mode` 时推断 `mode="reference"` 并转发 `image`；显式传 `mode` 会走另一分支，反而不转发 `image` |
-| `agnes` **直连** | `/v1/images/generations` / `/v1/videos` | 图片 `extra_body.image` 数组；视频 `mode="reference"` + `image` 字符串 | 不经网关，用 Agnes 私有协议；网关那条「顶层 image」是给 8788/8789 用的 |
+| `media-gateway-image`（8798，**默认出图**） | `/v1/images/generations` | 顶层 `image`：dataURI **数组** | 网关按 `agnes-image.img2img` 用 `pack_img2img()` 从顶层 `image` / `image_url` 收集，再翻译成上游 `extra_body.image`。**入站直接写 `extra_body` 会被整段忽略** |
+| `media-gateway-video`（8799，**默认出图视频**） | `/v1/videos` | 顶层 `image`：dataURI **字符串**，且**不传 `mode`** | `normalize_video_params()` 只在未显式指定 `mode` 时推断 `mode="reference"` 并转发 `image`；显式传 `mode` 会走另一分支，反而不转发 `image` |
+| `agnes` **直连** | `/v1/images/generations` / `/v1/videos` | 图片 `extra_body.image` 数组；视频 `mode="reference"` + `image` 字符串 | 不经网关，用 Agnes 私有协议；网关那条「顶层 image」是给 8798/8799 用的 |
 | `openai` / `ark` | `/v1/images/generations` | 顶层 `image` 数组 | 保持不变 |
 
 ⑧ 的 `refs_b64` 由 `agnes_keyframes.py::b64_file()` 产出，是**裸 base64**；`_gw_ref_uri()` 会规范成 `data:image/png;base64,...`，与 ⑥ 十视图及网关文档一致（已是 dataURI / URL / 本地路径则原样透传）。
@@ -830,12 +832,12 @@ python webapp/model-config.py test video
 
 | 项 | 结论 |
 | --- | --- |
-| `response_format` | 8788 的 `agnes-image` 组 `supports_response_format=false`，网关组装上游 `fwd` 时会剥掉该字段（实测强制 `b64_json` 还可能拿到空 `b64_json` + 有效 url）。⑧ 现在**不发**该字段；⑥ 十视图发 `"url"` 也无害 |
+| `response_format` | 8798 的 `agnes-image` 组 `supports_response_format=false`，网关组装上游 `fwd` 时会剥掉该字段（实测强制 `b64_json` 还可能拿到空 `b64_json` + 有效 url）。⑧ 现在**不发**该字段；⑥ 十视图发 `"url"` 也无害 |
 | 图片响应解析 | 网关同时返回 `data[].url`、`saved[].local_path`、`saved[].local_url`。`_extract_image_bytes()` 按「`b64_json` → 各 URL → 本地路径」逐项兜底，任一 URL 下载失败不再直接抛错。原因是网关拼 `local_url` 依赖 `CFG['host']`，comfyui 分支的默认值曾写成 `127.0.0.`（少一位） |
-| 鉴权 | 8788 **不读取入站 `Authorization`**，上游 key 一律取组内成员自己的凭证；本适配器不发该头（旧注释说「原样转发、失效 key 会 401」已更正） |
-| 连通性探针 | `is_reachable()` 对纯 host 优先 `GET /healthz`（8787/8788/8789 实测均 200 且带 `service` 标识），失败回退 `/`；若调用方已给具体路径（ComfyUI `/system_stats`、网关 `/status`）则原样探测，不改写 URL |
+| 鉴权 | 8798 **不读取入站 `Authorization`**，上游 key 一律取组内成员自己的凭证；本适配器不发该头（旧注释说「原样转发、失效 key 会 401」已更正） |
+| 连通性探针 | `is_reachable()` 对纯 host 优先 `GET /healthz`（现 8797/8798/8799；`/healthz` 返回 200 并带 `service` 标识），失败回退 `/`；若调用方已给具体路径（ComfyUI `/system_stats`、网关 `/status`）则原样探测，不改写 URL |
 | **`--size 1280x720` 实测** | 直连 agnes 上游发「`extra_body.image` 数组 + dataURI + `1280x720`」，**HTTP 200 / 42.5s**，返回 1312×736 PNG（上游按 16 的倍数重对齐，比例仍约 16:9），输出与红色参考图一致。即 `image-config.json` 声明的 5 档**不是硬性拒绝条件**，无需加尺寸映射；继续依赖 `normalize_16x9()` 事后裁到 16:9，不要删 |
-| `--tts gateway` | 8787 当前**没有** `/v1/audio/speech`：GET 404，POST 被 `free_llm_gateway.py::do_POST` 当 chat 处理并返回「field messages is required」。`finalize.py` 现在合成前探一次，404 就明确告警并跳过整集配音，不再对每行对白发注定失败的 POST。默认 `edge-tts` 与 `agnes` 不受影响；将来网关补了端点会自动恢复 |
+| `--tts gateway` | 旧网关实测**没有** `/v1/audio/speech`（现 8797 端点未验证，仍会先探一次）：GET 404，POST 被 `free_llm_gateway.py::do_POST` 当 chat 处理并返回「field messages is required」。`finalize.py` 现在合成前探一次，404 就明确告警并跳过整集配音，不再对每行对白发注定失败的 POST。默认 `edge-tts` 与 `agnes` 不受影响；将来网关补了端点会自动恢复 |
 
 #### ComfyUI IP-Adapter（代码就绪，默认关闭）
 

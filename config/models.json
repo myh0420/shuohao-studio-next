@@ -126,7 +126,7 @@
       }
     },
     "free-llm-gateway": {
-      "label": "Free LLM 轮询网关（本机 8787）",
+      "label": "Free LLM 轮询网关（本机 8797）",
       "tag": "本地·免Key",
       "api_base": "http://127.0.0.1:8797",
       "provider": "openai",
@@ -139,7 +139,7 @@
       "video": null
     },
     "media-gateway-image": {
-      "label": "媒体网关·图片（本机 8788）",
+      "label": "媒体网关·图片（本机 8798）",
       "tag": "本地·免Key",
       "api_base": "http://127.0.0.1:8798",
       "provider": "media-gateway",
@@ -154,7 +154,7 @@
       "video": null
     },
     "media-gateway-video": {
-      "label": "媒体网关·视频（本机 8789）",
+      "label": "媒体网关·视频（本机 8799）",
       "tag": "本地·免Key",
       "api_base": "http://127.0.0.1:8799",
       "provider": "media-gateway",
