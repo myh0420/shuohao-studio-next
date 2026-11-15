@@ -140,7 +140,7 @@ with open('<项目目录>/<剧名>.txt', 'w', encoding='utf-8') as f:
 **输入**：② `cast/cast.json`（角色清单）+ `--look <画风>`
 **输出**：`cast/<角色名>/asset.json` + `cast/<角色名>/default/ten-view.v<N>.png`
 
-这是全自动链路中**最关键的新增步骤**。ten-view 圣经卡是下游 storyboard 第 19 道质量门的硬性前提，也是视频模型角色一致性的唯一可信基准。
+这是全自动链路中**最关键的新增步骤**。ten-view 圣经卡是下游 storyboard `char-refs` 圣经卡对账门的硬性前提，也是视频模型角色一致性的唯一可信基准。
 
 预先填好：
 - `--look`：用户给的画风（如 `xianxia-cinematic` / `ink3d-guofeng` / `realistic`）

@@ -685,7 +685,7 @@ python scripts/check_parity.py --json     # 机器可读
 - `--char-refs` 参数：扫描十视图卡并注入 Seedance 提示词
 - `tvChips`：批次单显示 `角色名·圣经卡✓/✗`
 
-质量门：19 道（含 12 道剧本对账 + 7 道分镜格式）
+质量门：19 道（含 12 道剧本对账 + 7 道分镜格式）——**这是本节记录当时的版本；当前为 22 道，见文末「一致性工程」**
 
 ### ⑦ character-refs（角色参考图）★ 改造点
 
@@ -1496,5 +1496,13 @@ docker compose exec studio python scripts/runtime_deps.py check   # 进容器先
 #### 抽卡预算与诊断信号
 
 `qc_layers.py` 内置预算表：普通单人 3 / 双人 5 / 群像 3–8 人 12 / 大场面 8 人以上 20 / 特写 4；`diagnose` 自动报三类信号（连续 5 次崩同一处＝那一处写错了、每次崩点不同＝提示词太糊、脸每次不同＝参考图没生效）与超预算提醒（别边抽边改）。CLI：`python scripts/qc_layers_cli.py budget <board.json>` / `diagnose <attempts.json>`。
+
+#### 配置落点、当前门数与生效方式
+
+四个新旋钮写在 `webapp/config.json`（模板 `webapp/config.example.json`）：`qc_layer_min_score`（默认 0=关，且需 `qc_fail_action=block`）、`qc_l3_pair_scan`（默认 false）、`min_mob_variants`（默认 2）、`roll_call_assign`（默认 1=开，另支持 env `SHUOHAO_ROLL_CALL_ASSIGN` 覆盖）。**配置页暂未为这四个键加控件**，需要修改时直接编辑 `config.json`；`/api/config` 是 `cfg.update(data)` 合并写，在配置页保存其他设置不会抹掉手改的键。若要补 UI 开关，按约定需同步 bump `core.js::APP_BUILD` 与 `app-build.json`。
+
+当前 `novel-storyboard` 共 **22 道门**（新增点名制三门位于第 14–16 位）。上文「质量门 17 / 17」「质量门 19 报错」以及「开第 18 / 19 道门」等，都是各自章节记录当时版本的数字，不是当前口径；两份 README 与 `SKILL.md` 已同步为 22 道，且 CLI 注释不再硬编码单门编号（每加一道门编号都会漂移）。
+
+**生效**：本轮改了 `webapp/*.py`（`anchor_spec.py` / `qc_layers.py` / `pipeline_steps.py` / `board.py` / `creative.py`），需重开桌面应用或重启 8765 才在长驻后端生效；`skills/` 下的 `.py` / `.mjs` 与 `scripts/qc_layers_cli.py` 由子进程现读，下次新跑即生效。前端静态文件未改动，`APP_BUILD` 与 `app-build.json` 均为 `20261114-6`，**无需 bump 构建号**。
 
 > 本次改了 `webapp/*.py`，**需重启 8765 服务**才在长驻后端生效；skill 目录的 `.py` / `.mjs` 由子进程现读，下次新跑即生效。前端静态文件未改动，构建号无需 bump。

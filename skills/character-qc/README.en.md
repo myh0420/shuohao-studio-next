@@ -56,8 +56,13 @@ check <frame> --char <character> --char-refs <cast dir> \
 scan  <frames dir> --char-refs <cast dir> \
       [--manifest map.json] [--manifest-only] [--concurrency N] \
       [--backend ...] [--dry-run] [--out result.json]      batch
+pair-scan <pairs.json> --frames <frames dir> \
+      [--backend ...] [--concurrency N] [--dry-run] \
+      [--out result.json]                                  adjacent-frame L3 check
 report <result.json> [--out report.html]                 colour report
 ```
+
+**Added 2026-11-15** (see `SKILL.md`): `pair-scan` sends two adjacent frames from the same segment in one request and grades only six L3 continuity items (people count / wounds / stains / daylight / light source / prop damage). Pair plans come from `webapp/qc_layers.py` → `qc-l3-pairs.json`, and results are folded into a four-layer score by `python scripts/qc_layers_cli.py score <qc-results.json> --l3 <result.json>` (L1 30 / L2 30 / L3 20 / L4 20 — **60 is a pass line, not a delivery line**). Off by default; the webapp enables it with `qc_l3_pair_scan=true`. `check` / `scan` also read `anchorSlots.face` from a character's `asset.json` and add those three facial features as an **L2 comparison hint**; assets without the field keep byte-identical prompts. The Chinese anchor string never enters the image prompts (the English `en` fields remain the sole source).
 
 - `--char-refs` points at the character-refs cast root: `<root>/<char>/asset.json` +
   `<root>/<char>/default/ten-view.v<N>.png`.

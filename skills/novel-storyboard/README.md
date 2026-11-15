@@ -22,7 +22,7 @@
 
 ![storyboard-report.html](assets/report.webp)
 
-## 质量门：19 道，全是代码
+## 质量门：22 道，全是代码
 
 与仓库里另外四个 skill 同一主张：**checklist 交给模型自觉是靠不住的**。
 
@@ -47,6 +47,16 @@
 | 引用对账 | 场次/人物/道具全部对账剧本该场 |
 | **镜头配方**（可选挂载） | 给了 `--shots <卡片目录>` 才查：cut 的 `recipe` id 在卡库里、卡片的每条必备短语出现在该切的分镜图提示词里（英文 `must_phrases` 或对应中文释义 `must_phrases_zh` 任一原样出现即算，中文提示词不会被英文原词误拦）、多格配方的连排格数够。不给 `--shots` **明说跳过**；给了但全篇没引用配方也明说 |
 | **十视图圣经卡对账**（可选挂载） | 给了 `--char-refs <十视图圣经卡根目录>` 才查：每个含人镜头（`characters` 里非 VO 的角色）对应的角色必须已生成十视图圣经卡（`default/ten-view.v*.png`），缺卡的镜头逐条点名；配合 character-refs 的 `gen-studio <asset>`（推荐）/ `gen <asset> ten-view` 出卡后，Seedance 投产包自动把圣经卡作为该角色主参考图（`kind: tenview`）注入。**出卡引擎与 storyboard 无关**——character-refs 那边按 `config/models.json` 的 `image_profile` 走（默认 agnes，可切 ark / openai / comfyui_local），本 skill 只认文件名。不给 **明说跳过** |
+
+**点名制三门（2026-11-15 新增，可选挂载、默认关）**：三门在门清单里位于第 14–16 位，只有 `--roll-call` 才真检，没挂如实标「未检、不参与判定」——手动 `checkup` 只读体检旧 run 时零扰动，不会把历史分镜判红。优先级 `--no-roll-call` > `--roll-call` / `--fix` > env `SHUOHAO_ROLL_CALL_ASSIGN` > **默认关**；`--fix` 会自动打开，保证自愈后真的复检三门。
+
+| 门 | 规则 |
+| --- | --- |
+| `no-vague-crowd` | 动作描述不含指向人的模糊量词（一群 / 许多 / 若干 / 众人…；词表在 `scripts/vague-quantifiers.mjs`，只管人，不管「许多卷宗」这类物件） |
+| `cast-roll-call` | 含人镜头写 `cut.rollCall`：谁 + 画面位置 + 朝向 + `人数：N 人` |
+| `extras-counted` | 群演写明 `×N`，且每类至少 2 个不同变体（mob-sheet 下限由 `min_mob_variants` 控制，默认 2） |
+
+三门都带确定性修复端：`node scripts/novel-storyboard.mjs fix-roll-call sb.json [--cast cast.json]` 幂等写回（已有合格的人工点名不覆盖，二次运行零变更）；webapp ⑦ 在 `validate` 之前常驻调用，`checkup --fix` 也可手动自愈。⑧ 关键帧把【人物】段与【出场点名】段分开，`frames/E*/manifest.json` 另存 `rollCall` 供 L3 预检。完整规则见 `SKILL.md` Step 0 与 `USAGE.md`「一致性工程」。
 
 自测里每道门都有**击穿用例**——证明它真的会拦。
 
@@ -113,11 +123,15 @@ node scripts/novel-storyboard.mjs validate sb.json \
      --script script.json --outline outline.json --cast cast.json
 node scripts/novel-storyboard.mjs checkup sb.json --script script.json
 node scripts/novel-storyboard.mjs validate sb.json --script script.json \
-     --shots /path/to/cards                                              # 可选：开第 18 道配方门
+     --shots /path/to/cards                                              # 可选：开镜头配方门
 node scripts/novel-storyboard.mjs recipe-index --shots /path/to/cards      # 配方卡紧凑索引（纯 JSON，只含 recipe 卡）
 node scripts/novel-storyboard.mjs fix-recipes sb.json --shots /path/to/cards  # 幂等修补配方引用并写回
 node scripts/novel-storyboard.mjs validate sb.json --script script.json \
-     --char-refs /path/to/character-refs-root                           # 可选：开第 19 道圣经卡对账门
+     --char-refs /path/to/character-refs-root                           # 可选：开十视图圣经卡对账门
+node scripts/novel-storyboard.mjs validate sb.json --script script.json --roll-call     # 真检点名制三门
+node scripts/novel-storyboard.mjs validate sb.json --script script.json --no-roll-call  # 显式关闭（手动 checkup 默认即关）
+node scripts/novel-storyboard.mjs fix-roll-call sb.json --cast cast.json    # 幂等修补点名 / 去模糊量词 / 补数量与变体
+node scripts/novel-storyboard.mjs checkup sb.json --script script.json --fix           # 自愈并自动打开三门复检
 node scripts/novel-storyboard.mjs render sb.json --html \
      --script script.json --outline outline.json --art art.json > storyboard-report.html
 node scripts/novel-storyboard.mjs render sb.json --html --lang en \
@@ -140,8 +154,11 @@ node scripts/novel-storyboard.mjs export sb.json --script script.json   # H3 投
 ```
 SKILL.md                 给 agent 读的工作流
 scripts/
-  novel-storyboard.mjs   seed / validate / checkup / render / export / slug
-  selftest.mjs           336 项断言，不调模型
+  novel-storyboard.mjs   seed / validate / checkup / render / export / slug /
+                         recipe-index / fix-recipes / fix-roll-call
+  selftest.mjs           454 项断言，不调模型
+  roll-call.mjs          点名制三门判定 + 确定性修复端 fixRollCall()
+  vague-quantifiers.mjs  指向人的模糊量词词表（加一个词就多一条拦截）
 references/
   schema.md              storyboard.json 结构 + 时长约束链
   h3-prompt.md           H3 提示词写法规范（官方方法论内化版）

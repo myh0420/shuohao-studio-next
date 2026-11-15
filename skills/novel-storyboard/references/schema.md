@@ -57,6 +57,12 @@
 | `lighting` | string | 这一镜特有的光影，场景级之外，可选 |
 | `recipe` | string | 镜头配方卡 id，可选。挂了 `--shots <卡片目录>` 才查（`shot-recipe` 门）。**cut 级不是 segment 级**——一段可以跨多种配方；**多格配方靠连续同 id 的分镜表达**，不是数组 |
 | `note` | string | 备注，可选 |
+| `rollCall` | string | **出场点名**（2026-11-15，可选挂载门）：谁 + 画面位置 + 朝向 + `人数：N 人`。与 `frame` 里的人物长相描述严格分开，换机位只改这一段 |
+| `extrasCount` | int | 群演人数。动作描述出现「一群」等模糊量词却没写数量时，修复端补默认 3（可人工改） |
+| `extrasVariants` | string[] | 群演变体，每类至少 2 个不同变体（下限 `min_mob_variants`，默认 2） |
+| `extras` / `extrasLabel` / `extrasWhere` | string | 群演类别 / 标签 / 位置，可选 |
+
+**点名字段（2026-11-15）**只写谁 / 位置 / 朝向 / 人数，不写长相；`--roll-call` 才真检三门，`fix-roll-call` 确定性补出（幂等、不覆盖合格的人工点名）。⑧ 关键帧另把 `rollCall` 存进 `frames/E*/manifest.json` 供 L3 连续性预检。单集重切时由 `board.py::_fix_cut` 白名单透传，不会被抹掉。
 
 `recipe` 是**可选挂载**：不给 `--shots` 就整门跳过。给了就查三条——id 在卡库里、卡片的每条 `must_phrases` 出现在该切的 `frame` 里（两边小写化后 `includes`）、卡片 `cuts` 下限 ≥ 2 时连续同 id 的分镜数不得低于该下限。卡片的**建议景别与运镜不设门**，只在报告里提示偏离：配方是语汇不是法条。
 

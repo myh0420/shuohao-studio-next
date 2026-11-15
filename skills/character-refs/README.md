@@ -154,7 +154,7 @@ references/
   intake.md                 一段描述怎么拆成字段
   prompting.md              实测出来的提示词写法
   models.md                 四个模型的接法与实测
-  schema.md                 asset.json 结构
+  schema.md                 asset.json 结构（含顶层中文身份锚点串字段）
   ten-view-prompt.md        十视图圣经卡规范（含「成功逻辑版」）
 examples/
   阿禾-描述.txt              一句话描述

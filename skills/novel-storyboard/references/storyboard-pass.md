@@ -41,6 +41,8 @@
 
 提示词与参考图冲突时，模型听参考图的——所以提示词专心写构图、**此刻的位置状态**（已上船 / 在舱内 / 在桥头）和姿态，长相材质交给参考图。画面里出现的大资产（船、车、宅门）也要挂它自己的设定图，不挂就每帧长得不一样。
 
+**点名制写法（2026-11-15 起，三门可选挂载）**：`frame` / `shot` 里不写「一群 / 许多 / 若干 / 众人」这类指向人的模糊量词（词表见 `scripts/vague-quantifiers.mjs`），人数与站位交给 `cut.rollCall`（谁 + 位置 + 朝向 + `人数：N 人`），群演变体写 `extrasVariants` 且每类至少 2 个。人物长相写在【人物】段、`rollCall` 只管出场，换机位只改后者——⑧ 关键帧提示词就是按这个分段拼的。没挂 `--roll-call` 时三门标「未检」不判红；`fix-roll-call` 可幂等补齐，详见 `SKILL.md` Step 0 与 `references/schema.md`。
+
 ## 身份圣经卡（接 character-refs 的十视图卡）
 
 若本项目接了 character-refs 的十视图身份圣经卡（validate 给了 `--char-refs`，且角色已 `gen <asset> ten-view` 出卡），分镜的参考图纪律要升级：

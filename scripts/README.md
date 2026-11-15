@@ -358,3 +358,19 @@ Web UI 配置页面也支持可视化切换和 Key 管理。
 | GET | `/api/job/<id>` | 查询任务状态（轮询） |
 | GET | `/api/jobs` | 列出所有任务 |
 | GET | `/api/output/<path>` | 下载产出文件 |
+
+## 一致性诊断 CLI（2026-11-15）
+
+`scripts/qc_layers_cli.py` 是 ⑩ 漂移检测的四层验收离线入口：只读 `qc-results.json` 与帧目录，不重出帧、不改原有 fail/pass 结论，只另写诊断产物。
+
+```bash
+python scripts/qc_layers_cli.py score <qc-results.json> --frames <帧目录> \
+    [--manifest qc-manifest.json] [--l3 qc-l3-pairs.result.json] [--board board.json] \
+    [--out qc-layers.json] [--pairs-out qc-l3-pairs.json]
+python scripts/qc_layers_cli.py pairs <帧目录> --out qc-l3-pairs.json     # 同段相邻帧成对计划
+python scripts/qc_layers_cli.py budget <board.json>                        # 抽卡预算
+python scripts/qc_layers_cli.py diagnose <attempts.json> [--board board.json]  # 三类崩点诊断
+python scripts/qc_layers_cli.py selftest                                    # 20 项断言
+```
+
+配套入口：`webapp/anchor_spec.py`（中文身份锚点串 `check` / `fix` / `selftest`）、`skills/character-qc/scripts/character-qc.mjs pair-scan`（L3 相邻帧成对 VLM 检查）、`skills/novel-storyboard/scripts/novel-storyboard.mjs fix-roll-call`（点名制幂等修补）。四层权重 30 / 30 / 20 / 20、60 分及格线与四个配置旋钮见 `USAGE.md`「一致性工程」。

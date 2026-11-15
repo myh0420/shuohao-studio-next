@@ -23,7 +23,7 @@ Outputs `storyboard.json`, a Markdown shot list, and a self-contained `storyboar
 
 ![storyboard-report.html](assets/report.webp)
 
-## Nineteen quality gates, all code
+## Twenty-two quality gates, all code
 
 Same stance as the other four skills in this repo: **a checklist the model grades itself on is worthless.**
 
@@ -48,6 +48,16 @@ Same stance as the other four skills in this repo: **a checklist the model grade
 | Reference integrity | scene index / characters / props all audited against the script scene |
 | **Shot recipe** (optional mount) | only checked with `--shots <cards dir>`: a cut's `recipe` id exists in the library, every must-phrase of that card appears in the cut's frame prompt (either the English `must_phrases` or its paired Chinese gloss `must_phrases_zh` — Chinese frame prompts are not failed for lacking English wording), and a multi-cut recipe runs long enough. Without `--shots` the skip is **announced**; so is "no cut references a recipe" |
 | **Bible-card check** (optional mount) | only checked with `--char-refs <root dir>`: every character-bearing cut must have its ten-view bible card generated (`default/ten-view.v*.png`); missing cards are flagged cut by cut. After `gen-studio <asset>` (recommended) / `gen <asset> ten-view`, the Seedance export attaches the card as that character's master reference (`kind: tenview`). **The generation engine is irrelevant to storyboard** — character-refs picks it from `config/models.json` → `defaults.image_profile` (default `agnes`; switchable to `ark` / `openai` / `comfyui_local`); this skill only matches filenames. Without the flag the skip is **announced** |
+
+**Roll-call gates (added 2026-11-15; optional mount, off by default)**: these three sit at positions 14–16 in the gate list. Only `--roll-call` really checks them; without the mount they are reported as "unchecked, not counted", so a read-only `checkup` on an old run stays untouched. Priority: `--no-roll-call` > `--roll-call` / `--fix` > env `SHUOHAO_ROLL_CALL_ASSIGN` > **off by default**; `--fix` turns them on so the repair is actually re-verified.
+
+| Gate | Rule |
+| --- | --- |
+| `no-vague-crowd` | no vague quantifiers pointing at people (一群 / 许多 / 若干 / 众人…; word list in `scripts/vague-quantifiers.mjs` — people only, never "many files" style object counts) |
+| `cast-roll-call` | every character-bearing cut writes `cut.rollCall`: who + screen position + orientation + `人数：N 人` |
+| `extras-counted` | extras written as `×N`, at least 2 distinct variants per type (mob-sheet floor via `min_mob_variants`, default 2) |
+
+All three have a deterministic repair: `node scripts/novel-storyboard.mjs fix-roll-call sb.json [--cast cast.json]` writes back idempotently (a valid hand-written roll call is never overwritten; a second run changes nothing). The webapp calls it before `validate`; `checkup --fix` also self-heals. Step ⑧ splits the keyframe prompt into a **Characters** section and a **Roll call** section, and stores `rollCall` in `frames/E*/manifest.json` for the L3 precheck. See `SKILL.md` Step 0 and the "Consistency engineering" chapter of `USAGE.md`.
 
 The selftest **defeats every gate on purpose** to prove each one actually blocks.
 
@@ -107,10 +117,14 @@ node scripts/novel-storyboard.mjs seed script.json --eps 1 --aspect 16:9
 node scripts/novel-storyboard.mjs seed script.json --eps 1 --staging staging.json  # with per-scene opening blocking
 node scripts/novel-storyboard.mjs validate sb.json --script script.json --outline outline.json --cast cast.json
 node scripts/novel-storyboard.mjs checkup sb.json --script script.json
-node scripts/novel-storyboard.mjs validate sb.json --script script.json --shots /path/to/cards   # optional: the 18th gate
+node scripts/novel-storyboard.mjs validate sb.json --script script.json --shots /path/to/cards   # optional: shot-recipe gate
 node scripts/novel-storyboard.mjs recipe-index --shots /path/to/cards   # compact card index (pure JSON, recipe cards only)
 node scripts/novel-storyboard.mjs fix-recipes sb.json --shots /path/to/cards   # idempotent recipe repair, writes back
-node scripts/novel-storyboard.mjs validate sb.json --script script.json --char-refs /path/to/char-refs-root   # optional: the 19th gate
+node scripts/novel-storyboard.mjs validate sb.json --script script.json --char-refs /path/to/char-refs-root   # optional: bible-card gate
+node scripts/novel-storyboard.mjs validate sb.json --script script.json --roll-call      # really check the roll-call gates
+node scripts/novel-storyboard.mjs validate sb.json --script script.json --no-roll-call   # explicit off (manual checkup is off by default)
+node scripts/novel-storyboard.mjs fix-roll-call sb.json --cast cast.json   # idempotent roll-call / quantifier / count repair
+node scripts/novel-storyboard.mjs checkup sb.json --script script.json --fix   # self-heal, then re-check the three gates
 node scripts/novel-storyboard.mjs render sb.json --html --script script.json --outline outline.json --art art.json > storyboard-report.html
 node scripts/novel-storyboard.mjs render sb.json --html --lang en --script script.json --outline outline.json --art art.json > storyboard-report.html   # English report UI
 node scripts/novel-storyboard.mjs export sb.json --script script.json   # per-segment folders: f1..fN.png + prompt.md
@@ -130,7 +144,7 @@ node scripts/novel-storyboard.mjs export sb.json --script script.json   # per-se
 node scripts/selftest.mjs
 ```
 
-The self-test covers beat expansion, H3 skeleton derivation, Seedance assembly, stats and batching, gate-defeating cases, recipe-card parsing and mounting (including Chinese must-phrase checks), seed, rendering (both report UI languages, frame-slot aspect), H3 and Seedance export. No model calls, runs in about a second; run `node scripts/selftest.mjs` for the live assertion count.
+The self-test covers beat expansion, H3 skeleton derivation, Seedance assembly, stats and batching, gate-defeating cases, recipe-card parsing and mounting (including Chinese must-phrase checks), seed, rendering (both report UI languages, frame-slot aspect), H3 and Seedance export — plus the three roll-call gates: defeat cases, the deterministic repair, idempotence, and the default-off mount priority. No model calls, runs in about a second; run `node scripts/selftest.mjs` for the live assertion count.
 
 The bundled example (`examples/渡口-storyboard.json`) is a complete episode-1 storyboard — 10 segments, 34 cuts claiming all 35 script beats at ~3.5s per cut, 119s against a 120s target, 2 generation batches, every segment carrying a fully audited H3 prompt.
 

@@ -16,6 +16,15 @@ node scripts/character-refs.mjs ui-template fr
 每个字段两段文字：`en` 进出图提示词，**不管 `lang` 是什么都写英文**（出图模型吃英文最稳）；`text` 给人看，用 `lang` 的语言写。
 旧输入写的是 `zh`，照样认。
 
+## 身份锚点串（2026-11-15 起，intake 与 asset 顶层）
+
+除上面的分字段描述外，intake 顶层另带 `anchor / anchorSlots / anchorVersion`，由 `webapp/anchor_spec.py` 保证：
+
+- `anchorSlots` 是**结构化唯一来源**，四槽位固定：年龄体型 / **恰好三处**面部特征 / 发型 / 服装标志物；`anchor` 字符串（40–80 字）由它确定性生成，禁「浓眉 / 大眼 / 高鼻 / 瓜子脸」这类高频无效词。
+- **中文锚点串绝不进入 `*.en` 出图提示词**——英语字段仍是出图唯一来源。锚点只作给人看的权威身份文本与 ⑩ 漂移检测 L2 的比对线索。
+- ⑥ 写盘前会跑幂等 `repair_anchor()` 补齐缺失；手工检查用 `python webapp/anchor_spec.py check|fix <intake.json> [--write]`。
+- 在 `asset.json` 里这三个字段挂在**顶层**而非 `layers`，所以不会改变 `layersHash`、不会让已生成的图被判「过期」（详见 `schema.md`）。
+
 ## 字段
 
 | 字段 | 进哪些图 | 写什么 |

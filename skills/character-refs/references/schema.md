@@ -1,7 +1,7 @@
 # asset.json
 
 一个角色一个文件，放在 `<输出目录>/<角色名>/asset.json`，图片路径都相对它。**由脚本读写，不要手改 `views`。**
-要改描述：改 intake 重新 `new`（新资产），或直接改 `layers` / 造型里的文字——改完所有照旧文字出的图都会标成过期。
+要改描述：改 intake 重新 `new`（新资产），或直接改 `layers` / 造型里的文字——改完所有照旧文字出的图都会标成过期。**例外**：顶层 `anchor / anchorSlots / anchorVersion` 是中文身份锚点串，不进 `layersHash`、不进 `*.en` 出图提示词，改它不会让已生成的图过期；⑥ 写盘前由 `webapp/anchor_spec.py` 幂等补齐，⑩ 漂移检测取 `anchorSlots.face` 三处面部特征作 L2 比对线索。
 
 ```jsonc
 {
@@ -9,6 +9,10 @@
   "source": "样例 · 茶山",             // 可省
   "lang": "zh",                       // 确认表与报告的语言；没有这个字段按 zh
   "ui": { … },                        // 只有非内置语言才有：自译的界面文案
+  "anchor": "…",                      // 中文身份锚点串（40–80 字，由 anchorSlots 确定性生成）
+  "anchorSlots": { "ageBuild": "…", "face": ["…", "…", "…"], "hair": "…", "outfitMark": "…" },
+                                      // 结构化唯一来源：年龄体型 / 恰好三处面部特征 / 发型 / 服装标志物
+  "anchorVersion": 1,                // 锚点串规范版本；缺字段由 webapp/anchor_spec.py 幂等补出
   "layers": {                         // 角色层：换造型也不变的
     "identity": { "age": 16, "gender": "female", "en": "…", "text": "…", "source": "stated" },
     "face":  { "en": "…", "text": "…", "source": "stated" },   // en 进提示词；text 给人看（旧资产是 zh，照样认）
