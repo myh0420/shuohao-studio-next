@@ -800,7 +800,7 @@ python webapp/model-config.py test video
 >
 > 另外 `backends.mjs::chatVisionOnce` 现在会兜底 `message.reasoning_content`：推理型上游在短 `max_tokens` 下可能把答案全写进 reasoning、`content` 为空，旧版会误判成「后端不可用」而整批跳过 ⑩。
 
-> **⑫ TTS 模型选择**：配置页第五个下拉「TTS 配音模型」写的是 `defaults.tts_profile`，可选 `tts-edge`（edge-tts 本地免费，默认）/ `tts-gateway`（本机 8796 网关）/ `tts-agnes`（云端）。⑫ 从该 profile 读出 engine / voice / model_id / api_base，自动拼 `--tts` / `--voice` / `--tts-model` / `--gateway-base`；任务 `config.json` 里若显式写了 `tts_engine` / `tts_voice` / `tts_key`，仍以任务级为准（向后兼容）。详见「⑫ 成片」小节。
+> **⑫ TTS 模型选择**：配置页第五个下拉「TTS 配音模型」写的是 `defaults.tts_profile`，可选 `tts-edge`（edge-tts 本地免费）/ `tts-gateway`（本机 8796 网关）。⑫ 从该 profile 读出 engine / voice / model_id / api_base，自动拼 `--tts` / `--voice` / `--tts-model` / `--gateway-base`；任务 `config.json` 里若显式写了 `tts_engine` / `tts_voice` / `tts_key`，仍以任务级为准（向后兼容）。**注意**：真正决定音频的是所选 `engine`（本地 edge-tts 还是 8796 网关）；`model_id` 只作为请求体 `model` 传给网关，8796 按自身固定引擎链取首个成功者、不按 model 选（当前实测落在 bosonai/higgs-tts-v3，且 bosonai 会覆盖 model、忽略 voice），本地 edge-tts 则完全忽略 model、由 `voice` 决定音色。Agnes 平台不提供 TTS 端点（2026-11-15 实测 `GET /v1/audio/speech` → 404），不列入可选 profile。详见「⑫ 成片」小节。
 
 **支持的 profile**：
 
@@ -1083,9 +1083,9 @@ assert server.init_runtime(jobs_dir=<临时目录>) is True
 
 **⑫ 成片（finalize，两种模式共用）**：⑪ 合集只做无声 ffmpeg 拼接，⑫ 在其后补"配音 + 字幕"产出真正可发布的成片（`<run>/final/E0x_final.mp4` + 播放页 `final/episodes.html`）。TTS 引擎可插拔、可配置：
 
-- `edge-tts`（默认，免费免密钥，最稳）、`agnes`（apihub 网关）、`gateway`（本机 8796 TTS 网关）、`none`（仅烧录字幕、不出声）。
-- **配置页「模型选择 → TTS 配音模型」**：写的是 `config/models.json` 的 `defaults.tts_profile`（默认 `tts-edge`）。可选 `tts-edge`（本地 edge-tts，免费免 Key）/ `tts-gateway`（8796 网关）/ `tts-agnes`（Agnes 云端）。⑫ 自动把选中 profile 的 `tts.engine` / `voice` / `model_id` 与 profile 的 `api_base` 映射成 `--tts` / `--voice` / `--tts-model` / `--gateway-base`；`--tts-model` 会进 TTS 请求体的 `model` 字段（缺省仍是 `tts-1`）。`tts-gateway` 的模型 ID 可填 `tts-1`（引擎链自动）/ `higgs-tts-v3` / `kokoro` / `zh-CN-XiaoxiaoNeural`。
-- **优先级**：任务 `config.json` 显式写的 `tts_engine` / `tts_voice` / `tts_key` > 配置中心 `tts_profile` > 代码默认 `edge-tts`。旧版只认 `config.json` 的做法保留为兼容路径。
+- `edge-tts`（默认，免费免密钥，最稳）、`gateway`（本机 8796 TTS 网关）、`none`（仅烧录字幕、不出声）。Agnes 云端 TTS 不存在（实测 `https://apihub.agnes-ai.com/v1/audio/speech` GET → 404 `Invalid URL`），旧 `--tts agnes` 现会明确告警并整集跳过配音，不再对每行对白发注定失败的请求。
+- **配置页「模型选择 → TTS 配音模型」**：写的是 `config/models.json` 的 `defaults.tts_profile`。可选 `tts-edge`（本地 edge-tts，免费免 Key）/ `tts-gateway`（8796 网关）。⑫ 自动把选中 profile 的 `tts.engine` / `voice` / `model_id` 与 profile 的 `api_base` 映射成 `--tts` / `--voice` / `--tts-model` / `--gateway-base`；`--tts-model` 会进 TTS 请求体的 `model` 字段（缺省仍是 `tts-1`）。**`model_id` 不是引擎选择器**：8796 网关 `synthesize()` 按固定引擎链（`bosonai → edge-tts → kokoro`）取首个成功者，`model` 不参与选择；bosonai 的 `model_override=higgs-tts-v3` 会覆盖传入的 model、`omit_voice=true` 会忽略 voice，edge-tts 引擎则忽略 model、用 voice 定音色。2026-11-15 实测三次合成均为 `engine=bosonai`（`BOSON_API_KEY` 由网关 `shared/env.local.bat` 兜底注入，虽不在当前 shell 环境变量里），即选 `tts-gateway` 时实际音频来自 **BosonAI higgs-tts-v3**，`tts-1` 与 `zh-CN-XiaoxiaoNeural` 都不决定结果。要换引擎请换 profile 或改网关侧 `tts-config.json` 的引擎链，要换音色需确认当前引擎是否接受 voice。
+- **优先级与已知错配**：任务 `config.json` 显式写的 `tts_engine` / `tts_voice` / `tts_key` > 配置中心 `tts_profile` > 代码默认 `edge-tts`；但 `--tts-model` 只从配置中心取，若任务级覆盖了 `tts_engine`，会出现「A 引擎 + B 模型 ID」的组合（本地 edge-tts 下 model 无效、网关下也只是占位）。旧版只认 `config.json` 的做法保留为兼容路径。另：网关远端引擎偶发慢响应（实测一次 60s 超时、重试 2.4s 成功），`_tts_http` 单行 `timeout=60` 且失败只跳该行，可能出现个别对白缺声。
 - 其余配置项：`skip_finalize_audio`（只出字幕版）。2026-11-15 实测 8796 网关 `--tts gateway --tts-model zh-CN-XiaoxiaoNeural` 真实出 15,500 字节 MP3。
 - 字幕按集时长均分、从 `script.json` 抽取对白自动生成 ASS；任意环节失败均**优雅降级**（无 TTS→仅字幕；无对白→透传；单集失败→跳过该集），不会让整片作废。
 

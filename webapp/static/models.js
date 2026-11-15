@@ -167,7 +167,7 @@ async function loadModels() {
           : '未标注视觉能力（老配置兼容保留；用于 ⑩ 前建议先用双图测试确认能看图）';
         visionSel.appendChild(opt);
       }
-      // ⑫ TTS 配音模型 = 带 tts 段的 profile（edge-tts / 8796 网关 / Agnes 云端）
+      // ⑫ TTS 配音模型 = 带 tts 段的 profile（edge-tts / 8796 网关；Agnes 无 TTS 端点，不列入）
       if (p.supports_tts && ttsSel) {
         const opt = document.createElement('option');
         opt.value = p.name;

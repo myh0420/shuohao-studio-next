@@ -184,7 +184,7 @@
         "model_id": "zh-CN-XiaoxiaoNeural",
         "voice": "zh-CN-XiaoxiaoNeural",
         "endpoint": "",
-        "note": "⑫ finalize 默认引擎：本地 Python 包合成，免费、免凭据；voice 可改成任意 edge-tts 音色"
+        "note": "⑫ finalize 默认引擎：本地 Python 包合成，免费、免凭据；model_id 在本地分支不生效，真正决定声音的是 voice（可改成任意 edge-tts 音色）"
       }
     },
     "tts-gateway": {
@@ -200,23 +200,7 @@
         "model_id": "tts-1",
         "voice": "zh-CN-XiaoxiaoNeural",
         "endpoint": "/v1/audio/speech",
-        "note": "独立 enhanced-tts-gateway（8796）。model_id 可选 tts-1（引擎链自动）/ higgs-tts-v3 / kokoro / zh-CN-XiaoxiaoNeural；bosonai 需 BOSON_API_KEY，否则回落到网关内 edge-tts"
-      }
-    },
-    "tts-agnes": {
-      "label": "Agnes 云端 TTS",
-      "api_base": "https://apihub.agnes-ai.com",
-      "provider": "tts",
-      "llm": null,
-      "image": null,
-      "video": null,
-      "tts": {
-        "engine": "agnes",
-        "model_id": "tts-1",
-        "voice": "",
-        "endpoint": "/v1/audio/speech",
-        "env_key": "AGNES_API_KEY",
-        "note": "云端引擎，需 AGNES_API_KEY（可在「API Key 管理」给 tts-agnes 配置，或设环境变量）"
+        "note": "独立 enhanced-tts-gateway（8796）的 /v1/audio/speech。model_id 只进请求体 model，不参与网关选引擎：synthesize() 按固定链 bosonai→edge-tts→kokoro 取首个成功者；bosonai 的 model_override=higgs-tts-v3 会覆盖 model、omit_voice=true 会忽略 voice。2026-11-15 实测三次均 engine=bosonai（BOSON_API_KEY 由 shared/env.local.bat 兜底注入），故本 profile 实际音频来自 BosonAI higgs-tts-v3，与 model_id/voice 都无关。/v1/models 列出的 ID 只是各 source 的模型名，不是选择器"
       }
     },
     "free-vision-gateway": {
@@ -240,7 +224,7 @@
     "video_profile": "media-gateway-video",
     "llm_profile": "free-llm-gateway",
     "vision_profile": "free-llm-gateway",
-    "tts_profile": "tts-edge"
+    "tts_profile": "tts-gateway"
   },
   "credentials": {
     "agnes": "",
@@ -255,7 +239,6 @@
     "media-gateway-video": "local",
     "tts-edge": "local",
     "tts-gateway": "local",
-    "tts-agnes": "",
     "free-vision-gateway": "local"
   },
   "proxy": {

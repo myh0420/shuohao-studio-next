@@ -434,8 +434,8 @@ bun x electrobun dev
 - 新增 ⑫ `finalize` 门：仅在已有 `frames/episodes/*.mp4` 时调用 `scripts/finalize.py` 烧录字幕 + 混流配音，产出 `<run>/final/E0x_final.mp4` 与播放页 `final/episodes.html`；缺产物则记 `skip`。
 
 **`scripts/finalize.py`（新建，可插拔 TTS 成片）**
-- 从 `script.json` 抽取对白 → 按引擎合成配音：`edge-tts`（默认，免费免密钥）/ `agnes`（apihub）/ `gateway`（本机网关）/ `none`（仅字幕）；字幕按集时长均分生成 ASS。任意环节失败均优雅降级，不废整片。
-- CLI：`--board --script --frames --out --tts(默认edge-tts) --voice --tts-key --tts-model --gateway-base --no-audio`。`--tts-model` 由配置页「模型选择 → TTS 配音模型」（`config/models.json` 的 `defaults.tts_profile`）自动注入，进 TTS 请求体的 `model` 字段；TTS 网关是独立的 **8796**（不是 LLM 网关 8797）。任务 `config.json` 显式写的 `tts_engine` / `tts_voice` / `tts_key` 优先级高于配置中心。
+- 从 `script.json` 抽取对白 → 按引擎合成配音：`edge-tts`（默认，免费免密钥）/ `gateway`（本机 8796 网关）/ `none`（仅字幕）；字幕按集时长均分生成 ASS。任意环节失败均优雅降级，不废整片。Agnes 无 TTS 端点，旧 `agnes` 分支已停用并明确告警跳过。
+- CLI：`--board --script --frames --out --tts(默认edge-tts) --voice --tts-key --tts-model --gateway-base --no-audio`。`--tts-model` 由配置页「模型选择 → TTS 配音模型」（`config/models.json` 的 `defaults.tts_profile`）自动注入，进 TTS 请求体的 `model` 字段；TTS 网关是独立的 **8796**（不是 LLM 网关 8797）。任务 `config.json` 显式写的 `tts_engine` / `tts_voice` / `tts_key` 优先级高于配置中心。注意 `model` **不参与网关的引擎选择**（8796 按 `bosonai → edge-tts → kokoro` 固定链取首个成功者，2026-11-15 实测落在 bosonai，其 `model_override=higgs-tts-v3` 覆盖 model、`omit_voice=true` 忽略 voice），本地 edge-tts 则完全忽略 model、由 `voice` 决定音色。
 
 **前端（`webapp/static/index.html`）**
 - 起始面板新增「一键成片 / 步进手动」互斥单选（`getMode()`）；提交时 `mode==='step'` 走 `submitStepJob()`（建目录 + ①大纲，置 `_stepMode`，渲染步进器并轮询）。

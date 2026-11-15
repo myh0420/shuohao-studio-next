@@ -17,7 +17,7 @@ model-config.py —— 多模型配置管理工具
   - seedance        ByteDance Seedance（视频）
   - minimax_h3      MiniMax H3（视频）
   - comfyui_local   ComfyUI 本地部署（图片）
-  - tts-edge / tts-gateway / tts-agnes   TTS 引擎（⑫）
+  - tts-edge / tts-gateway          TTS 引擎（⑫；Agnes 无 TTS 端点，不提供该 profile）
   - free-vision-gateway                 ⑩ 专用视觉模型
 """
 import sys

@@ -5,10 +5,14 @@ finalize.py — 把静音短片拼成「有声成片」。
 
 职责：
   1. 从 script.json 抽取每集对白/旁白（按集聚合），作为字幕 + 配音文本。
-  2. 用可插拔 TTS 引擎把每行文本合成语音（edge-tts 免费免密钥默认 / agnes / 本机网关 gateway / none）。
+  2. 用可插拔 TTS 引擎把每行文本合成语音（edge-tts 免费免密钥默认 / 本机 8796 网关 gateway / none）。
      ⚠️ gateway 模式依赖独立的 TTS 网关（现 8796，tts/tts-gateway.py）提供 /v1/audio/speech；
-     引擎链：远端 OpenAI 兼容 TTS（agnes，复用 AGNES_API_KEY）主链路 -> 本地 edge-tts 兜底。
+     网关内部按自己的引擎链（bosonai→edge-tts→kokoro）取首个成功者，本项目只负责传
+     input / voice / model / response_format；请求体的 model 不参与网关的引擎选择，
+     各引擎还可能覆盖 model 或忽略 voice（bosonai 即两者都做）。
      合成前先 GET 探测一次：404 则明确告警并跳过整集配音；网络异常不妄判，保留逐行降级。
+     ⚠️ Agnes（apihub）不提供 TTS 端点（2026-11-15 实测 GET /v1/audio/speech → 404
+     Invalid URL），故不再是可选引擎；旧命令 --tts agnes 会明确告警并降级为仅字幕。
   3. 生成 ASS 字幕，并用 ffmpeg 烧录字幕 + 混流配音 → 输出 final/E0x_final.mp4。
 
 降级策略（保证总能出"成片"）：
@@ -190,9 +194,9 @@ def synth_line(text, out_path, engine, voice, api_key, gateway_base):
         if engine == "edge-tts":
             return _tts_edge(text, out_path, voice)
         if engine in ("agnes",):
-            return _tts_http(text, out_path,
-                             "https://apihub.agnes-ai.com/v1/audio/speech",
-                             api_key or os.environ.get("AGNES_API_KEY", ""), voice)
+            # 历史遗留选项：Agnes 平台只有 chat/image/video，没有 /v1/audio/speech。
+            # build_audio() 已在入口明确告警并整集跳过，这里不再对每行发注定 404 的 POST。
+            return False
         if engine in ("gateway",):
             base = gateway_base or os.environ.get("TTS_GATEWAY", "http://127.0.0.1:8796")
             return _tts_http(text, out_path, base.rstrip("/") + "/v1/audio/speech",
@@ -208,9 +212,13 @@ def build_audio(cues, engine, voice, api_key, gateway_base, tmp):
     """合成所有对白为音频片段，返回片段路径列表（失败项缺失）。"""
     if engine in (None, "none", "off"):
         return []
+    if engine == "agnes":
+        log("  [tts] Agnes 不提供 TTS 端点（2026-11-15 实测 GET /v1/audio/speech → 404 Invalid URL），"
+            "--tts agnes 已停用；已跳过配音，请改用 --tts edge-tts（默认）或 --tts gateway（本机 8796）")
+        return []
     if engine == "gateway" and not gateway_tts_supported(gateway_base):
         log("  [tts] 网关未提供 /v1/audio/speech（GET 404），--tts gateway 当前不可用；"
-            "已跳过配音，请改用 --tts edge-tts（默认）或 --tts agnes")
+            "已跳过配音，请改用 --tts edge-tts（默认）或检查 8796 TTS 网关")
         return []
     clips = []
     for i, c in enumerate(cues):
@@ -318,7 +326,7 @@ def main():
     ap.add_argument("--script", required=True)
     ap.add_argument("--frames", required=True, help="frames 目录（内含 episodes/E0x.mp4）")
     ap.add_argument("--out", required=True, help="final 输出目录")
-    ap.add_argument("--tts", default="edge-tts", help="edge-tts / agnes / gateway / none")
+    ap.add_argument("--tts", default="edge-tts", help="edge-tts / gateway / none（agnes 已停用：无 TTS 端点）")
     ap.add_argument("--voice", default="")
     ap.add_argument("--tts-key", default="")
     ap.add_argument("--tts-model", default="", help="TTS 模型 ID（配置页 tts_profile 的 model_id；缺省 tts-1）")

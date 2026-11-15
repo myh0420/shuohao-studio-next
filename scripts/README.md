@@ -339,7 +339,7 @@ python webapp/model-config.py test image
 
 **三网关入站契约（2026-11-09 核对 `gateways/三网关API使用示例.md`）**：⑧ 关键帧走 8798 时参考图必须放**顶层 `image` dataURI 数组**（网关用 `pack_img2img()` 翻译成上游 `extra_body.image`），⑨ 视频首帧走 8799 时 `image` 必须是**字符串且不传 `mode`**；直连 agnes 才用 `extra_body.image` / `mode="reference"`，两套协议不可混用。详见 `USAGE.md`「⑧ 关键帧 / ⑨ 视频首帧的三网关协议」。
 
-其余几个易踩点：`_extract_image_bytes()` 对 `b64_json` / `data[].url` / `saved[].local_url` / `saved[].local_path` 逐项兜底（网关拼的本地 URL 依赖 `CFG['host']`，不能只试一次就抛）；`is_reachable()` 对纯 host 优先探 `/healthz`、带具体路径则原样探；`finalize.py --tts gateway` 现在指向**独立的 enhanced-tts-gateway（8796）**：合成前先 GET 探测一次 `/v1/audio/speech`，404 才跳过配音并告警；2026-11-15 实测该端点 200、用项目代码指定 `zh-CN-XiaoxiaoNeural` 真实合成出 MP3。旧结论「探 8797 得到 404」已作废——8797 是 LLM 网关，本来就不提供 TTS 端点。默认 `edge-tts` 不受影响；配置页「模型选择 → TTS 配音模型」可切 `tts-edge` / `tts-gateway` / `tts-agnes`。
+其余几个易踩点：`_extract_image_bytes()` 对 `b64_json` / `data[].url` / `saved[].local_url` / `saved[].local_path` 逐项兜底（网关拼的本地 URL 依赖 `CFG['host']`，不能只试一次就抛）；`is_reachable()` 对纯 host 优先探 `/healthz`、带具体路径则原样探；`finalize.py --tts gateway` 现在指向**独立的 enhanced-tts-gateway（8796）**：合成前先 GET 探测一次 `/v1/audio/speech`，404 才跳过配音并告警；2026-11-15 实测该端点 200、真实合成出 MP3（网关日志显示实际 `engine=bosonai`，请求体 model 被 `model_override=higgs-tts-v3` 覆盖、voice 被忽略）。旧结论「探 8797 得到 404」已作废——8797 是 LLM 网关，本来就不提供 TTS 端点。默认 `edge-tts` 不受影响；配置页「模型选择 → TTS 配音模型」可切 `tts-edge` / `tts-gateway`（Agnes 平台无 TTS 端点，不列入）。
 
 Web UI 配置页面也支持可视化切换和 Key 管理。
 

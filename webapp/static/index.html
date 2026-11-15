@@ -293,7 +293,7 @@
               <select class="form-select" id="ttsModel" onchange="switchModel('tts')">
                 <option value="">-- 选择 --</option>
               </select>
-              <div class="form-hint">⑫ finalize 的配音引擎：edge-tts（本地免费免 Key，默认）/ 本机 8796 TTS 网关 / Agnes 云端。切换后下次成片自动带上对应引擎、音色与模型 ID；若任务 config.json 显式写了 <code>tts_engine</code>，仍以它为准。</div>
+              <div class="form-hint">⑫ finalize 的配音引擎：edge-tts（本地免费免 Key）/ 本机 8796 TTS 网关。切换后下次成片自动带上对应引擎、音色与请求体 model；<b>实际用哪个引擎由所选 profile 决定，model ID 不参与选引擎</b>（8796 网关按固定链取首个成功者，当前实测为 bosonai/higgs-tts-v3，会覆盖 model 且忽略 voice；本地 edge-tts 由 voice 定音色）。若任务 config.json 显式写了 <code>tts_engine</code>，仍以它为准。</div>
             </div>
           </div>
         <div id="modelStatus" style="margin-top:12px;font-size:12px;color:var(--text2)"></div>
