@@ -6,6 +6,8 @@
 import { appendFileSync, copyFileSync, existsSync, mkdirSync, readFileSync, readdirSync, realpathSync, renameSync, statSync, writeFileSync } from 'node:fs';
 import { basename, dirname, join, relative, resolve, sep } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
+import { cutRollCallProblems, segRollCallProblems, fixRollCall,
+         DEFAULT_EXTRAS, MIN_EXTRAS_VARIANTS } from './roll-call.mjs';
 
 /* ------------------------------------------------------------------ */
 /* 常量                                                                */
@@ -671,10 +673,16 @@ export function gateReport(board, ctx = {}) {
   const script = ctx.script ?? null;
   const expanded = script ? expandScript(script) : null;
   const eps = Array.isArray(board?.episodes) ? board.episodes : [];
+  // 【P2 点名制】三门是可选挂载：ctx.rollCallEnabled 才真检。
+  // board.py 的 validate 会挂 --roll-call（默认开，cfg.roll_call_assign=0 可关）；
+  // 手动 checkup 也能用 --roll-call / --fix 打开。没挂就如实标「未检」，不冒充通过。
+  const rcOn = ctx.rollCallEnabled === true;
+  const SKIP_ROLL = '未提供 --roll-call，本门未检（不参与判定）';
   const bad = {
     coverage: [], segCap: [], cutLen: [], fit: [], duration: [], crowd: [],
     id: [], size: [], camera: [], frame: [], names: [], refs: [],
     h3s: [], h3d: [], h3e: [], recipe: [], comp: [], sd: [],
+    vague: [], rollCall: [], extrasCount: [],
   };
   // 配方卡库是可选挂载：ctx.recipes 为空就整门跳过（不是「没有 cut 带 recipe」就跳过）
   const recipes = ctx.recipes ?? null;
@@ -743,6 +751,10 @@ export function gateReport(board, ctx = {}) {
 
       // 段级：走位是整段的空间地基；Seedance 的音效与配乐由程序套符号，字段里不许自带
       if (!String(seg?.blocking ?? '').trim()) bad.comp.push(`${sid} 缺 blocking（人物关系与构图逻辑）`);
+      // A10 点名制：段级走位也不能写「一群人」，人数必须写死
+      if (rcOn) for (const p of segRollCallProblems(seg)) {
+        bad.vague.push(`${sid} 的 ${p.detail}`);
+      }
       if (/[<>]/.test(String(seg?.soundscape ?? ''))) bad.sd.push(`${sid} 的 soundscape 自带了 <>——程序会套`);
       if (/[（）()]/.test(String(seg?.music ?? ''))) bad.sd.push(`${sid} 的 music 自带了括号——程序会套（）`);
 
@@ -797,6 +809,15 @@ export function gateReport(board, ctx = {}) {
         const frame = String(cut?.frame ?? '');
         if (!frame.trim()) bad.frame.push(`${cid} 的分镜图提示词为空`);
         else if (!CJK.test(frame)) bad.frame.push(`${cid} 的分镜图提示词不是中文`);
+
+        // 【P2 点名制】A10 模糊量词 / A11 群演数量与变体 / 出场点名段
+        // 三个门都带确定性修复端：fix-roll-call（board.py 在 validate 前常驻调用）。
+        if (rcOn) for (const p of cutRollCallProblems(cut, ctx)) {
+          const line = `${cid} ${p.detail}`;
+          if (p.code === 'vague') bad.vague.push(line);
+          else if (p.code === 'roll-call') bad.rollCall.push(line);
+          else bad.extrasCount.push(line);
+        }
 
         // 构图量化字段：每镜六项齐全，稳定性在枚举里
         const missing = COMPOSITION_FIELDS.filter((f) => !String(cut?.[f] ?? '').trim());
@@ -944,6 +965,12 @@ export function gateReport(board, ctx = {}) {
   add('h3-dialogue', '认领节拍的台词逐字进 H3 提示词的 <d> 块', bad.h3d.length === 0, script ? bad.h3d.join('；') : SKIP_SCRIPT, !script);
   add('h3-lang', `H3 提示词语言与设定一致（promptLang=${promptLang}，正文${promptLang === 'en' ? '全英文' : '中文'}、骨架 token 官方英文格式）`, bad.h3e.length === 0, bad.h3e.join('；'));
   add('frame-prompt', '分镜图提示词中文且非空', bad.frame.length === 0, bad.frame.join('；'));
+  add('no-vague-crowd', `动作描述不含指向人的模糊量词（词表外挂，默认群演 ${DEFAULT_EXTRAS} 人）`,
+      !rcOn || bad.vague.length === 0, rcOn ? bad.vague.join('；') : SKIP_ROLL, !rcOn);
+  add('cast-roll-call', '含人镜头写出场点名：谁 + 画面位置 + 朝向 + 人数（与人物段分离）',
+      !rcOn || bad.rollCall.length === 0, rcOn ? bad.rollCall.join('；') : SKIP_ROLL, !rcOn);
+  add('extras-counted', `群演引用写明 ×N，且每类至少 ${MIN_EXTRAS_VARIANTS} 个不同变体`,
+      !rcOn || bad.extrasCount.length === 0, rcOn ? bad.extrasCount.join('；') : SKIP_ROLL, !rcOn);
   add('prompt-no-names', '视频提示词不含角色名（H3 正文与 Seedance 镜头正文；分镜图提示词直呼其名放行）', bad.names.length === 0, banned.length ? bad.names.join('；') : SKIP_NAMES, !banned.length);
   add('composition', '构图量化字段齐全（每段 blocking；每镜焦距／机位／构图／视线落点／焦点／稳定性）', eps.length > 0 && bad.comp.length === 0, bad.comp.join('；'));
   add('seedance-shot', 'Seedance 镜头正文中文非空，不写时间、镜头编号、图片引用和协议符号', eps.length > 0 && bad.sd.length === 0, bad.sd.join('；'));
@@ -2241,6 +2268,7 @@ const USAGE = `novel-storyboard.mjs — novel-storyboard skill 的确定性工�
                                               哪道门从没响过（validate/checkup 会自动累积）
   recipe-index --shots <卡片目录>          输出配方卡紧凑索引（JSON，只含 kind: recipe）
   fix-recipes <sb.json> --shots <目录>    幂等修补配方引用并写回：白名单 / 连排降级 / 中文必备短语补全
+  fix-roll-call <sb.json> [--cast c.json] 幂等修补点名制：去模糊量词 / 补 rollCall / 群演变体与数量写死
   slug <name>                                 剧名转安全文件名
 
 上游自动探测（消除「未检」灰区）
@@ -2336,6 +2364,20 @@ export function detectUpstream(boardPath) {
   return out;
 }
 
+/**
+ * 【P2 点名制】三门是「可选挂载」，不是默认常检。
+ * 优先级：显式 --no-roll-call > --roll-call / --fix > env SHUOHAO_ROLL_CALL_ASSIGN > 默认关。
+ * 默认关是硬约定：手动 checkup 只读体检旧 run 时必须零扰动，新门不得把历史分镜判红
+ * （旧 run 不追溯修改）。生成链 board.py::_validate_board 会显式挂 --roll-call。
+ * --fix 打开是因为自愈后必须复检三门，否则「修完仍标未检」等于没验证。
+ */
+export function rollCallEnabledOf(rest = [], env = process.env) {
+  if (rest.includes('--no-roll-call')) return false;
+  if (rest.includes('--roll-call') || rest.includes('--fix')) return true;
+  const rcEnv = String(env?.SHUOHAO_ROLL_CALL_ASSIGN ?? '').trim().toLowerCase();
+  return rcEnv ? !['0', 'false', 'off', 'no'].includes(rcEnv) : false;
+}
+
 /** loadCtx：显式参数优先；缺的上游按 run 目录约定自动探测补齐。 */
 function loadCtx(rest, boardPath = null) {
   const explicit = (name) => flag(rest, name);
@@ -2362,11 +2404,13 @@ function loadCtx(rest, boardPath = null) {
       console.error(`⚠️ 自动探测到卡库 ${shots} 但读不出卡片，按未挂载处理：${e.message}`);
     }
   }
+  const rollCallEnabled = rollCallEnabledOf(rest);
   return {
     script: get('--script', found.script),
     outline: get('--outline', found.outline),
     cast: get('--cast', found.cast),
     art: get('--art', found.art),
+    rollCallEnabled,
     charRefsRoot,
     charRefs: loadCharRefs(charRefsRoot),
     recipes,
@@ -2425,6 +2469,30 @@ async function main(argv) {
    * 确定性修补：与 novel-art 的 fix-gates 同构，跑在 validate 之前。
    * 原子写 + 透明计数；修不动的引用一律降级清掉，绝不伪造镜头内容。
    */
+  /*
+   * 【P2 点名制】A10 / A11 / 出场点名的确定性修补。
+   * 由 board.py::_validate_board 在 validate 之前常驻调用（同 fix-recipes），
+   * 也可手动跑：`fix-roll-call <board.json> [--cast cast.json]`。
+   * 只写 rollCall / extrasCount / extrasVariants 与去模糊量词的文本，
+   * 幂等，且已有合格 rollCall 一律保留（不覆盖人工点名）。
+   */
+  if (cmd === 'fix-roll-call') {
+    const [path] = rest;
+    if (!path) throw new Error('用法：fix-roll-call <storyboard.json> [--cast cast.json]');
+    const file = resolve(path);
+    const board = readJson(file);
+    const r = fixRollCall(board, loadCtx(rest, file));
+    if (r.changes.length) {
+      const tmp = `${file}.fix-roll-call.tmp`;
+      writeFileSync(tmp, `${JSON.stringify(r.doc, null, 2)}\n`, 'utf8');
+      renameSync(tmp, file);
+    }
+    console.log(`点名制修补：${r.stats.cuts} 镜 · 去模糊量词 ${r.stats.vague} 处 · 补点名 ${r.stats.rollCall} 处 · 数量/变体 ${r.stats.extras} 处`);
+    for (const c of r.changes.slice(0, 20)) console.log(`  · ${c}`);
+    if (r.changes.length > 20) console.log(`  … 其余 ${r.changes.length - 20} 处省略`);
+    return;
+  }
+
   if (cmd === 'fix-recipes') {
     const [path] = rest;
     const dir = flag(rest, '--shots');
@@ -2455,6 +2523,16 @@ async function main(argv) {
     // 只修「有确定性修复端」的配方门；时长/覆盖/台词/构图这些 LLM 生成门
     // 修不动、也绝不伪造，如实保留 ✗ 交回重切。
     if (rest.includes('--fix')) {
+      // 点名制三门都带确定性修复端：先自愈再复检，避免「诊断报告挂一片、重切三轮也修不好」
+      const rr = fixRollCall(board, ctx);
+      if (rr.changes.length) {
+        const f2 = resolve(path);
+        const t2 = `${f2}.fix-roll-call.tmp`;
+        writeFileSync(t2, `${JSON.stringify(rr.doc, null, 2)}\n`, 'utf8');
+        renameSync(t2, f2);
+        console.error(`🔧 点名制门自动修复并写回 ${basename(f2)}：去模糊量词 ${rr.stats.vague} 处 · 补点名 ${rr.stats.rollCall} 处`);
+        for (const c of rr.changes.slice(0, 8)) console.error(`   · ${c}`);
+      }
       if (!ctx.recipes) {
         console.error('⚠️ --fix 需要可用的配方卡库（--shots 或同 run 自动探测），当前未挂载，配方门无法自愈');
       } else {

@@ -1461,3 +1461,40 @@ docker compose exec studio python scripts/runtime_deps.py check   # 进容器先
 > **本次改动需要重启 8765 服务才生效**（旧进程加载的是修复前的代码）。重启前确认任务列表里没有 running 任务；若启动日志出现「已有一个 Web 服务实例在运行」，说明旧进程还没退出，先停干净再启动。
 
 自检还顺带修掉几处历史错位（详见 `INTEGRATION.md` 续修 11）：`character-refs` 细节图曾把裁剪参考登记成不存在的 `hair-cropped` 伪视图，导致 `check` 永远报「已过期」；ComfyUI 参考图上传同名覆盖会让两个任务串脸；`character-refs` 自测里 9 处断言停留在旧设计，现已全部对齐（242 项全过）。
+
+### 一致性工程：锚点串 / 四层验收 / 点名制（2026-11-15）
+
+借鉴《你的 AI 短剧主角为什么第 9 镜就换了张脸》的工程化做法，按 P0 → P1 → P2 落地。**默认零扰动**：不改旧 run、不追加 VLM 请求、不改 ⑩ 原有 fail/pass 判定；新能力由配置开关显式打开。
+
+#### P0 锚点串（唯一来源，全片只写一次）
+
+- `webapp/anchor_spec.py`：40–80 字、四槽位（年龄体型 / 恰好三处面部特征 / 发型 / 服装标志物）、禁「浓眉 / 大眼 / 高鼻 / 瓜子脸」四个高频无效词。结构化唯一来源是 `anchorSlots`，`anchor` 字符串由它确定性生成。
+- **中英文冲突的处理**：角色卡 `*.en` 是出图提示词（出图模型吃英文最稳），中文锚点串**绝不注入出图提示词**；只存 `intake.anchor` / `asset.json` 顶层 `anchor`，并把三处面部特征作为线索注入 ⑩ 漂移检测的 L2（VLM 提示词本来就是中文）。
+- ⑥ 生成链在写 intake 前调用幂等修复端 `repair_anchor()`；CLI：`python webapp/anchor_spec.py check|fix <intake.json> [--write]`（`fix` 加 `--write` 才落盘），`selftest` 跑 12 项断言。
+- `assetFromIntake()` 把 `anchor / anchorSlots / anchorVersion` 挂在 asset 顶层而非 `layers`，所以不会让已生成视图被判「过期」。
+
+#### P1 四层验收（30 / 30 / 20 / 20，60 分只是及格线）
+
+- 顺序不可颠倒：L1 硬伤（任一项整镜作废）→ L2 一致性 → L3 连续性 → L4 情绪。评分唯一来源 `webapp/qc_layers.py`；L2 直接复用 ⑧/⑩ 已有的 8 维漂移分数，不额外烧 VLM；没有观测的层如实标「未检」。
+- ⑩ 在 QC 结论前落 `qc-layers.json`（分层报告 + 抽卡预算）与 `qc-l3-pairs.json`（同段相邻帧 c1-c2、c2-c3… 的成对计划），附在「⑩QC四层验收」步骤里。
+- L3 必须两镜并排：确定性预检（人数 / 场景 / 光源变化）在 `qc_layers.py`；VLM 成对检查走 `node skills/character-qc/scripts/character-qc.mjs pair-scan <pairs.json> --frames <帧目录> [--out qc-l3-pairs.result.json]`，结果由 `score --l3` 回吃。默认不跑，`qc_l3_pair_scan=true` 才启用。
+- 可选硬门禁 `qc_layer_min_score`（默认 0=关，且需 `qc_fail_action=block`）；`qc_fail_action=report`（默认）永不阻断。
+- CLI：`python scripts/qc_layers_cli.py score|pairs|budget|diagnose|selftest`。
+
+#### P2 点名制硬门禁（A10 / A11 / 人物段与点名段分离）
+
+- 三门挂在 `novel-storyboard` 的 `gateReport`，**可选挂载**：`--roll-call` 真检、未挂载标「未检」不假绿；webapp ⑦ 的 `validate` 默认挂 `--roll-call`（`roll_call_assign=0` 或 `SHUOHAO_ROLL_CALL_ASSIGN=0` 可关，关时传 `--no-roll-call`）。
+  - **CLI 优先级**（`rollCallEnabledOf()`，纯函数有回归锁）：显式 `--no-roll-call` > `--roll-call` / `--fix` > env `SHUOHAO_ROLL_CALL_ASSIGN` > **默认关**。`--fix` 打开是为了自愈后必须复检三门，否则「修完仍标未检」等于没验证。
+  - 默认关是硬约定：手动 `checkup` 只读体检旧 run 时零扰动，新门不得把历史分镜判红（旧 run 不追溯修改）。生成链靠 `board.py::_validate_board` 显式挂 `--roll-call`，不受 CLI 默认值影响。
+- `no-vague-crowd`：动作描述不含指向人的模糊量词，词表在 `scripts/vague-quantifiers.mjs`（加一个词就多一条拦截；只管人，不管「许多卷宗」这类物件）。
+- `cast-roll-call`：含人镜头必须写 `cut.rollCall`（谁 + 画面位置 + 朝向 + `人数：N 人`）。`extras-counted`：群演写明 `×N`，且每类至少 2 个不同变体（mob-sheet 下限由 `min_mob_variants` 控制，默认 2）。
+- **每个门都有确定性修复端** `fixRollCall()`：`node skills/novel-storyboard/scripts/novel-storyboard.mjs fix-roll-call <board.json> [--cast cast.json]`；webapp 在 `validate` 之前常驻调用，`checkup --fix` 也可手动自愈。已有合格的人工点名不被覆盖，二次运行零变更。
+- 模糊量词没写数量时显式补 `extrasCount=3`（默认值，可人工改）并在变更日志里点名，不静默猜人数。
+- ⑧ 关键帧提示词把【人物】段（只写长相/年龄/发型/服装）与【出场点名】段（只写谁 / 位置 / 朝向 / 人数）分开，换机位只改点名段；`frames/E*/manifest.json` 另存 `rollCall` 供 L3 预检。
+- `board.py::_fix_cut` 白名单已透传 `rollCall / extrasCount / extrasVariants / extras*` —— 单集重切不会把点名抹掉（历史上 `recipe` 被抹是同一个坑）。
+
+#### 抽卡预算与诊断信号
+
+`qc_layers.py` 内置预算表：普通单人 3 / 双人 5 / 群像 3–8 人 12 / 大场面 8 人以上 20 / 特写 4；`diagnose` 自动报三类信号（连续 5 次崩同一处＝那一处写错了、每次崩点不同＝提示词太糊、脸每次不同＝参考图没生效）与超预算提醒（别边抽边改）。CLI：`python scripts/qc_layers_cli.py budget <board.json>` / `diagnose <attempts.json>`。
+
+> 本次改了 `webapp/*.py`，**需重启 8765 服务**才在长驻后端生效；skill 目录的 `.py` / `.mjs` 由子进程现读，下次新跑即生效。前端静态文件未改动，构建号无需 bump。

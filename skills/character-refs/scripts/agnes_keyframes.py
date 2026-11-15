@@ -423,7 +423,8 @@ def pick_char_ref(m, size, key=None):
 
 
 def char_roster(m):
-    """逐人特征描述，帮模型区分不同角色、防止克隆/幻觉。"""
+    """逐人特征描述，帮模型区分不同角色、防止克隆/幻觉。
+    只写「长什么样」——位置、朝向、人数属于点名段，绝不混进来（文章 P2）。"""
     bits = []
     if m.get("identity"):
         bits.append(m["identity"])
@@ -437,6 +438,34 @@ def char_roster(m):
     if cloth:
         bits.append("着装：" + cloth)
     return "- %s：%s。" % (m["name"], " ".join(bits))
+
+
+# 点名段只写「谁 / 在画面哪个位置 / 朝向 / 人数」，与人物段正交：
+# 换机位只改这一段，人物段一个字不动，脸就不会跟着机位变。
+_ROLL_POS_CYCLE = (("左", "正面"), ("中", "正面"), ("右", "侧身"), ("后景", "背面"))
+
+
+def roll_call_text(cut, chars):
+    """优先用 board.json 已写好的 cut.rollCall（fix-roll-call 产物，含显式人数）；
+    旧 run 没有该字段时按固定次序确定性生成，保证任何镜头都有点名段。"""
+    rc = str((cut or {}).get("rollCall") or "").strip()
+    if rc:
+        return rc
+    n = len(chars)
+    bits = []
+    for i, m in enumerate(chars):
+        side, facing = _ROLL_POS_CYCLE[i % len(_ROLL_POS_CYCLE)]
+        bits.append("%s（%s，%s）" % (m["name"], side, facing))
+    extras = (cut or {}).get("extrasCount") or (cut or {}).get("extras") or 0
+    try:
+        extras = int(extras)
+    except (TypeError, ValueError):
+        extras = 0
+    if extras > 0:
+        bits.append("群演×%d（后景，面貌各异）" % extras)
+        n += extras
+    bits.append("人数：%d 人" % n)
+    return "、".join(bits) + "。"
 
 
 def build_prompt(cut, seg, scene_name, lighting, chars, ref_notes, has_scene=True, extra_neg=""):
@@ -479,7 +508,7 @@ def build_prompt(cut, seg, scene_name, lighting, chars, ref_notes, has_scene=Tru
     else:
         lines.append("【人物数量】本镜头画面中恰好有 %d 个人物，绝不多于也不少于此数，"
                      "不含任何旁观者、路人、额外老者或额外年轻人。" % n)
-        lines.append("【人物（长相、年龄、发型、服装必须与各自参考图 100%% 一致，不得换脸换装）】")
+        lines.append("【人物（只定义长相/年龄/发型/服装，与机位无关；必须与各自参考图 100%% 一致，不得换脸换装）】")
         for m in chars:
             lines.append(char_roster(m))
             # 角色级额外硬约束只从本剧 asset.json 的 intake.promptLock 动态读取；
@@ -487,6 +516,10 @@ def build_prompt(cut, seg, scene_name, lighting, chars, ref_notes, has_scene=Tru
             lock = m.get("lock") or ""
             if lock:
                 lines.append("  · 锁定：%s" % lock)
+        # 【P2 点名段】与人物段分离：这里只写谁 / 位置 / 朝向 / 人数。
+        # 换机位、换景别只改这一段，上面的【人物】段逐字复制，脸不随机位漂移。
+        lines.append("【出场点名（只定义谁在画面哪个位置、朝向与人数；换机位只改这一段）】"
+                     + roll_call_text(cut, chars))
         if n == 1:
             only = chars[0]["name"]
             lines.append("画面中只有「%s」一人，绝不可出现第二张脸、第二个人物、克隆或分身；"
@@ -827,6 +860,8 @@ def main():
                     "characters": [m["name"] for m in chars],
                     # ⑩ 专用：只含分镜声明/@注入的在场角色，不含文本补人
                     "onScreenCharacters": [meta[c]["name"] for c in declared_ids],
+                    # 点名段留档：⑩ L3 连续性按相邻帧人数变化做确定性预检
+                    "rollCall": roll_call_text(cut, chars),
                     "frame": cut.get("frame"),
                     "shot": cut.get("shot"),
                     "bears": cut.get("beats"),

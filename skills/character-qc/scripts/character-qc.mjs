@@ -6,6 +6,8 @@
 //   check <帧图> --char <角色名> --char-refs <cast目录> [--backend auto|api|local] [--dry-run]
 //   scan  <帧图目录> --char-refs <cast目录> [--manifest 映射.json] [--manifest-only] [--concurrency N]
 //         [--backend ...] [--dry-run] [--out 结果.json]
+//   pair-scan <pairs.json> --frames <帧图目录> [--backend ...] [--concurrency N] [--dry-run] [--out 结果.json]
+//         L3 连续性：把 qc_layers.py 生成的「同段相邻帧计划」逐对喂给 VLM（一次两张图并排）
 //   report <结果.json> [--out 报告.html]
 //
 // 比对基准 = character-refs 出的「十视图身份圣经卡」；比对对象 = 任意生成帧。
@@ -14,8 +16,8 @@
 import { readdirSync, existsSync, readFileSync, writeFileSync, statSync } from 'node:fs';
 import { join, resolve, basename, extname } from 'node:path';
 import { pathToFileURL } from 'node:url';
-import { DRIFT_DIMS, DIM_BY_ID, loadBibleCards, buildAccessoryHint } from './core.mjs';
-import { runQC } from './backends.mjs';
+import { DRIFT_DIMS, DIM_BY_ID, loadBibleCards, buildAccessoryHint, buildFaceHint } from './core.mjs';
+import { runQC, runPairQC } from './backends.mjs';
 
 const IMG_EXT = new Set(['.png', '.jpg', '.jpeg', '.webp', '.bmp']);
 
@@ -72,8 +74,9 @@ export async function cmdCheck(args) {
   if (!card.bible) bad(`角色「${opt.char}」还没出十视图圣经卡（先去 character-refs 出图）`);
   const bible = join(resolve(opt['char-refs']), card.bible);
   const accessories = buildAccessoryHint(card.asset);
+  const faceHints = buildFaceHint(card.asset);
   const r = await runQC({ mode: opt.backend || 'auto', frame, bible, charName: opt.char,
-                          dryRun: !!opt['dry-run'], accessories });
+                          dryRun: !!opt['dry-run'], accessories, faceHints });
   if (r.dryRun) {
     console.log(`[dry-run] 将用后端 ${r.backend} 发送比对请求：`);
     console.log(`  baseUrl = ${r.request.baseUrl}\n  model   = ${r.request.model}\n  圣经卡  = ${bible}\n  待检帧  = ${frame}`);
@@ -97,6 +100,7 @@ export async function cmdScan(args) {
   };
   // 本剧该角色的配饰线索：从 asset.json 动态提取，只作参考（严禁把任何作品的专属物件写死进提示词）
   const hintsOf = (name) => buildAccessoryHint(cards.get(name)?.asset);
+  const faceHintsOf = (name) => buildFaceHint(cards.get(name)?.asset);
   const frames = listFrames(framesDir);
   if (frames.length === 0) bad('帧图目录里没有图片');
 
@@ -124,7 +128,7 @@ export async function cmdScan(args) {
     for (const cn of chars) {
       const bible = bibleOf(cn);
       if (!bible) { console.warn(`  ⚠ ${name}：角色「${cn}」无圣经卡，跳过`); continue; }
-      tasks.push({ frame, name, cn, bible, accessories: hintsOf(cn) });
+      tasks.push({ frame, name, cn, bible, accessories: hintsOf(cn), faceHints: faceHintsOf(cn) });
     }
   }
   if (skippedNoManifest) console.log(`  （--manifest-only：${skippedNoManifest} 张不在 manifest 的图片已跳过，如场景图/缩略图）`);
@@ -144,7 +148,7 @@ export async function cmdScan(args) {
       // 同时对人可读。total 恒定，done 单调递增到 total（含 dryRun/error 分支）。
       process.stdout.write(`  [${done}/${total}] ${t.name} × ${t.cn} … `);
       const r = await runQC({ mode: backend, frame: t.frame, bible: t.bible, charName: t.cn,
-                              dryRun, accessories: t.accessories || [] });
+                              dryRun, accessories: t.accessories || [], faceHints: t.faceHints || [] });
       if (r.dryRun) { console.log(`[dry-run ${r.backend}]`); results[idx] = { frame: t.name, charName: t.cn, dryRun: true, backend: r.backend }; continue; }
       if (r.error) { console.log('失败：' + r.error); results[idx] = { frame: t.name, charName: t.cn, error: r.error }; continue; }
       const v = r.parsed?.verdict;
@@ -162,6 +166,54 @@ export async function cmdScan(args) {
   const out = opt.out || join(process.cwd(), 'character-qc-results.json');
   writeFileSync(out, JSON.stringify(results, null, 2));
   console.log(`\n✓ ${results.length} 条结果 → ${out}`);
+}
+
+/* 【P1 / L3】相邻帧成对检查：计划由 webapp/qc_layers.py 生成（同段 c1-c2、c2-c3…），
+ * 这里一次请求并排喂两张图，只判连续性六项；结果可被 qc_layers.py 的 score --l3 回吃。 */
+export async function cmdPairScan(args) {
+  const { pos, opt } = parseArgs(args);
+  if (!pos[0]) bad('用法：pair-scan <pairs.json> --frames <帧图目录>');
+  const planPath = resolve(pos[0]);
+  if (!existsSync(planPath)) bad('成对计划不存在：' + pos[0]);
+  let plan;
+  try { plan = JSON.parse(readFileSync(planPath, 'utf8')); }
+  catch (e) { bad('成对计划解析失败：' + e.message); }
+  const pairs = (Array.isArray(plan) ? plan : plan?.pairs) || [];
+  if (!pairs.length) bad('成对计划为空');
+  const framesDir = resolve(opt.frames || '.');
+  if (!existsSync(framesDir)) bad('帧图目录不存在：' + framesDir);
+  const byName = new Map(listFrames(framesDir).map((f) => [basename(f), f]));
+  const dryRun = !!opt['dry-run'];
+  const backend = opt.backend || 'auto';
+  const concurrency = Math.max(1, parseInt(opt.concurrency || '1', 10));
+  const out = opt.out || join(process.cwd(), 'qc-l3-pairs.result.json');
+  const tasks = pairs.map((p, i) => ({ ...p, _idx: i }));
+  const results = new Array(tasks.length);
+  let cursor = 0;
+  let issues = 0;
+  const worker = async () => {
+    while (cursor < tasks.length) {
+      const t = tasks[cursor++];
+      const a = String(t.a ?? ''), b = String(t.b ?? '');
+      const fa = byName.get(basename(a)), fb = byName.get(basename(b));
+      let row = { seg: t.seg, a, b, from: t.from, to: t.to, layer: 'L3',
+                  ok: true, items: [], summary: '', backend: '', dryRun, error: null };
+      if (!fa || !fb) {
+        row = { ...row, ok: false, error: `帧图不存在：${!fa ? a : b}` };
+      } else {
+        const r = await runPairQC({ mode: backend, frameA: fa, frameB: fb, pair: t, dryRun });
+        const items = r.parsed?.items || [];
+        row = { ...row, items, summary: r.parsed?.summary || '', backend: r.backend || '',
+                ok: dryRun ? true : (!r.error && items.every((i) => i.ok)), error: r.error || null };
+        if (!dryRun && (!row.ok || row.error)) issues += 1;
+        process.stdout.write(`  [${t._idx + 1}/${tasks.length}] ${t.seg ?? '?'} ${a} → ${b} … ${row.ok ? 'OK' : 'ISSUE'}\n`);
+      }
+      results[t._idx] = row;
+    }
+  };
+  await Promise.all(Array.from({ length: Math.min(concurrency, tasks.length) }, worker));
+  writeFileSync(out, JSON.stringify(results, null, 2));
+  console.log(`\n✓ L3 相邻帧成对 ${results.length} 组，疑点 ${issues} 组 → ${out}`);
 }
 
 function printResult(r) {
@@ -230,10 +282,11 @@ ${rows}
 
 async function main() {
   const [cmd, ...rest] = process.argv.slice(2);
-  if (!cmd) { console.log('子命令：dims | check | scan | report（--help 看上面注释）'); process.exit(0); }
+  if (!cmd) { console.log('子命令：dims | check | scan | pair-scan | report（--help 看上面注释）'); process.exit(0); }
   if (cmd === 'dims') return cmdDims();
   if (cmd === 'check') return cmdCheck(rest);
   if (cmd === 'scan') return await cmdScan(rest);
+  if (cmd === 'pair-scan') return await cmdPairScan(rest);
   if (cmd === 'report') return cmdReport(rest);
   bad('未知子命令：' + cmd);
 }

@@ -71,8 +71,14 @@ check <帧图> --char <角色名> --char-refs <cast目录> \
 scan  <帧图目录> --char-refs <cast目录> \
       [--manifest 映射.json] [--manifest-only] [--concurrency N] \
       [--backend ...] [--dry-run] [--out 结果.json]      批量
+pair-scan <pairs.json> --frames <帧图目录> \
+      [--backend ...] [--concurrency N] [--dry-run] [--out 结果.json]   L3 相邻帧成对检查
 report <结果.json> [--out 报告.html]                     出彩色报告
 ```
+
+**L3 连续性成对检查**（2026-11-15）：`webapp/qc_layers.py` 先按同段相邻帧（c1-c2、c2-c3…）生成 `qc-l3-pairs.json`，`pair-scan` 一次请求并排喂两张图，只判「人数 / 伤势 / 污渍 / 天色 / 光源 / 道具损毁」六项；结果由 `python scripts/qc_layers_cli.py score <qc-results.json> --l3 <结果.json>` 回吃成四层分（L1 硬伤 30 / L2 一致性 30 / L3 连续性 20 / L4 情绪 20，60 分只是及格线）。`--dry-run` 不联网，只打印请求。默认不额外烧 VLM，webapp 由 `qc_l3_pair_scan=true` 显式开启。
+
+**L2 锚点线索**：角色 `asset.json` 顶层带 `anchorSlots.face`（锚点串三处面部特征）时，`check` / `scan` 的 VLM 提示词会自动加一段「L2 重点比对」线索；旧资产没有该字段时提示词逐字保持旧版，零扰动。锚点串本身是中文权威身份文本，**不进出图提示词**（英文 `en` 字段仍是出图唯一来源）。
 
 - `--char-refs` 指向 character-refs 的 cast 根：`<根>/<角色名>/asset.json` + `<根>/<角色名>/default/ten-view.v<N>.png`。
 - `--manifest`（可选）：`{ "帧文件名": ["角色A","角色B"] }`，只比对框定的角色；不给则每帧对全部角色（自行筛误报）。

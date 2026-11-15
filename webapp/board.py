@@ -166,6 +166,16 @@ def _recipe_assign_enabled(cfg=None):
     return str(v).strip().lower() not in ("0", "false", "off", "no", "")
 
 
+def _roll_call_assign_enabled(cfg=None):
+    """点名制修补开关：cfg.roll_call_assign > env SHUOHAO_ROLL_CALL_ASSIGN > 默认开。"""
+    v = (cfg or {}).get("roll_call_assign", None)
+    if v is None:
+        v = os.environ.get("SHUOHAO_ROLL_CALL_ASSIGN", "1")
+    if isinstance(v, bool):
+        return v
+    return str(v).strip().lower() not in ("0", "false", "off", "no", "")
+
+
 def _recipe_index(cards_dir):
     """读卡库的紧凑索引（只含 kind: recipe）。由 node recipe-index 输出纯 JSON，
     卡解析只有 novel-storyboard.mjs 一份实现；读不到就返回空表，不阻断切镜。"""
@@ -236,7 +246,7 @@ def _normalize_recipes(slots, cards_by_id, max_sec):
         i = j + 1
 
 
-def _validate_board(board_file, script_file, outline_file, cast_file, recipe_cards_dir=None):
+def _validate_board(board_file, script_file, outline_file, cast_file, recipe_cards_dir=None, cfg=None):
     """跑 novel-storyboard validate，返回违规列表（空=通过）。不传 --char-refs，
     以免尚未出齐圣经卡的角色造成假失败。装了 shot-recipes 卡库时自动挂 --shots，
     让配方门真检（没有配方引用的分镜只提示、不算失败）。
@@ -254,8 +264,25 @@ def _validate_board(board_file, script_file, outline_file, cast_file, recipe_car
             raise
         except Exception as e:
             print("[配方修补] 异常（不阻断校验）：%s" % e, file=sys.stderr)
+    # P2 点名制（A10 模糊量词 / A11 群演数量 / 出场点名）三个门都带确定性修复端。
+    # 与 fix-recipes 同构：validate 之前幂等写回，避免「诊断挂一片，整批重切三轮也修不好」。
+    # 默认常开；cfg.roll_call_assign=0 / env SHUOHAO_ROLL_CALL_ASSIGN=0 可关掉（旧行为逐字一致）。
+    if _roll_call_assign_enabled(cfg):
+        rc_args = [NODE, str(_SB_MJS), "fix-roll-call", str(board_file)]
+        if Path(cast_file).exists():
+            rc_args += ["--cast", str(cast_file)]
+        try:
+            rr = run_checked(_current_job_id(), rc_args, timeout=120)
+            if rr.returncode != 0:
+                print("[点名制修补] 失败（不阻断校验）：%s" % (rr.stderr or "")[:200], file=sys.stderr)
+        except _PipelineCancelled:
+            raise
+        except Exception as e:
+            print("[点名制修补] 异常（不阻断校验）：%s" % e, file=sys.stderr)
     args = [NODE, str(SKILLS_DIR / "novel-storyboard" / "scripts" / "novel-storyboard.mjs"),
             "validate", str(board_file), "--script", str(script_file)] + _shots_args()
+    # 三门只在生成链点名时真检；关掉时显式 --no-roll-call，避免 env 默认值把它偷偷打开
+    args.append("--roll-call" if _roll_call_assign_enabled(cfg) else "--no-roll-call")
     if Path(outline_file).exists():
         args += ["--outline", str(outline_file)]
     if Path(cast_file).exists():
@@ -463,6 +490,12 @@ def _fix_cut(cut, scene_chars, banned, scene_ctx=None, recipe_allow=None):
     rid = str(cut.get('recipe') or '').strip()
     if recipe_allow and rid in recipe_allow:
         out['recipe'] = rid
+    # P2 点名制：fix-roll-call 写在 cut 上的字段同样必须透传，否则单集重切会把
+    # 出场点名/群演数量抹掉，validate 的三道门立刻重新挂红（老坑：_fix_cut 白名单）。
+    for k in ('rollCall', 'extrasCount', 'extrasVariants', 'extras', 'extrasLabel', 'extrasWhere'):
+        v = cut.get(k)
+        if v is not None and v != '':
+            out[k] = v
     return out
 
 
@@ -919,7 +952,7 @@ def _generate_storyboard_agnes(script_file, outline_file, cast_file, art_file, b
         _enrich_agnes_prompts(board, sb)
         board_path.write_text(json.dumps(board, ensure_ascii=False, indent=2), encoding="utf-8")
         problems = _validate_board(board_file, script_file, outline_file, cast_file,
-                                   recipe_cards_dir=fix_dir)
+                                   recipe_cards_dir=fix_dir, cfg=cfg)
         if problems:
             steps.append({"name": f"⑦分镜(单集重切 E{only_ep:02d})", "status": "warn",
                           "stderr": "校验提示：" + "；".join(problems[:6])})
@@ -967,7 +1000,7 @@ def _generate_storyboard_agnes(script_file, outline_file, cast_file, art_file, b
         board_path.write_text(json.dumps(board, ensure_ascii=False, indent=2), encoding="utf-8")
 
         problems = _validate_board(board_file, script_file, outline_file, cast_file,
-                                   recipe_cards_dir=fix_dir)
+                                   recipe_cards_dir=fix_dir, cfg=cfg)
         if not problems:
             nseg = sum(len(e.get("segments") or []) for e in board.get("episodes") or [])
             ncut = sum(len(s.get("cuts", [])) for e in board.get("episodes") or [] for s in e.get("segments") or [])

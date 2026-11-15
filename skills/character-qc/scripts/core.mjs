@@ -56,6 +56,15 @@ const ACC_SLOT = new Set([
 ]);
 const ACC_WORD = /(发簪|簪|发带|发冠|发饰|耳环|耳饰|颈|项链|吊坠|玉佩|玉坠|坠|腰|腰带|腰佩|佛珠|手串|手链|镯|戒|腕|手表|眼镜|工牌|胸针|徽章|令符|符|挂件|挂饰|荷包|香囊|绳|珠|刀|剑|扇|包|帽|围巾|披肩)/;
 
+/** 【P0 → L2】锚点串里的三处面部特征，作为 L2「三处特征」的比对线索。
+ *  只从 asset.anchorSlots.face 读（中文），不碰英文出图字段；旧资产没有该字段就返回空数组，
+ *  userPrompt 因此完全保持旧文案（零扰动）。 */
+export function buildFaceHint(asset) {
+  const f = asset?.anchorSlots?.face;
+  if (!Array.isArray(f)) return [];
+  return f.map((x) => String(x || '').trim()).filter(Boolean).slice(0, 3);
+}
+
 export function buildAccessoryHint(asset) {
   const details = asset?.outfits?.default?.details;
   if (!Array.isArray(details)) return [];
@@ -140,9 +149,11 @@ export function systemPrompt() {
   ].join('\n');
 }
 
-// opts: { accessories?: string[] } —— 本剧该角色的配饰线索（来自 asset.json），只作参考
+// opts: { accessories?: string[], faceHints?: string[] }
+// accessories = 本剧该角色配饰线索；faceHints = 锚点串三处面部特征（P0 → L2）
 export function userPrompt(charName, opts = {}) {
   const accessories = Array.isArray(opts.accessories) ? opts.accessories : [];
+  const faceHints = Array.isArray(opts.faceHints) ? opts.faceHints : [];
   const lines = [`角色：${charName}`, '请比对「待检帧」与「身份圣经卡」中的该角色，逐维度打分。'];
   for (const d of DRIFT_DIMS) lines.push(`- ${d.zh}（${d.en}）：${d.ask}`);
   if (accessories.length) {
@@ -150,6 +161,10 @@ export function userPrompt(charName, opts = {}) {
     for (const a of accessories) lines.push(`- ${a}`);
   } else {
     lines.push('【外观细节】本剧未提供该角色的配饰清单；只依据两张图里实际可见的内容比对，不要预设任何具体物件。');
+  }
+  if (faceHints.length) {
+    lines.push('【锚点串三处面部特征（L2 重点比对）】以下与定妆照同源，逐项核对有无漂移；只是线索，两图看不清不得据此扣分：');
+    for (const f of faceHints) lines.push(`- ${f}`);
   }
   lines.push('总护栏：不要引用任何其它作品的专属道具或伤疤；若某维度两图都看不到可比对依据，score 给 0，note 写「无可比对锚点」。');
   lines.push('输出 JSON：scores 里每个维度给 score(0-5) 与 note(一句话证据)，最后给 summary。');
@@ -229,6 +244,81 @@ export function loadBibleCards(dir) {
     map.set(name, { assetDir: e.name, bible, asset });
   }
   return map;
+}
+
+/* ------------------------------------------------------------------ */
+/* 【P1】四层验收：L1 硬伤 → L2 一致性 → L3 连续性 → L4 情绪           */
+/* 顺序不可颠倒；权重 30/30/20/20，只过 L1+L2 恰好 60 分（及格线）。  */
+/* L3 的特点是「单看每一镜都合格，连起来才发现不对」→ 必须相邻帧并排。 */
+/* 评分与汇总在 webapp/qc_layers.py（单一来源）；这里只放 VLM 提示词、 */
+/* 层定义与容错解析，避免两套逻辑漂移。                                */
+/* ------------------------------------------------------------------ */
+
+export const QC_LAYERS = [
+  { id: 'L1', zh: '硬伤', weight: 30,
+    items: ['五官错位', '手指数量', '画面内文字', '影子方向', '材质崩坏'],
+    rule: '任一项出现，整镜作废' },
+  { id: 'L2', zh: '一致性', weight: 30,
+    items: ['骨相', '三处特征', '发型', '服装', '标志物', '年龄感'],
+    rule: '对照定妆图逐项比对' },
+  { id: 'L3', zh: '连续性', weight: 20,
+    items: ['人数', '伤势', '污渍', '天色', '光源', '道具损毁'],
+    rule: '必须两镜并排才看得出，不能逐镜孤立看' },
+  { id: 'L4', zh: '情绪', weight: 20,
+    items: ['表情', '视线'],
+    rule: '表情是否落在指定情绪、视线是否匹配对手戏' },
+];
+export const PASS_LINE = 60;
+export const LAYER_BY_ID = Object.fromEntries(QC_LAYERS.map((l) => [l.id, l]));
+
+export function l3SystemPrompt() {
+  const l3 = LAYER_BY_ID.L3;
+  return [
+    '你是一名严苛的短剧连续性审查员。给你同一段里相邻的两张关键帧：',
+    '（1）【上一镜】与（2）【当前镜】——它们在成片里会被连续剪在一起。',
+    `只检查 L3 连续性：${l3.items.join('、')}。${l3.rule}。`,
+    '逐项判断两镜是否连贯：人数有无增减、伤势/污渍有没有凭空消失、天色与光源方向是否跳变、道具损毁状态是否倒退。',
+    '正常切镜造成的景别/机位变化不算问题；角色外观一致性是 L2 的事，这里不要判。',
+    '每项给 ok（true=连贯，false=不连贯）与 note（一句话证据；看不清写「无法确认」并把 ok 设为 true）。',
+    '只输出一个 JSON 对象，不要解释文字、不要 markdown 围栏：',
+    JSON.stringify({ items: l3.items.map((item) => ({ item, ok: true, note: '证据' })), summary: '一句话结论' }),
+  ].join('\n');
+}
+
+export function l3UserPrompt(pair = {}) {
+  const p = pair || {};
+  return [
+    `相邻帧对：${p.seg ?? '?'} 的第 ${p.from ?? '?'} 镜 → 第 ${p.to ?? '?'} 镜`,
+    `上一镜：${p.a ?? ''}　当前镜：${p.b ?? ''}`,
+    '请只按 L3 连续性六项逐项给 ok / note，最后给 summary。',
+  ].join('\n');
+}
+
+/** 容错解析 L1/L3/L4 的 VLM 输出：字段缺失、夹带废话、ok 写成 0/1 都要认。 */
+export function parseLayerVerdict(raw, layer = 'L3') {
+  const def = LAYER_BY_ID[layer];
+  if (!def) return { ok: false, items: [], summary: '', error: `未知层 ${layer}` };
+  if (!raw || typeof raw !== 'string') return { ok: false, items: [], summary: '', error: '空响应' };
+  let text = raw.trim().replace(/^```(?:json)?/i, '').replace(/```$/, '').trim();
+  const start = text.indexOf('{');
+  const end = text.lastIndexOf('}');
+  if (start < 0 || end <= start) return { ok: false, items: [], summary: '', error: '找不到 JSON' };
+  let obj;
+  try { obj = JSON.parse(text.slice(start, end + 1)); }
+  catch (e) { return { ok: false, items: [], summary: '', error: 'JSON 解析失败：' + e.message }; }
+  const src = Array.isArray(obj.items) ? obj.items : [];
+  const seen = new Set();
+  const items = [];
+  for (const x of src) {
+    if (!x || typeof x !== 'object') continue;
+    const item = String(x.item ?? '').trim();
+    if (!def.items.includes(item) || seen.has(item)) continue;
+    seen.add(item);
+    let okv = x.ok;
+    if (okv === undefined) okv = x.pass ?? x.passed ?? (Number(x.score ?? 0) === 0);
+    items.push({ item, ok: okv === true || okv === 1 || okv === 'true', note: String(x.note ?? '') });
+  }
+  return { ok: true, items, summary: String(obj.summary ?? ''), error: null };
 }
 
 /* ------------------------------------------------------------------ */

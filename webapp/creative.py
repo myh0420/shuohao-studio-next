@@ -1128,7 +1128,13 @@ def _gen_mob_members(cast_dir, char_name, asset_path, mjs, agnes_pool, env, run_
     """
     import shutil as _shutil
     from copy import deepcopy as _deepcopy
-    n = max(2, int(cfg.get("mob_members", 6) or 6))
+    # P2：群演每类至少两个不同变体（否则三个路人都长主角的脸）。
+    # 下限可配置，默认 2；与 config.example.json 的 min_mob_variants 对齐。
+    try:
+        _min_variants = max(2, int(cfg.get("min_mob_variants", 2) or 2))
+    except (TypeError, ValueError):
+        _min_variants = 2
+    n = max(_min_variants, int(cfg.get("mob_members", 6) or 6))
     out_dir = cast_dir / _safe_name(char_name) / "default"
     out_dir.mkdir(parents=True, exist_ok=True)
     sheet_path = out_dir / "mob-sheet.v1.png"

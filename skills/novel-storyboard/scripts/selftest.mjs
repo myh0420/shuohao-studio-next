@@ -42,15 +42,21 @@ import {
   segSeconds,
   slug,
   validateStoryboard,
+  rollCallEnabledOf,
 } from './novel-storyboard.mjs';
+import { fixRollCall, cutRollCallProblems, makeRollCall, extrasCountOf,
+         segRollCallProblems, MIN_EXTRAS_VARIANTS } from './roll-call.mjs';
+import { findVaguePeople, replaceVaguePeople } from './vague-quantifiers.mjs';
 
 const here = dirname(fileURLToPath(import.meta.url));
-const FIXTURE = JSON.parse(readFileSync(join(here, '../examples/渡口-storyboard.json'), 'utf8'));
+const FIXTURE_RAW = JSON.parse(readFileSync(join(here, '../examples/渡口-storyboard.json'), 'utf8'));
 const SCRIPT = JSON.parse(readFileSync(join(here, '../references/test-fixtures/upstream/渡口-script.json'), 'utf8'));
 const OUTLINE = JSON.parse(readFileSync(join(here, '../references/test-fixtures/upstream/渡口-outline.json'), 'utf8'));
 const CAST = JSON.parse(readFileSync(join(here, '../references/test-fixtures/upstream/渡口-cast.json'), 'utf8'));
 const ART = JSON.parse(readFileSync(join(here, '../references/test-fixtures/upstream/渡口-art.json'), 'utf8'));
-const CTX = { script: SCRIPT, outline: OUTLINE, cast: CAST, art: ART };
+// 点名制三门在生成链默认挂载：样例也先过一遍确定性修复端，保证「全门真检」的基线成立
+const CTX = { script: SCRIPT, outline: OUTLINE, cast: CAST, art: ART, rollCallEnabled: true };
+const FIXTURE = fixRollCall(FIXTURE_RAW, CTX).doc;
 
 let passed = 0;
 function ok(cond, label) {
@@ -122,7 +128,7 @@ eq(paramsOf({ params: { maxCutSeconds: 4 } }).maxCutSeconds, 4, '分镜上限可
 /* ---------------- 质量门：全绿基线 ---------------- */
 
 ok(gateReport(FIXTURE, CTX).every((g) => g.ok), '样例带全部上游全部门通过');
-eq(gateReport(FIXTURE, CTX).length, 19, '十九道门（含可选 char-refs 门）');
+eq(gateReport(FIXTURE, CTX).length, 22, '二十二道门（含三个点名制门 + 可选 char-refs 门）');
 {
   const gates = gateReport(FIXTURE, {});
   ok(gates.every((g) => g.ok), '不带上游也通过（对账门跳过）');
@@ -218,9 +224,9 @@ const ID2NAME = new Map([['C01', '沈知微'], ['C02', '陆行远'], ['C03', '�
   const full = gateReport(FIXTURE, CTX);
   const fullSkipped = full.filter((g) => g.skipped).map((g) => g.id);
   eq(fullSkipped.join(','), 'shot-recipe,char-refs', '全上游样例：恰好两个可选门未检（配方卡库 + 十视图卡）');
-  eq(full.length - fullSkipped.length, 17, '其余 17 道门全真检');
+  eq(full.length - fullSkipped.length, 20, '其余 20 道门全真检');
   const bare = gateReport(FIXTURE, {});
-  eq(bare.filter((g) => g.skipped).length, 8, '空上游样例：8 道门未检');
+  eq(bare.filter((g) => g.skipped).length, 11, '空上游样例：11 道门未检（含三个未挂载的点名制门）');
   ok(bare.filter((g) => g.skipped).every((g) => g.ok), '未检门 ok 仍为 true，不拖垮整批校验');
   ok(bare.filter((g) => g.skipped).every((g) => g.detail.includes('未检')), '未检门文案点明「未检」');
   ok(bare.filter((g) => g.skipped).every((g) => g.detail.includes('不参与判定')), '未检门明说不参与判定');
@@ -246,17 +252,17 @@ const ID2NAME = new Map([['C01', '沈知微'], ['C02', '陆行远'], ['C03', '�
   ok(html.includes('.gate li.skip .m{color:var(--skip)}'), '报告 CSS 给未检门中性灰样式');
   ok(html.includes('class="gatepill partial"'), '有未检门时页头徽章转中性 partial，不假绿');
   ok(html.includes('未检'), '页头/文末带出「未检」计数说明');
-  ok(html.includes('质量门 11 / 11 · 未检 8'), '空上游：未检不进分母，11/11 真检 · 未检 8');
-  ok(html.includes('<p class="gsum">已检全部通过 · 未检 8</p>'), '文末小结：已检通过 + 未检计数，不写假「全部通过」');
+  ok(html.includes('质量门 11 / 11 · 未检 11'), '空上游：未检不进分母，11/11 真检 · 未检 11');
+  ok(html.includes('<p class="gsum">已检全部通过 · 未检 11</p>'), '文末小结：已检通过 + 未检计数，不写假「全部通过」');
   const fullHtml = renderHtml(FIXTURE, CTX);
-  ok(fullHtml.includes('class="gatepill partial"') && fullHtml.includes('质量门 17 / 17 · 未检 2'), 'CTX 缺两个可选库：17/17 真检 · 未检 2，不假绿');
+  ok(fullHtml.includes('class="gatepill partial"') && fullHtml.includes('质量门 20 / 20 · 未检 2'), 'CTX 缺两个可选库：20/20 真检 · 未检 2，不假绿');
   // 真·零跳过：挂上配方卡库 + 满十视图卡 → 徽章恢复绿、文末「全部通过」逐字节兼容
   const allCards = nameCards({ '胡二爷': { assetDir: '胡二爷', tenView: '胡二爷/default/ten-view.v1.png' } });
   aliasCharRefsWithIds(allCards, ID2NAME);
   const zeroSkip = { ...CTX, recipes: loadRecipes(join(here, '../references/test-fixtures/shot-recipes')), charRefs: allCards, charRefsRoot: '/cast' };
   const zeroHtml = renderHtml(FIXTURE, zeroSkip);
-  ok(!gateReport(FIXTURE, zeroSkip).some((g) => g.skipped), '挂齐两个可选库：19 门全部真检，零未检');
-  ok(zeroHtml.includes('class="gatepill pass"') && zeroHtml.includes('✓ 质量门 19 / 19'), '零未检：徽章恢复绿 ✓ 质量门 19/19（逐字节兼容）');
+  ok(!gateReport(FIXTURE, zeroSkip).some((g) => g.skipped), '挂齐两个可选库：22 门全部真检，零未检');
+  ok(zeroHtml.includes('class="gatepill pass"') && zeroHtml.includes('✓ 质量门 22 / 22'), '零未检：徽章恢复绿 ✓ 质量门 22/22');
   ok(zeroHtml.includes('<p class="gsum">全部通过</p>'), '零未检：文末仍是「全部通过」（零扰动）');
   ok(!zeroHtml.includes('<li class="skip">'), '零未检：门清单没有 ⊘ 未检项');
 }
@@ -264,7 +270,7 @@ const ID2NAME = new Map([['C01', '沈知微'], ['C02', '陆行远'], ['C03', '�
   // 英文报告：跳过文案翻译 + 未检计数也不能假绿（用缺上游 ctx 制造跳过门）
   const en = renderHtml(FIXTURE, { lang: 'en' });
   ok(en.includes('gate skipped (unchecked, not judged)'), 'EN 报告跳过说明翻译为 unchecked');
-  ok(en.includes('· 8 skipped'), 'EN 报告徽章/文末带 skipped 计数且未检不进分母');
+  ok(en.includes('· 11 skipped'), 'EN 报告徽章/文末带 skipped 计数且未检不进分母');
   ok(en.includes('gatepill partial'), 'EN 报告有未检门时徽章也转中性');
   const enFull = renderHtml(FIXTURE, { ...CTX, lang: 'en' });
   ok(enFull.includes('ten-view identity bible card (--char-refs)'), 'EN 报告补上 char-refs 门标签翻译');
@@ -1041,7 +1047,7 @@ ok(html.includes('分镜节奏带'), '01 分镜节奏带');
 ok(html.includes('分集分镜表'), '02 分集分镜表');
 ok(html.includes('生成批次单'), '03 生成批次单');
 ok(html.includes('配音对齐单'), '04 配音对齐单');
-ok(html.includes('class="gatepill partial"') && html.includes('质量门 17 / 17 · 未检 2'), '页眉徽章中性 partial、未检不进分母（17/17 · 未检 2，不假绿）');
+ok(html.includes('class="gatepill partial"') && html.includes('质量门 20 / 20 · 未检 2'), '页眉徽章中性 partial、未检不进分母（20/20 · 未检 2，不假绿）');
 // 提示词面板：H3 与 Seedance 两个页签并列，默认 H3；复制键跟着当前页签（前端切换时改 data-copy）
 eq((html.match(/<button class="ptab on" data-i="0">H3 提示词<\/button><button class="ptab" data-i="1">Seedance 提示词<\/button>/g) ?? []).length, 10, '每段都有 H3 / Seedance 两个页签');
 eq((html.match(/<pre class="pp">@\[图片1\] = /g) ?? []).length, 10, '每段都有程序拼好的 Seedance 提示词');
@@ -1134,7 +1140,7 @@ ok(html.includes('老周'), 'html 里 ID 换成名字');
   const en = renderHtml(FIXTURE, { ...CTX, lang: 'en' });
   ok(en.includes('<html lang="en">'), 'en 报告的 html lang 属性跟着语言走');
   ok(en.includes('Export JSON'), 'en 界面：导出按钮英文');
-  ok(en.includes('Quality gates 17 / 17 · 2 skipped'), 'en 界面：页眉徽章英文、未检不进分母');
+  ok(en.includes('Quality gates 20 / 20 · 2 skipped'), 'en 界面：页眉徽章英文、未检不进分母');
   ok(en.includes('>Seedance prompt</button>') && en.includes('<b>Blocking</b>') && en.includes('· slight shake</p>'), 'en 界面：页签、走位、稳定性都有英文标签');
   ok(en.includes('Cut rhythm strip'), 'en 界面：节奏带节标题英文');
   ok(en.includes('Segment cards'), 'en 界面：分镜表节标题英文');
@@ -1243,6 +1249,69 @@ ok(html.includes('老周'), 'html 里 ID 换成名字');
     const n = detectUpstream(null);
     ok(Object.values(n).every((v) => v === null), '没给 board 路径：全 null，不抛异常');
   } finally { rmSync(root, { recursive: true, force: true }); }
+}
+
+/* ---------------- 点名制三门：击穿 + 确定性修复端 ---------------- */
+{
+  const RC_CTX = { ...CTX, rollCallEnabled: true };
+  const bad = clone(FIXTURE);
+  const seg0 = bad.episodes[0].segments[0];
+  const cut0 = seg0.cuts[0];
+  cut0.frame = '大远景，一群黑衣死士沿渡口涌来';
+  cut0.shot = '一群黑衣死士沿渡口涌来';
+  cut0.note = '众人停在岸边';
+  delete cut0.rollCall;
+  seg0.blocking = '一群人散在渡口两侧';
+  eq(findVaguePeople('一群黑衣死士')[0].noun, '死士', '模糊量词只拦指向人的写法');
+  eq(findVaguePeople('许多卷宗').length, 0, '物件数量不归点名制管（不误杀）');
+  eq(replaceVaguePeople('一群黑衣死士', 3), '黑衣死士×3', '模糊量词改成显式数量');
+  eq(replaceVaguePeople('众人', 3), '3 人', '「众人」这种裸人群词也写死人数');
+  ok(segRollCallProblems(seg0).some((p) => p.code === 'vague'), '段级走位里的「一群人」被拦');
+  const probs = cutRollCallProblems(cut0, CTX);
+  ok(probs.some((p) => p.code === 'vague'), 'A10 动作描述模糊量词被拦');
+  ok(probs.some((p) => p.code === 'roll-call'), '含人镜头缺出场点名被拦');
+  ok(gate(bad, 'no-vague-crowd', RC_CTX).ok === false, '门 no-vague-crowd 真的会挂');
+  ok(gate(bad, 'cast-roll-call', RC_CTX).ok === false, '门 cast-roll-call 真的会挂');
+  const RC_OFF = { ...CTX, rollCallEnabled: false };
+  ok(gate(bad, 'no-vague-crowd', RC_OFF).skipped === true && gate(bad, 'no-vague-crowd', RC_OFF).ok,
+     '没挂 --roll-call：三门如实标未检，不冒充通过');
+  const r1 = fixRollCall(bad, CTX);
+  ok(r1.changes.length > 0 && r1.stats.rollCall >= 1, '修复端补了出场点名');
+  ok(!cut0.frame.includes('一群') && !cut0.shot.includes('一群'), '修复端抹掉模糊量词');
+  ok(seg0.blocking.includes('人×') || /\d+ 人/.test(seg0.blocking), '段级走位也写死人数');
+  ok(cutRollCallProblems(cut0, CTX).length === 0, '修复后单镜三门全过');
+  ok(gate(r1.doc, 'no-vague-crowd', RC_CTX).ok && gate(r1.doc, 'cast-roll-call', RC_CTX).ok,
+     '修复后两道门复检转绿');
+  const r2 = fixRollCall(clone(r1.doc), CTX);
+  eq(r2.changes.length, 0, 'fixRollCall 幂等：第二次零变更');
+  // 人工点名不被覆盖
+  const hand = clone(r1.doc);
+  const _c0 = hand.episodes[0].segments[0].cuts[0];
+  const _n0 = (_c0.characters || []).length + (parseInt(_c0.extrasCount, 10) || 0);
+  _c0.rollCall = `C01（左，背面）、群演×${(_c0.extrasCount || 0)}（后景）。人数：${_n0} 人。`;
+  const r3 = fixRollCall(hand, CTX);
+  eq(r3.changes.length, 0, '已合格的人工点名段不被脚本重写');
+  // 群演数量与变体
+  const mob = { characters: ['C01'], frame: '一群弟子站在后景', extrasCount: 3 };
+  eq(extrasCountOf(mob), 3, '显式 extrasCount 优先，不猜画面');
+  ok(cutRollCallProblems(mob, CTX).some((p) => p.code === 'extras-count'), '群演变体不足被 A11 拦');
+  const fixedMob = fixRollCall({ episodes: [{ ep: 1, segments: [{ id: 'E01-01', cuts: [mob] }] }] }, CTX);
+  eq(mob.extrasVariants, MIN_EXTRAS_VARIANTS, `修复端把群演变体补到 ${MIN_EXTRAS_VARIANTS} 个`);
+  ok(cutRollCallProblems(mob, CTX).length === 0, '修复后 A11 通过');
+  ok(fixedMob.doc.episodes[0].segments[0].cuts[0].rollCall.includes('×3'), '点名段写明 ×3');
+  ok(makeRollCall({ characters: ['C01', 'C02'] }, { C01: '甲', C02: '乙' }).includes('人数：2 人'),
+     '点名段人数与画内人物数一致');
+  // CLI 默认口径回归锁：手动 checkup 只读体检旧 run 必须零扰动。
+  // 老坑：loadCtx 曾默认 true，把历史分镜判红；生成链靠 board.py 显式挂 --roll-call。
+  eq(rollCallEnabledOf([]), false, 'CLI 默认不检三门（旧 run 只读体检零扰动）');
+  eq(rollCallEnabledOf(['--roll-call']), true, '显式 --roll-call 真检');
+  eq(rollCallEnabledOf(['--fix']), true, '--fix 自愈后必须真检复检');
+  eq(rollCallEnabledOf(['--no-roll-call', '--roll-call', '--fix']), false,
+     '--no-roll-call 优先级最高，显式关闭不可被其他 flag 覆盖');
+  eq(rollCallEnabledOf([], { SHUOHAO_ROLL_CALL_ASSIGN: '1' }), true, 'env 开启时打开');
+  eq(rollCallEnabledOf([], { SHUOHAO_ROLL_CALL_ASSIGN: '0' }), false, 'env 关闭时保持零扰动');
+  eq(rollCallEnabledOf(['--no-roll-call'], { SHUOHAO_ROLL_CALL_ASSIGN: '1' }), false,
+     '显式 --no-roll-call 压过 env');
 }
 
 console.log(`✓ ${passed} 项自测全部通过`);

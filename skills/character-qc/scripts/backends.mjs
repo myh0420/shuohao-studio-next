@@ -11,7 +11,8 @@
 import { readFileSync, existsSync } from 'node:fs';
 import { join, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { systemPrompt, userPrompt, parseVerdict, loadBibleCards, selectBackends } from './core.mjs';
+import { systemPrompt, userPrompt, parseVerdict, loadBibleCards, selectBackends,
+         l3SystemPrompt, l3UserPrompt, parseLayerVerdict } from './core.mjs';
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 
@@ -64,11 +65,16 @@ function imageToDataUrl(path) {
   return `data:image/${ext};base64,${buf.toString('base64')}`;
 }
 
+const ROLE_LABEL = {
+  bible: '【身份圣经卡（基准）】', frame: '【待检帧】',
+  frameA: '【上一镜（相邻帧对 A）】', frameB: '【当前镜（相邻帧对 B）】',
+};
+
 function buildMessages(system, user, images) {
-  // images: [{ path, role: 'bible'|'frame' }]
+  // images: [{ path, role: 'bible'|'frame'|'frameA'|'frameB' }]
   const content = [{ type: 'text', text: user }];
   for (const im of images) {
-    content.push({ type: 'text', text: im.role === 'bible' ? '【身份圣经卡（基准）】' : '【待检帧】' });
+    content.push({ type: 'text', text: ROLE_LABEL[im.role] || '【图片】' });
     content.push({ type: 'image_url', image_url: { url: imageToDataUrl(im.path) } });
   }
   return [
@@ -108,11 +114,11 @@ async function chatVision(endpoint, model, key, messages) {
   throw lastErr;
 }
 
-// opts: { mode, frame: absolutePath, bible: absolutePath, charName, dryRun, accessories? }
-// accessories = 本剧该角色的配饰线索（asset.json 动态提取），只作参考、不是必备清单
+// opts: { mode, frame: absolutePath, bible: absolutePath, charName, dryRun, accessories?, faceHints? }
+// accessories = 配饰线索（asset.json 动态提取）；faceHints = 锚点串三处面部特征（P0 → L2）
 // 返回 { charName, frame, backend, raw, parsed, error }
 export async function runQC(opts) {
-  const { mode = 'auto', frame, bible, charName, dryRun = false, accessories = [] } = opts;
+  const { mode = 'auto', frame, bible, charName, dryRun = false, accessories = [], faceHints = [] } = opts;
   const cfg = loadConfig();
   // 显式 --backend api/local 始终优先（CLI 单测 / 强制本地视觉）；
   // 否则若流水线注入了链就按链顺序，没注入才走旧的 auto（api → local）。
@@ -123,7 +129,7 @@ export async function runQC(opts) {
 
   for (const backend of backendOrder) {
     const bc = cfg.backends[backend] || {};
-    const messages = buildMessages(systemPrompt(), userPrompt(charName, { accessories }), [
+    const messages = buildMessages(systemPrompt(), userPrompt(charName, { accessories, faceHints }), [
       { path: bible, role: 'bible' },
       { path: frame, role: 'frame' },
     ]);
@@ -143,6 +149,40 @@ export async function runQC(opts) {
     }
   }
   return { charName, frame, backend: null, raw: null, parsed: null, error: '没有可用后端' };
+}
+
+/** 【P1 / L3】相邻帧成对检查：一次请求喂两张图，只判连续性六项。
+ *  opts: { mode, frameA, frameB, pair, dryRun }
+ *  返回 { backend, raw, parsed:{ok,items,summary}, error } —— 不碰旧的 runQC 逻辑。
+ */
+export async function runPairQC(opts) {
+  const { mode = 'auto', frameA, frameB, pair = {}, dryRun = false } = opts;
+  const cfg = loadConfig();
+  const backendOrder = (mode === 'api' || mode === 'local')
+    ? [mode]
+    : ((Array.isArray(cfg.backendChain) && cfg.backendChain.length)
+      ? cfg.backendChain : selectBackends(mode, cfg.backends));
+  for (const backend of backendOrder) {
+    const bc = cfg.backends[backend] || {};
+    const messages = buildMessages(l3SystemPrompt(), l3UserPrompt(pair), [
+      { path: frameA, role: 'frameA' },
+      { path: frameB, role: 'frameB' },
+    ]);
+    if (dryRun) {
+      return { backend: bc.label || backend, dryRun: true,
+               request: { baseUrl: bc.baseUrl, model: bc.model, messages }, parsed: null, error: null };
+    }
+    try {
+      const raw = await chatVision(bc.baseUrl, bc.model, bc.key, messages);
+      const parsed = parseLayerVerdict(raw, 'L3');
+      return { backend: bc.label || backend, raw, parsed, error: parsed.error };
+    } catch (e) {
+      if (backend === backendOrder[backendOrder.length - 1]) {
+        return { backend: bc.label || backend, raw: null, parsed: null, error: `所有后端不可用：${e.message}` };
+      }
+    }
+  }
+  return { backend: null, raw: null, parsed: null, error: '没有可用后端' };
 }
 
 export { loadBibleCards };

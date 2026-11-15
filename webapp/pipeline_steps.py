@@ -41,6 +41,7 @@ from board import (
     _generate_keyframes, _generate_storyboard_agnes, _render_run_reports, _staging_has_manual_placements, generate_videos_for_board,
 )
 from cast_anchor import looks_group as _looks_group_char, resolve_and_remember as _resolve_cast_spec
+from anchor_spec import repair_anchor as _repair_cast_anchor
 
 from provider_gen import comfy_local_ready
 from pipeline import Step
@@ -48,6 +49,7 @@ from qc_loop import (
     build_qc_manifest, parse_qc_results, plan_regen, write_recheck_manifest,
     merge_results, gate_decision, scan_argv, regen_argv,
 )
+from qc_layers import score_file as _score_layers, layer_decision as _layer_decision
 
 
 def _safe_name(s):
@@ -865,6 +867,20 @@ def _S9_cast(ctx):
                     # → 不写 asset.json → 后面 gen / 十视图 / 补跑全部 ENOENT
                     # （执法长老 7 连 warn 的根因）。清空之后必须立刻补英文兜底，顺序不能反。
                     _ensure_en_text(intake)
+                    # P0 锚点串：40–80 字 / 四槽位 / 恰好三处面部特征 / 禁高频无效词。
+                    # 只新增 anchorSlots / anchor / anchorVersion 三个字段，英文 en 出图提示词
+                    # 一个字不动（中文锚点绝不进英文提示词，避免两段描述打架）。
+                    # 修复端是确定性幂等的，跑在写盘之前；旧 run 不追溯修改。
+                    try:
+                        intake, _anchor_changes = _repair_cast_anchor(intake, char_name)
+                        if _anchor_changes:
+                            steps.append({"name": f"⑥锚点串-{char_name}", "status": "ok",
+                                          "stdout": f"{len(_anchor_changes)} 处：" + "；".join(_anchor_changes[:5])})
+                            _notify()
+                    except Exception as e:
+                        steps.append({"name": f"⑥锚点串-{char_name}", "status": "warn",
+                                      "stderr": f"锚点串修复失败（不阻断出图）：{str(e)[:140]}"})
+                        _notify()
                     intake_file.write_text(json.dumps(intake, ensure_ascii=False, indent=2), encoding="utf-8")
                     env["AGNES_API_KEY"] = agnes_pool.pick()
                     # ⑥圣经卡 = 用 intake 建/更新 asset.json（图的元数据来源）。
@@ -1250,6 +1266,46 @@ def _S15_qc(ctx):
                 # 重出后补渲染报告，否则报告里看到的还是旧关键帧缩略图
                 _render_run_reports(output_path, steps, tag="⑧报告·QC重出后补渲染",
                                     env=env, job_id=job_id)
+            # ── P1 四层验收：L1 硬伤 30 / L2 一致性 30 / L3 连续性 20 / L4 情绪 20 ──
+            # 默认只落诊断产物（qc-layers.json + 相邻帧计划），不改 fail/pass、不重出帧、不烧 VLM。
+            # cfg.qc_l3_pair_scan=true 时才把相邻帧计划逐对交给 VLM 并回吃结果；
+            # cfg.qc_layer_min_score>0 且 qc_fail_action=block 才启用分层硬门禁。
+            _layers_path = output_path / "qc-layers.json"
+            _pairs_path = output_path / "qc-l3-pairs.json"
+            _pairs_result = output_path / "qc-l3-pairs.result.json"
+            try:
+                _lsummary = _score_layers(str(qc_results), str(frames), str(_layers_path),
+                                          pairs_out=str(_pairs_path), manifest=qc_map,
+                                          board=str(ctx.board_file))
+                if cfg.get("qc_l3_pair_scan") and _pairs_path.exists():
+                    run("⑩QC-L3相邻帧成对检查", [NODE, str(qc_script), "pair-scan",
+                                            str(_pairs_path), "--frames", str(frames),
+                                            "--concurrency", str(drift_conc),
+                                            "--out", str(_pairs_result)],
+                        strict=False, timeout=max(300, int(_lsummary.get("pairs") or 0) * per_check))
+                    if _pairs_result.exists():
+                        _lsummary = _score_layers(str(qc_results), str(frames), str(_layers_path),
+                                                  pairs_out=str(_pairs_path),
+                                                  l3_path=str(_pairs_result), manifest=qc_map,
+                                                  board=str(ctx.board_file))
+                steps.append({"name": "⑩QC四层验收", "status": "ok",
+                              "stdout": _lsummary["text"] + "；产物 qc-layers.json / qc-l3-pairs.json"})
+                _notify()
+                _lay = json.loads(_layers_path.read_text(encoding="utf-8"))
+                _budget = (_lay.get("budget") or {}).get("total")
+                if _budget:
+                    steps[-1]["stdout"] += f"；抽卡预算 {_budget} 次（单人 3 / 双人 5 / 群像 12 / 大场面 20 / 特写 4）"
+                _ld = _layer_decision(_lay, cfg)
+                if _ld["block"]:
+                    ctx.qc_blocked = True
+                    steps.append({"name": "⑩QC分层阻断", "status": "error",
+                                  "stderr": _ld["summary"] + "，已阻断 ⑨视频 / ⑪合集"})
+                    ctx.warnings.append("⑩QC分层阻断：" + _ld["summary"])
+                    _notify()
+            except Exception as e:
+                steps.append({"name": "⑩QC四层验收", "status": "warn",
+                              "stderr": f"分层报告生成失败（不阻断原 QC 结论）：{str(e)[:160]}"})
+                _notify()
             # ── 闭环 B：门禁决策；block 模式阻断 ⑨/⑪（ctx 同一对象，跨 Step 传递）──
             decision = gate_decision(by_frame, cfg)
             ctx.qc_state = by_frame

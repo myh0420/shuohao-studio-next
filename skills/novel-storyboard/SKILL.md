@@ -69,6 +69,7 @@ metadata:
 - `--art`：报告里 S01 显示成场景名 + 批次单嵌场景设定图
 - `--shots <卡片目录>`：**可选**挂载 shot-recipes 的镜头配方卡库（指向 `shot-recipes/references/cards`，只接受目录不接受导出的 JSON），开第 18 道 `shot-recipe` 门。没装 shot-recipes 就别给——本 skill 自包含，不依赖它。**本项目已装该卡库**：webapp 的 validate / render 会自动挂 `--shots`，门从「未检」变真检；⑦ 切镜还会按卡索引写 `recipe`、并在 validate 前跑 `fix-recipes` 幂等修补（见 Step 3）；手动跑 CLI 时仍要自己给
 - `--char-refs <目录>`：**可选**接 character-refs 的十视图身份圣经卡（见 character-refs skill）。该目录是 character-refs 的工作根：`new` 出来的每个角色各占一个子目录，里面有 `asset.json` 与 `default/ten-view.v*.png` 圣经卡。开第 19 道 `char-refs` 门（含人镜头的角色必须已出圣经卡），并在 Seedance 投产包里把圣经卡作为该角色主参考图自动注入。没接就别给——本 skill 不依赖它
+- `--roll-call` / `--no-roll-call`：**点名制三门**（`no-vague-crowd` / `cast-roll-call` / `extras-counted`）。挂了才真检，没挂如实标「未检、不参与判定」；`checkup --fix` 或独立命令 `fix-roll-call <storyboard.json> [--cast cast.json]` 可幂等自愈。webapp ⑦ 的 validate 默认挂 `--roll-call`（`roll_call_assign=0` 关闭）。优先级：`--no-roll-call` > `--roll-call` / `--fix` > env `SHUOHAO_ROLL_CALL_ASSIGN` > **默认关**——手动 `checkup` 只读体检旧 run 时零扰动，不会把历史分镜判红；`--fix` 会自动打开三门以便自愈后复检。规则：动作描述禁「一群/许多/若干/众人」这类指向人的模糊量词（词表在 `scripts/vague-quantifiers.mjs`）；含人镜头写 `cut.rollCall`（谁 + 位置 + 朝向 + `人数：N 人`）；群演写明 `×N` 且每类至少 2 个变体。三门都带确定性修复端，不会只诊断修不好。
 
 **一次切几集**：跟剧本的批次走（剧本写到哪就分到哪），默认一批 ≤ 3 集。
 

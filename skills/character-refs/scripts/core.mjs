@@ -670,6 +670,11 @@ export function assetFromIntake(intake, look = DEFAULT_LOOK) {
     ...(x.source ? { source: x.source } : {}),
     lang: x.lang ?? 'zh',                   // 确认表与报告的语言；提示词永远英文
     ...(x.ui ? { ui: x.ui } : {}),          // 非内置语言的自译文案
+    // 【P0 锚点串】中文权威身份文本，只作审计与 QC 比对线索，绝不进出图提示词。
+    // 放在顶层而非 layers —— layersHash 只看 layers，挂这里不会让已生成的视图「过期」。
+    ...(x.anchor ? { anchor: x.anchor } : {}),
+    ...(x.anchorSlots ? { anchorSlots: x.anchorSlots } : {}),
+    ...(x.anchorVersion ? { anchorVersion: x.anchorVersion } : {}),
     layers,
     outfits: {
       [id]: {
