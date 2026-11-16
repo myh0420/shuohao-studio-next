@@ -502,8 +502,8 @@ const I18N = {
     gatePill: (ok, total) => `卡库自检 ${ok} / ${total}`,
     kpi: {
       cards: '卡片', cardsSub: (r, t) => `配方 ${r} · 技法 ${t}`,
-      cats: '类目', catsSub: '配方 9 类 + 技法 7 类',
-      cover: '技法覆盖', coverSub: (gap) => (gap ? `还缺 ${gap} 项` : '七个域全部铺满'),
+      cats: '类目', catsSub: '配方 9 类 + 技法 8 类',
+      cover: '技法覆盖', coverSub: (gap) => (gap ? `还缺 ${gap} 项` : '八个域全部铺满'),
       frames: '配示例帧', framesSub: (n) => `其余 ${n} 张只有文字`,
       phrases: '必备短语', phrasesSub: '去重后，门查的就是它们',
       cuts: '平均格数', cutsSub: '多格配方是生成式的特点',
@@ -549,8 +549,8 @@ const I18N = {
     gatePill: (ok, total) => `Library checks ${ok} / ${total}`,
     kpi: {
       cards: 'Cards', cardsSub: (r, t) => `${r} recipe · ${t} technique`,
-      cats: 'Categories', catsSub: '9 recipe + 7 technique',
-      cover: 'Technique coverage', coverSub: (gap) => (gap ? `${gap} still missing` : 'all seven domains full'),
+      cats: 'Categories', catsSub: '9 recipe + 8 technique',
+      cover: 'Technique coverage', coverSub: (gap) => (gap ? `${gap} still missing` : 'all eight domains full'),
       frames: 'With frames', framesSub: (n) => `${n} text-only`,
       phrases: 'Must-have phrases', phrasesSub: 'deduped — this is what the gate checks',
       cuts: 'Cuts per recipe', cutsSub: 'multi-cut recipes are generative-specific',

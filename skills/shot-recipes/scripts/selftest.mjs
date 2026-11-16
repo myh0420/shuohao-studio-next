@@ -354,7 +354,7 @@ ok(
 }
 {
   const cov = coverageOf([baseTech()]);
-  eq(cov.length, Object.keys(COVER_DOMAINS).length, '覆盖表七个类目一个不少');
+  eq(cov.length, Object.keys(COVER_DOMAINS).length, '覆盖表八个类目一个不少');
   const cm = cov.find((r) => r.category === 'camera-move');
   eq(cm.items.length, CAMERAS.length, '运镜域逐项列出二十条');
   eq(cm.items.find((i) => i.item === 'Push In').ids.join(), 'demo-tech', '覆盖表点名是谁讲的');
