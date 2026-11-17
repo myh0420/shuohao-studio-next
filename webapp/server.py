@@ -114,6 +114,7 @@ if str(HERE) not in sys.path:
     sys.path.insert(0, str(HERE))
 from runlock import (  # noqa: E402
     atomic_write_text, atomic_write_json, ExclusiveLock, try_singleton_lock,
+    _safe_unlink,
 )
 
 # ── P4 领域模块：业务实现与 HTTP / 编排解耦（三者都不 import server）──────
@@ -366,6 +367,18 @@ def _mirror_job_json(jid, job):
     SQLite 不可用 / 静默失败时，这是唯一可回读的数据源；启动时与 SQLite
     双向对账（_sync_job_mirrors），把库里静默丢掉的记录补回，避免单点损坏丢数据。
     原子写：先写临时文件再 os.replace，绝不让读取方看到半成品。
+
+    ⚠ 不要在 replace 之前 unlink 旧文件（2026-11-17 修）：
+    os.replace 本身就原子覆盖目标，不需要先删。
+    而在 WorkBuddy 环境里服务进程带着 PYTHONPATH=.../vendor/shim，
+    sitecustomize.py 会劫持 os.unlink/os.remove → 走 safe-delete 守卫；
+    同一 session 下的删除计数累积到阈值后守卫返回非零，
+    sitecustomize 用 raise SystemExit(1) 表达「需要确认」——
+    SystemExit 不是 Exception 子类，except Exception 捕不到，
+    于是「保存任务状态」这一步会把整个线程静默杀掉：
+    看门狗线程与 job 线程同时消失、job 永远挂在 running、
+    .jobs/_<jid>.json.tmp 残留、没有任何 traceback。
+    去掉 unlink 后整条保存链路不再触发删除守卫。
     """
     try:
         safe = _persist_safe(job)
@@ -375,12 +388,16 @@ def _mirror_job_json(jid, job):
         tmp = JOBS_DIR / ("_%s.json.tmp" % jid)
         tmp.write_text(json.dumps(safe, ensure_ascii=False), encoding="utf-8")
         final = JOBS_DIR / ("%s.json" % jid)
-        if final.exists():
-            final.unlink()
+        # os.replace 原子覆盖，无需先 unlink（见上方说明）。
         os.replace(str(tmp), str(final))
         return True
     except Exception as e:
         print("   ⚠ 任务 %s JSON 镜像写失败：%s" % (jid, str(e)[:120]))
+        return False
+    except SystemExit as e:
+        # SystemExit 不属于 Exception，但同样不能让它杀掉线程
+        # （safe-delete 守卫用 SystemExit 表达「需要确认」）。
+        print("   ⚠ 任务 %s JSON 镜像写被守卫中断：%s" % (jid, str(e)[:120]))
         return False
 
 
@@ -396,7 +413,14 @@ def _save_job(jid, job):
         db_ok = JOBDB.upsert_job(_persist_safe(job))
     except Exception as e:
         print("   ⚠ 任务 %s SQLite 写失败：%s（已回退 JSON 镜像）" % (jid, str(e)[:160]))
-    json_ok = _mirror_job_json(jid, job)
+    except SystemExit as e:
+        # safe-delete 守卫的 SystemExit：写库链路里任何一步都不能把调用方线程带走。
+        print("   ⚠ 任务 %s SQLite 写被守卫中断：%s" % (jid, str(e)[:160]))
+    try:
+        json_ok = _mirror_job_json(jid, job)
+    except SystemExit as e:
+        print("   ⚠ 任务 %s JSON 镜像写被守卫中断：%s" % (jid, str(e)[:160]))
+        json_ok = False
     if not db_ok and json_ok:
         print("   ⓘ 任务 %s 已落 JSON 镜像（SQLite 不可用时可恢复）" % jid)
     return db_ok or json_ok
@@ -467,12 +491,9 @@ def _delete_job_record(jid):
         JOBDB.delete_job(jid)
     except Exception:
         pass
-    try:
-        f = _job_file(jid)
-        if f.exists():
-            f.unlink()
-    except Exception:
-        pass
+    f = _job_file(jid)
+    if f.exists():
+        _safe_unlink(f)   # 删不掉就留着，不影响 SQLite 里的权威记录
 
 
 # ── 多任务隔离：产出目录独占占用（进程内 + 跨进程）────────────────────
@@ -1035,6 +1056,14 @@ def _watchdog_loop():
                                          % (jid, jobs.get(jid, {}).get("fallback_restarts", 0)))
                 except Exception as e:
                     sys.stderr.write("[fallback] 重启 %s 失败: %s\n" % (jid, str(e)[:120]))
+        except SystemExit as e:
+            # 看门狗自身绝不能因为一次 SystemExit 就消失：
+            # safe-delete 守卫在 _save_job → 删旧 .json 时会抛 SystemExit，
+            # 它不属于 Exception，会让整个 while 循环退出 ——
+            # 于是没有任何人再判「线程死了」/「卡死」，任务永远挂在 running。
+            sys.stderr.write("[watchdog] 被安全守卫中断（SystemExit），本轮跳过: %s\n"
+                             % str(e)[:160])
+            continue
         except Exception:
             continue
 
@@ -2859,10 +2888,7 @@ class Handler(BaseHTTPRequestHandler):
         shutil.copy2(md, snap)
         olds = sorted(snapdir.glob("SKILL-*.md"), key=lambda p: p.stat().st_mtime)
         for f in olds[:-20]:
-            try:
-                f.unlink()
-            except OSError:
-                pass
+            _safe_unlink(f)   # 快照删不掉就留着，最多多占一点磁盘
         md.write_text(content, encoding="utf-8", newline="\n")
         self._send_json({"ok": True, "saved": str(md.relative_to(PROJECT_ROOT)),
                          "snapshot": snap.name})
@@ -3555,6 +3581,26 @@ class Handler(BaseHTTPRequestHandler):
                     job["finished_at"] = time.strftime("%Y-%m-%d %H:%M:%S")
                     job["last_update"] = time.time()
                     _save_job(jid, job)
+            except SystemExit as e:
+                # SystemExit 不属于 Exception。WorkBuddy 的 safe-delete 守卫用它表达
+                # 「删除需要确认」，一旦在流水线里触发就会跳过下面的 except Exception，
+                # 整个 job 线程静默退出 → 任务永远挂在 running、没有任何 traceback。
+                # 这里显式接住，落成 error，让用户看得见「哪一步出的问题」。
+                _sys_msg = "流水线被安全守卫中断（SystemExit）: %s" % str(e)[:200]
+                try:
+                    _log_pipeline_error(jid, output_dir, _sys_msg)
+                except Exception:
+                    pass
+                with jobs_lock:
+                    if jid in jobs:
+                        job["status"] = "error"
+                        job["errors"] = [_sys_msg]
+                        job["finished_at"] = time.strftime("%Y-%m-%d %H:%M:%S")
+                        job["last_update"] = time.time()
+                        try:
+                            _save_job(jid, job)
+                        except Exception:
+                            pass
             except Exception as e:
                 import traceback as _tb
                 _tb_text = "".join(_tb.format_exception(type(e), e, e.__traceback__))
@@ -3562,8 +3608,7 @@ class Handler(BaseHTTPRequestHandler):
                 # 多任务同时异常时不再把所有堆栈交错混进同一个文件。
                 _log_pipeline_error(jid, output_dir, _tb_text)
                 with jobs_lock:
-                    if jid not in jobs:
-                        return
+                    if jid not in jobs:                        return
                     if job.get("_stalled"):
                         # 看门狗已判「长时间无进度=卡死」并强制终止：保持 error + 它写入的
                         # 「已 N 分钟没有任何进度更新」真实原因。看门狗杀子进程会置 _cancel，

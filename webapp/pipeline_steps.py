@@ -660,6 +660,37 @@ def _S7_script(ctx):
                             json.dumps(_init_script, ensure_ascii=False, indent=2), encoding="utf-8")
                 except Exception:
                     pass
+
+                def _run_fix_prose(tag):
+                    """④ 叙述体门（action-prose）的确定性修复端。
+                    把混进动作描述里的引号台词原样搬进 dialogue 字段——不改写、不猜说话人：
+                    说话人判不出来就如实报未修（exit 1 → strict=False 记 warn），交回 LLM 重写。
+                    skill 侧 .mjs 是子进程现读，改完不用重启就能生效。"""
+                    if not Path(script_file).exists():
+                        return
+                    cmd = [NODE, str(SKILLS_DIR / "novel-script" / "scripts" / "novel-script.mjs"),
+                           "fix-prose", str(script_file), "--write"]
+                    if Path(outline_file).exists():
+                        cmd += ["--outline", str(outline_file)]
+                    if Path(art_file).exists():
+                        cmd += ["--art", str(art_file)]
+                    run(tag, cmd, strict=False)
+
+                # 先搬一轮：搬完估时会变（动作拍 → 台词拍），让后面的时长闭环按新估时再平衡
+                _run_fix_prose("④剧本叙述体修复")
+
+                def _run_fix_lines(tag):
+                    """④ 台词长度门（line-length）的确定性修复端。
+                    超长台词按句读拆成几句（一个字不改、说话人不变）——
+                    无句读可切的如实报未修（exit 1 → strict=False 记 warn），交回 LLM 重写。
+                    skill 侧 .mjs 是子进程现读，改完不用重启就能生效。"""
+                    if not Path(script_file).exists():
+                        return
+                    cmd = [NODE, str(SKILLS_DIR / "novel-script" / "scripts" / "novel-script.mjs"),
+                           "fix-lines", str(script_file), "--write"]
+                    run(tag, cmd, strict=False)
+
+                _run_fix_lines("④剧本台词长度修复")
                 if script_err:
                     # 逐集生成下，个别集失败只 warn 不判失败（其余集已正常产出）
                     steps.append({"name": "④剧本(部分集用骨架)", "status": "warn",
@@ -747,6 +778,21 @@ def _S7_script(ctx):
                                     _notify()
                     except Exception:
                         pass
+                # 终检前再搬一轮：上面的时长补拍／裁剪是 LLM 重写出来的，可能又混进引号台词。
+                # 这一轮在正式 validate 之前，保证「动作叙述体」这道门是最后一道闸。
+                _run_fix_prose("④剧本叙述体修复(校验前)")
+                # 台词长度门同样在终检前再收一道：LLM 重写也可能写出超长台词。
+                _run_fix_lines("④剧本台词长度修复(校验前)")
+                # 终检前再跑一次确定性修补：LLM 补拍／裁剪可能又写出「动作+台词同拍」
+                # （schema 要求二选一，validate 会报「有节拍既不是动作也不是台词」）。
+                # _fix_script_gates 里含同拍拆分 + hookBeat 顺延，这里补上最后一次。
+                try:
+                    _s3 = json.loads(Path(script_file).read_text(encoding="utf-8"))
+                    if _fix_script_gates(_s3, outline_file, art_file):
+                        Path(script_file).write_text(
+                            json.dumps(_s3, ensure_ascii=False, indent=2), encoding="utf-8")
+                except Exception:
+                    pass
                 # 重新校验填充（含补拍）后的剧本
                 _validate_cmd = [NODE, str(SKILLS_DIR / "novel-script" / "scripts" / "novel-script.mjs"), "validate", str(script_file)]
                 if Path(outline_file).exists():

@@ -11,6 +11,8 @@ import {
   DEFAULT_PARAMS,
   computeStats,
   fixGates,
+  fixLines,
+  fixProse,
   gateReport,
   lineChars,
   paramsOf,
@@ -194,11 +196,68 @@ eq(gateReport(FIXTURE).length, 10, '十道门');
     ['招牌上写着「陆家旧货」', '招牌放行'],
     ['他低头看字条「三点钟，老地方」', '字条放行'],
     ['标题赫然写着「陆沉，涉嫌炒作」', '引号内含逗号不误伤'],
+    ['他截图存盘，文件名改为「苏晓_声纹异常」', '文件名放行'],
+    ['截屏存档至加密文件夹，命名为「神秘女人_疑似林玥」', '命名为放行'],
+    ['文件命名为「异常路径_沈玉案」', '文件命名放行'],
+    ['录音另存为「苏晓_七秒」', '另存为放行'],
   ];
   for (const [txt, name] of cases) {
     const doc = clone(FIXTURE);
     doc.episodes[0].scenes[0].flow.push({ action: txt });
     ok(gate(doc, 'action-prose').ok, `画内文字放行：${name}`);
+  }
+}
+// action-prose：界面语境里的字（按钮名/搜索词/消息预览/内容对照）是画面文字，
+// 不是谁在说话 → 放行。但只认「动作/语境 + 界面名词」的搭配，
+// 孤立名词（「按钮」「关键词」）在真台词里会出现，不能放行。
+{
+  const cases = [
+    ['鼠标悬停在「举报删除」按钮上，最终移开', '按钮名放行'],
+    ['他点击「保存」', '按钮名放行'],
+    ['输入关键词「嘉誉置业 中标公示」', '搜索关键词放行'],
+    ['新消息预览：「你已经在怀疑了。」', '消息预览放行'],
+    ['与开场那张相同：「不要碰那些替换过的纸」', '内容对照放行'],
+  ];
+  for (const [txt, name] of cases) {
+    const doc = clone(FIXTURE);
+    doc.episodes[0].scenes[0].flow.push({ action: txt });
+    ok(gate(doc, 'action-prose').ok, `界面语境画内文字放行：${name}`);
+  }
+  // 反例：同样是「按钮 / 关键词 / 预览」，但引号里是人物说的话 → 必须照拦
+  for (const txt of [
+    '他说：「按那个红色的按钮。」',
+    '她喊：「关键词找到了！」',
+    '他开口：「按那个红色的按钮。」',
+    '她低声说：「预览里什么都没有。」',
+  ]) {
+    const doc = clone(FIXTURE);
+    doc.episodes[0].scenes[0].flow.push({ action: txt });
+    ok(!gate(doc, 'action-prose').ok, `真台词含界面词仍拦：${txt.slice(0, 12)}…`);
+  }
+}
+// action-prose【根治锁】：门与修复端共用「说话动词+说话人」正向判据，
+// 不再穷举画内载体词表。以下是真实剧里出现过的 13 条（文件名/便签/按钮/提示框/
+// 短信/回复/界面/张贴/淡字…），换任何小说都该按「无说话动词→画内文字」放行。
+// 这组锁住的是「不依赖词表」这件事本身：删掉词表逻辑后它们仍然全过。
+{
+  for (const txt of [
+    '文件名标注为「录音_001」',
+    '镜头推进便签特写：纸上打印着一行黑字「不要碰那些替换过的纸」',
+    '他打开电脑，点击「案件重查申请书」提交按钮',
+    '屏幕弹出红色提示框：申请已被退回，审批意见栏显示「证据链不完整，不予立案」',
+    '手机震动，陆沉低头看屏幕：一条来自未知号码的短信「少说话」',
+    '陆沉回复「你是谁」，发送后对方立刻显示已读，却不再回复',
+    '第一个窗口是档案管理系统，页面显示「权限已撤回」',
+    '第三个窗口出现，是一段音频文件的播放界面，文件名标注为「20230412_审讯室备用录音」',
+    '门锁着，门上贴着新张贴的「今日系统维护，暂停开放」告示',
+    '黑色字迹下方逐渐浮现出另一行更淡的字：「他们在监控你的终端」',
+    '他坐回位置，从口袋里掏出手机，翻看那条「少说话」的短信',
+    '纸条上用钢笔写着三个字：「沈玉案」，字迹潦草但笔画有力',
+    '手机再次震动，未知号码发来第二段文字：「他们知道你在找什么了，今晚别回家」',
+  ]) {
+    const doc = clone(FIXTURE);
+    doc.episodes[0].scenes[0].flow.push({ action: txt });
+    ok(gate(doc, 'action-prose').ok, `画内文字放行（无词表）：${txt.slice(0, 14)}…`);
   }
 }
 // action-prose：混合句里只要有真台词，仍必须拦（不能一句带展示词就整条放行）
@@ -211,6 +270,224 @@ eq(gateReport(FIXTURE).length, 10, '十道门');
     doc.episodes[0].scenes[0].flow.push({ action: txt });
     ok(!gate(doc, 'action-prose').ok, `混合句含真台词仍拦：${txt.slice(0, 12)}…`);
   }
+}
+// action-prose：写在纸上的字是画内文字，不是谁在说话（书写类动词要放行）
+{
+  for (const txt of [
+    '他抽出笔，在对比纸侧写下「主动替换」四个字',
+    '她把结论写在便签上：「先按兵不动」',
+    '陆沉在卷宗笔下添了一行：「陈敬山」',
+    '胡二爷题写「渡口」两字',
+    '账本上刻着「已结」',
+    '他记下「三月五号」',
+  ]) {
+    const doc = clone(FIXTURE);
+    doc.episodes[0].scenes[0].flow.push({ action: txt });
+    ok(gate(doc, 'action-prose').ok, `书写类画内文字放行：${txt.slice(0, 12)}…`);
+  }
+}
+// action-prose：画内文字的「引号级」豁免——命名类 / 宣读类
+// 引号里是「画面上写着的东西」（文件名 / 宣读的文书），不是谁在说话 → 放行。
+// 豁免只放过**它自己那一对引号**：同子句里的真台词照拦（引号级 ≠ 子句级）。
+{
+  for (const [txt, name] of [
+    ['陆沉点开邮件，附件名为「七秒.wav」', '附件名'],
+    ['文件名为「卷宗.pdf」', '文件名'],
+    ['标题为「嘉誉案重启调查」', '标题'],
+    ['刑警出示证件朗读：「我们是市公安局经侦支队，现依法对你采取强制措施。」', '宣读公文'],
+  ]) {
+    const doc = clone(FIXTURE);
+    doc.episodes[0].scenes[0].flow.push({ action: txt });
+    ok(gate(doc, 'action-prose').ok, `引号级画内文字放行：${name}`);
+  }
+  // 反例：同一个动词但引号里是口语短句 / 是真台词 → 必须照拦
+  for (const txt of [
+    '他朗读情书：「我爱你。」',            // 口语短句，不是公文体
+    '陆沉说：「这个案子名为「杀人案」，你们知道吗？」', // 嵌套引号：外层是真台词
+  ]) {
+    const doc = clone(FIXTURE);
+    doc.episodes[0].scenes[0].flow.push({ action: txt });
+    ok(!gate(doc, 'action-prose').ok, `非画内文字仍拦：${txt.slice(0, 12)}…`);
+  }
+  // fix-prose 也不能把画内文字的引号搬进 dialogue（搬了音色和字数全错）
+  {
+    const doc = clone(FIXTURE);
+    const sc = doc.episodes[0].scenes[0];
+    sc.characters = ['C01', 'C03'];
+    sc.flow.push({ action: '陆沉点开邮件，附件名为「七秒.wav」' });
+    const before = JSON.stringify(sc.flow);
+    const r = fixProse(doc, CTX);
+    eq(r.fixed.length, 0, '画内文字不搬');
+    eq(r.unresolved.length, 0, '画内文字不报未修');
+    eq(JSON.stringify(sc.flow), before, '画内文字的动作原文一个字都不改');
+  }
+}
+
+// fix-prose：确定性修复端——把混进动作的引号台词搬进 dialogue 字段
+{
+  const doc = clone(FIXTURE);
+  const sc = doc.episodes[0].scenes[0];
+  sc.characters = ['C01', 'C03'];
+  sc.flow.push({ action: '老周说「船要翻了」' });
+  const r = fixProse(doc, CTX);
+  eq(r.fixed.length, 1, '搬出 1 处台词');
+  eq(r.unresolved.length, 0, '说话人认得出就不报未修');
+  const line = sc.flow.find((b) => typeof b?.line === 'string' && b.line === '船要翻了');
+  ok(line, '台词落进了 dialogue 字段');
+  eq(line.speaker, 'C03', '说话人按登记名对上（老周=C03）');
+  ok(!sc.flow.some((b) => typeof b?.action === 'string' && b.action.includes('船要翻了')), '动作里不再有引号台词');
+  ok(gate(doc, 'action-prose').ok, '搬完本门转绿');
+}
+// fix-prose：动作与台词同拍时，动作里剩下的画面描述要保住
+{
+  const doc = clone(FIXTURE);
+  const sc = doc.episodes[0].scenes[0];
+  sc.characters = ['C01', 'C03'];
+  sc.flow.push({ action: '老周说「坐稳了」同时伸手去抓舵' });
+  fixProse(doc, CTX);
+  const act = sc.flow.find((b) => typeof b?.action === 'string' && b.action.includes('抓舵'));
+  ok(act, '动作画面描述保住了');
+  ok(!act.action.includes('坐稳了'), '引号台词不在动作里了');
+  ok(sc.flow.some((b) => b?.line === '坐稳了'), '台词搬进了 dialogue');
+}
+// fix-prose：说话人判不出来就不动——如实报未修，不猜（猜错=台词安到别人头上）
+// 新判据下「认不出」= 有说话动词引出台词、但说话人对不上本场人物表。
+{
+  const doc = clone(FIXTURE);
+  const sc = doc.episodes[0].scenes[0];
+  sc.characters = ['C01', 'C02'];
+  const before = JSON.stringify(sc.flow);
+  sc.flow.push({ action: '老周说：「投降吧」' });
+  const r = fixProse(doc, CTX);
+  eq(r.fixed.length, 0, '判不出说话人就不搬');
+  ok(r.unresolved.length > 0, '如实报未修');
+  ok(r.unresolved[0].includes('交回 LLM'), '未修项给出交回 LLM 的建议');
+  ok(!sc.flow.some((b) => typeof b?.line === 'string' && b.line.includes('投降吧')), '没有把台词擅自拆成台词拍');
+  ok(before.length > 0, '原有节拍没被动过');
+}
+// fix-prose：无说话动词引出的裸引号（「他双手举起「投降吧」」）按画内文字放行——
+// 这是新判据的明确取舍：这种形态旧判据会报「认不出说话人」的噪声告警，
+// 但修复端本就安不上音色（猜错比门红着更糟），LLM 重跑还会写成一样 → 告警永远清不掉。
+{
+  const doc = clone(FIXTURE);
+  const sc = doc.episodes[0].scenes[0];
+  sc.characters = ['C01', 'C02'];
+  sc.flow.push({ action: '他双手举起「投降吧」' });
+  ok(gate(doc, 'action-prose').ok, '无说话动词的裸引号不判台词');
+  const r = fixProse(doc, CTX);
+  eq(r.fixed.length, 0, '裸引号不搬');
+  eq(r.unresolved.length, 0, '裸引号也不报未修（不再产生清不掉的告警）');
+}
+// fix-prose：画内文字不碰（已经合规的动作不该被改写）
+{
+  const doc = clone(FIXTURE);
+  const sc = doc.episodes[0].scenes[0];
+  sc.characters = ['C01', 'C03'];
+  sc.flow.push({ action: '他在纸侧写下「主动替换」四个字' });
+  const r = fixProse(doc, CTX);
+  eq(r.fixed.length, 0, '画内文字不搬');
+  eq(r.unresolved.length, 0, '画内文字也不算未修');
+}
+// fix-prose：搬完不能把别的门带崩（整场只剩台词 → has-action 变红 → 回滚）
+{
+  const doc = clone(FIXTURE);
+  const sc = doc.episodes[0].scenes[0];
+  sc.characters = ['C01', 'C03'];
+  sc.flow = [{ action: '老周说「船要翻了」' }];
+  const sigBefore = gateReport(doc, CTX).filter((g) => g.id !== 'action-prose').map((g) => `${g.id}:${g.ok}`).join('|');
+  const r = fixProse(doc, CTX);
+  eq(r.fixed.length, 0, '会打挂 has-action 的搬法不采用');
+  const sigAfter = gateReport(doc, CTX).filter((g) => g.id !== 'action-prose').map((g) => `${g.id}:${g.ok}`).join('|');
+  eq(sigAfter, sigBefore, 'fix-prose 不让任何非叙述体门退化');
+  ok(r.unresolved.length > 0, '回滚的也要报出来');
+}
+// fix-prose：插在钩子拍之后的台词不能把钩子挤出 3 拍窗口（hook-open 门要拦住）
+{
+  const doc = clone(FIXTURE);
+  const ep = doc.episodes[0];
+  const sc = ep.scenes[0];
+  sc.characters = ['C01', 'C03'];
+  ep.hookBeat = [1, 3];
+  sc.flow = [
+    { action: '钩子认领拍' },
+    { action: '老周说「船要翻了」同时伸手去抓舵' },
+    { action: '众人僵住' },
+    { action: '收尾' },
+  ];
+  const r = fixProse(doc, CTX);
+  eq(r.fixed.length, 0, '会把钩子顶出窗口的搬法不采用');
+  ok(r.unresolved.length > 0, '回滚的也要报出来');
+  eq(ep.hookBeat[1], 3, 'hookBeat 没被挪动');
+}
+// fix-prose：钩子拍号要跟着后面插入的台词顺延（钩子仍在窗口内时照搬）
+{
+  const doc = clone(FIXTURE);
+  const ep = doc.episodes[0];
+  const sc = ep.scenes[0];
+  sc.characters = ['C01', 'C03'];
+  ep.hookBeat = [1, 2];
+  sc.flow = [
+    { action: '老周说「船要翻了」同时伸手去抓舵' },
+    { action: '众人僵住' },
+    { action: '收尾' },
+  ];
+  const r = fixProse(doc, CTX);
+  eq(r.fixed.length, 1, '钩子仍在窗口内时照搬');
+  eq(ep.hookBeat[1], 3, 'hookBeat 跟着顺延了一拍');
+  const hbScene = ep.scenes[ep.hookBeat[0] - 1];
+  ok(ep.hookBeat[1] <= hbScene.flow.length, '顺延后的 hookBeat 仍指向存在的拍');
+  ok(gate(doc, 'hook-open').ok, '顺延后钩子仍在窗口内');
+}
+// fix-lines：超长台词按句读拆成几句（一个字不改、说话人不变）
+{
+  const doc = clone(FIXTURE);
+  const sc = doc.episodes[0].scenes[0];
+  const long = '惯用手是最难伪装的肌肉记忆。他会选在这个地方露出破绽，要么是故意让人看见，要么——';
+  sc.flow = [
+    { action: '众人僵住' },
+    { speaker: 'C01', line: long },
+  ];
+  ok(!gate(doc, 'line-length', CTX).ok, '超长台词被拦');
+  const r = fixLines(doc, CTX);
+  eq(r.fixed.length, 1, '拆开了 1 处超长台词');
+  eq(r.unresolved.length, 0, '有句读可切的不报未修');
+  const lines = sc.flow.filter((b) => typeof b.line === 'string');
+  eq(lines.length, 2, '拆成 2 句');
+  ok(lines.every((b) => lineChars(b.line) <= 35), '拆完每句都在上限内');
+  ok(lines.every((b) => b.speaker === 'C01'), '说话人没变');
+  ok(lines.map((b) => b.line).join('') === long, '一个字都没改（拼接回原文）');
+  ok(gate(doc, 'line-length', CTX).ok, '拆完这道门过了');
+}
+// fix-lines：无句读可切的（拆开就丢内容）→ 如实报未修，不擅自截断
+{
+  const doc = clone(FIXTURE);
+  const sc = doc.episodes[0].scenes[0];
+  const long = '这是一句没有任何句读可以切开的超长台词它一路念下去中间不停也不换气直到说完才结束';
+  sc.flow = [
+    { action: '众人僵住' },
+    { speaker: 'C01', line: long },
+  ];
+  ok(!gate(doc, 'line-length', CTX).ok, '超长台词被拦');
+  const r = fixLines(doc, CTX);
+  eq(r.fixed.length, 0, '拆不动的没硬拆');
+  eq(r.unresolved.length, 1, '如实报未修');
+  ok(r.unresolved[0].includes('交回 LLM'), '未修项给出交回 LLM 的建议');
+  const lines = sc.flow.filter((b) => typeof b.line === 'string');
+  eq(lines.length, 1, '原句一字未动');
+  ok(lines[0].line === long, '原句完整保留');
+}
+// fix-lines：拆句后段内仍有一句超长 → 整体放弃，不半拆半留
+{
+  const doc = clone(FIXTURE);
+  const sc = doc.episodes[0].scenes[0];
+  const long = '短句。' + '超'.repeat(40) + '。';
+  sc.flow = [
+    { action: '众人僵住' },
+    { speaker: 'C01', line: long },
+  ];
+  const r = fixLines(doc, CTX);
+  eq(r.fixed.length, 0, '有段仍超长就整体放弃');
+  eq(sc.flow.filter((b) => typeof b.line === 'string').length, 1, '没有半拆半留');
 }
 // beats-claimed
 {

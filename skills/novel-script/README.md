@@ -24,12 +24,12 @@
 | 门 | 规则 |
 | --- | --- |
 | **每集时长** | 预估落在 `targetSeconds` ±15% 内（语速、节拍秒数、容差都在 `params` 里可调） |
-| 单句台词长度 | ≤ 35 字——一口气说不完的台词也生成不了 |
+| 单句台词长度 | ≤ 35 字——一口气说不完的台词也生成不了。`fix-lines` 按句读拆成几句（一个字不改） |
 | 说话人合法 | speaker 必须在本场人物里，或明确标 `VO` |
 | 钩子悬念落纸 | 每集 `hook` / `cliff` 必填 |
 | **钩子前 3 拍兑现** | `hookBeat` 认领钩子具象的位置，必须落在全集前 3 拍内——冷开场是门不是自觉，钩子和开场从此衔接得上 |
 | **每场至少一个动作节拍** | 纯对白的场是广播剧，AI 生成时没有画面可写 |
-| 动作叙述体 | 动作里不许出现引号台词——台词只能进 dialogue 字段 |
+| 动作叙述体 | 动作里不许出现引号台词——台词只能进 dialogue 字段。画内文字（新闻标题、屏幕字幕、招牌、**写在纸上的字**）不算台词，放行 |
 | 爽点认领 | 大纲说这集有的爆点，剧本必须认领（给 `--outline` 才查，不给**明说跳过**） |
 | 角色对账 | 出场角色都在大纲角色表里（给 `--outline` 才查） |
 | 场景对账 | 场景存在、**光照状态是美术设定里登记过的**、道具存在（给 `--art` 才查） |
@@ -70,6 +70,9 @@ node scripts/novel-script.mjs seed outline.json --eps 1-3        # 预填骨架
 node scripts/novel-script.mjs validate script.json \
      --outline outline.json --art art.json                       # 校验
 node scripts/novel-script.mjs checkup script.json                # 只跑质量门
+node scripts/novel-script.mjs fix-gates script.json --write       # 时长门兜底：删安全可删的动作拍
+node scripts/novel-script.mjs fix-prose script.json --write       # 叙述体门兜底：把混进动作的台词搬进 dialogue
+node scripts/novel-script.mjs fix-lines script.json --write       # 台词长度门兜底：超长台词按句读拆成几句
 node scripts/novel-script.mjs render script.json --html \
      --outline outline.json --art art.json \
      --cast cast.json > script-report.html                       # 出报告（--cast 带音色提示词）

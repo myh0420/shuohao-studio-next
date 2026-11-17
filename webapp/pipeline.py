@@ -139,7 +139,36 @@ class Runner:
                 if self._skip_reachable(self.steps, idx, plan_keys):
                     ctx.stage_skip(step.label, step.gate)
                 continue
-            result = step.run(ctx)
+            try:
+                result = step.run(ctx)
+            except Exception as e:
+                # 单步异常不该静默杀死整条流水线（2026-11-17 加）。
+                # 以前这里没有兜底：任一步抛异常 → 线程直接死 → 看门狗只报
+                # 「任务线程已退出但没有写入结果（可能被异常终止）」，
+                # 既没有 traceback、也没说是哪一步炸的，事后完全无从查起。
+                # 现在：记一条 failed 步骤 + 完整堆栈 + 继续往下跑，
+                # 让用户能看见「哪一步失败、为什么」，其余阶段的产物照常产出。
+                import traceback as _tb
+                _tb_text = "".join(_tb.format_exception(type(e), e, e.__traceback__))
+                _steps = getattr(ctx, "steps", None)
+                if _steps is not None:
+                    _steps.append({
+                        "name": step.label or step.name,
+                        "status": "fail",
+                        "stderr": "%s: %s" % (type(e).__name__, str(e)[:400]),
+                    })
+                try:
+                    sys.stderr.write("[pipeline-step] %s 失败: %s\n%s\n"
+                                     % (step.label or step.name, str(e)[:200], _tb_text))
+                except Exception:
+                    pass
+                _warnings = getattr(ctx, "warnings", None)
+                if isinstance(_warnings, list):
+                    _warnings.append("%s 步骤失败: %s" % (step.label or step.name, str(e)[:160]))
+                _notify = getattr(ctx, "notify", None)
+                if callable(_notify):
+                    _notify()
+                continue
             # 步骤主动早退（如 ①大纲 缺失）：原函数在这里直接 return 结果字典，
             # 不经过末尾的 warnings 汇总，行为必须逐字保持。
             if isinstance(result, dict) and "steps" in result:

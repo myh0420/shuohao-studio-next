@@ -22,6 +22,26 @@ import tempfile
 import threading
 from pathlib import Path
 
+
+def _safe_unlink(path):
+    """删除文件，且绝不让删除失败把调用方线程带走。
+
+    WorkBuddy 环境会通过 PYTHONPATH 注入 sitecustomize.py，把 os.unlink/os.remove
+    劫持成 safe-delete（移入回收站）；同一 session 下删除计数累积到阈值后守卫
+    会用 raise SystemExit(1) 表达「需要确认」。SystemExit 不是 Exception 子类，
+    漏过去就是「某个线程静默消失」——曾导致释放 run 锁时整个 job 线程被带走、
+    任务永远挂在 running。删不掉就留着（锁文件残留无害，见 release()）。
+    """
+    try:
+        os.unlink(path)
+    except OSError:
+        pass
+    except SystemExit:
+        pass
+    except Exception:
+        pass
+
+
 # 同一路径的原子替换串行化（rename 本身是原子的，这里防的是两个写者抢同一临时名）
 _atomic_lock = threading.RLock()
 
@@ -45,10 +65,7 @@ def atomic_write_text(path, text, encoding="utf-8"):
         tmp = ""
     finally:
         if tmp:
-            try:
-                os.unlink(tmp)
-            except OSError:
-                pass
+            _safe_unlink(tmp)
     return p
 
 
@@ -129,10 +146,7 @@ class ExclusiveLock:
             pass
         # 锁文件残留无害（判定靠句柄锁，不靠文件存在），删不掉就留着。
         if unlink:
-            try:
-                os.unlink(self.path)
-            except OSError:
-                pass
+            _safe_unlink(self.path)
 
     def __enter__(self):
         return self

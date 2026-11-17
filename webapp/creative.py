@@ -1,3 +1,4 @@
+
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
 """创作域（P4 从 server.py 抽出，定义与原处逐字一致）：
@@ -23,11 +24,13 @@ if str(_WEBAPP_DIR) not in sys.path:
     sys.path.insert(0, str(_WEBAPP_DIR))
 
 from app_state import NODE, PROJECT_ROOT
-from text_utils import _repair_json, _loads_llm, _sanitize_en
+from text_utils import (_repair_json, _loads_llm, _sanitize_en,
+                         rescue_scenes_from_broken_json)
 from llm import (_llm_chat, _llm_spec, _call_agnes_text,
                  llm_concurrency, parallel_map)
 from job_runtime import _PipelineCancelled, _current_job_id, run_checked
 from story_bible import bible_block, lint_costume, apply_fixes, fallback_rewrite
+from runlock import _safe_unlink
 
 
 def _safe_name(s):
@@ -356,6 +359,48 @@ def _generate_outline_agnes(novel_text, cfg, outline_file, spec=None):
         sys.stderr.write(f"[outline-gen] 第 {attempt + 1} 次尝试失败: {last_err}\n")
     return False, last_err[:200]
 
+
+# ── 纯对白场补动作拍（has-action 门的确定性修复端，2026-11-17 夜）────────
+# 抢救器从坏 JSON 抠场次时可能抠出「全是台词零动作」的场（实测第 8 集 S05
+# 咖啡杯对话 5 句台词无动作）→ validate 报「纯对白场是广播剧」。
+# 只在该场门会红时触发（flow 非空且无任何动作拍），正常场一个字不动。
+_VISUAL_DELIVERY_WORDS = ("盯着", "凝视", "望向", "后仰", "前倾", "逼近",
+                          "皱眉", "抬头", "低头", "转身", "抬手", "侧身",
+                          "看向", "看了一眼", "目光", "眼神")
+# 注意：不能收裸「看」——「看不出波澜」「看情况」里的「看」不是视觉动作。
+
+
+def ensure_scene_action(flow):
+    """给纯对白场补一个最小、不臆造剧情的动作拍，返回 flow（就地改）。
+    ① 优先从该场台词已有的**可视 delivery**（盯着…/微微后仰…）派生——表演提示
+       本就是画面信息；② 无可视 delivery → 用本场第一个角色 + 通用画面兜底
+       「{角色}看着对方，继续说」（任何对白场都成立；动作拍没有音色问题，
+       只是给美术一个画面锚点，不是给台词猜说话人）。"""
+    if not isinstance(flow, list) or not flow:
+        return flow
+    has_action = any(
+        isinstance(f, dict) and isinstance(f.get("action"), str)
+        and f.get("action").strip() and not f.get("line")
+        for f in flow)
+    if has_action:
+        return flow
+    visual = None
+    for f in flow:
+        if not isinstance(f, dict):
+            continue
+        dl = str(f.get("delivery") or "").strip()
+        hit = next((w for w in _VISUAL_DELIVERY_WORDS if w in dl), None)
+        if hit:
+            visual = dl
+            break
+    if not visual:
+        who = next((f.get("speaker") for f in flow
+                    if isinstance(f, dict) and f.get("speaker")), None)
+        visual = f"{who}看着对方，继续说" if who else "众人相对而立，继续交谈"
+    flow.insert(0, {"action": visual})
+    return flow
+
+
 def _generate_script_agnes(outline_file, script_file, cfg, spec, should_stop=None):
     """用 LLM（模型配置里的「对话模型」）从 outline.json 生成完整剧本（填充 scenes/beats）。
 
@@ -482,7 +527,7 @@ def _generate_script_agnes(outline_file, script_file, cfg, spec, should_stop=Non
       "characters": ["C01"],
       "props": ["P01"],
       "flow": [
-        {{"action": "叙述体画面描述，一拍一件事。不许出现引号台词"}},
+        {{"action": "叙述体画面描述，一拍一件事。人物台词不许用引号（画面里写着的字可以用：纸上写的字、屏幕字幕、招牌）"}},
         {{"speaker": "C01", "line": "台词本体，单句≤35字", "delivery": "表演提示（可省略）"}}
       ]
     }}
@@ -508,7 +553,7 @@ def _generate_script_agnes(outline_file, script_file, cfg, spec, should_stop=Non
     不要因为"只有一个场景"就只写十几拍。
 3e. 输出前自检一遍：把所有 flow 里的动作项与台词项加总，总数必须 ≥ {_min_beats}。
     不足就继续往下写动作拍，绝不允许在达标前收尾。
-4. 动作节拍一拍一件事，叙述体，不许出现引号台词
+4. 动作节拍一拍一件事，叙述体；**人物台词**不许混进动作用引号（画面里写着的字可以用引号：纸上/屏幕/招牌上的字）
 5. 台词节拍：speaker 是角色 id（C01 格式），line 单句 ≤35 字
 6. 最后一拍必须是悬念（没说完的话、没解释的动作、来历不明的响）
 7. 钩子要在运动中给（奔跑、追赶、挣脱、猛地按住），不是静物特写
@@ -561,6 +606,20 @@ def _generate_script_agnes(outline_file, script_file, cfg, spec, should_stop=Non
                     continue
                 if f.get("action") or (f.get("speaker") and f.get("line")):
                     flow.append(f)
+                # ── 修复（2026-11-17）：模型偶尔把「画面动作」和「人物台词」塞进同一拍
+                #（{"action": "...", "speaker": "C01", "line": "..."}）。
+                # schema 规定 action 与 line 二选一（下游只认「动作拍」或「台词拍」），
+                # 同拍会让 validate 报「既不是动作也不是台词」、也让估时算不准
+                #（动作拍 2.5s 与台词字数÷4.5 混在一拍里）。这里确定性拆成两拍：
+                # 动作拍在前、台词拍紧随其后（台词紧贴触发它的动作，语义不变）。
+                if isinstance(f.get("action"), str) and f.get("action").strip() \
+                        and isinstance(f.get("line"), str) and f.get("line").strip():
+                    _ab = {k: v for k, v in f.items() if k != "line" and k != "speaker"}
+                    _lb = {"speaker": f.get("speaker"), "line": f.get("line")}
+                    if f.get("delivery"):
+                        _lb["delivery"] = f.get("delivery")
+                    flow.append(_ab)
+                    flow.append(_lb)
             # ── 修复：模型偶尔把台词写成 scene 层级的 stray 键（漏进 flow），三种表现：
             #   ① 整条台词（speaker+line+delivery）全在 scene 层 → 台词整句丢失；
             #   ② 台词在 flow 内、仅 delivery 漏在 scene 层 → 语气提示丢失；
@@ -586,6 +645,23 @@ def _generate_script_agnes(outline_file, script_file, cfg, spec, should_stop=Non
                                          "delivery": _d.get("delivery")})
             if not flow:
                 continue
+            # ── 相邻完全重复的拍只留一个（2026-11-17 夜）──────────────
+            # 模型偶尔把同一拍连写两遍（实测《门没锁》第 3 集：
+            # 「屏幕特写：转账金额…」+「备注写的这几个字」连着出现两遍）。
+            # 完全相同的相邻拍留着只会让估时虚高、画面重复。
+            # 只删「与前一拍完全一致」的（JSON 序列化后相同），不改任何内容。
+            _dedup = []
+            for f in flow:
+                if _dedup:
+                    _prev = _dedup[-1]
+                    if (json.dumps(_prev, ensure_ascii=False, sort_keys=True)
+                            == json.dumps(f, ensure_ascii=False, sort_keys=True)):
+                        continue
+                _dedup.append(f)
+            if len(_dedup) != len(flow):
+                flow = _dedup
+            # 纯对白场补动作拍（has-action 门修复端，见 ensure_scene_action）
+            ensure_scene_action(flow)
             s["flow"] = flow
             clean_scenes.append(s)
         if not clean_scenes:
@@ -598,6 +674,37 @@ def _generate_script_agnes(outline_file, script_file, cfg, spec, should_stop=Non
             ep_obj["targetSeconds"] = _target
         ep_obj["scenes"] = clean_scenes
         ep_obj.pop("episodes", None)
+        # ── 集级字段补全（2026-11-17 夜）────────────────────────────
+        # 坏 JSON 抢救出来的集只有 scenes（`_gen_one` 里只传了 {"ep","scenes"}），
+        # 缺 hook / cliff / beatsClaimed → validate 报「缺 beatsClaimed」
+        # 与「开场钩子与结尾悬念都落在纸面」。这里一律从**大纲**补齐：
+        # 大纲是这集的唯一真相源（钩子/悬念本来就写在那里）。
+        _eo = out_eps.get(ep_no) or {}
+        if not (isinstance(ep_obj.get("hook"), str) and ep_obj.get("hook").strip()):
+            ep_obj["hook"] = _eo.get("hook") or _eo.get("synopsis") or ""
+        if not (isinstance(ep_obj.get("cliff"), str) and ep_obj.get("cliff").strip()):
+            ep_obj["cliff"] = (_eo.get("suspense") or _eo.get("hook")
+                               or _eo.get("synopsis") or "")
+        if not isinstance(ep_obj.get("beatsClaimed"), list):
+            ep_obj["beatsClaimed"] = []
+        # hookBeat 归一化（2026-11-18）：模型有时写成 ["S03", 2]（**sceneId** + 拍号），
+        # schema 要求 [场序号(1-based), 拍序号(1-based)] → 把 sceneId 换成本集里的序号。
+        # 不修就是 validate 报「缺 hookBeat（[场, 拍]）」+ 钩子门直接红。
+        _hb = ep_obj.get("hookBeat")
+        if (isinstance(_hb, list) and len(_hb) == 2
+                and isinstance(_hb[0], str) and _hb[0].strip()):
+            _sid = _hb[0].strip()
+            _pos = _hb[1] if isinstance(_hb[1], int) else (
+                int(_hb[1]) if str(_hb[1]).isdigit() else 1)
+            for _i, _sc in enumerate(clean_scenes, 1):
+                if str(_sc.get("sceneId") or "") == _sid:
+                    ep_obj["hookBeat"] = [_i, max(1, _pos)]
+                    break
+            else:
+                ep_obj["hookBeat"] = [1, 1]
+        if not (isinstance(ep_obj.get("hookBeat"), list) and len(ep_obj["hookBeat"]) == 2
+                and all(isinstance(x, int) and x >= 1 for x in ep_obj["hookBeat"])):
+            ep_obj["hookBeat"] = [1, 1]
         return ep_obj
 
     def _fallback_episode(eo, ep_no):
@@ -630,32 +737,92 @@ def _generate_script_agnes(outline_file, script_file, cfg, spec, should_stop=Non
     _log_lock = threading.Lock()
 
     def _log(msg):
+        # 同时写进程 stderr 与任务 run.log：前者给控制台看，后者让报告页/日志页
+        # 能查到「哪一集失败、为什么失败」——以前只写 stderr，run.log 里搜不到
+        # 任何 script-gen 行，失败原因在事后完全不可见。
         with _log_lock:
             sys.stderr.write(msg + "\n")
+            try:
+                sys.stderr.flush()
+            except Exception:
+                pass
+        try:
+            from job_runtime import runlog_line as _rl
+            _rl(_current_job_id(), msg)
+        except Exception:
+            pass
 
-    def _gen_one(ep_no):
-        """单集 worker：只碰局部变量，不写文件 / 不改 steps / 不调通知。"""
+    def _dump_fail(ep_no, attempt, content, err):
+        """失败时把 LLM 原始正文落盘到 <run>/staging/。
+
+        为什么必须留原文：坏 JSON 事后无从查证——错误信息只有「正文 4172 字」，
+        看不出到底是少一个逗号、字符串里有未转义引号，还是被 max_tokens 截断。
+        有了原文才能精确定位（2026-11-17 实测：第 8 集连续 5 次「JSON 不可用」，
+        就是靠原文才发现「内容其实完整、只是整体语法坏掉」，才有了抢救器）。
+        """
+        try:
+            _d = Path(script_file).parent.parent / "staging"
+            _d.mkdir(parents=True, exist_ok=True)
+            (_d / ("script-fail-ep%02d-attempt%d.txt" % (int(ep_no), int(attempt)))).write_text(
+                ("[err] %s\n[chars] %d\n\n" % (err, len((content or "").strip())))
+                + (content or ""), encoding="utf-8")
+        except Exception:
+            pass
+
+    def _gen_one(ep_no, rounds=3, min_beats=None, max_tokens=8192, extra_note=""):
+        """单集 worker：只碰局部变量，不写文件 / 不改 steps / 不调通知。
+
+        rounds/min_beats：第 2 轮起放宽节拍下限（rounds>1 时用 min_beats），
+        给「模型这一集写得偏短但结构完整」的集第二次机会——以前 3 次用同一个
+        严格下限，模型连续写短就被判截断，整集直接退化成骨架顶替。
+        max_tokens/extra_note：抢救轮用更大的输出预算 + 更强的「只输出 JSON」约束，
+        专治「content 为空 / 返回非 JSON 文本」这类集（实测第 6、8 集）。
+        """
         eo = out_eps.get(ep_no) or {}
         prompt = _build_prompt(ep_no, eo)
+        if extra_note:
+            prompt = prompt + "\n\n" + extra_note
         ep_obj, last_err = None, ""
-        for attempt in range(3):
+        floor = _min_beats if min_beats is None else min_beats
+        for attempt in range(rounds):
+            content = ""
             try:
-                content = _llm_chat(prompt, cfg, spec, max_tokens=8192)
+                content = _llm_chat(prompt, cfg, spec, max_tokens=max_tokens)
                 ep_obj = _clean_episode(_pick_episode(_repair_json(content)), ep_no)
+                if not ep_obj:
+                    # 整体 JSON 语法坏掉（少逗号 / 未转义引号 / 中间截断），
+                    # 但里面往往嵌着几个**完整可解析的场次**——整份丢弃太浪费。
+                    # 实测《门没锁》第 8 集连续 5 次「JSON 不可用（正文 4172 字）」，
+                    # 整集退化成 4 拍骨架（估 10s，目标 90s），时长门必然红。
+                    # 这里把坏文本里能单独解析出来的场次捡回来，凑够就当成功。
+                    _rescued = rescue_scenes_from_broken_json(content)
+                    if _rescued:
+                        _ep = _clean_episode({"ep": ep_no, "scenes": _rescued}, ep_no)
+                        if _ep:
+                            ep_obj = _ep
+                            _log(f"[script-gen] 第 {ep_no} 集：整体 JSON 坏了，"
+                                 f"从坏文本里抢救回 {len(_rescued)} 个场次")
+                            _dump_fail(ep_no, attempt + 1, content,
+                                       "整体 JSON 语法坏掉，已抢救出场次（原文留档）")
                 if ep_obj:
                     # 救回来的残缺集：输出没以 }/] 收尾且节拍数远低于下限 → 重试
                     _beats = sum(len(s.get("flow") or []) for s in ep_obj["scenes"])
                     _tail = (content or "").strip().rstrip("`").rstrip()
-                    if not _tail.endswith(("}", "]")) and _beats < _min_beats:
+                    if not _tail.endswith(("}", "]")) and _beats < floor:
                         ep_obj = None
-                        last_err = f"疑似被截断（仅 {_beats} 拍 < {_min_beats}），重试"
+                        last_err = f"疑似被截断（仅 {_beats} 拍 < {floor}），重试"
                 if ep_obj:
                     break
-                last_err = last_err or f"JSON 不可用（前120字符: {content[:120]}）"
+                # 记录正文长度：空正文（0 字）与「返回了非 JSON 文本」是两种病，
+                # 以前都报「JSON 不可用」看不出区别。
+                _clen = len((content or "").strip())
+                last_err = last_err or (f"JSON 不可用（正文 {_clen} 字，前120字符: {content[:120]}）"
+                                        if _clen else "JSON 不可用（正文为空，模型未产出内容）")
             except Exception as e:
                 last_err = str(e)[:160]
+            _dump_fail(ep_no, attempt + 1, content, last_err)
             _log(f"[script-gen] 第 {ep_no} 集第 {attempt + 1} 次失败: {last_err}")
-            if attempt < 2:
+            if attempt < rounds - 1:
                 time.sleep(3 * (attempt + 1))
         return ep_obj, last_err
 
@@ -669,11 +836,39 @@ def _generate_script_agnes(outline_file, script_file, cfg, spec, should_stop=Non
     episodes_out = []
     failed = []
     last_err = ""
+    fail_reasons = []          # 每集失败的真实原因（原来只有一句「生成失败」，查不到为什么）
+    _results = {}
     for ep_no, r in zip(ep_numbers, _res):
         if r is None:
             ep_obj, err = None, "并发调度异常（worker 抛错或取消未提交）"
         else:
             ep_obj, err = r
+        _results[ep_no] = (ep_obj, err)
+
+    # ── 抢救轮（2026-11-17 新增）──────────────────────────────────
+    # 主轮每集已试 3 次；仍失败的集再给一轮机会，同时改三件事：
+    #   ① 放宽节拍下限（模型有时只是这一集写得偏短，结构完整但拍数不够，
+    #      用同一个严格下限连判 3 次截断 → 整集退化成 4 拍骨架）；
+    #   ② max_tokens 翻倍（8192 → 16384）：正文被 max_tokens 截断时内容不完整；
+    #   ③ 追加「只输出 JSON」的硬约束：模型有时先写一段说明再写 JSON，
+    #      或只输出 reasoning 文本 → 前面都判「JSON 不可用」。
+    _still_bad = [e for e in ep_numbers if not (_results.get(e) or (None, ""))[0]]
+    if _still_bad:
+        _log(f"[script-gen] 抢救轮：{len(_still_bad)} 集主轮失败，放宽节拍下限 + 加大输出预算再试")
+        _rescue_note = ("【输出要求】只输出一个 JSON 对象，不要任何解释、前言、注释或 Markdown 围栏。"
+                        "第一个字符必须是 {，最后一个字符必须是 }。")
+        _rescue = parallel_map(_still_bad,
+                               lambda n: _gen_one(n, rounds=2,
+                                                   min_beats=max(4, int(_min_beats * 0.6)),
+                                                   max_tokens=16384, extra_note=_rescue_note),
+                               _conc, should_stop=should_stop)
+        for ep_no, r in zip(_still_bad, _rescue):
+            if r and r[0]:
+                _results[ep_no] = (r[0], r[1])
+                _log(f"[script-gen] 第 {ep_no}/{total} 集 ✓（抢救轮成功，{len(r[0]['scenes'])} 场）")
+
+    for ep_no in ep_numbers:
+        ep_obj, err = _results.get(ep_no) or (None, "")
         if ep_obj:
             episodes_out.append(ep_obj)
             _log(f"[script-gen] 第 {ep_no}/{total} 集 ✓（{len(ep_obj['scenes'])} 场）")
@@ -681,6 +876,7 @@ def _generate_script_agnes(outline_file, script_file, cfg, spec, should_stop=Non
             failed.append(ep_no)
             episodes_out.append(_fallback_episode(out_eps.get(ep_no) or {}, ep_no))
             last_err = err or last_err
+            fail_reasons.append(f"第 {ep_no} 集：{err}")
             _log(f"[script-gen] 第 {ep_no}/{total} 集 ✗ 用骨架顶替: {err}")
 
     script = {
@@ -699,7 +895,10 @@ def _generate_script_agnes(outline_file, script_file, cfg, spec, should_stop=Non
     if failed and len(failed) == total:
         return False, f"全部 {total} 集 LLM 生成失败：{last_err}"
     if failed:
-        return True, f"第 {'、'.join(map(str, failed))} 集生成失败，已用骨架顶替"
+        # 带上每集的真实失败原因：原来只说「生成失败，已用骨架顶替」，
+        # 事后完全查不到是超时、截断还是 JSON 不可用。
+        return True, (f"第 {'、'.join(map(str, failed))} 集生成失败，已用骨架顶替"
+                      f"（{'; '.join(fail_reasons)}）")
     return True, None
 
 
@@ -1305,7 +1504,7 @@ def _gen_mob_members(cast_dir, char_name, asset_path, mjs, agnes_pool, env, run_
             notify()
             return
         try:
-            sheet_path.unlink()
+            _safe_unlink(sheet_path)
             steps.append({"name": f"⑥mob-{char_name}", "status": "ok",
                           "stdout": ("旧成员表为空白灰格（未拿到成员图），作废并重拼"
                                      if not _valid else f"人数由 {_old_n} 改为 {n}，旧成员表作废并重拼")})
@@ -1374,10 +1573,7 @@ def _gen_mob_members(cast_dir, char_name, asset_path, mjs, agnes_pool, env, run_
         if made == 0:
             # 一张都没拿到：绝不生成/登记「六个灰格」的假成功表（历史事故根因）。
             # 清掉可能已存在的坏表与 mob-sheet 视图，让下游回退 front-full 并明确告警。
-            try:
-                sheet_path.unlink()
-            except Exception:
-                pass
+            _safe_unlink(sheet_path)
             try:
                 _a = json.loads(Path(asset_path).read_text(encoding="utf-8"))
                 _v = _a.setdefault("outfits", {}).setdefault("default", {}).setdefault("views", {})
@@ -1418,10 +1614,7 @@ def _gen_mob_members(cast_dir, char_name, asset_path, mjs, agnes_pool, env, run_
             return
         # 4) 合成成功：删除独立成员图，只保留合成表，最小化体积与参考图数量
         for mp in member_paths:
-            try:
-                mp.unlink()
-            except Exception:
-                pass
+            _safe_unlink(mp)
         asset2 = json.loads(Path(asset_path).read_text(encoding="utf-8"))
         views = asset2.setdefault("outfits", {}).setdefault("default", {}).setdefault("views", {})
         # 清掉旧版遗留的 member-* 视图：分图已删，留着会变成悬空引用，
@@ -1444,7 +1637,12 @@ def _gen_mob_members(cast_dir, char_name, asset_path, mjs, agnes_pool, env, run_
                       "stdout": f"群体成员合并为单张参考图 mob-sheet（{made}/{n} 张各异面孔，仅占 1 张参考图额度）"})
         notify()
     finally:
-        _shutil.rmtree(tmp_root, ignore_errors=True)
+        try:
+            _shutil.rmtree(tmp_root, ignore_errors=True)
+        except SystemExit:
+            # safe-delete 守卫的 SystemExit 不是 OSError，ignore_errors 挡不住；
+            # 漏过去会杀掉整个 job 线程。临时目录删不掉就留着。
+            pass
 
 
 # 结构化原文线索：大纲 characters[].from 常直接写「女主 / 男主」，这是最高优先级信号，
@@ -2599,7 +2797,10 @@ def _trim_script_agnes(script_file, problems, cfg, spec):
     need_lines = []
     for p in problems:
         ep_no = int(p['ep'])
-        ask = int(round(float(p['over']) / 2.5 * 1.5)) + 1
+        # 至少删 1 拍：只超 0.8 秒时 round(0.8/2.5*1.5)+1 会算出 0 拍，
+        # 结果这一集整轮都不进裁剪 → 报「没有可删的节拍」（实测第 4 轮第 9 集）。
+        # 一拍动作 ≈ 2.5 秒，删 1 拍就能把这点超标抹平（合并后复检会兜住删过头的情形）。
+        ask = max(1, int(round(float(p['over']) / 2.5 * 1.5)) + 1)
         tgt_ep = next((e for e in (script.get("episodes") or []) if int(e.get("ep", -1)) == ep_no), None)
         k = ask
         if tgt_ep is not None:
@@ -2668,12 +2869,19 @@ def _trim_script_agnes(script_file, problems, cfg, spec):
         return False, str(e)[:300]
 
     rm = _loads_llm(content)
-    if not isinstance(rm, dict):
-        return False, f"裁剪 JSON 解析失败（原文前120字符: {str(content)[:120]}）"
-
     items = rm.get("remove") if isinstance(rm, dict) else None
     if not isinstance(items, list) or not items:
-        return False, "裁剪返回为空或格式不对"
+        # 解析失败 / 返回格式不对 → **不直接放弃**，走下面的确定性回退：
+        # 本地自己按「离钩子最远、离末拍最远」倒序挑可删的动作拍。
+        # 以前这里直接 return False → 裁剪端整轮空转 → 报「没有可删的节拍」，
+        # 超时长永远修不掉（实测第 2 轮裁剪 JSON 解析失败就卡死在那）。
+        # 只记一条提示，最终成败由回退的结果决定。
+        items = []
+        _parse_note = ("裁剪 JSON 解析失败，已改用本地确定性回退挑选可删节拍"
+                       if not isinstance(rm, dict)
+                       else "裁剪返回为空或格式不对，已改用本地确定性回退")
+    else:
+        _parse_note = ""
 
     removed = 0
     removed_by_ep = {}
@@ -2746,13 +2954,93 @@ def _trim_script_agnes(script_file, problems, cfg, spec):
                 continue
             drop.add(i)
         if not drop:
-            continue
+            # ── 确定性回退（2026-11-17 新增）────────────────────────
+            # 模型给的下标可能全落在保护位（首拍/末拍/钩子拍/台词拍），
+            # 或模型压根没给这一集 → 直接放弃的话，超时长就永远修不掉
+            #（实测第 4 轮：第 9 集只超 0.8 秒，模型给的下标全被保护位过滤，
+            #   裁剪端报「没有可删的节拍」，最后靠 fix-gates 硬删才收尾）。
+            # 这里本地自己挑：按「离钩子最远、离末拍最远」倒序找可删的动作拍，
+            # 只删动作拍、跳过所有保护位，且删后该场仍留 ≥1 个动作拍。
+            # ⚠️ 只在本集模型一拍拍都没删掉时才补，且数量受本集配额约束——
+            #    否则模型只给了 3 拍、我们又补删 5 拍，会把本集删过头。
+            if ep_no in removed_by_ep:
+                continue                  # 模型已对本集动过手 → 不补删
+            for j in range(len(flow) - 1, 0, -1):
+                if len(drop) >= room:
+                    break
+                if j == len(flow) - 1 and is_last_scene:
+                    continue          # 末拍是悬念收尾
+                if scene_1based == hook_scene_1based and j == hook_beat_0based:
+                    continue          # 钩子认领拍
+                bb = flow[j]
+                if not (isinstance(bb.get("action"), str) and not isinstance(bb.get("line"), str)):
+                    continue          # 只删纯动作拍
+                if action_n - len(drop) < 1:
+                    continue
+                drop.add(j)
+            if not drop:
+                continue
         tgt_scene["flow"] = [b for i, b in enumerate(flow) if i not in drop]
         removed += len(drop)
         removed_by_ep[ep_no] = removed_by_ep.get(ep_no, 0) + len(drop)
 
+    # ── 集级回退（2026-11-17 新增）────────────────────────────────
+    # 模型可能压根没提某个超标集（只列了别的集、或返回的 ep 不在配额里）。
+    # 那些集本地自己找可删拍：跨所有场按「离末拍最远、离钩子最远」倒序挑，
+    # 跳过全部保护位（首拍/末拍/钩子拍/台词拍），只删纯动作拍。
+    # ⚠️ 只在模型对该集「一拍拍都没删」时才补（removed_by_ep 里没有它）。
+    #    模型已经删过的集不再补删——否则模型给 3 拍、我们又补 5 拍，会删过头。
+    for ep_no, quota_k in quota.items():
+        if ep_no in removed_by_ep:
+            continue                      # 模型已对本集动过手 → 不补删
+        if removed_by_ep.get(ep_no, 0) >= quota_k:
+            continue
+        tgt_ep = next((e for e in (script.get("episodes") or []) if int(e.get("ep", -1)) == ep_no), None)
+        if tgt_ep is None:
+            continue
+        scenes = tgt_ep.get("scenes") or []
+        hb = tgt_ep.get("hookBeat") if isinstance(tgt_ep.get("hookBeat"), list) else None
+        hook_scene_1based = hb[0] if hb and len(hb) >= 2 else None
+        hook_beat_0based = (hb[1] - 1) if hb and len(hb) >= 2 else None
+        room = max(0, quota_k - removed_by_ep.get(ep_no, 0))
+        if room <= 0:
+            continue
+        if ep_no not in snap:
+            snap[ep_no] = [[json.loads(json.dumps(b)) for b in (sc.get("flow") or [])]
+                           for sc in scenes]
+        for si in range(len(scenes) - 1, -1, -1):
+            if removed_by_ep.get(ep_no, 0) >= quota_k:
+                break
+            sc = scenes[si]
+            flow = sc.get("flow")
+            if not isinstance(flow, list) or len(flow) <= 2:
+                continue
+            is_last_scene = sc is scenes[-1]
+            scene_1based = si + 1
+            action_n = sum(1 for b in flow if isinstance(b.get("action"), str) and not isinstance(b.get("line"), str))
+            drop = set()
+            for j in range(len(flow) - 1, 0, -1):
+                if len(drop) >= room:
+                    break
+                if j == len(flow) - 1 and is_last_scene:
+                    continue
+                if scene_1based == hook_scene_1based and j == hook_beat_0based:
+                    continue
+                bb = flow[j]
+                if not (isinstance(bb.get("action"), str) and not isinstance(bb.get("line"), str)):
+                    continue
+                if action_n - len(drop) < 1:
+                    continue
+                drop.add(j)
+            if not drop:
+                continue
+            sc["flow"] = [b for i, b in enumerate(flow) if i not in drop]
+            removed += len(drop)
+            removed_by_ep[ep_no] = removed_by_ep.get(ep_no, 0) + len(drop)
+
     if not removed:
-        return False, "没有可删的节拍（下标对不上／不在超标集／都在保护位或超本集上限）"
+        return False, ("没有可删的节拍（下标对不上／不在超标集／都在保护位或超本集上限）"
+                       + ("；" + _parse_note if _parse_note else ""))
 
     # ── 合并后复检（2026-11-17 新增护栏）────────────────────────────
     # 配额只是「请求模型删多少」，模型实际删多少、删哪些场，全不可控。
@@ -2775,9 +3063,58 @@ def _trim_script_agnes(script_file, problems, cfg, spec):
 
     _sync_scene_characters(script)
     Path(script_file).write_text(json.dumps(script, ensure_ascii=False, indent=2), encoding="utf-8")
+    _note = ("；" + _parse_note) if _parse_note else ""
     if rolled_back:
-        return True, f"删除 {removed} 个节拍；{'；'.join(rolled_back)}"
-    return True, f"删除 {removed} 个节拍"
+        return True, f"删除 {removed} 个节拍；{'；'.join(rolled_back)}{_note}"
+    return True, f"删除 {removed} 个节拍{_note}"
+
+
+def _split_mixed_beats(script):
+    """把「动作 + 台词」同拍拆成两拍（schema：action 与 line 二选一）。
+
+    模型偶尔把画面动作和人物台词塞进同一拍（{"action": ..., "speaker": ..., "line": ...}）。
+    下游只认「动作拍」或「台词拍」两种节拍，同拍会同时触发：
+      · validate 报「有节拍既不是动作也不是台词」；
+      · 估时算不准（动作拍按 2.5s 定额，台词按字数 ÷ 4.5，混在一拍里无法拆算）。
+    确定性修法：动作拍在前、台词拍紧随其后（台词紧贴触发它的动作，语义不变）。
+    返回拆开的拍数。"""
+    split = 0
+    for ep in script.get("episodes") or []:
+        hb = ep.get("hookBeat")
+        hb_scene = hb[0] if isinstance(hb, list) and len(hb) == 2 and isinstance(hb[0], int) else None
+        hb_beat = hb[1] if isinstance(hb, list) and len(hb) == 2 and isinstance(hb[1], int) else None
+        for sc_idx, sc in enumerate(ep.get("scenes") or []):
+            flow = sc.get("flow")
+            if not isinstance(flow, list):
+                continue
+            new_flow = []
+            scene_split_before = 0   # 本场在钩子拍之前新增了几拍（钩子拍号要顺延）
+            for beat in flow:
+                if not isinstance(beat, dict):
+                    new_flow.append(beat)
+                    continue
+                act = beat.get("action")
+                ln = beat.get("line")
+                if isinstance(act, str) and act.strip() and isinstance(ln, str) and ln.strip():
+                    ab = {k: v for k, v in beat.items() if k not in ("line", "speaker")}
+                    lb = {"speaker": beat.get("speaker"), "line": ln}
+                    if beat.get("delivery"):
+                        lb["delivery"] = beat.get("delivery")
+                    new_flow.append(ab)
+                    new_flow.append(lb)
+                    split += 1
+                    if hb_scene == sc_idx + 1 and hb_beat is not None \
+                            and len(new_flow) - 2 < hb_beat <= len(new_flow) - 1:
+                        # 钩子认领的正是这一拍 → 它现在占两拍，钩子拍号 +1
+                        scene_split_before += 1
+                    continue
+                new_flow.append(beat)
+            if len(new_flow) != len(flow):
+                sc["flow"] = new_flow
+                if hb_scene == sc_idx + 1 and hb_beat is not None and scene_split_before:
+                    ep["hookBeat"] = [hb_scene, hb_beat + scene_split_before]
+                    hb_beat += scene_split_before
+    return split
 
 
 def _sync_scene_characters(script):
@@ -2826,6 +3163,24 @@ def _fix_script_gates(script, outline_file=None, art_file=None):
     n = _sync_scene_characters(script)
     if n:
         msgs.append(f"补齐 {n} 处「说话人不在本场人物里」")
+    # action+line 同拍 → 拆成「动作拍 + 台词拍」两拍（schema 要求二选一）
+    n = _split_mixed_beats(script)
+    if n:
+        msgs.append(f"拆开 {n} 处「动作与台词同拍」")
+    # 纯对白场补动作拍（has-action 门修复端）：校验前 / 各中间步骤后都要跑——
+    # fix-lines、裁剪、补拍、fix-gates 都可能把某场唯一的动作拍删掉，
+    # 只在生成阶段（_clean_episode）补一次不够，最终脚本仍会红。
+    _na = 0
+    for _ep in (script.get("episodes") or []):
+        for _sc in (_ep.get("scenes") or []):
+            _fl = _sc.get("flow")
+            if isinstance(_fl, list) and _fl:
+                _before = len(_fl)
+                ensure_scene_action(_fl)
+                if len(_fl) > _before:
+                    _na += 1
+    if _na:
+        msgs.append(f"给 {_na} 个纯对白场补了动作拍")
     # 大纲 / 美术设定（用于跨文件对账，缺失则跳过相应项）
     outline = None
     art = None
@@ -2861,6 +3216,11 @@ def _fix_script_gates(script, outline_file=None, art_file=None):
     # 角色引用对账大纲
     if outline:
         cast_ids = {c.get("id") for c in (outline.get("characters") or []) if c.get("id")}
+        # 角色 id → 名字：判断「中间是否换人」要用（动作描述里写的是名字不是 id）
+        _names = {}
+        for _c in (outline.get("characters") or []):
+            if _c.get("id"):
+                _names[_c["id"]] = (_c.get("name") or "")
         for ep in episodes:
             for sc in (ep.get("scenes") or []):
                 chars = sc.get("characters") or []
@@ -2869,13 +3229,57 @@ def _fix_script_gates(script, outline_file=None, art_file=None):
                     dropped = sorted(set(chars) - cast_ids)
                     sc["characters"] = kept
                     msgs.append(f"第 {ep.get('ep')} 集 {sc.get('sceneId')} 角色对账：移除未登记角色 {dropped}")
-                for b in (sc.get("flow") or []):
+                # 说话人对账：
+                # ① 非登记角色 → 画外音 VO（原有行为）
+                # ② **speaker 缺失 / null**（模型漏填）→ 确定性补，不让台词悬空：
+                #    同场上一句有说话人的台词拍（且中间没出现别的角色名）→ 按它推定；
+                #    本场只有一个角色 → 该角色；都推不出 → 画外音 VO（不猜具体是谁）。
+                #    实测《门没锁》第 3 集（坏 JSON 抢救产物）有 2 拍 `{"speaker": null, "line": …}`
+                #    → validate 报「有台词缺 speaker」+「null 不在本场人物里」。
+                _flow = sc.get("flow") or []
+                _prev_sp = None
+                _prev_i = -1
+                for _bi, b in enumerate(_flow):
                     if not isinstance(b, dict):
                         continue
                     sp = b.get("speaker")
                     if sp and sp not in cast_ids and sp != "VO":
                         b["speaker"] = "VO"
                         msgs.append(f"第 {ep.get('ep')} 集 {sc.get('sceneId')} 说话人「{sp}」非登记角色→画外音")
+                        sp = "VO"
+                    _is_line = isinstance(b.get("line"), str) and bool(b.get("line", "").strip())
+                    if not sp and _is_line:
+                        cand = None
+                        how = ""
+                        if _prev_sp:
+                            blocked = False
+                            for _k in range(_prev_i + 1, _bi):
+                                _a = str((_flow[_k] or {}).get("action") or "")
+                                for _cid, _nm in _names.items():
+                                    if _cid == _prev_sp or not _nm or len(_nm) < 2:
+                                        continue
+                                    if _nm in _a:
+                                        blocked = True
+                                        break
+                                if blocked:
+                                    break
+                            if not blocked:
+                                cand = _prev_sp
+                                how = "按上一句台词的说话人推定"
+                        if not cand:
+                            _sc_chars = [x for x in (sc.get("characters") or []) if x in cast_ids]
+                            if len(_sc_chars) == 1:
+                                cand = _sc_chars[0]
+                                how = "场景唯一角色"
+                        if not cand:
+                            cand = "VO"
+                            how = "认不出说话人→画外音"
+                        b["speaker"] = cand
+                        sp = cand
+                        msgs.append(f"第 {ep.get('ep')} 集 {sc.get('sceneId')} 台词缺说话人→{cand}（{how}）")
+                    if sp and _is_line:
+                        _prev_sp = sp
+                        _prev_i = _bi
 
     # 场景/光照/道具对账美术
     if art:
@@ -3012,7 +3416,7 @@ def _extend_script_agnes(script_file, problems, cfg, spec):
       "sceneIndex": 1,
       "sceneId": "S01",
       "flow": [
-        {{"action": "叙述体画面描述，一拍一件事，不许出现引号台词"}},
+        {{"action": "叙述体画面描述，一拍一件事，人物台词不许用引号（画面里写着的字可以用：纸上写的字、屏幕字幕、招牌）"}},
         {{"speaker": "C01", "line": "台词本体，单句≤35字", "delivery": "表演提示（可省略）"}}
       ]
     }}

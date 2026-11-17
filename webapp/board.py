@@ -28,6 +28,7 @@ from app_state import NODE, PROJECT_ROOT, SCRIPTS_DIR, SKILLS_DIR, JOBS_DIR
 from text_utils import _loads_llm
 from llm import _llm_chat, llm_concurrency, parallel_map
 from qc_loop import parse_qc_results, pick_first_frame
+from runlock import _safe_unlink
 
 # grade_concat 在 scripts/ 下；server.py 启动时插过，独立 import 时这里补上。
 if str(SCRIPTS_DIR) not in sys.path:
@@ -594,10 +595,7 @@ def _refresh_board_blocking_from_staging(board_file, staging_file, script_file,
                     sc["blocking"] = blk
                     n += 1
         board_path.write_text(json.dumps(real, ensure_ascii=False, indent=2), encoding="utf-8")
-        try:
-            tmp.unlink()
-        except Exception:
-            pass
+        _safe_unlink(tmp)
         steps[-1]["status"] = "ok"
         steps[-1]["stdout"] = f"已刷新 {n} 个场景的开场走位句"
     except Exception as e:

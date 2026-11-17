@@ -195,6 +195,67 @@ def _try_parse_json(text):
     return None
 
 
+def _escape_inner_quotes(text):
+    """把 JSON 字符串里**未转义**的英文双引号补上反斜杠。
+
+    这是 LLM 输出 JSON 的头号坏法（实测《门没锁》第 5 集，2026-11-18）：
+    `"cliff": "陆沉问出"他是不是左撇子"，话未落…"` —— 模型在中文句子内部直接
+    用了英文双引号且没转义 → 整份 JSON 语法坏掉 → `_repair_json` 的
+    围栏/注释/尾逗号/全角/括号对齐**全都救不回**（连括号配对都会被带偏），
+    只能退到「抢救场次」；而抢救用同一套引号边界判断，同样被带偏，
+    结果 3 个场次只救回 1 个 → 整集判「疑似被截断」→ 反复重试 → 骨架顶替。
+
+    判据：字符串内遇到 `"` 时，看它后面（跳过空白）是不是 JSON 里「字符串该结束」
+    的位置（, } ] : 或文本结尾）——不是就说明这是**内容里**的引号，按内容处理：
+
+      "他问："谁走了？""   → 内层两个引号后面都不是 ,}] ： → 转义；最后那个后面是 } → 收尾
+      "key": "value"       → key 的引号后面是 : → 收尾；value 的后面是 , 或 } → 收尾
+
+    对**合法 JSON 是恒等变换**（每个未转义的 `"` 后面必然是 ,}] : 或结尾）。
+    """
+    s = str(text or "")
+    if '"' not in s:
+        return s
+    out = []
+    in_str = False
+    esc = False
+    i = 0
+    n = len(s)
+    while i < n:
+        ch = s[i]
+        if in_str:
+            if esc:
+                out.append(ch)
+                esc = False
+                i += 1
+                continue
+            if ch == "\\":
+                out.append(ch)
+                esc = True
+                i += 1
+                continue
+            if ch == '"':
+                j = i + 1
+                while j < n and s[j] in " \t\r\n":
+                    j += 1
+                nxt = s[j] if j < n else ""
+                if nxt in (",", "}", "]", ":", ""):
+                    in_str = False
+                    out.append(ch)
+                else:
+                    out.append('\\"')   # 内容里的引号 → 转义
+                i += 1
+                continue
+            out.append(ch)
+            i += 1
+            continue
+        if ch == '"':
+            in_str = True
+        out.append(ch)
+        i += 1
+    return "".join(out)
+
+
 def _repair_json(text):
     """修复 LLM 输出的常见 JSON 错误，并尽力从截断/损坏的输出中恢复。"""
     if not text or not text.strip():
@@ -210,6 +271,9 @@ def _repair_json(text):
     # 修复尾逗号（,} 或 ,]）
     text = re.sub(r',\s*}', '}', text)
     text = re.sub(r',\s*]', ']', text)
+    # ★ 转义「内容里的英文双引号」（2026-11-18）——必须放在所有解析尝试之前：
+    # 不先修好引号边界，下面的括号配对、引号内标点判断全都会被带偏。
+    text = _escape_inner_quotes(text)
     # 尝试直接解析（含全角/中文引号/裸换行的兜底规范化）
     parsed = _try_parse_json(text)
     if parsed is not None:
@@ -217,7 +281,17 @@ def _repair_json(text):
     # 后续所有兜底都基于规范化文本：全角大括号/方括号若不在这一步统一，
     # 下面的 find('{') 会找不到起点，整份大纲直接判废。
     text = _normalize_llm_json(text)
-    # 尝试提取第一个 { 或 [ 开始的 JSON 块（跳过模型写的前后缀文字）
+    # 提取第一个**括号配对完整**的 JSON 块（比 rfind 准）：
+    # 模型常在 JSON 后面追加「**自检：**…」清单，rfind('}') 会把清单里的
+    # 闭合符当结尾；括号配对只认 JSON 自己那一段。
+    start = text.find('{')
+    if start != -1:
+        frag = _balanced_json_slice(text, start)
+        if frag:
+            parsed = _try_parse_json(frag)
+            if parsed is not None:
+                return parsed
+    # 提取第一个 { 或 [ 开始的 JSON 块（跳过模型写的前后缀文字）
     for start_char, end_char in [('{', '}'), ('[', ']')]:
         start = text.find(start_char)
         if start == -1:
@@ -229,6 +303,135 @@ def _repair_json(text):
                 return parsed
     # 截断/损坏恢复：尽力补闭合引号与括号
     return _rescue_truncated_json(text)
+
+
+# 场次对象起始位置：容忍 '{ "sceneId": ...' 这种带空格的写法
+_SCENE_OBJ_RE = re.compile(r'\{\s*"sceneId"\s*:')
+
+
+def _balanced_json_slice(text, start):
+    """从 text[start]（应为 '{'）起按括号配对截出一个完整片段。
+
+    跟踪字符串/转义状态，避免字符串里的 '{' '}' 干扰配对。
+    截不到完整闭合时返回 None。
+    """
+    if start >= len(text) or text[start] != "{":
+        return None
+    depth = 0
+    in_str = False
+    esc = False
+    for i in range(start, len(text)):
+        ch = text[i]
+        if in_str:
+            if esc:
+                esc = False
+            elif ch == "\\":
+                esc = True
+            elif ch == '"':
+                in_str = False
+            continue
+        if ch == '"':
+            in_str = True
+        elif ch == "{":
+            depth += 1
+        elif ch == "}":
+            depth -= 1
+            if depth == 0:
+                return text[start:i + 1]
+    return None
+
+
+def rescue_scenes_from_broken_json(text):
+    """从「整体语法坏掉」的 LLM JSON 里抢救出还能解析的场景对象。
+
+    背景（2026-11-17）：《门没锁》第 8 集连续 5 次生成失败，原因都是
+    「JSON 不可用（正文 4172 字）」——模型**确实产出了内容**，只是整体语法坏掉
+    （少一个逗号 / 字符串里有未转义引号 / 中间某处截断），
+    _repair_json 的围栏/注释/尾逗号/全角/尾部补齐都救不回，
+    于是整集退化成 4 拍骨架（估 10s，目标 90s），时长门必然红。
+
+    但坏掉的 JSON 里往往**嵌着几个完整可解析的场次对象**，只差最外层一点东西。
+    整份丢弃太浪费 —— 这里逐个定位 '{"sceneId"' 开头的对象，
+    按括号配对截出候选片段再单独解析，能救回来的场次就救回来。
+
+    返回 list[dict]（每个至少含 sceneId）；一个都救不回来时返回 []。
+    """
+    if not text or not isinstance(text, str):
+        return []
+    # 先把内容里的未转义引号转义掉（2026-11-18）：不修的话括号配对会被带偏，
+    # 3 个场次只救回 1 个（实测《门没锁》第 5 集）。
+    text = _escape_inner_quotes(text)
+    out = []
+    seen = set()
+    idx = 0
+    while True:
+        # 用正则定位而不是 find('{"sceneId"') —— 模型常写成 '{ "sceneId": ...'
+        # （左花括号后有空格），硬找会整段漏掉。
+        m = _SCENE_OBJ_RE.search(text, idx)
+        if not m:
+            break
+        idx = m.start()
+        frag = _balanced_json_slice(text, idx)
+        if frag:
+            try:
+                obj = json.loads(frag)
+            except Exception:
+                obj = None
+            if isinstance(obj, dict) and obj.get("sceneId"):
+                # 去重键必须含 flow 内容，不能只用 (sceneId, 拍数) ——
+                # 同一场被切成多段时各段拍数可能相同，只看拍数会把不同片段误判成重复而丢掉。
+                key = (obj.get("sceneId"),
+                       json.dumps(obj.get("flow") or [], ensure_ascii=False, sort_keys=True))
+                if key not in seen:
+                    seen.add(key)
+                    out.append(obj)
+        idx += 1
+    return _merge_same_scene(out)
+
+
+def _merge_same_scene(scenes):
+    """把同名 sceneId 的片段合并成一场（按首次出现顺序，flow 顺次拼接）。
+
+    为什么必须合：坏 JSON 里往往同一场被切成了好几段
+    （「{"sceneId":"S01", ...}」出现十几次），直接当独立场次会让一集变成 33 场 ——
+    实测《门没锁》第 5 集就是这样，下游美术锚点、时长估时全乱。
+    同名合并后语义才对：它本来就是同一场，只是被坏 JSON 切碎了。
+
+    去重：同一场里完全相同的 flow 项（JSON 序列化后一致）只保留第一次 ——
+    坏 JSON 常把同一段重复输出。
+    """
+    order = []
+    merged = {}
+    for sc in scenes or []:
+        if not isinstance(sc, dict):
+            continue
+        sid = str(sc.get("sceneId") or "").strip()
+        if not sid:
+            continue
+        if sid not in merged:
+            merged[sid] = dict(sc)
+            merged[sid]["flow"] = []
+            order.append(sid)
+        tgt = merged[sid]
+        seen_flow = {json.dumps(b, ensure_ascii=False, sort_keys=True)
+                     for b in (tgt.get("flow") or [])}
+        for b in (sc.get("flow") or []):
+            if not isinstance(b, dict):
+                continue
+            key = json.dumps(b, ensure_ascii=False, sort_keys=True)
+            if key in seen_flow:
+                continue
+            seen_flow.add(key)
+            tgt["flow"].append(b)
+        # 角色/光照等 scene 级字段：取第一个非空值，不覆盖已有的
+        for k, v in sc.items():
+            if k in ("sceneId", "flow"):
+                continue
+            if v in (None, "", [], {}):
+                continue
+            if k not in tgt or tgt.get(k) in (None, "", [], {}):
+                tgt[k] = v
+    return [merged[sid] for sid in order]
 
 
 def _loads_llm(content):

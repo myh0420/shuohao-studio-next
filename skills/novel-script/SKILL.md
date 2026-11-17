@@ -102,6 +102,21 @@ node {baseDir}/scripts/novel-script.mjs validate <script.json> \
 
 **有违规逐条修，改完重跑，直到通过。** 写超了先砍动作节拍再压台词；写欠了补戏不注水——加冲突不加寒暄。需要一个美术没登记的光照状态时，去 art.json 里补状态再回来，不要绕过门。
 
+**动作叙述体不混引号台词**（`action-prose`）等质量门都有确定性修复端，别手改：
+
+```bash
+# 时长门：逐集删「安全可删」的动作拍，每删一拍全门复检零退化才保留
+node {baseDir}/scripts/novel-script.mjs fix-gates <script.json> --outline <outline.json> --write
+# 叙述体门：把混进动作里的引号台词原样搬进 dialogue 字段（不改写、不猜说话人）
+node {baseDir}/scripts/novel-script.mjs fix-prose <script.json> --outline <outline.json> --write
+# 台词长度门：超长台词按句读拆成几句（一个字不改、说话人不变）
+node {baseDir}/scripts/novel-script.mjs fix-lines <script.json> --write
+```
+
+`fix-prose` 只搬「认得出说话人」的台词：名字对得上本场人物（或场景只有一个角色／上一句的说话人）才搬，认不出就如实报未修、交回 LLM 重写——**猜错＝把台词安到别人头上＝TTS 用错音色，比门红着更糟**。画内文字（新闻标题、屏幕字幕、招牌、写在纸上的字）不算台词，不动。
+
+`fix-lines` 按中文句读（。！？；）把超长台词拆成几句，**一个字不改**；整句没有句读可切（拆开就丢内容）就如实报未修、交回 LLM 重写——擅自截断会丢台词，比门红着更糟。
+
 ### Step 4 — 输出与汇报
 
 ```bash

@@ -20,6 +20,71 @@
 **信号**：响应 `model` 变成推理型 gemma，`message.content` 为空 → KeyError。
 **解法**：取正文走 `_extract_llm_content()` 兜底；判断路由要看 `served_model` + `enhanced_route.reason` + 实测。
 
+### safe-delete 守卫的 SystemExit 静默杀死线程（2026-11-17）
+**信号**：任务**永远停在 running**、步骤列表为空、run.log 一行不写、**没有任何 traceback**；
+`py-spy dump --pid <服务PID>` 只看得到 MainThread（job 线程与看门狗线程都没了）；
+`.jobs/_<jid>.json.tmp` 残留。
+**解法**：WorkBuddy 用 `PYTHONPATH=…/vendor/shim` 注入 `sitecustomize.py`，劫持
+`os.unlink/os.remove/shutil.rmtree` 走 safe-delete；删除计数**按 tool call id 分桶**，
+长驻服务进程继承的是启动时那个**已失效的 tool call id** → 桶计数只增不减 → 撞阈值（20）→
+守卫返回非零 → `sitecustomize` 用 **`raise SystemExit(1)`** 表达「需要确认」。
+**SystemExit 不是 Exception 子类** → `except Exception` 捕不到 → 线程静默死亡。
+① **服务进程禁用「先删后写」**：`os.replace` 本身就原子覆盖，不需要先 `unlink`；
+② 真要删文件一律走 `runlock._safe_unlink()`（OSError/SystemExit/Exception 全兜住）；
+③ `_save_job` / worker / `_watchdog_loop` 三处加 `except SystemExit`——
+**看门狗自己绝不能死**（它死了就没人判「线程没了」，任务永远挂 running）。
+排查：`py-spy dump --pid`（`pip install py-spy -i https://pypi.tuna.tsinghua.edu.cn/simple`）
++ 查 `%TEMP%/codebuddy-safe-delete-bulk/<sha256(sessionId)>/state.json` 的分桶计数。
+回归：`python scripts/selftest_safe_delete_guard.py`（15 项）。
+
+### 自测内联拷贝 = 假的失败（2026-11-17）
+**信号**：自测报「合并失败 / 行为不对」，但**手工在同一个模块里跑同样的输入却是对的**。
+**解法**：自测文件里**内联了一份被测函数的拷贝**——拷贝必然漂移（这次是拷贝里还是旧的
+`(sceneId, len(flow))` 去重键、生产代码早已改成含 flow 内容），于是测的是拷贝不是生产实现。
+① 自测一律 `import` 生产实现，**不许拷贝**；② 在自测里加一条断言「被测函数来自生产模块」
+（`fn.__module__ == 'text_utils'`）兜住这种假象；③ 怀疑「生产对、自测错」时，
+先把两者跑在**同一份输入**上对比中间量。
+回归：`python scripts/selftest_rescue_broken_json.py`（27 项，直接测生产实现）。
+
+### 坏 JSON 抢救出来的场次要按 sceneId 合并（2026-11-17）
+**信号**：一集变成 **33 场**；validate 报「每场至少一个动作节拍——纯对白的场是广播剧」×N；
+下游美术锚点与时长估时全乱。
+**解法**：坏 JSON 里同一场常被切成好几段（`{"sceneId":"S01",…}` 重复十几次）。
+① `text_utils._merge_same_scene()` 按 sceneId 合并、flow 顺次拼接、场景级字段取第一个非空值；
+② 去重键**必须含 flow 内容**（`(sceneId, flow 的 JSON 序列化)`）——只看拍数会把「拍数相同、
+内容不同」的两段误判成重复而丢掉；③ 合并结果应与**大纲指定的 `sceneIds`** 对得上
+（实测第 5 集合并成 `S03 + S01`，与大纲 `['S03','S01']` 完全吻合）。
+
+### `action-prose` 门：别穷举画内载体词，翻转成正向识别台词（2026-11-17 终版）
+**信号**：fix-prose 报「未自动修复：…引号前找不到说话人」——但那句话其实是
+**画面上写着的字**（文件名、短信、告示、便签…）或**被宣读的文书**。
+**病根**：旧判据是「默认所有引号都是台词，除非命中画内载体白名单」（72 词 +
+7 类引号豁免）。载体是**开放集**，每部新剧都冒新词 → 不停加词（打地鼠），
+加孤立名词还会误放行真台词（「他开口：「按那个红色的按钮。」」）。
+更致命的是**门用白名单、修复端用"说话动词+说话人"**，两套判据不一致 →
+门红了修不了、报交回 LLM、LLM 重跑还写一样 → **告警永远清不掉**。
+**根治**：翻转成正向识别——`dialogueQuoteSpans()` 只认「**说话动词 + 说话人**」
+引出的引号为台词（说话动词是封闭集：说/道/问/喊/朗读…）；其余任何载体的
+画内文字默认放行，**零词表**。门与修复端共用这一个判据，门红的必定能修。
+朗读/宣读/背诵 + 公文体（≥10 字含「，/；」）→ 画内文字放行；口语短句照拦。
+**取舍**：无说话动词的裸引号（「他双手举起「投降吧」」）现在放行——这类修复端
+本就安不上音色（猜错比门红着更糟），放行不损失 TTS，反让告警能清零。
+回归：`node skills/novel-script/scripts/selftest.mjs`（266 项，含 13 条真实剧
+画内文字的「根治锁」，防退回加词表）。
+
+### `has-action` 门：纯对白场要有确定性修复端（2026-11-17）
+**信号**：validate 报「纯对白场是广播剧（第 N 集 Sxx）」——某场全是台词零动作拍。
+**病根**：抢救器从坏 JSON 抠场次时可能抠出纯对白场；`has-action` 门只诊断、
+**没有修复端**。这违反「新增/存在的门必须带确定性修复端」的原则。
+**解法**：`ensure_scene_action()` 在两处调用——`_clean_episode`（生成时）+ `_fix_script_gates`（校验前兜底：中间步骤会重新制造纯对白场）。只在门会红时
+（flow 非空且无任何动作拍）补一个最小动作拍：① 优先从该场台词已有的
+**可视 delivery**（盯着…/微微后仰…）派生（表演提示本就是画面信息）；
+② 无可视 delivery → 用本场第一个角色 + 通用画面「{角色}看着对方，继续说」兜底。
+正常场一个字不动（幂等）。**坑**：可视词表不能收裸「看」——
+「看不出波澜」里的「看」不是视觉动作，误收会派生假动作；只收明确搭配
+（盯着/凝视/看向/目光/后仰/皱眉…）。
+回归：`python scripts/selftest_script_alerts.py` [10] 组 5 项。
+
 ---
 
 ## 代码结构类

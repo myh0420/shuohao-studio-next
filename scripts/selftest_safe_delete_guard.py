@@ -1,0 +1,177 @@
+# -*- coding: utf-8 -*-
+"""回归自测：任务线程不得被「安全删除守卫」的 SystemExit 静默杀死。
+
+背景（2026-11-17 深夜实锤）
+--------------------------
+WorkBuddy 通过 ``PYTHONPATH=.../vendor/shim`` 给 Python 注入 ``sitecustomize.py``，
+劫持 ``os.unlink / os.remove / shutil.rmtree`` 走 safe-delete（移入回收站）。
+同一 session 下删除计数**按 tool call id 分桶**（阈值默认 20），而长驻服务进程
+继承的是**启动时那个已失效的 tool call id**，桶计数只增不减 → 迟早撞阈值 →
+守卫返回非零 → ``sitecustomize`` 用 ``raise SystemExit(1)`` 表达「需要确认」。
+
+``SystemExit`` **不是 Exception 子类** → ``except Exception`` 捕不到 →
+线程静默死亡：无 traceback、job 永远挂 running、看门狗也跟着死。
+
+放大器：``_mirror_job_json()`` 每次保存任务状态都先 ``final.unlink()`` 再
+``os.replace`` ——「保存即删除」，等于给每个服务进程埋雷。
+
+本自测断言：
+1. ``_mirror_job_json`` 不再调用 ``unlink``（只 ``os.replace``）；
+2. ``runlock._safe_unlink`` 存在，且对 ``OSError / SystemExit / Exception`` 全兜住
+   （删不掉就留着，绝不把异常抛给调用方）；
+3. ``_save_job`` / worker / ``_watchdog_loop`` 三处都有 ``except SystemExit``
+   分支（看门狗自己绝不能死）；
+4. 全项目 webapp 运行期模块不再有裸 ``.unlink()`` 调用（统一走 ``_safe_unlink``）。
+
+跑法：``python scripts/selftest_safe_delete_guard.py``
+"""
+import ast
+import os
+import sys
+from pathlib import Path
+
+WEBAPP = Path(__file__).resolve().parent.parent / "webapp"
+sys.path.insert(0, str(WEBAPP))
+
+FAILS = []
+OKS = []
+
+
+def check(name, cond, detail=""):
+    if cond:
+        OKS.append(name)
+        print("  ✓ %s" % name)
+    else:
+        FAILS.append(name)
+        print("  ✗ %s%s" % (name, ("  —— " + detail) if detail else ""))
+
+
+def read(path):
+    return Path(path).read_text(encoding="utf-8")
+
+
+def has_except_systemexit(src, func_marker):
+    """在指定函数体里找 `except SystemExit`。"""
+    try:
+        tree = ast.parse(src)
+    except SyntaxError as e:
+        return False, "parse error: %s" % e
+    for node in ast.walk(tree):
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)) \
+                and func_marker in node.name:
+            for h in ast.walk(node):
+                if isinstance(h, ast.ExceptHandler):
+                    t = h.type
+                    names = []
+                    if t is None:
+                        names = ["<bare>"]
+                    elif isinstance(t, ast.Name):
+                        names = [t.id]
+                    elif isinstance(t, ast.Tuple):
+                        names = [e.id for e in t.elts if isinstance(e, ast.Name)]
+                    if "SystemExit" in names:
+                        return True, ""
+            return False, "函数 %s 里没有 except SystemExit" % node.name
+    return False, "找不到函数 %s" % func_marker
+
+
+def main():
+    print("=" * 62)
+    print("安全删除守卫回归自测（SystemExit 不得静默杀死线程）")
+    print("=" * 62)
+
+    # ── [1] _mirror_job_json 不得再先删后写 ──────────────────────────
+    print("\n[1] _mirror_job_json 不再触发删除守卫")
+    srv = read(WEBAPP / "server.py")
+    tree = ast.parse(srv)
+    fn = None
+    for node in ast.walk(tree):
+        if isinstance(node, ast.FunctionDef) and node.name == "_mirror_job_json":
+            fn = node
+            break
+    check("找到 _mirror_job_json", fn is not None)
+    if fn:
+        calls_unlink = False
+        calls_replace = False
+        for n in ast.walk(fn):
+            if isinstance(n, ast.Call):
+                f = n.func
+                if isinstance(f, ast.Attribute) and f.attr == "unlink":
+                    calls_unlink = True
+                if isinstance(f, ast.Attribute) and f.attr == "replace":
+                    calls_replace = True
+        check("不再调用 unlink（保存即删除是这次猝死的放大器）", not calls_unlink)
+        check("仍然调用 os.replace 原子覆盖", calls_replace)
+
+    # ── [2] runlock._safe_unlink 兜住所有异常 ───────────────────────
+    print("\n[2] runlock._safe_unlink 存在且兜住全部异常")
+    import runlock
+    check("runlock._safe_unlink 存在", hasattr(runlock, "_safe_unlink"))
+    if hasattr(runlock, "_safe_unlink"):
+        ok, exc = True, None
+        try:
+            runlock._safe_unlink("/definitely/not/exist/x.json")
+        except SystemExit:
+            ok, exc = False, "SystemExit 漏出来了"
+        except OSError:
+            ok, exc = False, "OSError 漏出来了"
+        except Exception as e:
+            ok, exc = False, "Exception 漏出来了: %s" % e
+        check("删不存在的文件也不抛异常", ok, exc or "")
+
+    # ── [3] 三处都要有 except SystemExit ─────────────────────────────
+    print("\n[3] 三处关键路径都有 except SystemExit")
+    ok, why = has_except_systemexit(srv, "_save_job")
+    check("_save_job 接住 SystemExit", ok, why)
+    ok, why = has_except_systemexit(srv, "_mirror_job_json")
+    check("_mirror_job_json 接住 SystemExit", ok, why)
+    ok, why = has_except_systemexit(srv, "_watchdog_loop")
+    check("_watchdog_loop 接住 SystemExit（看门狗死了就没人收尾）", ok, why)
+    ok, why = has_except_systemexit(srv, "run_job")
+    check("run_job（worker）接住 SystemExit", ok, why)
+
+    # ── [4] 运行期模块不得再有裸 unlink ──────────────────────────────
+    print("\n[4] webapp 运行期模块不再有裸 .unlink()")
+    runtime_modules = ["server.py", "runlock.py", "board.py",
+                       "creative.py", "pipeline.py", "pipeline_steps.py"]
+    for fnm in runtime_modules:
+        p = WEBAPP / fnm
+        if not p.exists():
+            continue
+        src = read(p)
+        try:
+            t = ast.parse(src)
+        except SyntaxError as e:
+            check("%s 可解析" % fnm, False, str(e))
+            continue
+        bare = []
+        for node in ast.walk(t):
+            if isinstance(node, ast.Call):
+                f = node.func
+                if isinstance(f, ast.Attribute) and f.attr == "unlink":
+                    bare.append(node.lineno)
+        # runlock.py 自身的 _safe_unlink 内部必然调用 os.unlink —— 那是封装点，允许
+        if fnm == "runlock.py":
+            safe_fn_lines = set()
+            for node in ast.walk(t):
+                if isinstance(node, ast.FunctionDef) and node.name == "_safe_unlink":
+                    for n in ast.walk(node):
+                        if isinstance(n, ast.Call) and isinstance(n.func, ast.Attribute) \
+                                and n.func.attr == "unlink":
+                            safe_fn_lines.add(n.lineno)
+            bare = [ln for ln in bare if ln not in safe_fn_lines]
+        check("%s 无裸 unlink（%d 处）" % (fnm, len(bare)),
+              not bare, ("行 " + ",".join(map(str, bare))) if bare else "")
+
+    print("\n" + "=" * 62)
+    if FAILS:
+        print("✗ 失败 %d 项 / 共 %d 项" % (len(FAILS), len(FAILS) + len(OKS)))
+        for f in FAILS:
+            print("   - %s" % f)
+        return 1
+    print("✓ 全部通过（%d 项）" % len(OKS))
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

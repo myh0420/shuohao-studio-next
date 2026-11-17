@@ -123,30 +123,45 @@ const thText = (s) => typeof s === 'string' && s.trim();
 const QUOTE_RE = /「|」|『|』|“|”/;
 
 /**
- * 画内文字（新闻标题 / 屏幕字幕 / 招牌 / 便签 …）的「展示上下文」触发词。
- * 引号里是这类文字时，它不喂 TTS、不计台词秒数，不该被 action-prose 门当台词拦。
- * 白名单只走「放行」方向：漏一个词顶多误拦（安全侧），绝不会把真台词放行。
+ * 判定为「人物台词混进 action」的引号区间（门与修复端共用的唯一判据）。
+ *
+ * ★ 方向翻转（根治，2026-11-17）：旧判据是「默认所有引号都是台词，除非命中
+ *   画内载体词表（72 词 + 7 类引号豁免）」——
+ *   载体是开放集（文件名/屏幕/短信/告示/便签/弹窗…无穷无尽），每部新剧都冒新词，
+ *   只能不停加白名单（打地鼠），而且加词还会误放行真台词。
+ *
+ *   新判据反过来：一对引号只有在「说话动词 + 说话人」引出时才算台词——
+ *   说话动词是**封闭集**（汉语里就那么些：说/道/问/喊/朗读…），不随剧本变化；
+ *   其余（任何载体的画内文字）默认放行，无需任何词表。
+ *
+ *   代价与取舍：没有说话动词引出的裸台词（如 action 只写「快跑」）会被漏判。
+ *   但那种形态修复端本来也认不出说话人（安错音色比门红着更糟，红线），
+ *   放行不损失 TTS——它本来就进不去 dialogue。
+ *
+ * 公文体豁免：朗读/宣读/背诵引出、且内容是公文体（≥10 字含逗号）的引号，
+ * 是「被宣读的文书」不是人物说话 → 画内文字，放行。口语短句（「我爱你。」）
+ * 不豁免，照拦照搬。
  */
-const ON_SCREEN_RE = /写着|写着道|显示|跳出|弹出|浮现|标题|字幕|片名|栏目标|招牌|牌匾|横幅|标语|路牌|门牌|屏幕|画面上|推送|新闻|报道|字样|印着|印有|标注|落款|署名|便签|字条|纸条|短信|留言|通知|备忘录|信封|书页|文件上|海报|版面|文案/;
-
-/**
- * 先把成对的引号内部标点遮蔽掉，避免「陆沉，涉嫌炒作」这种带逗号的标题
- * 被切句拆成两半、后半段因为没有展示词而误判成台词。
- */
-const maskQuoted = (s) => String(s).replace(
-  /[「『“"]([^」』”"]*)[」』”"]/g,
-  (m) => m.replace(/[，,。；;！!？?\n]/g, '·'),
-);
+const PUBLIC_READ_VERBS = new Set(['朗读', '宣读', '背诵', '念出']);
+const isPublicDoc = (inner) => String(inner ?? '').length >= 10 && /[，,；;]/.test(String(inner));
+const dialogueQuoteSpans = (text) => {
+  const s = String(text ?? '');
+  const out = [];
+  for (const sp of quoteSpans(s)) {
+    const attr = findAttribution(s, sp.start);
+    if (!attr) continue;                                   // 没有说话动词+说话人 → 画内文字
+    if (PUBLIC_READ_VERBS.has(attr.verb) && isPublicDoc(sp.inner)) continue;
+    out.push({ ...sp, attr });
+  }
+  return out;
+};
 
 /**
  * action 里是否混进了「人物台词」（只有这种才违规）。
- * 逐子句判定：含引号、且该子句没有展示上下文 → 判为台词；只要有一句命中就拦。
- * 这样「屏幕显示『加载中』，老周说『走吧』」里前半放行、后半仍被拦，
- * 不会出现「一句带展示词就把整条 action 无脑放行」的漏检。
+ * 与 fix-prose 共用 dialogueQuoteSpans：只有「说话动词+说话人」引出的引号
+ * 才算台词；其余（任何载体的画内文字）放行。
  */
-const hasNarratedDialogue = (action) => maskQuoted(action ?? '')
-  .split(/[，,。；;！!？?\n]/)
-  .some((clause) => QUOTE_RE.test(clause) && !ON_SCREEN_RE.test(clause));
+const hasNarratedDialogue = (action) => dialogueQuoteSpans(action).length > 0;
 
 export function gateReport(doc, ctx = {}) {
   const gates = [];
@@ -432,6 +447,393 @@ export function fixGates(doc, ctx = {}) {
   }
 
   return { doc, removed, unresolved };
+}
+
+/* ------------------------------------------------------------------ */
+/* fix-prose — ④ action-prose 门的确定性修复端                          */
+/* ------------------------------------------------------------------ */
+/*
+ * 为什么需要：action-prose 门（动作必须是叙述体、台词只进 dialogue 字段）
+ * 以前只有诊断、没有修复端——LLM 一旦把引号台词写进动作，这道门就永久红着：
+ * 时长闭环修不了它（那是另一个门），流水线只能整本重跑（实测同一 run 连报 6 次未过）。
+ *
+ * 红线（与 fix-gates 同构）：
+ *  1. 只做「结构搬运」，不做语义改写：把动作里混进的引号台词原样搬进 dialogue 字段，
+ *     一个字都不改。改写是 LLM 的活，确定性端不碰。
+ *  2. 说话人判不出来就不动：如实报未修、交回 LLM。猜错＝把台词安到别人头上
+ *     ＝TTS 用错音色，比门红着更糟。
+ *  3. 每搬一次都跑全门 gateReport 复检：其它门任一退化、或把时长带内的集推出目标带、
+ *     立刻回滚——搬台词会改估时（动作拍 2.5s → 台词字数 ÷ 4.5），不能把时长门带崩。
+ *     已在带外的集不归这道门管（那是时长门的活），护栏只拦「把没问题的搞坏」。
+ *  4. 不放松任何阈值：不改 targetSeconds、不改 tolerance、不放宽单句字数上限。
+ */
+
+/** 成对引号片段（带位置）——只认门判据同源的那几种引号。 */
+const quoteSpans = (text) => {
+  const out = [];
+  const re = /[「『“"]([^」』”"]*)[」』”"]/g;
+  let m;
+  while ((m = re.exec(String(text ?? ''))) !== null) {
+    out.push({ start: m.index, end: m.index + m[0].length, inner: m[1] });
+  }
+  return out;
+};
+
+/** 说话动词。长的排前面——「喊道」要整个命中，不能只切出「道」。 */
+const SPEECH_VERBS = [
+  '说道', '喊道', '问道', '答道', '开口', '嘟囔', '嘀咕', '嚷道', '出言', '接话',
+  '朗读', '宣读', '背诵', '念出',
+  '说', '道', '喊', '叫', '问', '答', '念', '哼', '骂', '斥', '吼', '劝', '嚷', '叹',
+];
+
+/** 表演提示词：剥名字时顺手摘出来，搬进台词拍的 delivery。长的排前面。 */
+const DELIVERY_HINTS = [
+  '压低嗓子', '轻声地', '沉声地', '低声地', '大声地', '慢悠悠', '急匆匆', '颤巍巍',
+  '轻声', '高声', '大声', '低声', '沉声', '冷声', '厉声', '狠声', '哑声', '小声',
+  '失声', '颤声', '怒声', '压低', '放缓', '放轻', '提高', '笑着', '冷笑', '苦笑',
+  '哑着', '念叨', '喃喃', '尖叫', '低吼', '怒吼', '大喊', '慢慢', '缓缓', '急促',
+  '淡淡', '冷冷', '忽然', '突然', '立刻',
+];
+
+/** 名字 / 代词可用的字符集。 */
+const NAME_CHARS = /[一-龥A-Za-z0-9·]/;
+
+/**
+ * 从引号往前找说话人归属。allowedStart 之前的内容不许用来认领——
+ * 归属必须在引号所在的句子里（或紧邻的、只有归属的上一句），否则会把
+ * 上一句的话安到这一句头上（「老周说「甲」，苏晓「乙」」不能算成老周说的）。
+ */
+const findAttribution = (text, quoteStart, allowedStart = 0) => {
+  const winStart = Math.max(allowedStart, quoteStart - 24);
+  let pre = text.slice(winStart, quoteStart);
+  // 不跨句：句末标点之后是另一句话，不能算作这句台词的归属
+  let cut = -1;
+  for (const ch of ['。', '！', '？']) {
+    const i = pre.lastIndexOf(ch);
+    if (i > cut) cut = i;
+  }
+  if (cut >= 0) pre = pre.slice(cut + 1);
+  const base = winStart + (text.slice(winStart, quoteStart).length - pre.length);
+  // 最靠右的说话动词；end 相同取更长的（他喊道 → 命中「喊道」而不是「道」）
+  let best = null;
+  for (const v of SPEECH_VERBS) {
+    const i = pre.lastIndexOf(v);
+    if (i < 0) continue;
+    const cand = { verb: v, start: base + i, end: base + i + v.length };
+    if (!best || cand.end > best.end || (cand.end === best.end && cand.verb.length > best.verb.length)) best = cand;
+  }
+  if (!best) return null;
+  const before = text.slice(0, best.start);
+  const m = before.match(new RegExp(`${NAME_CHARS.source}+$`));
+  if (!m) return null;
+  const rawName = m[0];
+  // 剥表演提示词：「他低声」→ 名字「他」+ 语气「低声」
+  let name = rawName;
+  let delivery = '';
+  for (;;) {
+    const hit = DELIVERY_HINTS.find((h) => name.length >= h.length && name.endsWith(h));
+    if (!hit) break;
+    delivery = delivery ? `${hit}，${delivery}` : hit;
+    name = name.slice(0, name.length - hit.length);
+  }
+  if (!name) return null;
+  return { name, delivery, rawStart: best.start - rawName.length, verb: best.verb };
+};
+
+/** 角色登记名 → id（outline 优先，cast 兜底，别名一并收）。 */
+const charNameIndex = (ctx) => {
+  const idx = new Map();
+  const add = (id, names) => {
+    if (!id) return;
+    for (const n of names ?? []) {
+      if (typeof n === 'string' && n.trim() && !idx.has(n.trim())) idx.set(n.trim(), id);
+    }
+  };
+  for (const c of ctx?.outline?.characters ?? []) add(c?.id, [c?.name, ...(c?.aliases ?? [])]);
+  const castList = Array.isArray(ctx?.cast) ? ctx.cast : (ctx?.cast?.characters ?? []);
+  for (const c of castList) add(c?.id, [c?.name, ...(c?.aliases ?? [])]);
+  return idx;
+};
+
+/** 把名字对上本场角色；对不上就返回 null（不猜）。 */
+const resolveSpeaker = (name, sceneChars, nameIdx, prevSpeaker) => {
+  const ids = (sceneChars ?? []).filter((x) => typeof x === 'string');
+  if (!name || !ids.length) return null;
+  const direct = nameIdx.get(name);
+  if (direct && ids.includes(direct)) return { id: direct, how: '名字匹配' };
+  // 近似名：「文远」→「周文远」，只在唯一命中时才算
+  const cands = [];
+  for (const [nm, id] of nameIdx) {
+    if (!ids.includes(id)) continue;
+    if (nm.length > name.length && (nm.endsWith(name) || nm.startsWith(name))) cands.push({ id, nm });
+  }
+  if (cands.length === 1) return { id: cands[0].id, how: `名字近似匹配「${cands[0].nm}」` };
+  // 代词：场景只有一个角色时没有歧义；否则用上一句台词的说话人
+  if (/^[他她它]$/.test(name)) {
+    if (ids.length === 1) return { id: ids[0], how: '场景唯一角色' };
+    if (prevSpeaker && ids.includes(prevSpeaker)) return { id: prevSpeaker, how: '按上一句台词的说话人推定' };
+  }
+  return null;
+};
+
+/** 代词兜底：最近一句台词的说话人——但中间若出现了别的角色名，就不能算。 */
+const pronounPrevSpeaker = (flow, index, sceneChars, nameIdx) => {
+  let j = index - 1;
+  while (j >= 0 && typeof flow[j]?.line !== 'string') j -= 1;
+  if (j < 0) return null;
+  const speaker = flow[j]?.speaker;
+  if (!speaker || !sceneChars.includes(speaker)) return null;
+  for (let k = j + 1; k < index; k += 1) {
+    const a = String(flow[k]?.action ?? '');
+    for (const [nm, id] of nameIdx) {
+      if (nm.length < 2 || id === speaker) continue;
+      if (a.includes(nm)) return null; // 中间换人了，代词指不准 → 不猜
+    }
+  }
+  return speaker;
+};
+
+/** 清理搬完台词后剩下的标点残渣。 */
+const tidyAction = (s) => String(s ?? '')
+  .replace(/[，,、；;：:]{2,}/g, '，')
+  .replace(/^[，,、；;：:\s]+/, '')
+  .replace(/[，,、；;：:。！？!?\s]+$/, '')
+  .trim();
+
+/** 归属短语独占一段（「老周说，」）时，可以整段搬走，不留半截。 */
+const PURE_ATTR_RE = /^[一-龥A-Za-z0-9·]{1,12}(说道|喊道|问道|答道|开口|嘟囔|嘀咕|嚷道|说|道|喊|叫|问|答|念|哼|骂|斥|吼|劝|嚷)[：:，,]*$/;
+
+/**
+ * 为一个动作拍规划「把台词搬进 dialogue」的方案。
+ * 判不了就返回 { ok:false, reason }——如实报未修，不猜。
+ */
+const planProseFix = (action, sc, flow, beatIndex, nameIdx, params) => {
+    const text = String(action ?? '');
+    // 门与修复端共用同一判据：只有「说话动词+说话人」引出的引号才算台词。
+    // 画内文字（任何载体）连门都不会红，这里自然也不会碰它——原文一个字不改。
+    const dialogue = dialogueQuoteSpans(text);
+    if (!dialogue.length) return { ok: false, reason: '没有可判定的台词引号' };
+
+    const lines = [];
+    const removals = [];
+    for (const sp of dialogue) {
+      const attr = sp.attr;
+      if (!attr) return { ok: false, reason: '引号前找不到说话人（没有说话动词）' };
+      const prev = /^[他她它]$/.test(attr.name)
+        ? pronounPrevSpeaker(flow, beatIndex, sc?.characters ?? [], nameIdx)
+        : null;
+      const resolved = resolveSpeaker(attr.name, sc?.characters, nameIdx, prev);
+      if (!resolved) return { ok: false, reason: `说话人「${attr.name}」对不上本场人物` };
+      const inner = sp.inner.trim();
+      if (!inner) return { ok: false, reason: '引号里是空的' };
+      if (lineChars(inner) > params.maxLineChars) {
+        return { ok: false, reason: `台词 ${lineChars(inner)} 字，超过单句上限 ${params.maxLineChars} 字` };
+      }
+      lines.push({ speaker: resolved.id, line: inner, delivery: attr.delivery, how: resolved.how });
+      // 删掉：引号本身；归属短语独占一段时（"老周说，"）整段一起搬走，不留半截
+      const attrSpan = text.slice(attr.rawStart, sp.start);
+      const start = PURE_ATTR_RE.test(attrSpan) ? attr.rawStart : sp.start;
+      removals.push({ start, end: sp.end });
+    }
+
+  // 按位置倒序删，避免下标漂移
+  removals.sort((a, b) => b.start - a.start);
+  let rest = text;
+  for (const r of removals) rest = rest.slice(0, r.start) + rest.slice(r.end);
+  // 剩下一堆标点 = 这拍本来就是这句话 → 整拍换成台词拍（拍位不变，hookBeat 不用改）
+  const bare = rest.replace(/[。，、；;：:！？!?\s「」『』“”"']/g, '');
+  const newAction = bare ? tidyAction(rest) : '';
+  return { ok: true, lines, newAction };
+};
+
+/**
+ * line-length 门的确定性修复端。
+ *
+ * 超长台词（> maxLineChars 字）按中文句读切分：句号/问号/叹号/分号处断开，
+ * 断出来的每句独立成拍，说话人不变。**不改一个字**——只是把一句话按句读
+ * 拆成几句，语义与 TTS 音色都不受影响。
+ * 拆不开的（整句内部没有任何句读、或拆完仍超长）如实报未修，交回 LLM 重写——
+ * 擅自截断会丢内容，比门红着更糟。
+ * 返回 { doc, fixed, unresolved }；doc 就地改（与 fixGates / fixProse 同构）。
+ */
+export function fixLines(doc, ctx = {}) {
+  const fixed = [];
+  const unresolved = [];
+  if (!doc || !Array.isArray(doc?.episodes)) {
+    return { doc, fixed, unresolved: ['script.json 无 episodes，无法修复'] };
+  }
+  const params = paramsOf(doc);
+
+  /** 按句读切成若干段；每段不超过上限；切不动返回 null。 */
+  const splitByPunctuation = (line, limit) => {
+    // 在句读处切开，标点跟着前一句走
+    const raw = String(line ?? '');
+    const parts = [];
+    let buf = '';
+    for (const ch of raw) {
+      buf += ch;
+      if ('。！？!?；;'.includes(ch)) {
+        parts.push(buf);
+        buf = '';
+      }
+    }
+    if (buf.trim()) parts.push(buf);
+    if (parts.length < 2) return null;                 // 没有句读 → 拆不动
+    // 逐段检查长度；有超长段就整体放弃（避免半拆半留）
+    if (parts.some((p) => lineChars(p) > limit)) return null;
+    return parts.map((p) => p.trim()).filter(Boolean);
+  };
+
+  for (const ep of doc.episodes) {
+    for (const sc of ep?.scenes ?? []) {
+      const flow = sc?.flow;
+      if (!Array.isArray(flow)) continue;
+      const newFlow = [];
+      for (const beat of flow) {
+        if (typeof beat?.line !== 'string' || lineChars(beat.line) <= params.maxLineChars) {
+          newFlow.push(beat);
+          continue;
+        }
+        const parts = splitByPunctuation(beat.line, params.maxLineChars);
+        if (!parts) {
+          unresolved.push(
+            `第 ${ep.ep} 集 ${sc.sceneId}「${String(beat.line).slice(0, 16)}…」`
+            + `${lineChars(beat.line)} 字，无句读可切（拆分就会丢内容），交回 LLM 重写`);
+          newFlow.push(beat);
+          continue;
+        }
+        for (const p of parts) {
+          newFlow.push({ ...beat, line: p });
+        }
+        fixed.push({
+          ep: ep.ep,
+          sceneId: sc.sceneId,
+          before: beat.line,
+          after: parts,
+        });
+      }
+      if (newFlow.length !== flow.length) {
+        sc.flow = newFlow;
+      }
+    }
+  }
+  return { doc, fixed, unresolved };
+}
+
+/**
+ * action-prose 门的确定性修复端。
+ * 返回 { doc, fixed, unresolved }；doc 就地改（与 fixGates / fixRecipes 同构）。
+ */
+export function fixProse(doc, ctx = {}) {
+  const fixed = [];
+  const unresolved = [];
+  if (!doc || !Array.isArray(doc?.episodes)) {
+    return { doc, fixed, unresolved: ['script.json 无 episodes，无法修复'] };
+  }
+  const params = paramsOf(doc);
+  const nameIdx = charNameIndex(ctx);
+  const tried = new WeakSet();
+
+  const estOf = (ep) => computeStats({ episodes: [ep], params: doc.params }).episodes[0].est;
+  /**
+   * 本集是否落在目标带内。护栏只防「把没问题的搞坏」：
+   * 已在带外的集不归这里管（那是时长门的活），只要别把它从带内推到带外。
+   */
+  const bandOk = (ep) => {
+    if (!(ep?.targetSeconds > 0)) return true;
+    const est = estOf(ep);
+    const lo = ep.targetSeconds * (1 - params.tolerance);
+    const hi = ep.targetSeconds * (1 + params.tolerance);
+    return est >= lo && est <= hi;
+  };
+  const otherSig = (gates) => gates.filter((g) => g.id !== 'action-prose').map((g) => `${g.id}:${g.ok}`).join('|');
+  const proseCount = (gates) => (gates.find((g) => g.id === 'action-prose')?.detail ?? '')
+    .split('；').filter((s) => s.trim()).length;
+
+  /** 下一个还混着真台词的动作拍（跳过试过的）。 */
+  const findTarget = () => {
+    for (const ep of doc.episodes) {
+      for (const sc of ep?.scenes ?? []) {
+        for (const beat of sc?.flow ?? []) {
+          if (tried.has(beat)) continue;
+          if (typeof beat?.action !== 'string') continue;
+          if (!hasNarratedDialogue(beat.action)) continue;
+          return { ep, sc, beat };
+        }
+      }
+    }
+    return null;
+  };
+
+  for (let guard = 0; guard < 300; guard += 1) {
+    const target = findTarget();
+    if (!target) break;
+    const { ep, sc, beat } = target;
+    const idx = sc.flow.indexOf(beat);
+    const plan = planProseFix(beat.action, sc, sc.flow, idx, nameIdx, params);
+    const shortLabel = `第 ${ep.ep} 集 ${sc.sceneId}「${String(beat.action).slice(0, 16)}…」`;
+    if (!plan.ok) {
+      tried.add(beat);
+      unresolved.push(`${shortLabel}${plan.reason}，交回 LLM`);
+      continue;
+    }
+
+    // 快照（回滚用）：数组浅拷——节拍对象保持同一批引用，tried 标记才认得
+    const flowBackup = sc.flow.slice();
+    const actionBackup = beat.action;
+    const hbBackup = Array.isArray(ep.hookBeat) ? [...ep.hookBeat] : null;
+    const gatesBefore = gateReport(doc, ctx);
+    const sigBefore = otherSig(gatesBefore);
+    const proseBefore = proseCount(gatesBefore);
+    const bandBefore = doc.episodes.map((e) => bandOk(e));
+
+    // 落地：动作还剩内容就保留动作拍并把台词插在后面；整拍就是台词就原地换成台词拍（拍位不变）
+    const lineBeats = plan.lines.map((l) => ({
+      speaker: l.speaker,
+      line: l.line,
+      ...(l.delivery ? { delivery: l.delivery } : {}),
+    }));
+    if (plan.newAction) {
+      beat.action = plan.newAction;
+      sc.flow.splice(idx + 1, 0, ...lineBeats);
+    } else {
+      sc.flow.splice(idx, 1, ...lineBeats);
+    }
+    // hookBeat 跟着拍位走：插在原拍之后，后面的拍号顺延
+    if (hbBackup && plan.newAction && Array.isArray(ep.hookBeat)) {
+      const scIdx1 = (ep.scenes ?? []).indexOf(sc) + 1;
+      if (ep.hookBeat[0] === scIdx1 && ep.hookBeat[1] >= idx + 2) {
+        ep.hookBeat = [ep.hookBeat[0], ep.hookBeat[1] + lineBeats.length];
+      }
+    }
+
+    // 复检：其它门零退化 + 没有把带内的集推出时长带 + 本门确实变好
+    const gatesAfter = gateReport(doc, ctx);
+    const bandAfter = doc.episodes.map((e) => bandOk(e));
+    const okOthers = otherSig(gatesAfter) === sigBefore;
+    const okBand = bandAfter.every((ok, i) => ok || !bandBefore[i]);
+    const okProse = proseCount(gatesAfter) < proseBefore;
+    if (!okOthers || !okBand || !okProse) {
+      sc.flow.length = 0;
+      sc.flow.push(...flowBackup);
+      beat.action = actionBackup;
+      if (hbBackup) ep.hookBeat = hbBackup;
+      tried.add(beat);
+      const why = !okOthers ? '搬完会让别的质量门退化' : (!okBand ? '搬完会把时长带内的集推出目标带' : '搬完本门仍没过');
+      unresolved.push(`${shortLabel}${why}，已回滚，交回 LLM`);
+      continue;
+    }
+
+    fixed.push({
+      ep: ep.ep,
+      sceneId: sc.sceneId,
+      beatIndex: idx + 1,
+      speaker: plan.lines.map((l) => `${l.speaker}(${l.how})`).join('、'),
+      lines: plan.lines.map((l) => l.line).join(' / '),
+    });
+  }
+
+  return { doc, fixed, unresolved };
 }
 
 /* ------------------------------------------------------------------ */
@@ -1119,6 +1521,11 @@ const USAGE = `novel-script.mjs — novel-script skill 的确定性工具（剧�
   fix-gates <script.json> [--outline]        时长门确定性兜底：逐集删「安全可删」动作拍，
            [--art] [--write]                 每删一拍全门复检零退化才保留；默认只诊断不写盘，
                                             传 --write 才原子写回。欠时／高密度不伪造，如实报未修
+  fix-prose <script.json> [--outline]        叙述体门确定性修复：把混进动作里的引号台词原样
+           [--art] [--write]                 搬进 dialogue 字段；说话人判不出来就如实报未修，
+                                            不猜、不改写。传 --write 才原子写回
+  fix-lines <script.json> [--write]          台词长度门确定性修复：超长台词按句读拆成几句，
+                                            一个字不改；无句读可切的如实报未修，交回 LLM 重写
   render <script.json> [--html|--md]        渲染报告到 stdout（默认 --md）
          [--lang zh|en]                     报告界面语言（默认中文，或跟 script.json 的 lang 字段）
          [--outline o.json] [--art a.json]  给了上游就把 ID 显示成名字
@@ -1218,6 +1625,62 @@ function main(argv) {
     }
     console.log(bits.length ? `fix-gates：${bits.join('；')}` : 'fix-gates：时长门已达标或无安全可删拍，无需修复');
     // 有未修项时 exit 1，让编排能捕获并记 warn（与 checkup 语义一致）；纯诊断模式也据实报告。
+    if (unresolved.length) process.exitCode = 1;
+    return;
+  }
+
+  if (cmd === 'fix-prose') {
+    const [path] = rest;
+    if (!path) throw new Error('用法：fix-prose <script.json> [--outline o.json] [--art a.json] [--write]');
+    const doc = readJson(path);
+    const ctx = loadCtx(rest);
+    if (!ctx.outline) console.error('⚠️ 没给 --outline，说话人只能按本场 characters 里的登记名匹配');
+    const { fixed, unresolved } = fixProse(doc, ctx);
+    const bits = [];
+    if (fixed.length) {
+      bits.push(`搬出 ${fixed.length} 处台词：${fixed.map((f) => `第${f.ep}集${f.sceneId}#${f.beatIndex}「${f.lines}」→${f.speaker}`).join('、')}`);
+    }
+    if (unresolved.length) bits.push(`未自动修复：${unresolved.join('；')}`);
+    const write = rest.includes('--write');
+    if (write && fixed.length) {
+      // 原子写回：tmp + rename（与 fix-gates 同款，避免中途崩把 script.json 写坏）
+      const abs = resolve(path);
+      const tmp = join(dirname(abs), `.${basename(abs)}.fixprose.tmp`);
+      writeFileSync(tmp, `${JSON.stringify(doc, null, 2)}\n`, 'utf8');
+      renameSync(tmp, abs);
+      bits.push(`已原子写回 ${path}`);
+    } else if (!write && fixed.length) {
+      bits.push('（未传 --write，仅诊断未落盘）');
+    }
+    console.log(bits.length ? `fix-prose：${bits.join('；')}` : 'fix-prose：动作叙述体已达标，无需修复');
+    // 有未修项时 exit 1，让编排能捕获并记 warn（与 checkup / fix-gates 语义一致）
+    if (unresolved.length) process.exitCode = 1;
+    return;
+  }
+
+  if (cmd === 'fix-lines') {
+    const [path] = rest;
+    if (!path) throw new Error('用法：fix-lines <script.json> [--write]');
+    const doc = readJson(path);
+    const { fixed, unresolved } = fixLines(doc, loadCtx(rest));
+    const bits = [];
+    if (fixed.length) {
+      bits.push(`拆开 ${fixed.length} 处超长台词：${fixed.map((f) => `第${f.ep}集${f.sceneId}「${String(f.before).slice(0, 10)}…」→${f.after.length} 句`).join('、')}`);
+    }
+    if (unresolved.length) bits.push(`未自动修复：${unresolved.join('；')}`);
+    const write = rest.includes('--write');
+    if (write && fixed.length) {
+      // 原子写回：tmp + rename（与 fix-gates / fix-prose 同款）
+      const abs = resolve(path);
+      const tmp = join(dirname(abs), `.${basename(abs)}.fixlines.tmp`);
+      writeFileSync(tmp, `${JSON.stringify(doc, null, 2)}\n`, 'utf8');
+      renameSync(tmp, abs);
+      bits.push(`已原子写回 ${path}`);
+    } else if (!write && fixed.length) {
+      bits.push('（未传 --write，仅诊断未落盘）');
+    }
+    console.log(bits.length ? `fix-lines：${bits.join('；')}` : 'fix-lines：台词长度已达标，无需修复');
+    // 有未修项时 exit 1，让编排能捕获并记 warn（与 checkup / fix-prose 语义一致）
     if (unresolved.length) process.exitCode = 1;
     return;
   }
