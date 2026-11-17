@@ -32,6 +32,14 @@ export function seedFromOutline(outline) {
   const eps = Array.isArray(outline?.episodes) ? outline.episodes : [];
   const beats = Array.isArray(outline?.beats) ? outline.beats : [];
 
+  // 探测项目题材风格（用于后续 prompt 兜底模板选择）
+  const rawGenre = String(outline?.params?.genre ?? outline?.genre ?? '');
+  const rawSource = String(outline?.source ?? '');
+  const genreText = `${rawGenre} ${rawSource}`.toLowerCase();
+  const style = /仙侠|古装|古代|玄幻|武侠|古风/i.test(genreText) ? 'xianxia'
+              : /现代|都市|现实|悬疑|刑侦|科幻|近未来|职场|校园/i.test(genreText) ? 'modern'
+              : 'modern'; // 默认现代写实（更安全）
+
   const scenes = (outline?.scenes ?? []).map((s) => {
     const episodes = eps.filter((e) => (e?.sceneIds ?? []).includes(s.id)).map((e) => e.ep);
     const epSet = new Set(episodes);
@@ -390,6 +398,12 @@ export function fixGates(doc, castNames = null) {
     const isProp = props.includes(s);
     const label = s.name ?? s.id ?? '(无名)';
     const id = s.id || label;
+    // 题材风格探测（从 outline 来源推断，用于兜底 prompt 模板选择）
+    if (!doc._genreStyle) {
+      const rawGenre = String(doc.source ?? '');
+      const style = /仙侠|古装|古代|玄幻|武侠|古风/i.test(rawGenre) ? 'xianxia' : 'modern';
+      doc._genreStyle = style;
+    }
     if (!s.image || typeof s.image !== 'object') s.image = {};
     const img = s.image;
 
@@ -401,11 +415,15 @@ export function fixGates(doc, castNames = null) {
     }
 
     // ② 机器字段去中文（negativePrompt 兜底词不能是中文）
+    const genreStyle = doc._genreStyle || 'modern';
     for (const f of ['prompt', 'negativePrompt', 'sheet']) {
       const before = img[f];
       if (typeof before === 'string' && CJK.test(before)) {
         const fb = f === 'negativePrompt' ? 'text, watermark'
-          : f === 'sheet' ? '' : `Chinese xianxia ${isProp ? 'prop' : 'environment'} design, consistent materials, empty scene, cinematic lighting`;
+          : f === 'sheet' ? ''
+          : genreStyle === 'xianxia'
+            ? `Chinese xianxia ${isProp ? 'prop' : 'environment'} design, consistent materials, empty scene, cinematic lighting`
+            : `modern realistic ${isProp ? 'prop photography' : 'environment concept art'}, consistent materials, empty scene, cinematic lighting`;
         const after = stripCJK(before, fb);
         if (after !== before) {
           img[f] = after;
@@ -488,8 +506,13 @@ export function fixGates(doc, castNames = null) {
       if (s.scale !== cn) { s.scale = cn; note(`${label}: scale 归一成「${cn}」`); }
       const phrase = PROP_SCALES[cn];
       if (typeof img.prompt !== 'string' || !img.prompt.trim()) {
-        img.prompt = `Chinese xianxia prop, ${phrase}, ${WHITE_BG_TEXT}, no people, no hands`;
-        note(`${label}: image.prompt 补英文兜底`);
+        // 根据题材选择兜底模板（修复：不再硬编码仙侠风格）
+        const propStyle = doc._genreStyle || 'modern';
+        const fallbackPrompt = propStyle === 'xianxia'
+          ? `Chinese xianxia prop, ${phrase}, ${WHITE_BG_TEXT}, no people, no hands`
+          : `modern realistic prop photography, ${phrase}, ${WHITE_BG_TEXT}, no people, no hands`;
+        img.prompt = fallbackPrompt;
+        note(`${label}: image.prompt 补英文兜底 (${propStyle})`);
       }
       if (typeof img.sheet !== 'string' || !img.sheet.trim()) {
         img.sheet = propSheet(id, img.prompt, phrase);
@@ -505,9 +528,33 @@ export function fixGates(doc, castNames = null) {
         img.sheet = appendPhrase(img.sheet, WHITE_BG_TEXT);
         note(`${label}: image.sheet 补「${WHITE_BG_TEXT}」`);
       }
-    } else if (typeof img.sheet !== 'string' || !img.sheet.trim()) {
-      img.sheet = sceneSheet(id, img.prompt || '');
-      note(`${label}: image.sheet 补英文环境版面指令`);
+    } else {
+      // 场景 image.prompt 兜底（与道具分支 ⑧ 对等）：③a LLM 逐场景填充偶发返回
+      // 半截 JSON——summary/anchors/lighting 都在、唯独 image.prompt 缺失
+      // （run-f77009e1 的 S04 周成审讯室实测两次）→ ③b 遇空提示词静默跳过、
+      // 场景图永久缺失，⑧ 关键帧失去场景参考锚、同场景跨镜头不一致。
+      // 确定性合成：已有英文 lighting[].prompt + 通用场景语汇，不靠 LLM；
+      // 已有 prompt 恒等不动（幂等，第二次跑 changes 为空）。
+      if (typeof img.prompt !== 'string' || !img.prompt.trim()) {
+        const lp = (Array.isArray(s.lighting) ? s.lighting : [])
+          .map((l) => (l && typeof l === 'object' ? String(l.prompt || '') : ''))
+          .filter((t) => t.trim()).join('; ');
+        // 根据题材选择场景兜底模板
+        const envStyle = doc._genreStyle || 'modern';
+        const fallbackEnv = envStyle === 'xianxia'
+          ? 'Chinese period drama environment design, consistent architecture, empty scene, cinematic atmosphere'
+          : 'realistic modern environment concept art, consistent architecture, empty scene, cinematic atmosphere';
+        const base = `Chinese period drama environment design, architecture, interior set dressing and materials consistent across views, empty scene, cinematic atmosphere${lp ? `, ${lp}` : ''}`;
+        img.prompt = stripCJK(
+          base,
+          fallbackEnv,
+        ).trim();
+        note(`${label}: image.prompt 补英文兜底（场景，${envStyle}）`);
+      }
+      if (typeof img.sheet !== 'string' || !img.sheet.trim()) {
+        img.sheet = sceneSheet(id, img.prompt || '');
+        note(`${label}: image.sheet 补英文环境版面指令`);
+      }
     }
 
     if (!thText(s.summary)) { s.summary = '（自动补登，待美术细化）'; note(`${label}: summary 补占位`); }
