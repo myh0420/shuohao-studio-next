@@ -117,6 +117,20 @@
 
 配套教训：**子进程必须检查返回码**。`update-index` 静默失败被吞，表现为 commit 报「no changes added to commit」，很容易误判成并发冲突。给切分脚本加两道闸：`update-index` 返回码 + 提交前 `git diff --cached --stat` 必须非空。
 
+### push 报 `CONNECT tunnel failed, response 502`
+**信号**：`git push` 报 `unable to access 'https://github.com/...': CONNECT tunnel failed, response 502`；重试仍 502；`curl -x $https_proxy https://api.github.com` 却 200。
+
+**别急着改 remote**：先分清是「代理整体不通」还是「GitHub 主站单点不可达」。用 `curl -x $https_proxy --resolve github.com:443:<边缘IP> https://github.com/` 逐个试 `140.82.112.3 / 140.82.113.3 / 20.27.17.113 / 20.200.245.245`——本次实测**全部 200**，而同一时刻 `github.com` 默认解析出的 IP 超时 → 属上游瞬时抖动/单点解析异常，**直接重试 push 即成功**（第一次 502、第三次成功的间隔约 10 秒）。
+
+**GitHub 分主机可达性不一样**（本机实测）：`api.github.com` / `codeload.github.com` / `objects.githubusercontent.com` 稳定可达；`github.com`（git 协议唯一入口）可能超时；`raw.githubusercontent.com` 快速失败。所以 `ls-remote` 失败 ≠ push 失败。
+
+**独立核验用 API 不靠 git 协议**：从 GCM 取凭据（`git credential fill`，**token 只进 shell 变量、不落盘不回显**），调 `api.github.com/repos/<owner>/<repo>/commits/main` 比对 SHA：
+```
+TOK=$(printf 'protocol=https\nhost=github.com\n\n' | git credential fill | sed -n 's/^password=//p')
+curl -s -x "$https_proxy" -H "Authorization: Bearer $TOK" https://api.github.com/repos/<owner>/<repo>/commits/main
+```
+push 成功的**权威凭据是远端 ref 更新行**（`2e4546f..f537d95  main -> main`），不是 push 后的 `ls-remote`——后者同样可能被网络抖动误伤。
+
 ---
 
 ## 十视图 / 参考图类
