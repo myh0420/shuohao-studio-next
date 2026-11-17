@@ -8,6 +8,7 @@ import {
   PANES,
   makePane,
   rebaseAssets,
+  renderAlerts,
   renderShell,
   scopeCss,
   scopeHtml,
@@ -196,6 +197,53 @@ const DOC = `<!doctype html><html lang="zh"><head><meta charset="utf-8">
   ok(!pane.html.includes('<script>'), '正文里没有留下裸脚本');
 }
 
+/* ---------------- renderAlerts ---------------- */
+
+{
+  // 没有告警时面板照样要存在（带 hidden）：页面脚本拿到 sidecar 之后
+  // 需要一个已经存在的容器才能把它显示出来。
+  const h = renderAlerts([], 'zh', { src: 'run-warnings.json' });
+  ok(h.includes('id="rp-alerts"'), '空告警也有面板容器');
+  ok(h.includes(' hidden'), '空告警的面板是隐藏的');
+  ok(h.includes('data-src="run-warnings.json"'), '记着 sidecar 的相对路径');
+  eq((h.match(/<li class="rp-al /g) ?? []).length, 0, '空告警没有行');
+}
+
+{
+  const alerts = [
+    { name: '③美术设定-周成审讯室', status: 'warn', detail: '未完全成功（warn），详见步骤输出' },
+    { name: '⑥ten-view-陆沉', status: 'error', detail: 'LLM 超时' },
+    { name: '⑫成片', status: 'timeout', detail: '' },
+    { name: '⑤剧本', status: 'fail', detail: '退出码 1' },
+  ];
+  const h = renderAlerts(alerts, 'zh', { src: 'run-warnings.json' });
+  eq((h.match(/<li class="rp-al /g) ?? []).length, 4, '四条告警出四行');
+  ok(!h.includes(' hidden'), '有告警就不隐藏');
+  ok(h.includes('<span class="rp-al-c">4</span>'), '计数正确');
+  ok(h.includes('>警告<'), 'warn 显示中文标签');
+  ok(h.includes('>错误<'), 'error 显示中文标签');
+  ok(h.includes('>超时<'), 'timeout 显示中文标签');
+  ok(h.includes('>失败<'), 'fail 显示中文标签');
+  ok(h.includes('rp-al-s1') && h.includes('rp-al-s2') && h.includes('rp-al-s3'), '严重度分档都出现了');
+  ok(h.includes('③美术设定-周成审讯室'), '步骤名显示出来');
+  ok(h.includes('rp-al-d">未完全成功'), '详情显示出来');
+  ok(h.includes('执行告警'), '面板有标题');
+}
+
+{
+  // XSS：步骤名/详情来自子进程输出，必须转义
+  const h = renderAlerts([{ name: '<img src=x onerror=alert(1)>', status: 'warn', detail: '<script>bad()</script>' }], 'zh');
+  ok(!h.includes('<img src=x'), '步骤名里的标签被转义');
+  ok(!h.includes('<script>bad'), '详情里的标签被转义');
+  ok(h.includes('&lt;img'), '转义成实体');
+}
+
+{
+  const h = renderAlerts([{ name: 'x', status: 'warn', detail: 'd' }], 'en');
+  ok(h.includes('Run Alerts'), '英文界面用英文标题');
+  ok(h.includes('>WARN<'), '英文标签');
+}
+
 /* ---------------- renderShell ---------------- */
 
 {
@@ -265,6 +313,26 @@ const DOC = `<!doctype html><html lang="zh"><head><meta charset="utf-8">
   ok(!/<link\b/i.test(html), '没有外链样式表');
   ok(!/<script[^>]+\bsrc=/i.test(html), '没有外链脚本');
   ok(!/https?:\/\/(?!x\.com)/.test(html.replace(/https:\/\/json-schema\.org[^"']*/g, '')), '没有外部请求');
+}
+
+{
+  // 告警面板挂在外壳里，不在某个分栏面板里 —— 切面板时它必须一直在。
+  const p = makePane(DOC, { id: 'outline' });
+  p.meta = PANES.find((x) => x.id === 'outline');
+  const html = renderShell([p], {
+    title: '渡口',
+    alerts: [{ name: '⑥ten-view-陆沉', status: 'warn', detail: '未完全成功' }],
+    alertsSrc: 'run-warnings.json',
+  });
+  ok(html.includes('id="rp-alerts"'), '外壳里带告警面板');
+  ok(html.includes('执行告警'), '中文界面的告警面板');
+  const mainIdx = html.indexOf('<main class="rp-main">');
+  const alIdx = html.indexOf('id="rp-alerts"');
+  const paneIdx = html.indexOf('<section class="rp-pane');
+  ok(mainIdx >= 0 && alIdx > mainIdx, '告警面板在内容区里');
+  ok(paneIdx > alIdx, '告警面板排在分栏面板前面——切面板时它不消失');
+  ok(html.includes("fetch(src,{cache:'no-store'})"), '页面脚本会再拉一次 sidecar 覆盖快照');
+  ok(html.includes('.catch(function(){})'), '拉取失败静默——file:// 打开时 fetch 会被浏览器拦掉');
 }
 
 console.log(`✓ ${passed} 项自测全部通过`);
