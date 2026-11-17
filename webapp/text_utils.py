@@ -37,6 +37,164 @@ def parse_docx(data):
         return {"ok": False, "error": str(e)[:200]}
 
 
+def _normalize_llm_json(text):
+    """兜底规范化 LLM 写歪的 JSON（只在严格解析失败后才调用）。
+
+    只改 JSON **结构位置**的全角标点（字符串外的 `：`/`，`/中文引号），
+    字符串内容原样保留——中文正文里的全角逗号、引号是合法内容，全局替换会毁掉它。
+    字符串内的裸换行/制表/控制字符转成合法转义（JSON 不允许裸控制字符）。
+    """
+    out = []
+    in_str = False
+    escape = False
+    i = 0
+    n = len(text)
+    while i < n:
+        ch = text[i]
+        if in_str:
+            if escape:
+                out.append(ch)
+                escape = False
+                i += 1
+                continue
+            if ch == '\\':
+                out.append(ch)
+                escape = True
+                i += 1
+                continue
+            if ch == '"':
+                out.append(ch)
+                in_str = False
+                i += 1
+                continue
+            # 全角右引号后面紧跟结构符 → 模型把闭引号写成了全角；
+            # 若后面还是正文（如「他说“你好”就走了」）则原样保留，不当边界。
+            if ch == '\u201d':
+                j = i + 1
+                while j < n and text[j].isspace():
+                    j += 1
+                # 闭引号后可能是半角或全角结构符（模型写歪时两者常同时出现）
+                if j >= n or text[j] in ':,}]，：':
+                    out.append('"')
+                    in_str = False
+                    i += 1
+                    continue
+            if ch == '\n':
+                out.append('\\n')
+                i += 1
+                continue
+            if ch == '\r':
+                out.append('\\r')
+                i += 1
+                continue
+            if ch == '\t':
+                out.append('\\t')
+                i += 1
+                continue
+            if ord(ch) < 0x20:
+                out.append(' ')
+                i += 1
+                continue
+            out.append(ch)
+            i += 1
+            continue
+        # 字符串外：结构标点规范化
+        if ch == '"':
+            in_str = True
+            out.append('"')
+        elif ch == '\u201c':
+            in_str = True
+            out.append('"')
+        elif ch == '\u201d':
+            out.append('"')
+        elif ch == '\uff1a':
+            out.append(':')
+        elif ch == '\uff0c':
+            out.append(',')
+        elif ch == '\uff5b':
+            out.append('{')
+        elif ch == '\uff5d':
+            out.append('}')
+        elif ch == '\uff3b':
+            out.append('[')
+        elif ch == '\uff3d':
+            out.append(']')
+        else:
+            out.append(ch)
+        i += 1
+    return ''.join(out)
+
+
+def _fix_bracket_mismatch(text):
+    """修复 LLM 输出「闭合括号写错类型」的常见错误。
+
+    实测形态：`"merge": [ {...}, {...} },` —— 数组开了 `[` 却用 `}` 收尾，
+    真正的 `}` 在后面（risks 之后）才闭合对象；整份大纲末尾也常少根的 `}`。
+    逐字符扫描、感知字符串边界：遇到闭合符与栈顶类型不符时，**就地把它当成
+    栈顶所需的闭合符**（栈顶 `[` 就把 `}` 当 `]` 用，反之亦然），不额外增删层级
+    ——外层的 `}` 才能留给真正的外层对象。末尾补齐仍未闭合的栈。
+    对合法 JSON 是恒等变换，不会误改正常输出。
+    """
+    out = []
+    stack = []
+    in_str = False
+    escape = False
+    for ch in text:
+        if in_str:
+            out.append(ch)
+            if escape:
+                escape = False
+            elif ch == '\\':
+                escape = True
+            elif ch == '"':
+                in_str = False
+            continue
+        if ch == '"':
+            in_str = True
+            out.append(ch)
+            continue
+        if ch == '{' or ch == '[':
+            stack.append(ch)
+            out.append(ch)
+            continue
+        if ch == '}' or ch == ']':
+            if not stack:
+                continue   # 多余的闭合符：丢弃
+            top = stack.pop()
+            # 类型不符 → 就地替换（LLM 把 ] 写成 } 是最常见笔误）
+            out.append(ch if top == ('{' if ch == '}' else '[')
+                       else (']' if top == '[' else '}'))
+            continue
+        out.append(ch)
+    while stack:
+        out.append(']' if stack.pop() == '[' else '}')
+    return ''.join(out)
+
+
+def _try_parse_json(text):
+    """先严格解析；失败再用规范化、括号对齐依次兜底。"""
+    try:
+        return json.loads(text)
+    except (json.JSONDecodeError, TypeError, ValueError):
+        pass
+    norm = _normalize_llm_json(text)
+    try:
+        return json.loads(norm)
+    except (json.JSONDecodeError, TypeError, ValueError):
+        pass
+    # 中间漏 `]` / 末尾漏 `}`：规范化动不了它们，必须单独做括号对齐
+    if norm != text:
+        aligned = _fix_bracket_mismatch(norm)
+    else:
+        aligned = _fix_bracket_mismatch(text)
+    if aligned != norm:
+        try:
+            return json.loads(aligned)
+        except (json.JSONDecodeError, TypeError, ValueError):
+            pass
+    return None
+
+
 def _repair_json(text):
     """修复 LLM 输出的常见 JSON 错误，并尽力从截断/损坏的输出中恢复。"""
     if not text or not text.strip():
@@ -45,29 +203,30 @@ def _repair_json(text):
     # 去掉 Markdown 围栏
     text = re.sub(r'^```(?:json)?\s*', '', text)
     text = re.sub(r'\s*```$', '', text)
-    # 去掉单行注释
-    text = re.sub(r'//[^\n]*', '', text)
+    # 去掉单行注释：只认行首的 //，避免把字符串里的 URL（http://…）截成 "http:
+    text = re.sub(r'(?m)^\s*//[^\n]*$', '', text)
     # 去掉多行注释
     text = re.sub(r'/\*.*?\*/', '', text, flags=re.DOTALL)
     # 修复尾逗号（,} 或 ,]）
     text = re.sub(r',\s*}', '}', text)
     text = re.sub(r',\s*]', ']', text)
-    # 尝试直接解析
-    try:
-        return json.loads(text)
-    except json.JSONDecodeError:
-        pass
-    # 尝试提取第一个 { 或 [ 开始的 JSON 块
+    # 尝试直接解析（含全角/中文引号/裸换行的兜底规范化）
+    parsed = _try_parse_json(text)
+    if parsed is not None:
+        return parsed
+    # 后续所有兜底都基于规范化文本：全角大括号/方括号若不在这一步统一，
+    # 下面的 find('{') 会找不到起点，整份大纲直接判废。
+    text = _normalize_llm_json(text)
+    # 尝试提取第一个 { 或 [ 开始的 JSON 块（跳过模型写的前后缀文字）
     for start_char, end_char in [('{', '}'), ('[', ']')]:
         start = text.find(start_char)
         if start == -1:
             continue
         end = text.rfind(end_char)
         if end > start:
-            try:
-                return json.loads(text[start:end + 1])
-            except json.JSONDecodeError:
-                continue
+            parsed = _try_parse_json(text[start:end + 1])
+            if parsed is not None:
+                return parsed
     # 截断/损坏恢复：尽力补闭合引号与括号
     return _rescue_truncated_json(text)
 
@@ -104,10 +263,9 @@ def _rescue_truncated_json(text):
             continue
         body = _close_brackets(text[start:])
         if body is not None:
-            try:
-                return json.loads(body)
-            except json.JSONDecodeError:
-                pass
+            parsed = _try_parse_json(body)
+            if parsed is not None:
+                return parsed
     return None
 
 

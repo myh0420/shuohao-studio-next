@@ -160,6 +160,15 @@ def build_context(novel_text, output_dir, cfg, outline_data=None,
     # 还会触碰可能被外部进程（如 sandbox-center 句柄泄漏）锁死的路径导致续跑秒退。
     if novel_text or not (resume and novel_file.exists()):
         novel_file.write_text(novel_text or "", encoding="utf-8")
+    elif not novel_text and novel_file.exists():
+        # 步进「重跑本步 / 继续下一步」只传 output_dir + stage_plan，novel_text 为空。
+        # 若 ①大纲首次生成失败（outline.json 未落盘），_S1_outline 会误判
+        # 「未提供小说原文或 outline.json」而直接判死——这里从已有 input.txt 读回。
+        # ctx.novel_text 由下方 locals() 快照带给所有 Step，一处恢复覆盖全部下游。
+        try:
+            novel_text = novel_file.read_text(encoding="utf-8")
+        except Exception:
+            pass
 
     env = os.environ.copy()
     # 门控日志落到本任务目录，多个任务同时跑时不再混进项目根的 .gates.jsonl。

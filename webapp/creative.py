@@ -115,6 +115,127 @@ def _drop_orphan_scenes(outline):
     return dropped
 
 
+def _drop_orphan_props(outline):
+    """删掉大纲里「定义了却没被任何一集 propIds 引用」的空转道具（原地修改 outline）。
+
+    与 `_drop_orphan_scenes` 完全对称：novel-outline 的 `refs-props` 门用
+    `episodes[].propIds` 给 props 计数，用 0 次就报「道具 Pxx 从未在任何一集出现」。
+    LLM 生成大纲时偶发在 props 里多列一件道具（如录音笔 P05）却忘了排进任何一集，
+    这件道具在 outline 内部除 `props[].id` 外无其它引用（关联爽点靠 beatIds，
+    但 beatIds 只校验「爽点存在」，不构成道具被用到）。删掉即修门，且不影响剧情。
+
+    边界（刻意收敛，避免误伤）：
+    - 只处理「用 0 次」的道具；计数来自 episodes[].propIds，与校验门同口径。
+    - 至少保留 1 件道具（LLM 极端情况下只给空转道具时不能把 props 删空）。
+    - props 缺失或非 list 时直接返回 []（旧大纲没有这个可选字段，照常通过）。
+    - 只作用于 LLM 生成路径（`_generate_outline_agnes` 落盘前）；用户上传的大纲
+      不过这个函数，绝不替用户删创作内容。
+
+    返回被删的道具 id 列表（供步骤日志说明，便于追溯）。
+    """
+    props = outline.get("props")
+    if not isinstance(props, list) or not props:
+        return []
+    used = set()
+    for ep in (outline.get("episodes") or []):
+        for pid in (ep.get("propIds") or []):
+            if isinstance(pid, str):
+                used.add(pid.strip())
+    keep, dropped = [], []
+    for pr in props:
+        pid = str((pr or {}).get("id") or "").strip() if isinstance(pr, dict) else ""
+        if pid and pid not in used:
+            dropped.append(pid)
+        else:
+            keep.append(pr)
+    # 兜底：不能把所有道具删空（否则 props 门虽过，但等于整份清单白写）
+    if not keep and dropped:
+        keep, dropped = props, []
+    if dropped:
+        outline["props"] = keep
+    return dropped
+
+
+def _fix_orphan_characters(outline):
+    """把「定义了却没被任何一集 characterIds 引用」的失业角色修回剧集（原地修改）。
+
+    与场景/道具的「直接删」刻意不对称：角色常是剧情核心。实战（run-cdad5e24）：
+    C06 沈玉「三年前失踪女子、真正掌握内情的人」，ep2 查她的卷宗、ep7 找到她的
+    笔录、ep10 她本人「走进市局」登场（crowdPlan 还写着「沈玉做笔录」），但 LLM
+    忘了把她排进任何一集 characterIds → refs 门挂「角色 C06 从未在任何一集出现」。
+    删掉她等于删掉全剧悬念人物，正确修法是加回真正登场的集。
+
+    规则（确定性，按角色逐个判断）：
+    1. 有显式 `firstEp` 且该集存在 → 加进该集。
+    2. 否则扫 `episodes[].synopsis`，加进**最后一次提及角色名**的那一集——悬念人物
+       通常在揭示集登场；刻意只加一集，不把「只是提到她卷宗/笔录」的过渡集也拉进
+       cast，避免下游为不在场的角色白出图。
+    3. 全部梗概都搜不到名字 → 非主角（tier≠lead）才删掉（真·空转，与场景/道具
+       对称）；主角一律保留不删——主角色失业说明生成有大问题，留给校验门 warn
+       暴露，绝不静默吞掉。
+
+    边界（刻意收敛，避免误伤）：
+    - 计数口径与校验门一致（`episodes[].characterIds`）。
+    - 名字不足 2 字不参与梗概扫描（防单字名误伤正文）。
+    - 无 id / 无 name 的角色条目原样保留。
+    - 只作用于 LLM 生成路径（`_generate_outline_agnes` 落盘前）；用户上传的大纲
+      不过这个函数，绝不替用户改创作内容。
+
+    返回 (added, dropped)：added = {角色id: 集号}，dropped = 被删角色 id 列表。
+    """
+    characters = outline.get("characters")
+    eps = outline.get("episodes")
+    if not isinstance(characters, list) or not characters:
+        return {}, []
+    if not isinstance(eps, list) or not eps:
+        return {}, []
+    used = set()
+    for ep in eps:
+        for cid in ((ep or {}).get("characterIds") or []):
+            if isinstance(cid, str):
+                used.add(cid.strip())
+    added, keep, dropped = {}, [], []
+    for c in characters:
+        cid = str((c or {}).get("id") or "").strip() if isinstance(c, dict) else ""
+        name = str((c or {}).get("name") or "").strip() if isinstance(c, dict) else ""
+        if not cid or cid in used:
+            keep.append(c)
+            continue
+        target = None
+        # 1) 显式 firstEp 优先
+        first_ep = (c or {}).get("firstEp")
+        if isinstance(first_ep, int) and first_ep > 0:
+            for ep in eps:
+                if isinstance(ep, dict) and ep.get("ep") == first_ep:
+                    target = ep
+                    break
+        # 2) 名字最后出现的集（只加这一集）
+        if target is None and len(name) >= 2:
+            for ep in eps:
+                if isinstance(ep, dict) and name in str((ep or {}).get("synopsis") or ""):
+                    target = ep
+        if target is not None:
+            ids = target.get("characterIds")
+            if not isinstance(ids, list):
+                ids = []
+                target["characterIds"] = ids
+            if cid not in ids:
+                ids.append(cid)
+            added[cid] = target.get("ep")
+            used.add(cid)
+            keep.append(c)
+            continue
+        # 3) 任何梗概都搜不到：非主角才删，主角保留留给 warn
+        tier = str((c or {}).get("tier") or "").strip().lower()
+        if tier in ("lead", "main", "主角"):
+            keep.append(c)
+        else:
+            dropped.append(cid)
+    if dropped:
+        outline["characters"] = keep
+    return added, dropped
+
+
 def _generate_outline_agnes(novel_text, cfg, outline_file, spec=None):
     """用 LLM（模型配置里的「对话模型」）从小说原文生成 outline.json。"""
     episodes_n = int(cfg.get("default_episodes", 5) or 5)
@@ -192,15 +313,40 @@ def _generate_outline_agnes(novel_text, cfg, outline_file, spec=None):
     for attempt in range(3):
         try:
             content = _llm_chat(prompt, cfg, spec, max_tokens=8192)
+            if not isinstance(content, str):
+                content = str(content or "")
             outline = _repair_json(content)
             if outline is None:
-                last_err = f"LLM 返回的 JSON 无法解析（原始内容前120字符: {content[:120]}）"
+                # 保留完整原始响应供排查（只写模型输出，不含任何 key/凭据）
+                # ——报错里只有前 120 字符，过去多次无法判断是截断还是标点写歪。
+                _hint = ""
+                try:
+                    _dbg = outline_file.parent / ("outline-gen-fail-attempt%d.txt" % (attempt + 1))
+                    _dbg.write_text(content, encoding="utf-8")
+                    _hint = "；完整响应见 outline/%s" % _dbg.name
+                except Exception:
+                    pass
+                last_err = f"LLM 返回的 JSON 无法解析（原始内容前120字符: {content[:120]}）{_hint}"
             else:
                 # 确定性修门：删掉 LLM 多列却没排进任何一集的空转场景，
                 # 免得 ①大纲校验 refs 门挂「场景 Sxx 从未被用到」、③ 又为它白出图。
                 _orphans = _drop_orphan_scenes(outline)
                 if _orphans:
                     sys.stderr.write(f"[outline-gen] 已移除 {len(_orphans)} 个空转场景（无剧集引用）：{', '.join(_orphans)}\n")
+                # 对称修门：删掉没排进任何一集的空转道具，免得 refs-props 门
+                # 挂「道具 Pxx 从未在任何一集出现」（实战：run-cbdf1bf2 的 P05 录音笔）。
+                _orphan_props = _drop_orphan_props(outline)
+                if _orphan_props:
+                    sys.stderr.write(f"[outline-gen] 已移除 {len(_orphan_props)} 个空转道具（无剧集引用）：{', '.join(_orphan_props)}\n")
+                # 修门：把「梗概里登场、cast 里漏排」的失业角色加回真正登场的集；
+                # 完全无名提及且非主角的才删。实战：run-cdad5e24 的 C06 沈玉在
+                # ep10「走进市局」登场，LLM 却忘了排 cast → refs 门挂失业角色。
+                _added_ch, _dropped_ch = _fix_orphan_characters(outline)
+                if _added_ch:
+                    sys.stderr.write("[outline-gen] 已把失业角色加回登场集：" +
+                                     ", ".join(f"{k}→第{v}集" for k, v in _added_ch.items()) + "\n")
+                if _dropped_ch:
+                    sys.stderr.write(f"[outline-gen] 已移除 {len(_dropped_ch)} 个空转角色（无任何提及且非主角）：{', '.join(_dropped_ch)}\n")
                 outline_file.parent.mkdir(parents=True, exist_ok=True)
                 outline_file.write_text(json.dumps(outline, ensure_ascii=False, indent=2), encoding="utf-8")
                 return True, None
@@ -2072,6 +2218,22 @@ def _merge_lighting(incoming, existing):
     return out
 
 
+def _dump_fill_fail(art_file, item_id, attempt, content, why=""):
+    """③美术设定填充失败时把 LLM 原始响应落盘（art/fill-fail-<id>-attempt<N>.txt）。
+
+    与大纲的 outline-gen-fail-attemptN 同一动机：报错只写一句 warn，无法判断
+    是截断、半截 JSON 还是缺字段（run-f77009e1 的 S04 两次返回「有 summary 无
+    image.prompt」的半截 JSON，事后想查字节级真因时原始响应已丢）。
+    只写模型输出内容，不含任何 key/凭据。返回给步骤日志的提示文案。
+    """
+    try:
+        _p = Path(art_file).parent / f"fill-fail-{item_id}-attempt{attempt}.txt"
+        _p.write_text(str(content), encoding="utf-8")
+        return f"；完整响应见 art/{_p.name}" + (f"（{why}）" if why else "")
+    except Exception:
+        return ""
+
+
 def _fill_art_scenes(art_file, outline_file, bible, cfg, spec, steps, notify=None, should_stop=None):
     """③美术 的 LLM 填充步：把 art.json 里空着的场景 summary/lighting/image.prompt 补全。
 
@@ -2129,11 +2291,13 @@ def _fill_art_scenes(art_file, outline_file, bible, cfg, spec, steps, notify=Non
   霓虹灯、塑料、现代家具）；建筑形制用中式古建语汇（飞檐、斗拱、青瓦、木构、石阶、丹陛、回廊）
 - 风格要与「{bible.get('genre')}」一致；只输出 JSON"""
         ok = False
+        _hint = ""
         for attempt in range(2):
             try:
                 content = _llm_chat(prompt, cfg, spec, max_tokens=1200)
                 data = _repair_json(content)
                 if not isinstance(data, dict):
+                    _hint = _dump_fill_fail(art_file, sc.get('id'), attempt + 1, content, "JSON 无法解析") or _hint
                     continue
                 if isinstance(data.get("summary"), str) and data["summary"].strip():
                     sc["summary"] = data["summary"].strip()
@@ -2163,12 +2327,18 @@ def _fill_art_scenes(art_file, outline_file, bible, cfg, spec, steps, notify=Non
                     ok = True
                     filled += 1
                     break
+                # 半截 JSON：summary/anchors/lighting 都在、唯独缺 image.prompt ——
+                # 正是 run-f77009e1 S04 的失败形态，必须留原始响应才能查真因。
+                _hint = _dump_fill_fail(art_file, sc.get('id'), attempt + 1, content, "缺 image.prompt") or _hint
             except Exception as e:
                 sys.stderr.write(f"[art-fill] {sc.get('id')} 第 {attempt+1} 次失败: {e}\n")
         if steps is not None:
-            steps.append({"name": f"③美术设定-{sc.get('name') or sc.get('id')}",
-                          "status": "ok" if ok else "warn",
-                          "stdout": (sc.get("summary") or "")[:60]})
+            _st = {"name": f"③美术设定-{sc.get('name') or sc.get('id')}",
+                   "status": "ok" if ok else "warn",
+                   "stdout": (sc.get("summary") or "")[:60]}
+            if not ok and _hint:
+                _st["stderr"] = f"LLM 填充未产出可用的 image.prompt{_hint}"
+            steps.append(_st)
             if notify:
                 notify()
     # 道具同样需要填充：③ seed 只产出 props 骨架（id/name），image.prompt 由本步补全；
@@ -2212,11 +2382,13 @@ def _fill_art_scenes(art_file, outline_file, bible, cfg, spec, steps, notify=Non
 - image.sheet 必须写明 pure white background 才能抠图；绝不可出现人或手
 - 风格要与「{bible.get('genre')}」一致；只输出 JSON"""
         ok = False
+        _hint = ""
         for attempt in range(2):
             try:
                 content = _llm_chat(prompt, cfg, spec, max_tokens=1000)
                 data = _repair_json(content)
                 if not isinstance(data, dict):
+                    _hint = _dump_fill_fail(art_file, pr.get('id'), attempt + 1, content, "JSON 无法解析") or _hint
                     continue
                 if isinstance(data.get("summary"), str) and data["summary"].strip():
                     pr["summary"] = data["summary"].strip()
@@ -2236,12 +2408,16 @@ def _fill_art_scenes(art_file, outline_file, bible, cfg, spec, steps, notify=Non
                     ok = True
                     filled_props += 1
                     break
+                _hint = _dump_fill_fail(art_file, pr.get('id'), attempt + 1, content, "缺 image.prompt") or _hint
             except Exception as e:
                 sys.stderr.write(f"[art-fill] {pr.get('id')} 第 {attempt+1} 次失败: {e}\n")
         if steps is not None:
-            steps.append({"name": f"③美术设定-{pr.get('name') or pr.get('id')}",
-                          "status": "ok" if ok else "warn",
-                          "stdout": (pr.get("summary") or "")[:40]})
+            _st = {"name": f"③美术设定-{pr.get('name') or pr.get('id')}",
+                   "status": "ok" if ok else "warn",
+                   "stdout": (pr.get("summary") or "")[:40]}
+            if not ok and _hint:
+                _st["stderr"] = f"LLM 填充未产出可用的 image.prompt{_hint}"
+            steps.append(_st)
             if notify:
                 notify()
     try:
