@@ -6,6 +6,7 @@ async function loadKeyframeGallery(jid, btn) {
   const box = document.getElementById('kfGallery');
   if (!box) return;
   box.style.display = 'block';
+  box.dataset.jid = jid;
   box.innerHTML = '<div style="font-size:12px;color:var(--text2);">加载中...</div>';
   try {
     const res = await fetch(API + '/api/job/' + jid + '/keyframes');
@@ -16,11 +17,16 @@ async function loadKeyframeGallery(jid, btn) {
         + '<button class="btn btn-secondary btn-sm" onclick="makeThumbs(\'' + jid + '\', this)">↻ 生成缩略图</button></div>';
       return;
     }
-    box.innerHTML = '<div style="font-size:12px;color:var(--text2);margin-bottom:8px;">共 ' + items.length + ' 张关键帧（缩略图，点击看原图）：</div>'
+    box.innerHTML = '<div style="font-size:12px;color:var(--text2);margin-bottom:8px;">共 ' + items.length + ' 张关键帧（缩略图，点图看原图，点「重出」单独重出这一镜）：</div>'
       + '<div style="display:grid;grid-template-columns:repeat(auto-fill,minmax(160px,1fr));gap:8px;">'
-      + items.map(it => `<div style="border:1px solid var(--border);border-radius:6px;overflow:hidden;cursor:pointer;background:var(--surface2);" onclick="openLightbox('${it.full}')">
-            <img src="${it.thumb}" loading="lazy" style="width:100%;display:block;aspect-ratio:16/9;object-fit:cover;" alt="${it.name}">
-            <div style="font-size:11px;color:var(--text2);padding:4px 6px;">${it.ep} · ${it.name}</div>
+      + items.map(it => `<div style="border:1px solid var(--border);border-radius:6px;overflow:hidden;background:var(--surface2);">
+            <div style="cursor:pointer;" onclick="openLightbox('${it.full}')">
+              <img src="${it.thumb}" loading="lazy" style="width:100%;display:block;aspect-ratio:16/9;object-fit:cover;" alt="${it.name}">
+            </div>
+            <div style="font-size:11px;color:var(--text2);padding:4px 6px;display:flex;align-items:center;gap:6px;">
+              <span style="flex:1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${it.ep} · ${it.name}</span>
+              ${_regenButton(it, 'keyframe')}
+            </div>
           </div>`).join('')
       + '</div>';
   } catch (e) {
@@ -46,20 +52,253 @@ async function makeThumbs(jid, btn) {
   }
 }
 
+// ── 步骤列表告警旁的「重出」小按钮 ─────────────────────────────────────
+// kind: character | artitem | missing
+// artitem：③美术设定-<名字> → 需在 art.json 里按名字反查 id（场景/道具同名不同 id）
+// missing：③b场景道具(缺图) → 解析 stderr 里的「无提示词条目」列表，逐个重出
+async function regenStepAsset(btn, kind, id, view) {
+  const jid = (typeof currentJobId !== 'undefined' ? currentJobId : '')
+    || (document.getElementById('detailStepsBox') || {}).dataset?.jid;
+  const job = jid ? await _fetchJob(jid) : null;
+  if (!job) { toast('找不到当前任务，无法重出', 'error'); return; }
+  const outputDir = job.output_rel || job.output_dir;
+  if (!outputDir) { toast('任务没有产出目录，无法重出', 'error'); return; }
+
+  let targets = [];
+  if (kind === 'character') {
+    targets = [{ kind: 'character', id: id }];
+  } else if (kind === 'charview') {
+    targets = [{ kind: 'charview', id: id, view: view || '' }];
+  } else if (kind === 'artitem') {
+    // 按名字反查 art.json 的 id
+    const art = await _fetchArt(outputDir);
+    if (!art) { toast('读不到 art.json，无法定位该条目', 'error'); return; }
+    const hit = _findArtItem(art, id);
+    if (!hit) { toast('art.json 里找不到「' + id + '」', 'error'); return; }
+    targets = [{ kind: hit.kind, id: hit.id }];
+  } else if (kind === 'missing') {
+    const st = (job.steps || []).find(x => String(x.name || '').startsWith('③b场景道具(缺图)'));
+    const txt = (st && (st.stderr || '')) || '';
+    const mm = txt.match(/【无提示词条目】([^\n]+)/);
+    const ids = (mm ? mm[1] : '').split(/[、,，\s]+/).filter(Boolean);
+    if (!ids.length) { toast('这条告警里没有可定位的缺图条目', 'error'); return; }
+    const art = await _fetchArt(outputDir);
+    if (!art) { toast('读不到 art.json，无法定位缺图条目', 'error'); return; }
+    targets = ids.map(x => {
+      const hit = _findArtItem(art, x);
+      return hit ? { kind: hit.kind, id: hit.id } : null;
+    }).filter(Boolean);
+    if (!targets.length) { toast('缺图条目无法在 art.json 中定位', 'error'); return; }
+  }
+  if (!targets.length) { toast('没有可重出的目标', 'error'); return; }
+
+  // 场景/道具：可选改提示词 + 连带重出关键帧
+  let promptOverride = null;
+  let cascade = true;
+  const first = targets[0];
+  if (first.kind === 'scene' || first.kind === 'prop') {
+    const useNew = prompt('要改提示词吗？\n留空 = 用原提示词直接重出；填入新提示词 = 先改 art.json 再出。\n（取消 = 放弃重出）');
+    if (useNew === null) return;
+    if (useNew.trim()) promptOverride = useNew.trim();
+    if (first.kind === 'scene') {
+      cascade = confirm('场景图变了，引用它的关键帧也要一起重出（否则画面新旧混搭）。\n\n确定 = 一起重出；取消 = 只重出场景图。');
+    }
+  }
+
+  const old = btn.textContent;
+  btn.disabled = true; btn.textContent = '重出中…';
+  try {
+    const results = [];
+    for (const t of targets) {
+      const payload = { output_dir: outputDir, kind: t.kind, id: t.id, cascade: cascade };
+      if (t.view) payload.view = t.view;
+      if (promptOverride) payload.prompt = promptOverride;
+      const res = await fetch(API + '/api/regen-asset', {
+        method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(payload),
+      });
+      const d = await res.json();
+      if (!res.ok || d.error) results.push('✗ ' + t.id + '：' + (d.error || res.status));
+      else results.push('✓ ' + t.id);
+    }
+    toast(results.join('；'), 'ok');
+  } catch (e) {
+    toast('重出失败: ' + e.message, 'error');
+  } finally {
+    btn.disabled = false; btn.textContent = old;
+  }
+}
+
+// 读 run 目录下的 art.json（前端只读，不改）
+async function _fetchArt(outputDir) {
+  try {
+    const rel = String(outputDir).replace(/\\/g, '/').replace(/^output\//, 'output/');
+    const url = API + '/api/output/' + rel.split('/').map(encodeURIComponent).join('/') + '/art/art.json';
+    const res = await fetch(url);
+    if (!res.ok) return null;
+    return await res.json();
+  } catch (e) { return null; }
+}
+
+// 在 art.json 里按 id 或名字找条目 → {kind:'scene'|'prop', id}
+function _findArtItem(art, name) {
+  for (const [kind, bucket] of [['scene', art.scenes || []], ['prop', art.props || []]]) {
+    const hit = bucket.find(x => String(x.id || '') === String(name))
+      || bucket.find(x => String(x.name || '') === String(name))
+      || bucket.find(x => String(x.name || '').replace(/[\s/\\:*?"<>|·]+/g, '-') === String(name));
+    if (hit) return { kind: kind, id: String(hit.id || '') };
+  }
+  return null;
+}
+
+// ── 单项资产重出（报告/画廊页的「重出」小按钮）──────────────────────────
+// kind: scene | prop | character | keyframe
+// 场景/道具会问「是否改提示词」+「是否连带重出受影响关键帧」（后者默认勾选，
+// 否则会出现旧场景图配新关键帧的混搭画面）。
+async function regenAsset(btn, kind, id) {
+  if (!id) { toast('该项缺少可重出的标识', 'error'); return; }
+  const jid = (document.getElementById('kfGallery') || {}).dataset?.jid
+    || (document.getElementById('sceneGallery') || {}).dataset?.jid
+    || (document.getElementById('propGallery') || {}).dataset?.jid
+    || (typeof currentJobId !== 'undefined' ? currentJobId : '');
+  if (!jid) { toast('找不到当前任务，无法重出', 'error'); return; }
+  const job = await _fetchJob(jid);
+  if (!job) { toast('找不到任务详情，无法重出', 'error'); return; }
+  const outputDir = job.output_rel || job.output_dir;
+
+  const payload = { output_dir: outputDir, kind: kind, id: id };
+
+  if (kind === 'scene' || kind === 'prop') {
+    // 1) 改提示词再出：默认「不改」，可选「改」后填新提示词
+    const useNew = prompt('【' + (kind === 'scene' ? '场景' : '道具') + ' ' + id + '】\n' +
+      '要改提示词吗？留空 = 用原提示词直接重出；填入新提示词 = 先改 art.json 再出。');
+    if (useNew === null) return;                 // 用户取消
+    if (useNew.trim()) payload.prompt = useNew.trim();
+    // 2) 连带重出引用该场景的关键帧（默认勾选）
+    if (kind === 'scene') {
+      const cascade = confirm('场景图变了，引用它的关键帧也要一起重出（否则画面新旧混搭）。\n\n确定 = 一起重出；取消 = 只重出场景图。');
+      payload.cascade = cascade;
+    }
+  }
+
+  const old = btn.textContent;
+  btn.disabled = true; btn.textContent = '重出中…';
+  try {
+    const res = await fetch(API + '/api/regen-asset', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload),
+    });
+    const d = await res.json();
+    if (!res.ok || d.error) {
+      toast('重出失败: ' + (d.error || res.status), 'error');
+    } else {
+      toast(d.msg || '已启动重出', 'ok');
+      // 后台任务完成后自动刷新画廊
+      if (d.id) _pollRegenDone(d.id, btn);
+    }
+  } catch (e) {
+    toast('重出失败: ' + e.message, 'error');
+  } finally {
+    btn.disabled = false; btn.textContent = old;
+  }
+}
+
+// 后台重出任务的进度轮询：结束后刷新当前画廊
+function _pollRegenDone(jid, btn) {
+  let tries = 0;
+  const t = setInterval(async () => {
+    tries += 1;
+    if (tries > 1800) { clearInterval(t); return; }   // 30 分钟兜底
+    try {
+      const d = await (await fetch(API + '/api/job/' + jid)).json();
+      if (d && (d.status === 'done' || d.status === 'error' || d.status === 'cancelled')) {
+        clearInterval(t);
+        if (d.status === 'done') {
+          toast('重出完成', 'ok');
+          refreshGalleries();
+        } else {
+          toast('重出未成功（' + d.status + '）', 'error');
+        }
+      }
+    } catch (e) { /* 网络抖动忽略，继续轮询 */ }
+  }, 2000);
+}
+
+// 刷新所有已展开的画廊
+function refreshGalleries() {
+  const jid = (document.getElementById('kfGallery') || {}).dataset?.jid
+    || (document.getElementById('sceneGallery') || {}).dataset?.jid
+    || (document.getElementById('propGallery') || {}).dataset?.jid;
+  if (!jid) return;
+  for (const [id, fn] of [['kfGallery', loadKeyframeGallery], ['sceneGallery', loadSceneGallery], ['propGallery', loadPropGallery]]) {
+    const box = document.getElementById(id);
+    if (box && box.style.display !== 'none') { try { fn(jid); } catch (e) {} }
+  }
+}
+
+// 取任务详情（复用现有接口，失败返回 null）
+async function _fetchJob(jid) {
+  try {
+    const res = await fetch(API + '/api/job/' + jid);
+    if (!res.ok) return null;
+    const d = await res.json();
+    if (d && d.error) return null;
+    return d;
+  } catch (e) { return null; }
+}
+
 // ── 渲染资产画廊网格（关键帧/场景/道具共用）─────────────────────────
-function _renderAssetGallery(box, items, title, emptyHint) {
+// regen：给每张图挂一个「重出」小按钮（点击不触发看原图）。
+// kind=scene/prop → 后端 provider_gen --only <id>；kind=keyframe → agnes_keyframes --cut。
+function _renderAssetGallery(box, items, title, emptyHint, kind) {
   if (!items.length) {
     box.innerHTML = '<div style="font-size:13px;color:var(--text2);">' + (emptyHint || '暂无缩略图。')
       + '<button class="btn btn-secondary btn-sm" onclick="makeThumbs(\'' + (box.dataset.jid || '') + '\', this)">↻ 生成缩略图</button></div>';
     return;
   }
-  box.innerHTML = '<div style="font-size:12px;color:var(--text2);margin-bottom:8px;">' + title + '：</div>'
+  const kindAttr = kind ? " data-kind=\"" + kind + "\"" : '';
+  box.innerHTML = '<div style="font-size:12px;color:var(--text2);margin-bottom:8px;">' + title + '</div>'
     + '<div style="display:grid;grid-template-columns:repeat(auto-fill,minmax(160px,1fr));gap:8px;">'
-    + items.map(it => `<div style="border:1px solid var(--border);border-radius:6px;overflow:hidden;cursor:pointer;background:var(--surface2);" onclick="openLightbox('${it.full}')">
-          <img src="${it.thumb}" loading="lazy" style="width:100%;display:block;aspect-ratio:16/9;object-fit:cover;" alt="${it.name}">
-          <div style="font-size:11px;color:var(--text2);padding:4px 6px;">${it.name}</div>
+    + items.map(it => `<div style="border:1px solid var(--border);border-radius:6px;overflow:hidden;background:var(--surface2);"${kindAttr}>
+          <div style="cursor:pointer;" onclick="openLightbox('${it.full}')">
+            <img src="${it.thumb}" loading="lazy" style="width:100%;display:block;aspect-ratio:16/9;object-fit:cover;" alt="${it.name}">
+          </div>
+          <div style="font-size:11px;color:var(--text2);padding:4px 6px;display:flex;align-items:center;gap:6px;">
+            <span style="flex:1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${it.name}</span>
+            ${_regenButton(it, kind)}
+          </div>
         </div>`).join('')
     + '</div>';
+}
+
+// 「重出」小按钮：停止事件冒泡（否则会触发看原图）
+function _regenButton(it, kind) {
+  if (!kind) return '';
+  const id = it.regenId || it.name;
+  return `<button class="btn btn-secondary btn-sm" style="padding:1px 6px;font-size:11px;flex:none;"
+    onclick="event.stopPropagation();regenAsset(this,'${kind}','${id}')">↻ 重出</button>`;
+}
+
+async function loadCharacterGallery(jid, btn) {
+  const box = document.getElementById('charGallery');
+  if (!box) return;
+  box.style.display = 'block';
+  box.dataset.jid = jid;
+  for (const id of ['kfGallery', 'sceneGallery', 'propGallery']) {
+    const b = document.getElementById(id);
+    if (b) b.style.display = 'none';
+  }
+  box.innerHTML = '<div style="font-size:12px;color:var(--text2);">加载中...</div>';
+  try {
+    const res = await fetch(API + '/api/job/' + jid + '/characters');
+    const d = await res.json();
+    _renderAssetGallery(box, d.items || [],
+      '共 ' + (d.items || []).length + ' 个角色十视图（点图看原图，点「重出」重出该角色十视图）',
+      '暂无角色十视图。', 'character');
+  } catch (e) {
+    box.innerHTML = '<div style="font-size:12px;color:var(--danger);">加载失败: ' + esc(e.message) + '</div>';
+  }
 }
 
 async function loadSceneGallery(jid, btn) {
@@ -73,7 +312,7 @@ async function loadSceneGallery(jid, btn) {
   try {
     const res = await fetch(API + '/api/job/' + jid + '/scenes');
     const d = await res.json();
-    _renderAssetGallery(box, d.items || [], '共 ' + (d.items || []).length + ' 张场景图（缩略图，点击看原图）', '暂无场景图缩略图。');
+    _renderAssetGallery(box, d.items || [], '共 ' + (d.items || []).length + ' 张场景图（点图看原图，点「重出」单独重出这一张）', '暂无场景图缩略图。', 'scene');
   } catch (e) {
     box.innerHTML = '<div style="font-size:12px;color:var(--danger);">加载失败: ' + esc(e.message) + '</div>';
   }
@@ -90,7 +329,7 @@ async function loadPropGallery(jid, btn) {
   try {
     const res = await fetch(API + '/api/job/' + jid + '/props');
     const d = await res.json();
-    _renderAssetGallery(box, d.items || [], '共 ' + (d.items || []).length + ' 张道具图（缩略图，点击看原图）', '暂无道具图缩略图。');
+    _renderAssetGallery(box, d.items || [], '共 ' + (d.items || []).length + ' 张道具图（点图看原图，点「重出」单独重出这一张）', '暂无道具图缩略图。', 'prop');
   } catch (e) {
     box.innerHTML = '<div style="font-size:12px;color:var(--danger);">加载失败: ' + esc(e.message) + '</div>';
   }

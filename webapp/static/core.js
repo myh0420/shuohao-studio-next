@@ -175,6 +175,43 @@ function pollJobsPage() {
 }
 
 // 单条步骤渲染（新建页 / 详情弹窗 / 增量 patch 共用同一份 HTML，保证缓存比对可靠）
+// ── 步骤名 → 单项重出目标（步骤列表告警旁的「重出」小按钮用）─────────────
+// 返回 {kind, id, label} 或 null（该步骤没有可单独重出的对象）。
+// 覆盖的步骤名形态（与流水线实际产出一致）：
+//   ⑥ten-view-<角色>            → 重出该角色十视图
+//   ⑥补跑-<角色>(ten-view·…)    → 同上
+//   ⑥十视图补跑后自检-<角色>     → 同上
+//   ③美术设定-<场景/道具名>      → 需在 art.json 里按名字反查 id；查不到就不给按钮
+//   ③b场景道具(缺图)             → 整批重出缺的那几张（取 stderr 里的「无提示词条目」）
+function stepRegenTarget(s) {
+  if (!s || !s.name) return null;
+  const n = String(s.name);
+  // ⑥补跑-<角色>(<view>)：view 形如 face-front / front-full / ten-view·studio|direct
+  let m = n.match(/^⑥补跑-(.+?)\((.+?)\)\s*$/);
+  if (m) {
+    const role = m[1], view = m[2];
+    if (/^ten-view/.test(view)) {
+      return { kind: 'character', id: role, label: '重出十视图「' + role + '」' };
+    }
+    if (/^(face-front|front-full|side-full|back-full|face-45)$/.test(view)) {
+      return { kind: 'charview', id: role, view: view, label: '重出「' + role + '」的 ' + view };
+    }
+    return null;
+  }
+  m = n.match(/^⑥ten-view-(.+)$/);
+  if (m) return { kind: 'character', id: m[1], label: '重出十视图「' + m[1] + '」' };
+  m = n.match(/^⑥十视图补跑后自检-(.+)$/);
+  if (m) return { kind: 'character', id: m[1], label: '重出十视图「' + m[1] + '」' };
+  m = n.match(/^③美术设定-(.+)$/);
+  if (m && m[1] !== 'LLM填充') {
+    return { kind: 'artitem', id: m[1], label: '重出「' + m[1] + '」' };
+  }
+  if (/^③b场景道具\(缺图\)/.test(n)) {
+    return { kind: 'missing', id: '', label: '重出缺图项' };
+  }
+  return null;
+}
+
 function renderStepHtml(s) {
   // 「阶段跳过」不是失败：旧版 skip 落到最后的 ✗，让「只跑素材阶段」看起来像剧本/分镜挂了。
   const icon = s.status === 'ok' ? '✓' : s.status === 'running' ? '⟳'
@@ -184,6 +221,17 @@ function renderStepHtml(s) {
   const err = full.split('\n')[0].slice(0, 60);
   // 完整错误挂 title：以前只看得到 60 字残句（如「HTTP 40」），真实 401 响应体被吞掉。
   const tip = full ? esc(full.slice(0, 1500)).replace(/"/g, '&quot;') : '';
+  // 告警/失败步骤旁挂「重出」小按钮（用户点一下就能单独重跑出问题的那个资产）
+  let regenBtn = '';
+  if (s.status === 'warn' || s.status === 'error' || s.status === 'fail' || s.status === 'timeout') {
+    const tgt = stepRegenTarget(s);
+    if (tgt) {
+      const viewArg = tgt.view ? `,'${esc(tgt.view).replace(/'/g, "\\'")}'` : '';
+      regenBtn = ` <button class="btn btn-secondary btn-sm" style="padding:0 6px;font-size:11px;"
+        onclick="event.stopPropagation();regenStepAsset(this,'${tgt.kind}','${esc(tgt.id).replace(/'/g, "\\'")}'${viewArg})">↻ 重出</button>`;
+    }
+  }
+  return `<div class="step-row" style="padding:4px 8px;border-radius:4px;margin-bottom:4px;background:var(--surface2);">${icon} <b>${esc(s.name)}</b> ${err ? '<span style="color:var(--text2);margin-left:8px;cursor:help;" title="' + tip + '">' + esc(err) + '</span>' : ''}${regenBtn}</div>`;
 }
 function renderStepsHtml(steps) {
   if (!steps || !steps.length) return '<div class="step-empty" style="color:var(--text2);">暂无步骤记录</div>';

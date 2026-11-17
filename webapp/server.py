@@ -1447,11 +1447,34 @@ def run_pipeline(novel_text, output_dir, cfg, outline_data=None, progress_callba
 # ── 缩略图工具（画廊/批量为关键帧、场景、道具生成 400px webp 缩略图）────
 
 def _scan_thumb_items(out_dir, subdir, kind):
+    """扫描 <out_dir>/<subdir> 下的 *_thumb.webp，返回画廊条目（缩略图+原图路径）。
+
+    regenId：单项重出要用的标识。
+      scene/prop → art.json 里的条目 id（S01/P02）；文件名叫场景名 slug，反查回 id。
+      keyframe  → 镜头 id（E01-02:3），由文件名 E01-02-c3 解析。
+    """
     from urllib.parse import quote
     items = []
     d = os.path.join(out_dir, subdir)
     if not os.path.isdir(d):
         return items
+    # 场景/道具：文件名（slug）→ art.json id 的反查表
+    id_by_name = {}
+    art_file = os.path.join(out_dir, "art", "art.json")
+    if kind in ("scene", "prop") and os.path.exists(art_file):
+        try:
+            _art = json.loads(Path(art_file).read_text(encoding="utf-8"))
+            _bucket = _art.get("scenes" if kind == "scene" else "props") or []
+            for _x in _bucket:
+                _sid = str(_x.get("id") or "").strip()
+                _nm = str(_x.get("name") or _sid).strip()
+                if not _sid:
+                    continue
+                for _k in (_sid, _nm,
+                           re.sub(r'[\s/\\:*?"<>|·]+', '-', _nm).strip('-') or _sid):
+                    id_by_name.setdefault(str(_k), _sid)
+        except Exception:
+            pass
     for fn in sorted(os.listdir(d)):
         if not fn.endswith("_thumb.webp"):
             continue
@@ -1461,9 +1484,18 @@ def _scan_thumb_items(out_dir, subdir, kind):
             continue
         rel_thumb = os.path.relpath(os.path.join(d, fn), PROJECT_ROOT).replace("\\", "/")
         rel_full = os.path.relpath(full, PROJECT_ROOT).replace("\\", "/")
+        regen_id = ""
+        if kind in ("scene", "prop"):
+            regen_id = id_by_name.get(base, "")
+        elif kind == "keyframe":
+            # E01-02-c3 → E01-02:3
+            _m = re.match(r'^(E\d+-\d+)-c(\d+)$', base)
+            if _m:
+                regen_id = "%s:%s" % (_m.group(1), _m.group(2))
         items.append({
             "kind": kind,
             "name": base,
+            "regenId": regen_id,
             "thumb": "/api/output/" + quote(rel_thumb),
             "full": "/api/output/" + quote(rel_full),
         })
@@ -1496,6 +1528,196 @@ def _make_thumb_dir(out_dir, subdir, made):
     return made
 
 
+def _copy_scene_to_frames(art_file, props_dir, scenes_dir, scene_id):
+    """场景图重出后归位到 frames/scenes/（与 ③b 同规则：文件名按 slug 清洗后的场景名）。"""
+    import re as _re
+    import shutil as _sh
+    try:
+        art = json.loads(Path(art_file).read_text(encoding="utf-8"))
+    except Exception:
+        return False
+    sc = next((x for x in (art.get("scenes") or []) if str(x.get("id") or "") == str(scene_id)), None)
+    if not sc:
+        return False
+    nm = str(sc.get("name") or scene_id).strip()
+    _safe = re.sub(r'[\s/\\:*?"<>|·]+', '-', nm).strip('-') or str(scene_id)
+    try:
+        Path(scenes_dir).mkdir(parents=True, exist_ok=True)
+        for _src in (Path(props_dir) / f"{scene_id}.png",
+                     Path(props_dir) / f"{nm}.png",
+                     Path(props_dir) / f"{_safe}.png"):
+            if _src.exists():
+                _sh.copyfile(_src, Path(scenes_dir) / f"{_safe}.png")
+                return True
+    except OSError:
+        return False
+    return False
+
+
+def _scene_cuts_for_id(board_file, scene_id):
+    """从 board.json 里找出引用了该场景的全部镜头（seg_id, cut_idx）。"""
+    try:
+        b = json.loads(Path(board_file).read_text(encoding="utf-8"))
+    except Exception:
+        return []
+    out = []
+    for ep in b.get("episodes") or []:
+        # 场景 id → sceneIndex 映射（分镜里两种都可能出现）
+        scene_index = None
+        for ss in ep.get("seedScenes") or []:
+            if str(ss.get("sceneId") or "") == str(scene_id):
+                scene_index = ss.get("sceneIndex")
+                break
+        for seg in ep.get("segments") or []:
+            seg_scene = seg.get("sceneIndex")
+            use = (scene_index is not None and seg_scene == scene_index)
+            if not use and str(seg.get("sceneId") or "") == str(scene_id):
+                use = True
+            if not use:
+                continue
+            for i, _c in enumerate(seg.get("cuts") or [], start=1):
+                out.append((seg.get("id"), i))
+    return out
+
+
+def _regen_keyframes_for_scene(jid, out_dir, board_file, cast_dir, scenes_dir,
+                               scene_id, env, steps):
+    """场景图重出后，把引用该场景的关键帧一并重出（否则画面新旧混搭）。"""
+    cuts = _scene_cuts_for_id(board_file, scene_id)
+    if not cuts:
+        steps.append({"name": "重出受影响关键帧", "status": "warn",
+                      "stderr": "没找到引用场景 %s 的镜头，跳过连带重出" % scene_id})
+        return 0
+    by_ep = {}
+    for seg_id, idx in cuts:
+        seg_part = str(seg_id or "")
+        ep = 1
+        m = re.match(r'E(\d+)', seg_part)
+        if m:
+            try:
+                ep = int(m.group(1))
+            except ValueError:
+                ep = 1
+        by_ep.setdefault(ep, []).append("%s:%d" % (seg_part, idx))
+    n = 0
+    for ep, specs in sorted(by_ep.items()):
+        outdir = os.path.join(str(out_dir), "frames", "E%02d" % ep)
+        args = [sys.executable,
+                str(SKILLS_DIR / "character-refs" / "scripts" / "agnes_keyframes.py"),
+                "--storyboard", str(board_file), "--refs", str(cast_dir),
+                "--scenes", str(scenes_dir), "--outdir", outdir,
+                "--ep", str(ep), "--force", "--cut"] + specs + [
+                "--jobdb", str(JOBS_DIR / "jobs.db"), "--job-id", jid]
+        try:
+            run_checked(jid, args, timeout=1800, cwd=str(PROJECT_ROOT), env=env)
+            n += len(specs)
+        except Exception as e:
+            steps.append({"name": "重出受影响关键帧-E%02d" % ep, "status": "warn",
+                          "stderr": str(e)[:300]})
+    steps.append({"name": "重出受影响关键帧", "status": "ok",
+                  "stdout": "场景 %s 变更 → 连带重出 %d 个镜头" % (scene_id, n)})
+    return n
+
+
+def _regen_character_tenview(jid, asset_path, char_dir, cfg, env, steps,
+                              role_name, cast_dir):
+    """角色十视图重出：按当前模式分派。
+
+    composite（默认）：gen-studio --only <分区>，可只补跑某区（单区重出）。
+    direct：整卡一次生成，没有分区概念 → gen-direct --force 重出整卡。
+    分区缺省为 None = 全部重出。
+    """
+    import subprocess as _sp
+    mjs = SKILLS_DIR / "character-refs" / "scripts" / "character-refs.mjs"
+    mode = str((cfg or {}).get("ten_view_mode") or "composite").strip().lower()
+    only = str((cfg or {}).get("ten_view_only") or "").strip() or None
+    if only and only not in ("left", "mid", "expr", "macro", "back"):
+        only = None
+    models_cfg = load_models()
+    _defaults = models_cfg.get("defaults", {}) or {}
+    img_profile = _defaults.get("image_profile", "agnes")
+    if mode == "direct":
+        args = ["node", str(mjs), "gen-direct", str(asset_path), "--force",
+                "--profile", img_profile]
+        steps.append({"name": "重出十视图 %s" % role_name, "status": "running",
+                      "stdout": "直接生成模式 → 整卡重出（direct 无分区补跑能力）"})
+    else:
+        args = ["node", str(mjs), "gen-studio", str(asset_path), "--force",
+                "--profile", img_profile]
+        if only:
+            args += ["--only", only]
+        steps.append({"name": "重出十视图 %s" % role_name, "status": "running",
+                      "stdout": "代码拼接模式 → %s" % (("补跑分区 " + only) if only else "全部重出")})
+    r = _sp.run(args, cwd=str(PROJECT_ROOT), env=env,
+                capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=2400)
+    ok = (r.returncode == 0)
+    steps.append({"name": "重出十视图 %s" % role_name,
+                  "status": "ok" if ok else "error",
+                  "stdout": (r.stdout or "")[-500:],
+                  "stderr": (r.stderr or "")[-500:]})
+    # 派生参考图（十视图派生的 ten-view-face / ten-view-full）
+    if ok:
+        try:
+            import importlib.util as _ilu
+            _sp2 = _ilu.spec_from_file_location(
+                "tenview_refs", str(SKILLS_DIR / "character-refs" / "scripts" / "tenview_refs.py"))
+            _tvr = _ilu.module_from_spec(_sp2)
+            _sp2.loader.exec_module(_tvr)
+            _refs = _tvr.derive_refs(str(char_dir), log=lambda *a: None)
+            _tvr.register_views(str(asset_path), _refs, log=lambda *a: None)
+        except Exception as e:
+            steps.append({"name": "派生十视图参考图", "status": "warn", "stderr": str(e)[:200]})
+    return ok
+
+
+def _regen_char_view(jid, asset_path, view, env, steps, role_name):
+    """单个定妆视图重出（face-front / front-full / side-full / back-full / face-45）。
+
+    走 character-refs.mjs gen <asset> <view>：已在 views 里的视图再出一次就是新版本（重出）。
+    """
+    import subprocess as _sp
+    mjs = SKILLS_DIR / "character-refs" / "scripts" / "character-refs.mjs"
+    models_cfg = load_models()
+    _defaults = models_cfg.get("defaults", {}) or {}
+    img_profile = _defaults.get("image_profile", "agnes")
+    args = ["node", str(mjs), "gen", str(asset_path), view, "--profile", img_profile]
+    r = _sp.run(args, cwd=str(PROJECT_ROOT), env=env,
+                capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=1200)
+    ok = (r.returncode == 0)
+    steps.append({"name": "重出定妆视图 %s(%s)" % (role_name, view),
+                  "status": "ok" if ok else "error",
+                  "stdout": (r.stdout or "")[-500:],
+                  "stderr": (r.stderr or "")[-500:]})
+    return ok
+
+
+def _regen_keyframe(jid, out_dir, board_file, cast_dir, scenes_dir, cut_id,
+                    env, steps, cfg=None):
+    """单个关键帧重出。cut_id 形如 E01-02:3（段:序号）。"""
+    import subprocess as _sp
+    m = re.match(r'^E(\d+)-[^:]*:(\d+)$', str(cut_id).strip())
+    if not m:
+        steps.append({"name": "重出关键帧", "status": "error",
+                      "stderr": "镜头 id 格式应为 E01-02:3（段号:镜号），收到 %s" % cut_id})
+        return False
+    ep = int(m.group(1))
+    outdir = os.path.join(str(out_dir), "frames", "E%02d" % ep)
+    args = [sys.executable,
+            str(SKILLS_DIR / "character-refs" / "scripts" / "agnes_keyframes.py"),
+            "--storyboard", str(board_file), "--refs", str(cast_dir),
+            "--scenes", str(scenes_dir), "--outdir", outdir,
+            "--ep", str(ep), "--force", "--cut", str(cut_id),
+            "--jobdb", str(JOBS_DIR / "jobs.db"), "--job-id", jid]
+    r = _sp.run(args, cwd=str(PROJECT_ROOT), env=env,
+                capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=1800)
+    ok = (r.returncode == 0)
+    steps.append({"name": "重出关键帧 %s" % cut_id,
+                  "status": "ok" if ok else "error",
+                  "stdout": (r.stdout or "")[-500:],
+                  "stderr": (r.stderr or "")[-500:]})
+    return ok
+
+
 # ── 请求上下文 + 路由表（P2）：新增接口 = 表加一行 + 写一个 _h_* 方法 ──────────
 class _Req:
     """一次请求的显式上下文，取代 handler 方法里的隐式局部变量。"""
@@ -1525,6 +1747,7 @@ _GET_ROUTES = [
     ('regex', '^/api/job/([^/]+)/log$', '_h_get_job_log'),
     ('regex', '^/api/job/([^/]+)/keyframes$', '_h_get_job_keyframes'),
     ('regex', '^/api/job/([^/]+)/scenes$', '_h_get_job_scenes'),
+    ('regex', '^/api/job/([^/]+)/characters$', '_h_get_job_characters'),
     ('regex', '^/api/job/([^/]+)/props$', '_h_get_job_props'),
     ('regex', '^/api/output/(.+)$', '_h_get_output'),
 ]
@@ -1533,6 +1756,7 @@ _GET_ROUTES = [
 _POST_ROUTES = [
     ('multipart', '/api/upload/docx', '_h_post_upload_docx'),
     ('exact', '/api/regen-episode', '_h_post_regen_episode'),
+    ('exact', '/api/regen-asset', '_h_post_regen_asset'),
     ('exact', '/api/config', '_h_post_config'),
     ('exact', '/api/models/default', '_h_post_model_default'),
     ('exact', '/api/models/failover', '_h_post_failover'),
@@ -1991,10 +2215,54 @@ class Handler(BaseHTTPRequestHandler):
                         rel_full = os.path.relpath(full, PROJECT_ROOT).replace("\\", "/")
                         items.append({
                             "ep": ep_dir, "name": base,
+                            # 镜头 id：E01-02-c3 → E01-02:3（单项重出用）
+                            "regenId": ("%s:%s" % (base.rsplit("-c", 1)[0], base.rsplit("-c", 1)[1])
+                                        if "-c" in base else ""),
                             "thumb": "/api/output/" + quote(rel_thumb),
                             "full": "/api/output/" + quote(rel_full),
                         })
         self._send_json({"items": items, "has_frames": os.path.isdir(frames)})
+        return
+
+    def _h_get_job_characters(self, ctx):
+        """── 角色十视图画廊（GET）：cast/<角色>/default/ten-view*.png ──"""
+        jid = m.group(1)
+        with jobs_lock:
+            job = jobs.get(jid)
+        if not job:
+            self._send_json({"error": "任务不存在"}, 404)
+            return
+        out_dir = job.get("output_dir") or (
+            str(PROJECT_ROOT / job["output_rel"]) if job.get("output_rel") else "")
+        from urllib.parse import quote
+        items = []
+        cast_root = Path(out_dir) / "cast"
+        if cast_root.is_dir():
+            for role_dir in sorted(cast_root.iterdir()):
+                if not role_dir.is_dir():
+                    continue
+                default_dir = role_dir / "default"
+                if not default_dir.is_dir():
+                    continue
+                tv = None
+                for cand in sorted(default_dir.glob("ten-view.v*.png")):
+                    tv = cand
+                if not tv:
+                    continue
+                rel_full = os.path.relpath(tv, PROJECT_ROOT).replace("\\", "/")
+                thumb = tv.with_name(tv.stem + "_thumb.webp")
+                if not thumb.exists():
+                    _make_thumb_dir(str(out_dir), os.path.join("cast", role_dir.name, "default"), 0)
+                items.append({
+                    "kind": "character",
+                    "name": role_dir.name,
+                    "regenId": role_dir.name,
+                    "thumb": ("/api/output/" + quote(os.path.relpath(thumb, PROJECT_ROOT).replace("\\", "/"))
+                              if thumb.exists() else "/api/output/" + quote(rel_full)),
+                    "full": "/api/output/" + quote(rel_full),
+                    "hasTenView": True,
+                })
+        self._send_json({"items": items, "has_characters": bool(items)})
         return
 
     def _h_get_job_scenes(self, ctx):
@@ -2801,6 +3069,211 @@ class Handler(BaseHTTPRequestHandler):
         })
         return
 
+    def _h_post_regen_asset(self, ctx):
+        """── 单项资产重出（报告页/步骤列表的「重出」小按钮）────────────────────
+        POST /api/regen-asset
+          { output_dir, kind: scene|prop|character|keyframe, id, prompt?, cascade? }
+
+        kind=scene/prop   → provider_gen.py image --only <id>（改提示词则先写回 art.json）
+        kind=character    → 十视图重出：composite 走 gen-studio --only <分区>（可单区补跑），
+                            direct 走 gen-direct --force（整卡重出，direct 无分区概念）
+        kind=keyframe     → agnes_keyframes.py --cut <seg>:<idx> --force（单镜重出）
+
+        cascade=true（默认）：场景图重出后，引用该场景的关键帧一并重出（否则新旧混搭）。
+        """
+        data = ctx.data or {}
+        output_dir = data.get("output_dir") or ""
+        kind = str(data.get("kind") or "").strip().lower()
+        target_id = str(data.get("id") or "").strip()
+        new_prompt = data.get("prompt")
+        cascade = data.get("cascade")
+        cascade = True if cascade is None else bool(cascade)
+
+        if not output_dir:
+            self._send_json({"error": "需要 output_dir"}, 400)
+            return
+        if kind not in ("scene", "prop", "character", "charview", "keyframe"):
+            self._send_json({"error": "kind 只能是 scene/prop/character/charview/keyframe"}, 400)
+            return
+        if not target_id:
+            self._send_json({"error": "需要 id（场景/道具 id、角色名、或 镜头 id）"}, 400)
+            return
+
+        # 相对路径按 PROJECT_ROOT 拼（8765 进程 CWD 是 webapp/，裸 resolve 会多拼一层）
+        _out = Path(output_dir)
+        out_dir = (_out if _out.is_absolute() else Path(PROJECT_ROOT) / _out).resolve()
+        if not out_dir.is_dir():
+            self._send_json({"error": "产出目录不存在"}, 400)
+            return
+
+        art_file = out_dir / "art" / "art.json"
+        cast_dir = out_dir / "cast"
+        board_file = out_dir / "storyboard" / "board.json"
+        scenes_dir = out_dir / "frames" / "scenes"
+        props_dir = out_dir / "scene-props"
+
+        cfg = load_config()
+        models_cfg = load_models()
+        _defaults = models_cfg.get("defaults", {}) or {}
+        img_profile = _defaults.get("image_profile", "agnes")
+        img_fb = ",".join([p for p in get_fallback_chain("image", models_cfg)
+                           if p and p != img_profile and profile_usable(p, "image", models_cfg)])
+
+        # 提示词改写（仅 scene/prop）：写回 art.json 的 image.prompt
+        if new_prompt is not None and kind in ("scene", "prop"):
+            if not art_file.exists():
+                self._send_json({"error": "缺少 art.json，无法改提示词"}, 400)
+                return
+            try:
+                art = json.loads(art_file.read_text(encoding="utf-8"))
+            except Exception as e:
+                self._send_json({"error": "读 art.json 失败: %s" % e}, 400)
+                return
+            bucket = art.get("scenes" if kind == "scene" else "props") or []
+            hit = next((x for x in bucket if str(x.get("id") or "") == target_id), None)
+            if not hit:
+                self._send_json({"error": "art.json 里没有 %s" % target_id}, 400)
+                return
+            hit.setdefault("image", {})["prompt"] = str(new_prompt).strip()
+            try:
+                art_file.write_text(json.dumps(art, ensure_ascii=False, indent=2), encoding="utf-8")
+            except Exception as e:
+                self._send_json({"error": "写回 art.json 失败: %s" % e}, 400)
+                return
+
+        # 角色十视图：定位 asset.json（角色目录名可能与角色名不同，用 cast.json 对齐）
+        asset_path = None
+        char_dir = None
+        char_view = str(data.get("view") or "").strip()
+        if kind in ("character", "charview"):
+            cast_json = out_dir / "characters" / "cast.json"
+            role_name = target_id
+            if cast_json.exists():
+                try:
+                    cd = json.loads(cast_json.read_text(encoding="utf-8"))
+                    for c in cd.get("characters") or []:
+                        if str(c.get("name") or "") == target_id or str(c.get("id") or "") == target_id:
+                            role_name = str(c.get("name") or target_id)
+                            break
+                except Exception:
+                    pass
+            for cand in cast_dir.glob("*/asset.json") if cast_dir.is_dir() else []:
+                try:
+                    a = json.loads(cand.read_text(encoding="utf-8"))
+                except Exception:
+                    continue
+                if str(a.get("name") or "") == role_name:
+                    asset_path = cand
+                    char_dir = cand.parent
+                    break
+            if not asset_path:
+                self._send_json({"error": "找不到角色「%s」的 asset.json" % target_id}, 400)
+                return
+            if kind == "charview" and char_view not in (
+                    "face-front", "front-full", "side-full", "back-full", "face-45"):
+                self._send_json({"error": "view 只能是 face-front/front-full/side-full/back-full/face-45"}, 400)
+                return
+
+        if kind == "keyframe":
+            if not board_file.exists():
+                self._send_json({"error": "缺少 board.json，无法重出关键帧"}, 400)
+                return
+
+        # 登记后台任务（挂在发起它的任务下，便于在列表里看进度）
+        jid = _new_job_id()
+        try:
+            output_rel = str(out_dir.relative_to(PROJECT_ROOT))
+        except ValueError:
+            output_rel = str(out_dir)
+        job = {
+            "id": jid, "status": "running", "config": dict(cfg),
+            "output_dir": str(out_dir), "output_rel": output_rel,
+            "steps": [], "errors": [], "warnings": [],
+            "started_at": time.strftime("%Y-%m-%d %H:%M:%S"), "finished_at": None,
+            "result": None, "last_update": time.time(), "_cancel": False,
+            "stage_plan": ["单项重出"],
+            "title": "重出 %s %s" % ({"scene": "场景", "prop": "道具",
+                                     "character": "十视图", "charview": "定妆视图",
+                                     "keyframe": "关键帧"}.get(kind, kind), target_id),
+        }
+        _conf = _run_conflicts(str(out_dir), jid)
+        if _conf:
+            self._send_json({"error": "产出目录正被任务 %s 占用，请稍后再试" % _conf, "conflict": True}, 409)
+            return
+        _ok, _msg = acquire_run(str(out_dir), jid, "单项重出")
+        if not _ok:
+            self._send_json({"error": _msg, "conflict": True}, 409)
+            return
+
+        env = os.environ.copy()
+        _mk = get_master_key()
+        if _mk:
+            env[MASTER_KEY_ENV] = _mk
+        _pr = effective_proxy(cfg)
+        if _pr:
+            env["HTTPS_PROXY"] = _pr
+            env["HTTP_PROXY"] = _pr
+        env["SHUOHAO_KEYPOOL_STATE"] = str(out_dir / ".keypool-state.json")
+        try:
+            _pool = resolve_profile_keys("agnes")
+            if _pool:
+                env["AGNES_API_KEY"] = _pool.pick()
+        except Exception:
+            pass
+
+        steps = []
+        label = {"scene": "场景", "prop": "道具", "character": "十视图",
+                 "charview": "定妆视图", "keyframe": "关键帧"}[kind]
+
+        def _run_regen():
+            _TLS.job_id = jid
+            try:
+                if kind in ("scene", "prop"):
+                    args = [sys.executable, str(SCRIPTS_DIR / "provider_gen.py"), "image",
+                            "--profile", img_profile, "--art", str(art_file),
+                            "--outdir", str(props_dir), "--only", target_id]
+                    if img_fb:
+                        args += ["--fallback-profiles", img_fb]
+                    run_checked(jid, args, timeout=600, cwd=str(PROJECT_ROOT), env=env)
+                    # 场景图双写归位到 frames/scenes/（与 ③b 同规则：slug 清洗后的文件名）
+                    if kind == "scene":
+                        _copy_scene_to_frames(art_file, props_dir, scenes_dir, target_id)
+                    steps.append({"name": "重出%s %s" % (label, target_id), "status": "ok",
+                                  "stdout": "已重出 %s %s" % (label, target_id)})
+                    if cascade and kind == "scene":
+                        _regen_keyframes_for_scene(jid, out_dir, board_file, cast_dir,
+                                                   scenes_dir, target_id, env, steps)
+                elif kind == "character":
+                    _regen_character_tenview(jid, asset_path, char_dir, cfg, env, steps,
+                                             target_id, cast_dir)
+                elif kind == "charview":
+                    _regen_char_view(jid, asset_path, char_view, env, steps, target_id)
+                elif kind == "keyframe":
+                    _regen_keyframe(jid, out_dir, board_file, cast_dir, scenes_dir,
+                                    target_id, env, steps, cfg)
+            except Exception as e:
+                steps.append({"name": "重出%s %s" % (label, target_id), "status": "error",
+                              "stderr": str(e)[:400]})
+            finally:
+                _clear_active_procs(jid)
+                release_run(str(out_dir), jid)
+                with jobs_lock:
+                    if jid in jobs:
+                        job = jobs[jid]
+                        job["status"] = ("error" if any(s.get("status") in ("error", "fail")
+                                                        for s in steps) else "done")
+                        job["steps"] = steps
+                        job["finished_at"] = time.strftime("%Y-%m-%d %H:%M:%S")
+                        job["last_update"] = time.time()
+                        _save_job(jid, job)
+
+        with jobs_lock:
+            jobs[jid] = job
+            _save_job(jid, job)
+        threading.Thread(target=_run_regen, daemon=True).start()
+        self._send_json({"ok": True, "id": jid, "msg": "已启动重出 %s %s" % (label, target_id)})
+        return
+
     def _h_post_job_keyframes(self, ctx):
         path, qs, data, body, content_type, m = ctx.path, ctx.qs, ctx.data, ctx.body, ctx.content_type, ctx.m
         # ── 关键帧相册：扫描 frames 目录，返回缩略图/原图路径（供前端快速画廊）────
@@ -2830,6 +3303,9 @@ class Handler(BaseHTTPRequestHandler):
                         rel_full = os.path.relpath(full, PROJECT_ROOT).replace("\\", "/")
                         items.append({
                             "ep": ep_dir, "name": base,
+                            # 镜头 id：E01-02-c3 → E01-02:3（单项重出用）
+                            "regenId": ("%s:%s" % (base.rsplit("-c", 1)[0], base.rsplit("-c", 1)[1])
+                                        if "-c" in base else ""),
                             "thumb": "/api/output/" + quote(rel_thumb),
                             "full": "/api/output/" + quote(rel_full),
                         })

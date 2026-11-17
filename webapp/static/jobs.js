@@ -805,6 +805,7 @@ async function showJobDetail(jid) {
           <div style="font-size:11px;margin-top:2px;">重启会清空并重写这里的步骤；下方节点圆点是同一 run 目录下所有任务合并后的完成度。</div>
           ${_isStepJob(job) ? `<div style="font-size:11px;margin-top:2px;color:var(--accent2);">步进模式：这里只列本次实际走到（含）之前的阶段，后续节点等点「继续下一步」再逐条出现。</div>` : ''}
         </div>
+        <div id="detailStepsBox" style="font-size:12px;line-height:1.8;" data-jid="${job.id}">${renderStepsHtml(job.steps)}</div>
         <div style="margin-top:12px;font-size:13px;">
           🛡️ 兜底守护：<b>${job.fallback_enabled ? '已开启' : '未开启'}</b>
           <button class="btn btn-secondary btn-sm" onclick="toggleFallback('${job.id}', ${job.fallback_enabled ? 'false' : 'true'})">${job.fallback_enabled ? '关闭' : '开启'}</button>
@@ -818,11 +819,13 @@ async function showJobDetail(jid) {
             <button class="btn btn-secondary btn-sm" onclick="loadKeyframeGallery('${job.id}', this)">🖼 关键帧画廊</button>
             <button class="btn btn-secondary btn-sm" onclick="loadSceneGallery('${job.id}', this)">🏞 场景画廊</button>
             <button class="btn btn-secondary btn-sm" onclick="loadPropGallery('${job.id}', this)">🎬 道具画廊</button>
+            <button class="btn btn-secondary btn-sm" onclick="loadCharacterGallery('${job.id}', this)">👤 角色画廊</button>
             <span id="retryMsg" style="font-size:12px;color:var(--text2);"></span>
           </div>
           <div id="kfGallery" style="display:none;"></div>
           <div id="sceneGallery" style="display:none;margin-top:12px;"></div>
           <div id="propGallery" style="display:none;margin-top:12px;"></div>
+          <div id="charGallery" style="display:none;margin-top:12px;"></div>
         </div>
 
         <div style="margin-top:16px;padding-top:16px;border-top:1px solid var(--border);">
