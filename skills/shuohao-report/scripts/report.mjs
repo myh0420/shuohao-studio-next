@@ -355,6 +355,64 @@ const SHELL_I18N = {
   },
 };
 
+/* ------------------------------------------------------------------ */
+/* 执行告警面板                                                        */
+/* ------------------------------------------------------------------ */
+
+/**
+ * 报告顶部常驻的「执行告警」面板。
+ *
+ * 以前告警只活在任务详情弹窗里，报告打开是一片全绿 —— 用户根本不知道
+ * 哪一步没完全成功（用户原话：「生成步骤提示，但在报告里却没有这些警告」）。
+ *
+ * 数据来源是 run 目录下的 run-warnings.json（流水线每步状态变化就刷新）。
+ * 报告渲染时的快照可能早于后续步骤（⑪合集 / ⑫成片 的告警是报告之后才产生的），
+ * 所以面板还会在页面打开时再拉一次那个文件覆盖快照。
+ */
+
+const ALERT_SEVERITY = { fail: 3, error: 2, timeout: 2, warn: 1 };
+
+const ALERT_I18N = {
+  zh: {
+    title: '执行告警',
+    hint: '这些步骤没有完全成功',
+    st: { warn: '警告', error: '错误', fail: '失败', timeout: '超时' },
+  },
+  en: {
+    title: 'Run Alerts',
+    hint: 'These steps did not fully succeed',
+    st: { warn: 'WARN', error: 'ERROR', fail: 'FAIL', timeout: 'TIMEOUT' },
+  },
+};
+
+/**
+ * 渲染告警面板。**没有告警时也返回外壳**（带 hidden）——
+ * 页面脚本发现服务端快照为空、但 run-warnings.json 里其实有告警时，
+ * 需要一个已经存在的容器把它显示出来。
+ */
+export function renderAlerts(alerts, lang = 'zh', opts = {}) {
+  const t = ALERT_I18N[lang] ?? ALERT_I18N.zh;
+  const list = (Array.isArray(alerts) ? alerts : []).filter((a) => a && a.name);
+  const src = opts.src || '';
+  const rows = list
+    .map((a) => {
+      const st = String(a.status || 'warn').toLowerCase();
+      const label = t.st[st] || st;
+      const sev = ALERT_SEVERITY[st] || 1;
+      const detail = a.detail ? `<span class="rp-al-d">${esc(a.detail)}</span>` : '';
+      return `<li class="rp-al rp-al-s${sev}"><span class="rp-al-b">${esc(label)}</span>`
+        + `<span class="rp-al-n">${esc(a.name)}</span>${detail}</li>`;
+    })
+    .join('\n');
+  return `<div class="rp-alerts" id="rp-alerts" data-src="${esc(src)}"${list.length ? '' : ' hidden'}>
+<div class="rp-al-hd"><span class="rp-al-ico">⚠</span><b>${esc(t.title)}</b>`
+    + `<span class="rp-al-c">${list.length}</span><span class="rp-al-h">${esc(t.hint)}</span></div>
+<ul class="rp-al-l" id="rp-al-l">
+${rows}
+</ul>
+</div>`;
+}
+
 /**
  * 外壳布局：左侧固定导航 + 右侧内容区。
  *
@@ -362,7 +420,7 @@ const SHELL_I18N = {
  * 可 Cmd+F」的设计主张是冲突的。所以留了「平铺全部」开关：按下之后所有面板同时
  * 显示，搜索恢复全局。默认分栏，因为五份加起来将近六十万字符，一次全渲染很沉。
  */
-export function renderShell(panes, { title = '', lang = 'zh', subtitle = '' } = {}) {
+export function renderShell(panes, { title = '', lang = 'zh', subtitle = '', alerts = [], alertsSrc = '' } = {}) {
   const t = SHELL_I18N[lang] ?? SHELL_I18N.zh;
   const nav = panes
     .map(
@@ -442,8 +500,34 @@ body{
 .rp-app.rp-all .rp-pane{display:block;border-bottom:1px solid var(--rule)}
 .rp-app.rp-all .rp-rail .rp-nv{opacity:.55}
 
-/* 各报告原本自己撑满视口，塞进 pane 之后交给内容区控制宽度 */
+/* ---- 各报告原本自己撑满视口，塞进 pane 之后交给内容区控制宽度 */
 .rp-pane{max-width:100%;overflow-x:auto}
+
+/* ---- 执行告警面板：常驻在内容区顶部，不随面板切换消失 ---- */
+.rp-alerts{
+  margin:16px 18px 0;padding:10px 14px;border:1px solid var(--rule-2);
+  border-left:4px solid var(--seal);border-radius:8px;background:var(--panel);
+}
+.rp-alerts[hidden]{display:none}
+.rp-al-hd{display:flex;align-items:center;gap:8px;font-size:13px;color:var(--ink)}
+.rp-al-hd b{font-weight:650}
+.rp-al-ico{color:var(--seal);font-size:14px}
+.rp-al-c{
+  min-width:20px;padding:0 6px;border-radius:9px;background:var(--seal);color:#fff;
+  font-size:11px;font-weight:700;text-align:center;line-height:18px;
+}
+.rp-al-h{font-size:11.5px;color:var(--ink-3)}
+.rp-al-l{list-style:none;margin:8px 0 0;padding:0}
+.rp-al{display:flex;align-items:baseline;gap:8px;padding:4px 0;border-top:1px solid var(--rule)}
+.rp-al:first-child{border-top:0}
+.rp-al-b{
+  flex:0 0 auto;padding:1px 6px;border-radius:4px;font-size:10.5px;font-weight:700;
+  background:#eef1ec;color:var(--ink-2);
+}
+.rp-al-s2 .rp-al-b,.rp-al-s3 .rp-al-b{background:var(--seal);color:#fff}
+.rp-al-n{font-size:12.5px;color:var(--ink);font-weight:600}
+.rp-al-d{flex:1 1 auto;font-size:12px;color:var(--ink-3);word-break:break-word}
+@media print{.rp-alerts{break-inside:avoid}}
 
 @media (max-width:900px){
   .rp-app{display:block}
@@ -475,9 +559,42 @@ ${panes.map((p) => `/* ===== ${p.id} ===== */\n${p.css}`).join('\n')}
     </div>
   </nav>
   <main class="rp-main">
+${renderAlerts(alerts, lang, { src: alertsSrc })}
 ${body}
   </main>
 </div>
+<script>
+/* 执行告警面板：报告渲染时的快照可能早于后续步骤（⑪合集 / ⑫成片 的告警
+   是报告之后才产生的），页面打开时再拉一次 run 目录里的 run-warnings.json 覆盖。
+   file:// 直接打开时 fetch 会被浏览器拦掉，静默失败即可——静态快照仍在页面上。 */
+(function(){
+  var box=document.getElementById('rp-alerts');
+  if(!box)return;
+  var src=box.getAttribute('data-src');
+  if(!src||!window.fetch)return;
+  var ST=${JSON.stringify((ALERT_I18N[lang]??ALERT_I18N.zh).st)};
+  var SEV={fail:3,error:2,timeout:2,warn:1};
+  function esc(s){return String(s==null?'':s).replace(/[&<>"]/g,function(c){return {'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c];});}
+  fetch(src,{cache:'no-store'}).then(function(r){return r.ok?r.json():null;}).then(function(j){
+    if(!j||!j.warnings||!j.warnings.length)return;
+    var ul=document.getElementById('rp-al-l');
+    if(!ul)return;
+    var html='';
+    j.warnings.forEach(function(a){
+      if(!a||!a.name)return;
+      var st=String(a.status||'warn').toLowerCase();
+      html+='<li class="rp-al rp-al-s'+(SEV[st]||1)+'"><span class="rp-al-b">'+esc(ST[st]||st)+'</span>'
+        +'<span class="rp-al-n">'+esc(a.name)+'</span>'
+        +(a.detail?'<span class="rp-al-d">'+esc(a.detail)+'</span>':'')+'</li>';
+    });
+    if(!html)return;
+    ul.innerHTML=html;
+    var c=box.querySelector('.rp-al-c');
+    if(c)c.textContent=String(j.warnings.length);
+    box.hidden=false;
+  }).catch(function(){});
+})();
+</script>
 <script>
 (function(){
   var app=document.getElementById('rp-app');
@@ -734,9 +851,31 @@ function main(argv) {
   }
 
   const sub = panes.map((p) => (lang === 'en' ? p.meta.labelEn : p.meta.label)).join(lang === 'en' ? ' · ' : ' · ');
-  writeFileSync(outPath, renderShell(panes, { title, lang, subtitle: sub }));
+
+  // ── 执行告警 ──────────────────────────────────────────────────
+  // 告警 sidecar 由流水线实时刷新（run-warnings.json）。渲染时先读一份快照，
+  // 页面打开后还会再拉一次覆盖——报告渲染时还没发生的告警也能看到。
+  const warningsFlag = flag(argv, '--warnings');
+  let alerts = [];
+  let alertsSrc = '';
+  if (warningsFlag) {
+    const wPath = resolve(warningsFlag);
+    try {
+      if (existsSync(wPath)) {
+        const j = JSON.parse(readFileSync(wPath, 'utf8'));
+        alerts = Array.isArray(j.warnings) ? j.warnings : [];
+      }
+    } catch (e) {
+      console.error(`⚠️ 告警数据读取失败：${e.message}`);
+    }
+    // 相对 outDir 的路径，浏览器按 report.html 所在位置解析
+    alertsSrc = relative(outDir, wPath).split('\\').join('/') || 'run-warnings.json';
+  }
+
+  writeFileSync(outPath, renderShell(panes, { title, lang, subtitle: sub, alerts, alertsSrc }));
   console.log(`✓ ${panes.length} 个面板 → ${relative(process.cwd(), outPath) || outPath}`);
   for (const p of panes) console.log(`    ${lang === 'en' ? p.meta.labelEn : p.meta.label}  ${p.title || ''}`);
+  if (alerts.length) console.log(`    ⚠ 执行告警  ${alerts.length} 条`);
 }
 
 function isMainModule() {

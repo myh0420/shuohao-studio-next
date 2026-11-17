@@ -39,6 +39,8 @@ from job_runtime import (
 from story_bible import build_bible, generic_look
 from cast_anchor import looks_group as _looks_group_char
 from grade_concat import _find_ffmpeg, _grade_single_clip
+# 告警 sidecar：报告页顶部的「执行告警」面板读它（run_warnings 零依赖）
+from run_warnings import write_run_warnings
 
 
 # ──────────────────────────────────────────────────────────────
@@ -1396,6 +1398,12 @@ def _render_run_reports(output_path, steps=None, tag="⑧报告", env=None, job_
     #    write_stdout=False：report.mjs 已自写 --out 文件，stdout 是进度日志，不能再覆盖。
     pane_args = [NODE, str(SKILLS_DIR / "shuohao-report" / "scripts" / "report.mjs"),
                  "--out", str(output_path / "report.html"), "--lang", "zh"]
+    # 告警面板：把当前 steps 里的 warn/error/fail/timeout 落成 sidecar 交给报告渲染器。
+    # 流水线运行时 _notify() 也在实时刷新这份文件，报告渲染后新产生的告警
+    # 会在页面打开时被 fetch 覆盖（⑪合集 / ⑫成片 的告警就是这种）。
+    _warn_file = write_run_warnings(output_path, steps)
+    if _warn_file:
+        pane_args += ["--warnings", str(_warn_file)]
     pane_present = False
     if outline_json.exists():
         pane_args += ["--outline", str(outline_json)]; pane_present = True

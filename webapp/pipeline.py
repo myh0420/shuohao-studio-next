@@ -37,6 +37,8 @@ import job_runtime as _jr
 from job_runtime import (
     _PipelineCancelled, _set_current_job, run_checked,
 )
+# 告警 sidecar：报告页顶部的「执行告警」面板读它（run_warnings 零依赖，不拖重依赖）
+from run_warnings import write_run_warnings
 
 # 六步向导粗粒度阶段 → 细粒度 gate 的别名表。原为 build_context 内的局部字典，
 # 提到模块级供 Runner 判断「本次 stage_plan 点名了哪些门控阶段」时复用，
@@ -292,6 +294,13 @@ def build_context(novel_text, output_dir, cfg, outline_data=None,
             # /api/jobs 的 GET 线程共享，会读到「status 已翻、其它字段没补」的撕裂状态，
             # _save_job 里的 json.dumps 也可能撞上 dictionary changed size。
             progress_callback(copy.deepcopy(steps))
+        # 告警 sidecar：报告页顶部的「执行告警」面板读它。
+        # 每次步骤状态变化就刷新一次——报告渲染后产生的告警（⑪合集 / ⑫成片）
+        # 也能在报告被打开时看到。
+        # extra=warnings：自由文本告警（ctx.warnings）一并并进来——
+        # 其中一部分步骤根本没有条目（如「LLM 生成 intake 失败」被 continue 掉了），
+        # 只看 steps 会漏。
+        write_run_warnings(output_path, steps, extra=warnings)
 
     def _is_cancelled():
         """看门狗/用户取消信号：读内存中的 job 对象，避免只改磁盘 JSON 而 worker 看不见。"""
@@ -487,6 +496,11 @@ def _finish(ctx):
             if _n and _n not in _seen:
                 _seen.add(_n)
                 warnings.append(f"{_n}: 未完全成功（{_st.get('status')}），详见步骤输出")
+
+    # 收尾再刷一次告警 sidecar（force=True 强制落盘）：
+    # 上面的汇总刚把「非完全成功的步骤」写进 warnings，这批信息在
+    # 最后一次 _notify() 之后才产生，不刷一次报告里就少这批。
+    write_run_warnings(output_path, steps, extra=warnings, force=True)
 
     return {
         "steps": steps,
