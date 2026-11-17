@@ -120,7 +120,19 @@
 ### push 报 `CONNECT tunnel failed, response 502`
 **信号**：`git push` 报 `unable to access 'https://github.com/...': CONNECT tunnel failed, response 502`；重试仍 502；`curl -x $https_proxy https://api.github.com` 却 200。
 
-**别急着改 remote**：先分清是「代理整体不通」还是「GitHub 主站单点不可达」。用 `curl -x $https_proxy --resolve github.com:443:<边缘IP> https://github.com/` 逐个试 `140.82.112.3 / 140.82.113.3 / 20.27.17.113 / 20.200.245.245`——本次实测**全部 200**，而同一时刻 `github.com` 默认解析出的 IP 超时 → 属上游瞬时抖动/单点解析异常，**直接重试 push 即成功**（第一次 502、第三次成功的间隔约 10 秒）。
+**别急着改 remote**：先分清是「代理整体不通」还是「GitHub 主站单点不可达」。用 `curl -x $https_proxy --resolve github.com:443:<边缘IP> https://github.com/` 逐个试 `140.82.112.3 / 140.82.113.3 / 20.27.17.113 / 20.200.245.245`——本次实测**全部 200**，而同一时刻 `github.com` 默认解析出的 IP 超时 → 属上游瞬时抖动/单点解析异常。
+
+**已验证的可靠解法：让 git 绕过代理侧的 DNS 解析**（git ≥ 2.42 支持 `http.curloptResolve`，本机 2.55 可用）。它固定目标 IP 但**保留 SNI/证书校验**，不需改 hosts、不需关 TLS 校验：
+```
+git -c http.version=HTTP/1.1 -c "http.curloptResolve=github.com:443:140.82.112.3" push origin main
+```
+实测：连续 5 次裸 `git push` 全部 502，换上该参数**一次成功**（`f537d95..ada84f7  main -> main`）。多 IP 兜底写法：
+```
+for ip in 140.82.112.3 140.82.113.3 140.82.116.3 20.27.17.113 20.200.245.245 20.248.137.48; do
+  git -c http.version=HTTP/1.1 -c "http.curloptResolve=github.com:443:$ip" push origin main && break
+done
+```
+注意：`http.curloptResolve` 只对**本次命令**生效（`-c` 不落盘），不要写进仓库 `.git/config`——边缘 IP 会变。
 
 **GitHub 分主机可达性不一样**（本机实测）：`api.github.com` / `codeload.github.com` / `objects.githubusercontent.com` 稳定可达；`github.com`（git 协议唯一入口）可能超时；`raw.githubusercontent.com` 快速失败。所以 `ls-remote` 失败 ≠ push 失败。
 
