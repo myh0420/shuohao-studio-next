@@ -422,6 +422,19 @@
               <b>纯文本优先</b>：先不传图直接出整卡（无参考图视觉竞争、更干净、1312 即收不换桶），不达标再兜图生图。适合纯文本出图更稳的引擎/题材。
             </div>
           </div>
+          <div class="form-group">
+            <label class="form-label">关键帧参考图来源（⑧）</label>
+            <select class="form-select" id="cfgKeyframeRefSource">
+              <option value="classic">定妆照（旧行为，默认）</option>
+              <option value="tenview">十视图派生（少传图防漂移）</option>
+            </select>
+            <div class="form-hint">
+              <b>定妆照</b>：特写用 face-front 大头照、中/远景用 front-full 全身照，两张图各自独立出图（默认，零扰动）。<br>
+              <b>十视图派生</b>：从十视图圣经卡裁出<b>同一人</b>的大头与正面全身（一张卡出两张、身份强一致），
+              特写用大头、中/远景用正面全身 —— 每镜每角色仍只传 <b>1</b> 张参考图，但两张出自同一张卡、不会各画各的。
+              十视图缺失时自动回落到「定妆照」。需先生成十视图（⑥）。
+            </div>
+          </div>
           <button class="btn btn-primary" onclick="saveConfig()">💾 保存配置</button>
         </div>
 

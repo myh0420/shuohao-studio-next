@@ -323,6 +323,9 @@ async function loadConfig() {
     // direct 内部子模式优先级回填（后端缺省 img2img），随后按当前模式显隐。
     const priSel = document.getElementById('cfgTenViewPriority');
     if (priSel) priSel.value = (cfg.ten_view_direct_priority || 'img2img') === 'txtonly' ? 'txtonly' : 'img2img';
+    // 关键帧参考图来源回填（后端缺省 classic）。找不到元素时静默跳过，兼容旧页面缓存。
+    const rfSel = document.getElementById('cfgKeyframeRefSource');
+    if (rfSel) rfSel.value = (cfg.keyframe_ref_source || 'classic') === 'tenview' ? 'tenview' : 'classic';
     toggleTenViewPriority();
     // 并发（多线程）数量回填：以后端 config 为准（不是 HTML 里写死的默认 value），
     // 空/越界钳到 [lo,hi]。找不到元素时静默跳过，兼容旧页面缓存。
@@ -353,6 +356,9 @@ async function saveConfig() {
   const tvMode = tvSel ? (tvSel.value === 'direct' ? 'direct' : 'composite') : null;
   const priSel = document.getElementById('cfgTenViewPriority');
   const tvPriority = priSel ? (priSel.value === 'txtonly' ? 'txtonly' : 'img2img') : null;
+  // 关键帧参考图来源（classic=定妆照 / tenview=十视图派生）；找不到下拉（旧页面缓存）则跳过不误写。
+  const rfSel = document.getElementById('cfgKeyframeRefSource');
+  const refSource = rfSel ? (rfSel.value === 'tenview' ? 'tenview' : 'classic') : null;
   // 镜头配方开关：下拉只在配置页存在；旧页面缓存找不到时跳过，不误写 0。
   const raSel = document.getElementById('cfgRecipeAssign');
   const raVal = raSel ? (raSel.value === '0' ? 0 : 1) : null;
@@ -360,6 +366,7 @@ async function saveConfig() {
   const cfg = { https_proxy: val };
   if (tvMode) cfg.ten_view_mode = tvMode;
   if (tvPriority) cfg.ten_view_direct_priority = tvPriority;
+  if (refSource) cfg.keyframe_ref_source = refSource;
   // 并发（多线程）数量：读输入框、钳到各自范围；找不到元素（旧页面缓存）则跳过不误写。
   const concPairs = [
     ['llm_concurrency', numOf('cfgLlmConcurrency', 3, 1, 6)],

@@ -1303,6 +1303,18 @@ def _generate_keyframes(board_file, cast_dir, scene_props_dir, frames_dir, cfg, 
         except (TypeError, ValueError):
             kf_conc = 4
         args += ["--concurrency", str(max(1, min(8, kf_conc)))]
+        # 角色参考图来源开关：classic（旧行为，face-front/front-full）| tenview
+        # （十视图派生的单人参考图，合并成 1 张、少传图防漂移）。
+        # 优先级 cfg.keyframe_ref_source > env SHUOHAO_KEYFRAME_REF_SOURCE > 默认 classic。
+        # 脚本默认仍是 classic，只有本调用侧显式传参才切换 → 老任务零扰动。
+        try:
+            _rf_src = str(os.environ.get("SHUOHAO_KEYFRAME_REF_SOURCE")
+                          or (cfg or {}).get("keyframe_ref_source") or "classic").strip().lower()
+        except Exception:
+            _rf_src = "classic"
+        if _rf_src not in ("classic", "tenview"):
+            _rf_src = "classic"
+        args += ["--ref-source", _rf_src]
         # 可选：把每镜头 task 记录写入 SQLite（供「重试失败」使用）。库不可用时自动跳过。
         if job_id:
             args += ["--jobdb", str(JOBS_DIR / "jobs.db"), "--job-id", str(job_id)]

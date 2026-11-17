@@ -317,6 +317,8 @@ _PIPELINE_CFG_KEYS = [
     "skip_video_generation", "skip_drift_qc", "force_restage", "video_grade",
     "episode_grade", "video_first_frame", "character_full_turn_views",
     "ten_view_refs", "ten_view_mode", "ten_view_direct_priority", "https_proxy",
+    # ⑧关键帧的角色参考图来源：classic（默认，face-front/front-full）| tenview（十视图派生的单人参考图）
+    "keyframe_ref_source",
     # 漂移检测（⑩）预算：按规模动态算的基础上允许手动覆盖
     "drift_qc_timeout", "drift_qc_concurrency", "drift_qc_per_check_timeout",
     "drift_qc_api_base", "drift_qc_model",
@@ -1201,6 +1203,11 @@ DEFAULT_CONFIG = {
     # 经 env TEN_VIEW_DIRECT_PRIORITY 透传给 studio_direct.py；非法值脚本内归一回 img2img。
     # composite 模式完全不受此项影响。
     "ten_view_direct_priority": "img2img",
+    # ⑧关键帧的角色参考图来源：
+    #   classic（默认） 特写用 face-front、中/远景用 front-full（两张图各自独立出图，可能对不上）
+    #   tenview          特写用 ten-view-face（十视图左区大头）、中/远景用 ten-view-full（中区正面全身），
+    #                    两者出自同一张十视图圣经卡 → 身份强一致；十视图缺失自动回落 classic。
+    "keyframe_ref_source": "classic",
     # ⑩ 漂移检测预算（可选覆盖，不填则按比对组数动态计算）：
     # drift_qc_concurrency       并发比对数（默认 3，配置页「并发设置」可设）
     # drift_qc_per_check_timeout 单组比对超时秒数（默认 60）
