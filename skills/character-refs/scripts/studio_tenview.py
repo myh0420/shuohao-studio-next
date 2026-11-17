@@ -893,6 +893,30 @@ def _validate_mode(argv):
     print('✓ 十视图校验通过：分格齐全、无占位灰块、无表情表、成卡尺寸正确')
 
 
+def _derive_tenview_refs(asset_dir, asset_path=None):
+    """十视图出图后派生可锁参考图 + 登记 views（失败不拖垮主流程）。"""
+    try:
+        import importlib.util as _ilu
+        import os as _os
+        _here = _os.path.dirname(_os.path.abspath(__file__))
+        _spec = _ilu.spec_from_file_location(
+            'tenview_refs', _os.path.join(_here, 'tenview_refs.py'))
+        _tvr = _ilu.module_from_spec(_spec)
+        _spec.loader.exec_module(_tvr)
+    except Exception:
+        return
+    try:
+        refs = _tvr.derive_refs(asset_dir, log=lambda *a: None)
+        if not refs:
+            return
+        if asset_path and os.path.exists(asset_path):
+            _tvr.register_views(asset_path, refs, log=lambda *a: None)
+        print('  派生参考图: ' + ', '.join(
+            os.path.basename(v) for k, v in refs.items() if v))
+    except Exception as e:
+        print('  ⚠ 派生参考图失败（不影响十视图本身）: %s' % e)
+
+
 def main():
     # 单图出图子命令：让 character-refs `gen --profile` 复用本模块 profile 引擎
     if len(sys.argv) > 1 and sys.argv[1] == 'single':
@@ -1039,6 +1063,12 @@ def main():
         print(f'\n完成  ok={total_ok} skip={total_skip} fail={total_fail}  用时 {time.time()-t0:.0f}s')
         print(f'  输出: {out1}')
         print(f'  别名: {out2}')
+
+        # 派生可锁参考图（ten-view-face / ten-view-full）并登记进 asset.json 的 views。
+        # 十视图是拼贴大图，整张不能当 IP-Adapter 参考图；但它内含**同一个人**的
+        # 大头与正面全身，裁出来才是真正能锁住身份、且比 face-front/front-full
+        # 更一致的参考图（下游关键帧可选用，见 pick_char_ref 的 ten-view 模式）。
+        _derive_tenview_refs(asset_dir, asset_path)
 
         # 内容校验 + 自动修复：agnes 会概率性把表情格画成 2x2/2x3 表情表，
         # 单靠 prompt 无法根除（2026-11-09 实测）。校验门必须自带修复端，

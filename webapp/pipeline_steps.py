@@ -67,6 +67,77 @@ def _safe_name(s):
     return s or 'character'
 
 
+def _write_tv_meta_to_cast(cast_dir, cast_file, cast_data):
+    """把十视图产物状态回写进 cast.json（每个角色加 tenView / tenViewDirect 两个键）。
+
+    背景（历史遗留缺陷）：⑥ 生成的 ten-view.v1.png 与 ten-view-direct.json 落在
+    run/cast/<角色>/default/，但 cast.json 里从没有任何字段记录它们的状态 →
+    下游质检/报告/续跑断点只能靠"猜文件在不在"，且补跑成功后没有任何持久化痕迹。
+
+    口径：
+    - tenView.ok 以 ten-view.v1.png 实际存在为准（权威产物，不看日志、不看 direct 记录）；
+    - tenViewDirect.ok 以 ten-view-direct.json 的 records 中任一子模式 ok=True 为准
+      （该文件可能来自更早的失败尝试——例如 composite 补跑成功但 direct 记录仍是 429——
+       故只作过程记录，不覆盖 tenView 的权威结论）。
+
+    幂等：重复调用结果一致；只新增这两个键，不动其它字段；写盘失败不影响主流程。
+    """
+    try:
+        cast_dir = Path(cast_dir)
+        chars = (cast_data or {}).get("characters") or []
+        if not chars:
+            return False
+        for ch in chars:
+            name = ch.get("name") or ch.get("id") or ""
+            if not name:
+                continue
+            d = cast_dir / _safe_name(name) / "default"
+            tv = d / "ten-view.v1.png"
+            ok = tv.exists()
+            ch["tenView"] = {
+                "version": "v1" if ok else None,
+                "ok": bool(ok),
+                "file": "cast/%s/default/%s" % (_safe_name(name), tv.name),
+                "bytes": (tv.stat().st_size if ok else 0),
+            }
+            dj = d / "ten-view-direct.json"
+            direct = {"ok": False, "submodes": []}
+            if dj.exists():
+                try:
+                    j = json.loads(dj.read_text(encoding="utf-8"))
+                except Exception:
+                    j = {}
+                if isinstance(j, dict):
+                    subs = []
+                    for r in (j.get("records") or []):
+                        if not isinstance(r, dict):
+                            continue
+                        subs.append({
+                            "mode": r.get("mode"),
+                            "ok": bool(r.get("ok")),
+                            "via": r.get("via"),
+                            "width": r.get("width"),
+                            "height": r.get("height"),
+                            "attempt": r.get("attempt"),
+                            "problems": [str(x)[:120] for x in (r.get("problems") or [])][:3],
+                        })
+                    direct = {
+                        "generator": j.get("generator"),
+                        "finalMode": j.get("final_mode"),
+                        "priority": j.get("priority"),
+                        "ok": any(s["ok"] for s in subs),
+                        "submodes": subs,
+                    }
+            ch["tenViewDirect"] = direct
+        cast_file = Path(cast_file)
+        cast_file.parent.mkdir(parents=True, exist_ok=True)
+        cast_file.write_text(json.dumps(cast_data, ensure_ascii=False, indent=1), encoding="utf-8")
+        return True
+    except Exception as e:
+        sys.stderr.write("[cast-meta] 十视图状态回写失败（不影响主流程）：%s\n" % e)
+        return False
+
+
 def _repair_art_gates(ctx, tag, refill=False):
     """美术质量门「确定性修补 → 复检 → 不过就阻断」。
 
@@ -1001,6 +1072,24 @@ def _S9_cast(ctx):
                                     strict=False, timeout=1800)
                             env.pop("TEN_VIEW_REFS", None)
                             env.pop("TEN_VIEW_DIRECT_PRIORITY", None)
+                        # 【硬门】补跑后仍缺 ten-view：生成本角色 error 步骤并登记 ctx.tv_incomplete。
+                        # 下游关键帧会读取该集合并在汇总时告警（详见 _S11_keyframes）。
+                        # 不阻断任务——429 瞬时抖动不应废掉整 run；但必须让下游感知风险。
+                        _tv_fp = cast_dir / _safe_name(char_name) / "default" / "ten-view.v1.png"
+                        if not _tv_fp.exists():
+                            steps.append({
+                                "name": f"⑥十视图补跑后自检-{char_name}",
+                                "status": "error",
+                                "stderr": (
+                                    f"十视图 ten-view.v1.png 未生成（direct 两子模式均失败且 composite 素材不齐），"
+                                    f"关键帧将跳过本角色参考图注入，下游一致性受损"
+                                )
+                            })
+                            _notify()
+                            ctx.tv_incomplete.add(char_name)
+                # meta 回写：循环结束后统一跑一次（避免每角色重复整份 cast.json 读写）。
+                # 把各角色 ten-view 的 version/ok/mode 回写进 cast.json，供下游质检/报告/续跑断点消费。
+                _write_tv_meta_to_cast(cast_dir, cast_file, cast_data)
             except Exception as e:
                 steps.append({"name": "⑥圣经卡", "status": "skip", "stderr": str(e)[:200]})
                 _notify()
@@ -1056,6 +1145,43 @@ def _S10_storyboard(ctx):
     ctx.board_file = board_file
 
 
+def _collect_missing_refs(frames_dir):
+    """汇总关键帧 manifest 里的「缺参考图」告警（_missingRefs）。
+
+    数据源：agnes_keyframes.py 在每集 frames/E##/manifest.json 里写的 _missingRefs
+    {missingCharRefs: {角色名: 镜数}, missingSceneRefs: {场景名: 镜数}}。
+    同名角色跨集累加。返回 {"chars": {...}, "scenes": {...}}，全空则返回 {}。
+    """
+    out = {"chars": {}, "scenes": {}}
+    try:
+        frames_dir = Path(frames_dir)
+        if not frames_dir.exists():
+            return {}
+        for mf in sorted(frames_dir.glob("E*/manifest.json")):
+            try:
+                data = json.loads(mf.read_text(encoding="utf-8"))
+            except Exception:
+                continue
+            if not isinstance(data, dict):
+                continue
+            mr = data.get("_missingRefs")
+            if not isinstance(mr, dict):
+                continue
+            for src, dst in (("missingCharRefs", "chars"), ("missingSceneRefs", "scenes")):
+                for nm, cnt in (mr.get(src) or {}).items():
+                    try:
+                        c = int(cnt)
+                    except (TypeError, ValueError):
+                        c = 1
+                    out[dst][str(nm)] = out[dst].get(str(nm), 0) + c
+    except Exception as e:
+        sys.stderr.write("[keyframes] 缺参考图汇总失败：%s\n" % e)
+        return {}
+    if not out["chars"] and not out["scenes"]:
+        return {}
+    return out
+
+
 def _S11_keyframes(ctx):
     _notify = ctx.notify
     _stage_on = ctx.stage_on
@@ -1074,6 +1200,37 @@ def _S11_keyframes(ctx):
         if has_agnes:
             _generate_keyframes(str(board_file), cast_dir, output_path / "scene-props",
                                 output_path / "frames", cfg, agnes_pool, env, steps, _notify, job_id=job_id)
+            # 【十视图缺失下浮告警】⑥ 补跑后仍缺 ten-view 的角色登记在 ctx.tv_incomplete，
+            # 这里显式在关键帧步骤后告警一次——下游漂移检测只比对「已有的」圣经卡，
+            # 缺参考图的角色不会被它发现，必须在关键帧这一层把风险说清楚。
+            _tv_missing = sorted(getattr(ctx, "tv_incomplete", None) or [])
+            if _tv_missing:
+                steps.append({
+                    "name": "⑧关键帧(十视图缺失影响)",
+                    "status": "warn",
+                    "stderr": ("以下角色缺十视图圣经卡，其镜头未受身份约束，跨镜头一致性存疑："
+                               + "、".join(_tv_missing)
+                               + "。建议补出十视图后重跑本集关键帧。")
+                })
+                _notify()
+            # 【缺参考图上浮】关键帧脚本把「角色定妆照缺失 / 场景图缺失」写进
+            # frames/E*/manifest.json 的 _missingRefs，这里汇总成一条告警步骤，
+            # 避免告警只躺在 stdout 里看不见。
+            _mf = _collect_missing_refs(output_path / "frames")
+            if _mf:
+                parts = []
+                for nm, cnt in _mf["chars"].items():
+                    parts.append("角色「%s」缺定妆参考图(%d 镜)" % (nm, cnt))
+                for nm, cnt in _mf["scenes"].items():
+                    parts.append("场景「%s」缺场景参考图(%d 镜)" % (nm, cnt))
+                steps.append({
+                    "name": "⑧关键帧(缺参考图告警)",
+                    "status": "warn",
+                    "stderr": ("；".join(parts)
+                               + "。这些镜头身份/场景不受约束，跨镜头一致性无法保证；"
+                                 "请补齐对应资产后重跑本集。")
+                })
+                _notify()
             _render_run_reports(output_path, steps, tag="⑧报告·补渲染（关键帧后）", env=env, job_id=job_id)
 
     else:

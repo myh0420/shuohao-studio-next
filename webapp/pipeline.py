@@ -58,6 +58,9 @@ class PipelineContext:
 
     def __init__(self, **attrs):
         self.__dict__.update(attrs)
+        # 十视图缺失集合：⑥ 补跑后仍缺 ten-view.v1.png 的角色名。
+        # 供 ⑧ 关键帧读取并在汇总时告警（不阻断，但让下游感知一致性风险）。
+        self.tv_incomplete = set()
 
 
 class Step:

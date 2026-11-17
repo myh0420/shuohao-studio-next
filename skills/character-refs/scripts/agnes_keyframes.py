@@ -371,13 +371,25 @@ def _is_mob(m):
         return False
 
 
-def pick_char_ref(m, size, key=None):
+def pick_char_ref(m, size, key=None, ref_source=None):
     """特写用 face-front 锁脸；中景/远景用 front-full 锁全身服装。
     返回 (参考图路径, meta) 元组；meta 可能含 mob/focal/n（群体角色专用）。
     群体角色优先返回合成单张成员表 mob-sheet（仅占 1 张参考图额度）；
     key 非空时按 key 哈希算出「本镜以第 k 张脸为主」的 focal 索引，供出图提示词注入，
-    让同一群演在不同镜头呈现不同面貌，解决「一堆人一个模子刻出来」的一眼假。"""
+    让同一群演在不同镜头呈现不同面貌，解决「一堆人一个模子刻出来」的一眼假。
+
+    ref_source（关键帧参考图来源，cfg keyframe_ref_source > env SHUOHAO_KEYFRAME_REF_SOURCE > 默认 classic）：
+      classic  旧行为：face-front / front-full（零扰动默认）
+      tenview  优先用十视图派生的单人参考图：特写 → ten-view-face（大头），
+                中/远景 → ten-view-full（正面全身）。十视图派生的两张图出自**同一张
+                圣经卡**，人物一致性比两张独立出图的 front-full/face-front 更强，
+                且合并成 1 张参考图（少传图 → 少漂移）。缺失时自动回落 classic。
+    """
     order = ["face-front", "front-full"] if size == "close" else ["front-full", "face-front"]
+    if ref_source is None:
+        ref_source = (os.environ.get("SHUOHAO_KEYFRAME_REF_SOURCE") or "classic").strip().lower()
+    if ref_source not in ("classic", "tenview"):
+        ref_source = "classic"
     ap = os.path.join(m["dir"], "asset.json")
     a = json.load(open(ap, encoding="utf-8"))
     views = (a.get("outfits") or {}).get("default", {}).get("views") or {}
@@ -404,6 +416,25 @@ def pick_char_ref(m, size, key=None):
             fp = os.path.join(m["dir"], vers[-1].get("file", ""))
             if os.path.exists(fp):
                 return fp, {}
+    # 十视图派生的单人参考图（tenview 模式）：与旧路径同构地挑版本，缺失自动回落。
+    if ref_source == "tenview":
+        tv_order = ["ten-view-face", "ten-view-full"] if size == "close" else \
+                   ["ten-view-full", "ten-view-face"]
+        for v in tv_order:
+            slot = views.get(v) or {}
+            vers = slot.get("versions") or []
+            if not vers:
+                continue
+            cur = slot.get("current")
+            chosen = None
+            for item in vers:
+                if cur is not None and item.get("v") == cur:
+                    chosen = item
+                    break
+            chosen = chosen or vers[-1]
+            fp = os.path.join(m["dir"], chosen.get("file", ""))
+            if os.path.exists(fp):
+                return fp, {"from_tenview": True}
     for v in order:
         slot = views.get(v) or {}
         vers = slot.get("versions") or []
@@ -609,6 +640,11 @@ def main():
                     help="图片 profile（默认读 config/models.json 的 defaults.image_profile；当前=media-gateway-image 即本机 8798 免 key 网关）")
     ap.add_argument("--fallback-profiles", default="",
                     help="备用 profile（逗号分隔），主模型失败自动切换；默认 agnes（带多 key 池，自动轮询）")
+    ap.add_argument("--ref-source", default=None, choices=["classic", "tenview"],
+                    help="角色参考图来源：classic=face-front/front-full（旧行为，默认）；"
+                         "tenview=十视图派生的单人参考图（ten-view-face/ten-view-full，"
+                         "特写用大头、中远景用正面全身），缺失自动回落 classic。"
+                         "可由环境变量 SHUOHAO_KEYFRAME_REF_SOURCE 覆盖")
     ap.add_argument("--jobdb", default=None,
                     help="可选：SQLite 任务库路径，写入每镜头 task 记录（pending/running/failed/success + 错误 + 重试次数 + 产出路径），供「重试失败」使用")
     ap.add_argument("--job-id", default=None, help="可选：任务 ID（与 --jobdb 配合）")
@@ -667,6 +703,13 @@ def main():
         for c in args.cut:
             sp, _, ip = c.partition(":")
             only_cuts.append((sp.strip(), int(ip) if ip.strip() else None))
+
+    # 【缺参考图告警】本镜用到的角色定妆照 / 场景图不存在时，出图会「裸奔」——
+    # 画面仍会生成，但身份与场景完全不受约束，跨镜头必然不一致。
+    # 以前这里静默降级（pick_char_ref 返回 None 就跳过），下游漂移检测也感知不到，
+    # 于是「十视图没出来 → 关键帧裸奔」这条链一路无声。现在按集统计并在结束时汇总上报。
+    missing_char_refs = {}   # 角色名 -> 涉及镜数
+    missing_scene_refs = {}  # 场景名 -> 涉及镜数
 
     def _cut_selected(seg_id, ci):
         if not only_cuts:
@@ -743,12 +786,9 @@ def main():
             total += 1
             key = "%s-c%d" % (seg["id"], ci)
             out_png = os.path.join(args.outdir, key + ".png")
-            if os.path.exists(out_png) and not args.force:
-                skipped += 1
-                rec.record(key, "keyframe_gen", "success", output_path=out_png)
-                make_thumb(out_png, out_png[:-4] + "_thumb.webp")
-                print("· 跳过已存在 %s" % key, flush=True)
-                continue
+            # 【顺序说明】跳过判断放在参考图收集之后：缺参考图统计必须覆盖「已存在的帧」，
+            # 否则续跑时（帧已出、skip 掉）会把真实存在的缺参考图漏报成 0。
+            # 提前 continue 会让统计只覆盖本次新出的帧，那正是我们最想告警的一批。
 
             cids = [c for c in (cut.get("characters") or []) if c in meta]
             # 【画内实际在场角色】= 分镜声明的 cut.characters（或 @角色精确注入）。
@@ -801,20 +841,28 @@ def main():
             if has_scene:
                 ref_imgs.append(scene_img)
                 ref_notes.append("图1 = 场景「%s」" % scene_name)
+            elif cut.get("size") != "close" and scene_id:
+                # 非特写镜头本应带场景参考，但场景图不存在 → 场景不受约束，跨镜头必然不一致
+                missing_scene_refs[scene_name or scene_id] = missing_scene_refs.get(scene_name or scene_id, 0) + 1
             focal_hints = []
             for m in chars:
                 # 【变量名切勿改成 meta】meta 是 main() 里 load_char_meta() 返回的
                 # 「cid → 角色资产」字典，下一个 cut 还要用；早前写成 `fp, meta = ...`
                 # 会把角色字典覆盖成 pick_char_ref 的 focal 信息，第二张帧立刻
                 # KeyError: 'C02'，E01-E10 十集关键帧全挂（实测 9499f21f）。
-                fp, ref_meta = pick_char_ref(m, cut.get("size", "medium"), key)
+                fp, ref_meta = pick_char_ref(m, cut.get("size", "medium"), key,
+                                             ref_source=args.ref_source)
                 if fp:
                     ref_imgs.append(fp)
-                    ref_notes.append("图%d = 人物「%s」定妆照" % (len(ref_imgs) + 1, m["name"]))
+                    _rs = "十视图参考图" if ref_meta.get("from_tenview") else "定妆照"
+                    ref_notes.append("图%d = 人物「%s」%s" % (len(ref_imgs) + 1, m["name"], _rs))
                     if id_ref_idx is None and not _is_mob(m):
                         id_ref_idx = len(ref_imgs) - 1
                     if ref_meta.get("focal") is not None:
                         focal_hints.append((m["name"], ref_meta["focal"], ref_meta["n"]))
+                else:
+                    # 定妆照缺失：本镜该角色不受身份约束（画面照样出，但跨镜头会漂）
+                    missing_char_refs[m["name"]] = missing_char_refs.get(m["name"], 0) + 1
 
             prompt = build_prompt(cut, seg, scene_name, lighting, chars, ref_notes, has_scene,
                                   extra_neg=(EMPTY_NEG if not chars else ""))
@@ -830,6 +878,16 @@ def main():
                                     % (nm, f + 1, nn))
                     prompt += "；" + "，".join(bits)
             # 参考图转 base64（provider 按引擎决定放 extra_body.image 还是顶层 image）
+            # 【跳过判断放在 base64 之前】续跑时大部分帧已存在，此时读盘+base64
+            # 全是白做（271 帧 × 0.6-0.8MB）。而缺参考图统计只依赖「路径是否存在」，
+            # 已在上面完成，故此处跳过不会漏报。
+            if os.path.exists(out_png) and not args.force:
+                skipped += 1
+                rec.record(key, "keyframe_gen", "success", output_path=out_png)
+                make_thumb(out_png, out_png[:-4] + "_thumb.webp")
+                print("· 跳过已存在 %s" % key, flush=True)
+                continue
+
             refs_b64 = [b64_file(p) for p in ref_imgs] if ref_imgs else []
             # 复用 refs_b64 中同一张定妆图（字符串引用，不复制、不重新读盘）
             id_ref_b64 = refs_b64[id_ref_idx] if id_ref_idx is not None else ""
@@ -887,6 +945,36 @@ def main():
     rec.close()
     print("\n=== 完成：成功 %d，跳过 %d，失败 %d（共 %d）===" % (done, skipped, failed, total))
     print("manifest: %s" % manifest_path)
+
+    # 【缺参考图告警】落盘 + stderr 双通道上报：
+    # - manifest 里加 _missingRefs（程序消费，⑩ 漂移检测与重跑判断可用）；
+    # - stderr 打醒目告警行（人可读，进 pipeline 的步骤 stderr）。
+    if missing_char_refs or missing_scene_refs:
+        # 【键名禁忌】子键绝不能叫 characters / onScreenCharacters：
+        # 下游 qc_loop 会遍历 manifest 全部键并读 val["characters"] 当"画内角色"，
+        # 用那个名字会把「角色名->镜数」当成角色名列表，造出假漂移。
+        # 统一用 missingCharRefs / missingSceneRefs，并加下划线前缀防误读。
+        summary = {
+            "missingCharRefs": missing_char_refs,
+            "missingSceneRefs": missing_scene_refs,
+        }
+        try:
+            manifest["_missingRefs"] = summary
+            json.dump(manifest, open(manifest_path, "w", encoding="utf-8"),
+                      ensure_ascii=False, indent=2)
+        except Exception as e:
+            print("· 缺参考图汇总写盘失败：%s" % e, flush=True)
+        warn_lines = []
+        for _nm, _cnt in sorted(missing_char_refs.items(), key=lambda kv: -kv[1]):
+            warn_lines.append("角色「%s」缺定妆参考图（影响 %d 镜）" % (_nm, _cnt))
+        for _nm, _cnt in sorted(missing_scene_refs.items(), key=lambda kv: -kv[1]):
+            warn_lines.append("场景「%s」缺场景参考图（影响 %d 镜）" % (_nm, _cnt))
+        print("\n⚠ 缺参考图告警（%d 项）：" % len(warn_lines), flush=True)
+        for _l in warn_lines:
+            print("  ⚠ " + _l, flush=True)
+        print("  → 这些镜头的身份/场景不受约束，跨镜头一致性无法保证；"
+              "请补齐对应资产后重跑本集", flush=True)
+        sys.stderr.write("\n[keyframes] 缺参考图告警：%s\n" % "；".join(warn_lines))
 
 
 if __name__ == "__main__":

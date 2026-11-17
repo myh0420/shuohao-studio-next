@@ -57,7 +57,7 @@ from PIL import Image, ImageStat, ImageOps
 
 # 复用「成功逻辑」的规格派生与 profile 解析，保证与 composite 同源数据、同协议分流。
 from studio_tenview_spec import derive_spec, look_layers, _en, _gender_noun, _ethnicity, _strip_smile
-from studio_tenview import _resolve_image_backend, find_confirmed_view
+from studio_tenview import _resolve_image_backend, find_confirmed_view, _derive_tenview_refs
 
 CANVAS_W, CANVAS_H = 1920, 1080
 
@@ -1005,6 +1005,10 @@ def run_direct(asset_path, force=False, profile=None, outfit=None, attempts=3,
             Path(out1).write_bytes(buf)
             Path(out2).write_bytes(buf)
             _write_meta(meta_path, mode, records, char_name, priority=priority)
+            # 派生可锁参考图（ten-view-face / ten-view-full）并登记进 asset.json 的 views。
+            # direct 路线整卡一次生成、版式不受控（模型自己画，人物区可能只占 40%），
+            # 所以派生模块会**自动跳过裁切**、只登记整卡 ten-view（关键帧回落 classic）。
+            _derive_tenview_refs(asset_dir, asset_path)
             _tail = ('即命中' if meta.get('attempt') == 1 else '换桶救回') if mode == 'img2img' else ''
             print(f"✓ {_mode_cn[mode]}达标（第 {meta.get('attempt')} 次{'，' + _tail if _tail else ''}）"
                   f"→ {out1} {time.time()-t0:.0f}s", flush=True)

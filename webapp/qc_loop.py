@@ -56,6 +56,10 @@ def build_qc_manifest(frames_dir):
         for key, val in data.items():
             if not isinstance(val, dict):
                 continue
+            # 下划线前缀 = 元信息键（如 _missingRefs 缺参考图告警），不是帧条目。
+            # 以前没有这类键，加这条是为了防止元信息被当成「画内角色」读出假漂移。
+            if str(key).startswith("_"):
+                continue
             src = (val.get("onScreenCharacters") if "onScreenCharacters" in val
                    else val.get("characters"))
             if not src:
