@@ -66,6 +66,9 @@ function pollJob(jid) {
     try {
       const res = await fetch(API + '/api/job/' + jid);
       const job = await res.json();
+      // 只记住这个任务实际用的参数，不改表单：新建任务时要的是用户填的值，
+      // 不能被上一个任务的参数覆盖（改表单回填只在打开详情/续跑时做）。
+      rememberJobCfg(job.config);
       updateProgress(job);
       // 后端已标 cancelled 但 steps 里仍有 running 步骤 = 还有子进程没退干净。
       // 旧版在这里立刻停轮询并隐藏「停止」，用户以为停了，后台却继续一段段出视频。
@@ -836,6 +839,10 @@ async function showJobDetail(jid) {
     const res = await fetch(API + '/api/job/' + jid);
     const job = await res.json();
     if (job.error) throw new Error(job.error);
+    // 打开某个任务的详情 → 把表单回填成「这个任务实际用的参数」。
+    // 否则用户看到的永远是 index.html 里的静态默认值（120 秒），会以为自己的 90 秒
+    // 没生效；续跑时也会把被重置后的默认值当成新参数提交。
+    syncFormFromJobCfg(job.config);
     // 重启范围按本任务类型写明：分步子任务只重跑点名阶段，主任务/续跑是全量断点续跑
     const _plan = job.stage_plan || [];
     const restartScope = (job.run_kind === 'stage' && _plan.length)

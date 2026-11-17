@@ -687,6 +687,52 @@ def _resolve_parent(output_rel, stage_plan=None):
     return group[0][1], ("stage" if stage_plan else "restart")
 
 
+def _inherit_run_params(cfg, data, parent_id, glob_cfg):
+    """同一 run 续跑 / 跑下一阶段时，继承主任务实际用的参数（尤其单集时长、集数）。
+
+    历史坑：前端表单里的单集时长只活在 DOM 里，而 episodeSeconds 的默认值写死在
+    index.html（value="120"），全站没有一处赋过值 → 页面一刷新，输入框就回到 120；
+    续跑请求带过来的是「被重置后的默认值」，后端 cfg = load_config() 又正好是 120，
+    于是 90 秒的任务被静默改成了 120 秒（实测：主任务 90s，前 3 个子任务 90s，
+    第 4 个起变 120s）。
+
+    规则：
+      1. 请求没带的键 → 用主任务的值
+      2. 请求带了但恰好等于全局默认值、主任务值不同、且没有显式 _cfg_override
+         → 判为「表单被重置」，仍用主任务的值
+      3. 其余（用户明确改了 / 全新任务）→ 用请求的值
+
+    只取 _PIPELINE_CFG_KEYS 白名单里的键：主任务 config 在内存里含 api_key，
+    绝不能整份继承。
+    """
+    if not parent_id:
+        return
+    pcfg = (jobs.get(parent_id) or {}).get("config") or {}
+    if not pcfg:
+        return
+    override = bool(data.get("_cfg_override"))
+    for k in _PIPELINE_CFG_KEYS:
+        if k == "stage_plan":
+            continue
+        pv = pcfg.get(k)
+        if pv in (None, ""):
+            continue
+        if k in data:
+            if override:
+                continue          # 用户明确改过 → 听用户的
+            gv = glob_cfg.get(k)
+            try:
+                same_as_global = float(data[k]) == float(gv)
+                diff_from_parent = float(data[k]) != float(pv)
+            except (TypeError, ValueError):
+                same_as_global = diff_from_parent = False
+            if same_as_global and diff_from_parent:
+                cfg[k] = pv          # 表单被重置 → 回到主任务的值
+            # 否则保留请求值（用户明确改了）
+        else:
+            cfg[k] = pv              # 请求没带 → 继承主任务
+
+
 def _collect_descendants(root_ids):
     """沿 parent_id 递归收集整棵子树（不含 root 自身），BFS + seen 防脏数据成环。
 
@@ -3387,6 +3433,9 @@ class Handler(BaseHTTPRequestHandler):
             output_rel = output_dir
 
         cfg = load_config()
+        # 合并请求参数前先留一份全局默认：后面用来判断「前端带来的值是不是
+        # 表单被页面刷新重置后的默认值」（见 _inherit_run_params）。
+        _glob_cfg = dict(cfg)
         # 合并请求参数
         for k in ["default_episodes", "default_duration", "default_episode_seconds",
                    "default_genre",
@@ -3445,6 +3494,11 @@ class Handler(BaseHTTPRequestHandler):
                     parent_id, run_kind = _resolve_parent(output_rel, stage_plan)
                     job["parent_id"] = parent_id
                     job["run_kind"] = run_kind if parent_id else "main"
+                    # 同一 run 的各阶段必须用同一套参数（尤其单集时长）：表单被页面
+                    # 刷新重置后静默回落成全局默认值，会把 90 秒的任务改成 120 秒。
+                    # 在这里以主任务实际用的参数为基线纠正（job["config"] 是 cfg 的
+                    # 同一份引用，随后 _save_job 会把纠正后的值落盘）。
+                    _inherit_run_params(cfg, data, parent_id, _glob_cfg)
                     jobs[jid] = job
                     _save_job(jid, job)
         if conflict_msg:

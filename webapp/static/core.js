@@ -52,14 +52,69 @@ function toast(msg, type = 'success') {
 }
 
 // ── 预览脚本 ──────────────────────────────────────
+// ── 任务真实参数（续跑时的基准值）────────────────────────────
+// 单集时长/集数这类参数以前只活在表单 DOM 里，而 episodeSeconds 的默认值写死在
+// index.html（value="120"），全站没有一处给它赋过值 → 页面一刷新，输入框就回到
+// 120/5，续跑或重跑时请求带过去的是「被重置后的默认值」，后端静默把任务语义从
+// 90 秒改成 120 秒（实测：主任务 90s，前 3 个子任务 90s，第 4 个起变 120s）。
+//
+// 现在把两件事分开：
+//   _curJobCfg  —— 当前任务实际用的参数（来自 job.config），续跑时以它为基准
+//   _epSecTouched/_epsTouched —— 用户是否明确动过输入框
+// 只有「用户明确改过」才听表单的；否则听任务的。
+let _curJobCfg = null;      // 当前任务实际用的参数
+let _epSecTouched = false;  // 用户是否明确动过「单集时长」
+let _epsTouched = false;    // 用户是否明确动过「集数」
+
+// 用户手动改过输入框 → 后续以用户为准（不再被任务值覆盖）。
+document.addEventListener('input', (e) => {
+  const t = e.target;
+  if (!t) return;
+  if (t.id === 'episodeSeconds') _epSecTouched = true;
+  else if (t.id === 'episodes') _epsTouched = true;
+}, true);
+
+// 记下任务实际用的参数（只记，不改表单）。
+function rememberJobCfg(cfg) {
+  if (!cfg || typeof cfg !== 'object') return;
+  if (cfg.default_episode_seconds != null || cfg.default_episodes != null) {
+    _curJobCfg = cfg;
+  }
+}
+
+// 把表单回填成任务真实值：用户没明确改过时回填，让他看得见这个任务用的是 90 秒
+// 而不是被重置后的 120 秒。回填不算「用户改过」，不置触碰标记。
+function syncFormFromJobCfg(cfg) {
+  if (!cfg) return;
+  rememberJobCfg(cfg);
+  const _secEl = document.getElementById('episodeSeconds');
+  const _epsEl = document.getElementById('episodes');
+  const _sec = Number(cfg.default_episode_seconds || 0);
+  const _eps = Number(cfg.default_episodes || 0);
+  if (_sec > 0 && !_epSecTouched && _secEl && Number(_secEl.value) !== _sec) {
+    _secEl.value = _sec;
+  }
+  if (_eps > 0 && !_epsTouched && _epsEl && Number(_epsEl.value) !== _eps) {
+    _epsEl.value = _eps;
+  }
+}
+
 // ── 运行参数（新建任务 / 步进首任务 / 六步向导重跑共用）──────────────
 // 「重跑本步」以前只发 output_dir + stage_plan，表单上改的单集时长根本没提交，
 // 后端退回 config.json 的旧值；而大纲沿用分支又不回写 params，于是 90→120 毫无反应。
 // 三处提交统一走这里，改表单就一定带得过去。
-function collectRunParams() {
-  const epSec = parseInt(document.getElementById('episodeSeconds').value, 10) || 120;
-  return {
-    default_episodes: parseInt(document.getElementById('episodes').value, 10) || 5,
+//
+// opts.useJobCfg=true 用于「续跑同一个任务」（阶段运行）：此时若用户没明确改过
+// 表单，就用该任务实际用的时长/集数（而不是可能已被页面刷新重置的表单值），
+// 并给后端一个 _cfg_override 信号让后端知道「这些值是用户明确指定的」。
+function collectRunParams(opts) {
+  const o = opts || {};
+  const _secEl = document.getElementById('episodeSeconds');
+  const _epsEl = document.getElementById('episodes');
+  const epSec = parseInt(_secEl ? _secEl.value : '', 10) || 120;
+  const eps = parseInt(_epsEl ? _epsEl.value : '', 10) || 5;
+  const out = {
+    default_episodes: eps,
     default_episode_seconds: epSec,
     default_duration: Math.round(epSec / 60 * 100) / 100,
     default_genre: document.getElementById('genre').value || '仙侠古风',
@@ -72,6 +127,21 @@ function collectRunParams() {
     video_grade: document.getElementById('videoGrade').checked,
     episode_grade: document.getElementById('episodeGrade').checked,
   };
+  if (o.useJobCfg && _curJobCfg) {
+    const jobSec = Number(_curJobCfg.default_episode_seconds || 0);
+    const jobEps = Number(_curJobCfg.default_episodes || 0);
+    if (_epSecTouched || _epsTouched) {
+      // 用户明确改过 → 听用户的，并告诉后端「别拿主任务的值覆盖我」。
+      out._cfg_override = 1;
+    } else {
+      if (jobSec > 0) {
+        out.default_episode_seconds = jobSec;
+        out.default_duration = Math.round(jobSec / 60 * 100) / 100;
+      }
+      if (jobEps > 0) out.default_episodes = jobEps;
+    }
+  }
+  return out;
 }
 
 function previewScript() {
@@ -112,7 +182,7 @@ function previewScript() {
 // 改了 index.html 后，已打开的页面不必手动 Ctrl+F5：轮询里定期比对 app-build.json，
 // 版本不一致且页面空闲时自动静默重载一次并恢复当前页签。这只在「代码升级」时发生，
 // 与进度更新无关 —— 进度永远是增量 patch，不刷新页面。
-const APP_BUILD = '20261117-3';
+const APP_BUILD = '20261117-4';
 let _lastBuildCheck = 0;
 async function checkAppBuild() {
   if (Date.now() - _lastBuildCheck < 30000) return;   // 30s 节流，不给轮询加负担

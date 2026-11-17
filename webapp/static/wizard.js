@@ -364,13 +364,15 @@ async function runWizardStage(jid, stage, btn, regen) {
     const jr = await fetch(API + '/api/job/' + jid);
     const job = await jr.json();
     if (!job.output_dir) throw new Error('任务缺少 output_dir');
+    // 续跑以「该任务实际用的参数」为基准：表单可能在页面刷新后被重置回默认值。
+    rememberJobCfg(job.config);
     if (!_wizCtx) _wizCtx = { jid, outputRel: job.output || '' };
     const res = await fetch(API + '/api/run', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       // 步进模式下每个后续阶段任务都要带上 mode=step：否则后端按 auto 记录，
       // 刷新页面后 job.mode 变成 auto，「继续下一步」入口和尾部跳过抑制都会丢。
-      body: JSON.stringify(Object.assign({}, collectRunParams(), {
+      body: JSON.stringify(Object.assign({}, collectRunParams({ useJobCfg: true }), {
         output_dir: job.output_dir,
         stage_plan: [stage],
         mode: _isStepJob({}) ? 'step' : 'auto',

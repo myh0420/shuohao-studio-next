@@ -50,6 +50,13 @@ class Element {
   get lastElementChild() { const c = this.children; return c[c.length - 1] || null; }
   get className() { return this.attrs.class || ''; }
   set className(v) { this.attrs.class = v; }
+  // 表单控件属性：input 的 value / checked（真实 DOM 里是元素属性，不是 attr 字符串）
+  get id() { return this.attrs.id || ''; }
+  set id(v) { this.attrs.id = String(v); }
+  get value() { return this.attrs.value != null ? this.attrs.value : ''; }
+  set value(v) { this.attrs.value = String(v); }
+  get checked() { return 'checked' in this.attrs; }
+  set checked(v) { if (v) this.attrs.checked = ''; else delete this.attrs.checked; }
   get classList() {
     const self = this;
     return {
@@ -175,15 +182,32 @@ function parseHTML(html) {
 const registry = new Map();
 const docRoot = new Element('html');
 docRoot.__isRoot = true;
+const _listeners = new Map();
 const document = {
-  addEventListener() {},
-  removeEventListener() {},
+  addEventListener(type, fn) {
+    if (!_listeners.has(type)) _listeners.set(type, []);
+    _listeners.get(type).push(fn);
+  },
+  removeEventListener(type, fn) {
+    const a = _listeners.get(type) || [];
+    const i = a.indexOf(fn);
+    if (i >= 0) a.splice(i, 1);
+  },
+  dispatchEvent(evt) {
+    const a = _listeners.get(evt.type) || [];
+    for (const fn of a.slice()) fn(evt);
+    return true;
+  },
   createElement(tag) { return new Element(tag); },
   getElementById(id) { return registry.get(id) || null; },
   querySelector(sel) { return docRoot.querySelector(sel); },
   querySelectorAll(sel) { return docRoot.querySelectorAll(sel); },
   body: docRoot,
 };
+// 触发一次 input 事件（模拟用户手动改了输入框）
+function fireInput(el) {
+  document.dispatchEvent({ type: 'input', target: el });
+}
 function mount(id, el) {
   el.setAttribute('id', id);
   registry.set(id, el);
@@ -352,6 +376,57 @@ console.log('\n[4] _wizWatch —— 阶段任务不再抢写「别的任务」�
   const idxGuard = src.indexOf('_detailJid !== \'undefined\' && _detailJid === jobId');
   const idxPatch = src.indexOf('patchDetailSteps(job.steps);');
   ok(idxGuard >= 0 && idxPatch > idxGuard, '判定在 patchDetailSteps 之前');
+}
+
+// ── 5. 单集时长：续跑用任务真实值，不吃被重置的表单默认值 ─────────
+console.log('\n[5] collectRunParams —— 续跑同一任务时的单集时长口径');
+{
+  // 造「新建任务」表单（index.html 里 episodeSeconds 的静态默认值是 120）
+  const sec = mount('episodeSeconds', new Element('input'));
+  sec.value = '120';
+  const eps = mount('episodes', new Element('input'));
+  eps.value = '5';
+  for (const [id, v] of [['genre', '仙侠古风'], ['look', 'xianxia-cinematic'],
+                         ['resolution', '720P'], ['segDuration', '10']]) {
+    mount(id, new Element('input')).value = v;
+  }
+  for (const id of ['skipSceneProps', 'skipVideo', 'skipQC', 'videoGrade', 'episodeGrade']) {
+    mount(id, new Element('input'));
+  }
+
+  // 1) 新建任务：表单值原样带出，不受任何历史任务影响
+  let p = sandbox.collectRunParams();
+  eq(p.default_episode_seconds, 120, '新建任务用表单里的单集时长');
+  eq(p.default_episodes, 5, '新建任务用表单里的集数');
+  eq(p._cfg_override, undefined, '新建任务不带 _cfg_override 标记');
+
+  // 2) 打开任务详情 → 表单回填成该任务实际用的参数（用户看得见真实值）
+  sandbox.syncFormFromJobCfg({ default_episode_seconds: 90, default_episodes: 10 });
+  eq(sec.value, '90', '打开任务详情后表单被回填成 90 秒');
+  eq(eps.value, '10', '打开任务详情后集数被回填成 10');
+
+  // 3) 续跑：用户没动过表单 → 用任务实际用的 90 秒 / 10 集
+  p = sandbox.collectRunParams({ useJobCfg: true });
+  eq(p.default_episode_seconds, 90, '续跑用任务实际的 90 秒，不是表单里的值');
+  eq(p.default_duration, 1.5, '续跑时 default_duration 跟着 90 秒走');
+  eq(p.default_episodes, 10, '续跑用任务实际的 10 集');
+  eq(p._cfg_override, undefined, '用户没动过表单 → 不带 _cfg_override');
+
+  // 4) 用户明确改了时长 → 听用户的，并打标记让后端别拿主任务值覆盖
+  sec.value = '60';
+  fireInput(sec);
+  p = sandbox.collectRunParams({ useJobCfg: true });
+  eq(p.default_episode_seconds, 60, '用户明确改过 → 用用户的 60 秒');
+  eq(p._cfg_override, 1, '用户明确改过 → 带 _cfg_override 标记');
+  eq(p.default_duration, 1, '用户改成 60 秒后 default_duration 同步为 1 分钟');
+
+  // 5) 用户改过之后，回填不能再覆盖他的输入
+  sandbox.syncFormFromJobCfg({ default_episode_seconds: 90 });
+  eq(sec.value, '60', '用户改过的输入框不被任务回填覆盖');
+
+  // 6) 新建任务不受上一次任务污染（不传 useJobCfg 就不看任务值）
+  p = sandbox.collectRunParams();
+  eq(p.default_episode_seconds, 60, '新建任务仍以表单为准');
 }
 
 console.log(`\n通过 ${passed} 项，失败 ${failures.length} 项`);
