@@ -112,7 +112,7 @@ function previewScript() {
 // 改了 index.html 后，已打开的页面不必手动 Ctrl+F5：轮询里定期比对 app-build.json，
 // 版本不一致且页面空闲时自动静默重载一次并恢复当前页签。这只在「代码升级」时发生，
 // 与进度更新无关 —— 进度永远是增量 patch，不刷新页面。
-const APP_BUILD = '20261117-1';
+const APP_BUILD = '20261117-2';
 let _lastBuildCheck = 0;
 async function checkAppBuild() {
   if (Date.now() - _lastBuildCheck < 30000) return;   // 30s 节流，不给轮询加负担
@@ -213,7 +213,11 @@ function stepRegenTarget(s) {
   return null;
 }
 
-function renderStepHtml(s) {
+// 步骤行的结构化模型：首屏渲染与「增量 patch」共用同一份口径。
+// 以前增量更新靠「整行 HTML 字符串比较 + outerHTML 替换」，一变就销毁并重建节点，
+// 节点上的 hover title / 动画状态全丢 → 列表看起来在一闪一闪。
+// 现在改成「模型比对 + 行内定点改文本/属性」，未变的行一个 DOM 节点都不碰。
+function stepRowModel(s) {
   // 「阶段跳过」不是失败：旧版 skip 落到最后的 ✗，让「只跑素材阶段」看起来像剧本/分镜挂了。
   const icon = s.status === 'ok' ? '✓' : s.status === 'running' ? '⟳'
     : (s.status === 'warn' || s.status === 'timeout') ? '△'
@@ -221,19 +225,30 @@ function renderStepHtml(s) {
   const full = (s.stderr || '').trim();
   const err = full.split('\n')[0].slice(0, 60);
   // 完整错误挂 title：以前只看得到 60 字残句（如「HTTP 40」），真实 401 响应体被吞掉。
-  const tip = full ? esc(full.slice(0, 1500)).replace(/"/g, '&quot;') : '';
+  const tip = full.slice(0, 1500);
   // 告警/失败步骤旁挂「重出」小按钮（用户点一下就能单独重跑出问题的那个资产）
-  let regenBtn = '';
+  let regen = null;
   if (s.status === 'warn' || s.status === 'error' || s.status === 'fail' || s.status === 'timeout') {
-    const tgt = stepRegenTarget(s);
-    if (tgt) {
-      const viewArg = tgt.view ? `,'${esc(tgt.view).replace(/'/g, "\\'")}'` : '';
-      regenBtn = ` <button class="btn btn-secondary btn-sm" style="padding:0 6px;font-size:11px;"
-        onclick="event.stopPropagation();regenStepAsset(this,'${tgt.kind}','${esc(tgt.id).replace(/'/g, "\\'")}'${viewArg})">↻ 重出</button>`;
-    }
+    const t = stepRegenTarget(s);
+    if (t) regen = { kind: t.kind, id: t.id, view: t.view || '' };
   }
-  return `<div class="step-row" style="padding:4px 8px;border-radius:4px;margin-bottom:4px;background:var(--surface2);">${icon} <b>${esc(s.name)}</b> ${err ? '<span style="color:var(--text2);margin-left:8px;cursor:help;" title="' + tip + '">' + esc(err) + '</span>' : ''}${regenBtn}</div>`;
+  return { icon, name: s.name || '', err, tip, regen };
 }
+// 「重出」按钮的 onclick 文本：渲染与增量 patch 共用，避免两处口径分叉。
+function stepRegenOnclick(regen) {
+  const viewArg = regen.view ? `,'${esc(regen.view).replace(/'/g, "\\'")}'` : '';
+  return `event.stopPropagation();regenStepAsset(this,'${regen.kind}','${esc(regen.id).replace(/'/g, "\\'")}'${viewArg})`;
+}
+function stepRowHtml(m) {
+  const tipAttr = m.tip ? esc(m.tip).replace(/"/g, '&quot;') : '';
+  const errHtml = `<span class="sr-err" style="color:var(--text2);margin-left:8px;cursor:help;${m.err ? '' : 'display:none;'}" title="${tipAttr}">${esc(m.err)}</span>`;
+  const regenHtml = m.regen
+    ? ` <button class="btn btn-secondary btn-sm sr-regen" style="padding:0 6px;font-size:11px;"
+        onclick="${stepRegenOnclick(m.regen)}">↻ 重出</button>`
+    : '';
+  return `<div class="step-row" style="padding:4px 8px;border-radius:4px;margin-bottom:4px;background:var(--surface2);"><span class="sr-icon">${m.icon}</span> <b class="sr-name">${esc(m.name)}</b> ${errHtml}${regenHtml}</div>`;
+}
+function renderStepHtml(s) { return stepRowHtml(stepRowModel(s)); }
 function renderStepsHtml(steps) {
   if (!steps || !steps.length) return '<div class="step-empty" style="color:var(--text2);">暂无步骤记录</div>';
   return steps.map(renderStepHtml).join('');

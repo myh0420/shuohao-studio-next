@@ -62,7 +62,6 @@ function pollJob(jid) {
   // 换任务/重跑：立刻清掉上一个任务残留的 QC 进度条，别在首次轮询的 1.5s 空窗里显示假进度。
   const _qc0 = document.getElementById('qcProgressSlot');
   if (_qc0) _qc0.innerHTML = '';
-  _qcSlotState = null;
   pollTimer = setInterval(async () => {
     try {
       const res = await fetch(API + '/api/job/' + jid);
@@ -179,29 +178,7 @@ function _resetProgressLog(text) {
 // job.status 不再是 running → 进度条自动消失（不会残留一个假的 87%）。
 // embedded=true 时去掉 grid-column:1/-1（新建任务页进度卡是普通块级容器，不是详情弹窗的两列 grid）。
 // 其余渲染口径与详情弹窗完全一致，共用同一份 HTML，避免两处样式/文案分叉。
-function qcProgressHtml(job, embedded) {
-  if (!job || job.status !== 'running' || !job.progress) return '';
-  const p = job.progress;
-  const total = Number(p.total) || 0;
-  const done = Number(p.done) || 0;
-  if (total <= 0) return '';
-  const pct = Math.max(0, Math.min(100, Number(p.percent) || 0));
-  const label = esc(p.label || '检测进度');
-  const eta = esc(p.eta || '');
-  const elapsed = Number(p.elapsed) || 0;
-  const mm = Math.floor(elapsed / 60), ss = elapsed % 60;
-  const elapsedTxt = mm > 0 ? `${mm}分${String(ss).padStart(2, '0')}秒` : `${ss}秒`;
-  const gridStyle = embedded ? 'margin-top:2px;' : 'grid-column:1/-1;margin-top:2px;';
-  return `<div class="qc-progress" style="${gridStyle}" role="progressbar" aria-valuenow="${pct}" aria-valuemin="0" aria-valuemax="100" aria-label="${label}">
-      <div style="display:flex;justify-content:space-between;align-items:baseline;font-size:12px;margin-bottom:5px;">
-        <span style="color:var(--text1);font-weight:600;">⟳ ${label}</span>
-        <span style="color:var(--accent2);font-variant-numeric:tabular-nums;">${done}/${total} · ${pct}% · 已用 ${elapsedTxt} · ${eta}</span>
-      </div>
-      <div style="height:9px;background:var(--surface2);border:1px solid var(--border);border-radius:5px;overflow:hidden;">
-        <div style="height:100%;width:${pct}%;background:linear-gradient(90deg,var(--accent),var(--accent2));transition:width .45s ease;"></div>
-      </div>
-    </div>`;
-}
+// 具体实现（qcProgressParts / qcProgressHtml / patchQcProgress）见文件后半段「⑩ 进度条定点更新」。
 
 function _plogRows(job) {
   const rows = (job.steps || []).map(s => {
@@ -322,18 +299,65 @@ function _patchStepIndicator(job) {
   _pindState.rows = rows;
 }
 
-// 新建任务页进度卡的 ⑩ 实时进度条：与详情弹窗共用 qcProgressHtml(job, true) 同一份 HTML。
-// 增量比对：jid 变了（换任务/重跑）或进度 HTML 变了才写 DOM，其余一个节点都不碰，
-// 不闪、不丢滚动位置。任务一结束 job.status 不再是 running → HTML 变空串 → 进度条自动消失。
-let _qcSlotState = null; // { jid, html }
-function _patchQcProgress(job) {
-  const slot = document.getElementById('qcProgressSlot');
+// ⑩ 漂移检测进度条：文本与宽度拆出来单独算，
+// 这样「就地改文本」和「整块重建 HTML」用同一份口径，不会分叉。
+function qcProgressParts(job) {
+  if (!job || job.status !== 'running' || !job.progress) return null;
+  const p = job.progress;
+  const total = Number(p.total) || 0;
+  if (total <= 0) return null;
+  const done = Number(p.done) || 0;
+  const pct = Math.max(0, Math.min(100, Number(p.percent) || 0));
+  const label = esc(p.label || '检测进度');
+  const eta = esc(p.eta || '');
+  const elapsed = Number(p.elapsed) || 0;
+  const mm = Math.floor(elapsed / 60), ss = elapsed % 60;
+  const elapsedTxt = mm > 0 ? `${mm}分${String(ss).padStart(2, '0')}秒` : `${ss}秒`;
+  return {
+    pct,
+    label,
+    labelTxt: '⟳ ' + label,
+    statTxt: `${done}/${total} · ${pct}% · 已用 ${elapsedTxt} · ${eta}`,
+  };
+}
+function qcProgressHtml(job, embedded) {
+  const c = qcProgressParts(job);
+  if (!c) return '';
+  // embedded=false 用在详情弹窗的独立槽位里（已不在 grid 内，故用 margin-bottom 而不是 grid-column）
+  const gridStyle = embedded ? 'margin-top:2px;' : 'margin-top:2px;margin-bottom:16px;';
+  return `<div class="qc-progress" style="${gridStyle}" role="progressbar" aria-valuenow="${c.pct}" aria-valuemin="0" aria-valuemax="100" aria-label="${c.label}">
+      <div style="display:flex;justify-content:space-between;align-items:baseline;font-size:12px;margin-bottom:5px;">
+        <span class="qc-label" style="color:var(--text1);font-weight:600;">${c.labelTxt}</span>
+        <span class="qc-stat" style="color:var(--accent2);font-variant-numeric:tabular-nums;">${c.statTxt}</span>
+      </div>
+      <div style="height:9px;background:var(--surface2);border:1px solid var(--border);border-radius:5px;overflow:hidden;">
+        <div class="qc-fill" style="height:100%;width:${c.pct}%;background:linear-gradient(90deg,var(--accent),var(--accent2));transition:width .45s ease;"></div>
+      </div>
+    </div>`;
+}
+// ⑩ 进度条定点更新：只改标签文本、统计文本和填充宽度。
+// 以前整块 innerHTML 重建 —— elapsed 每秒都在变 → 每轮都重建 → 进度卡/详情弹窗整块闪、
+// 下面跟着位移。任务结束（不再是 running / 无 progress）才整块清一次。
+function patchQcProgress(slotId, job, embedded) {
+  const slot = document.getElementById(slotId);
   if (!slot) return;
-  const jid = (job && job.id) || '';
-  const html = qcProgressHtml(job, true);
-  if (_qcSlotState && _qcSlotState.jid === jid && _qcSlotState.html === html) return;
-  if (slot.innerHTML !== html) slot.innerHTML = html;
-  _qcSlotState = { jid: jid, html: html };
+  const c = qcProgressParts(job);
+  if (!c) { if (slot.firstChild) slot.innerHTML = ''; return; }
+  const box = slot.querySelector('.qc-progress');
+  if (!box) { slot.innerHTML = qcProgressHtml(job, embedded); return; }
+  const lab = box.querySelector('.qc-label');
+  if (lab && lab.textContent !== c.labelTxt) lab.textContent = c.labelTxt;
+  const stt = box.querySelector('.qc-stat');
+  if (stt && stt.textContent !== c.statTxt) stt.textContent = c.statTxt;
+  const fill = box.querySelector('.qc-fill');
+  if (fill) { const w = c.pct + '%'; if (fill.style.width !== w) fill.style.width = w; }
+  if (box.getAttribute('aria-valuenow') !== String(c.pct)) box.setAttribute('aria-valuenow', String(c.pct));
+}
+
+// 新建任务页进度卡的 ⑩ 实时进度条：与详情弹窗共用同一份 HTML 与同一套定点更新。
+// 任务一结束 job.status 不再是 running → 进度条自动消失（不会残留一个假的 87%）。
+function _patchQcProgress(job) {
+  patchQcProgress('qcProgressSlot', job, true);
 }
 
 function updateProgress(job) {
@@ -370,35 +394,67 @@ document.addEventListener('change', (e) => {
 
 // ── 详情弹窗步骤流：增量静默更新 ──────────────────────────────
 // 旧版每 2s 把 #detailStepsBox 整块 innerHTML 重建，步骤一多就闪、滚动位置和 hover 的
-// 错误 title 全丢。现在按「步骤序号」逐条比对 HTML：未变的节点完全不碰，只替换变化的
-// 那一条（running→ok / 补上 stderr），新步骤只在末尾 append；只有首次渲染、重启清空
-// （条数变少）或换了弹窗 DOM 才整块重置一次。
-let _detailStepHtmls = null;
+// 错误 title 全丢。现在按「步骤序号」逐行比对模型：未变的行一个 DOM 节点都不碰，
+// 变化的行也只改行内文本/属性（不销毁节点），新步骤只在末尾 append；
+// 只有首次渲染、重启清空（条数变少）或换了弹窗 DOM 才整块重置一次。
+let _detailStepModels = null;
 let _detailStepsBoxRef = null;
+// 行内定点改：图标 / 名称 / 错误摘要 / title / 「重出」按钮，全部就地更新。
+function _patchStepRow(row, old, m) {
+  if (!row || !old) return;
+  if (old.icon !== m.icon) { const e = row.querySelector('.sr-icon'); if (e) e.textContent = m.icon; }
+  if (old.name !== m.name) { const e = row.querySelector('.sr-name'); if (e) e.textContent = m.name; }
+  if (old.err !== m.err) {
+    const e = row.querySelector('.sr-err');
+    if (e) { e.textContent = m.err; e.style.display = m.err ? '' : 'none'; }
+  }
+  if (old.tip !== m.tip) {
+    const e = row.querySelector('.sr-err');
+    // 用属性赋值而不是 setAttribute：setAttribute 不解 HTML 实体，
+    // 错误消息里的 & / < 会被原样显示成 "&amp;"（首屏渲染走 innerHTML，会正确解码）。
+    if (e) e.title = m.tip || '';
+  }
+  const ob = row.querySelector('.sr-regen');
+  if (m.regen) {
+    if (!ob) {
+      const btn = document.createElement('button');
+      btn.className = 'btn btn-secondary btn-sm sr-regen';
+      btn.style.cssText = 'padding:0 6px;font-size:11px;';
+      btn.textContent = '↻ 重出';
+      btn.setAttribute('onclick', stepRegenOnclick(m.regen));
+      row.appendChild(btn);
+    } else {
+      const want = stepRegenOnclick(m.regen);
+      if (ob.getAttribute('onclick') !== want) ob.setAttribute('onclick', want);
+    }
+  } else if (ob) {
+    ob.remove();
+  }
+}
 function patchDetailSteps(steps) {
   const box = document.getElementById('detailStepsBox');
   if (!box) return;
-  if (box !== _detailStepsBoxRef) { _detailStepsBoxRef = box; _detailStepHtmls = null; }
+  if (box !== _detailStepsBoxRef) { _detailStepsBoxRef = box; _detailStepModels = null; }
   steps = steps || [];
-  const htmls = steps.map(renderStepHtml);
-  const full = htmls.length ? htmls.join('') : '<div class="step-empty" style="color:var(--text2);">暂无步骤记录</div>';
-  if (_detailStepHtmls === null
-      || htmls.length < _detailStepHtmls.length
-      || (_detailStepHtmls.length === 0) !== (htmls.length === 0)) {
-    box.innerHTML = full;
-    _detailStepHtmls = htmls.slice();
+  const models = steps.map(stepRowModel);
+  if (_detailStepModels === null
+      || models.length < _detailStepModels.length
+      || (models.length === 0) !== (_detailStepModels.length === 0)) {
+    box.innerHTML = models.length
+      ? models.map(stepRowHtml).join('')
+      : '<div class="step-empty" style="color:var(--text2);">暂无步骤记录</div>';
+    _detailStepModels = models.slice();
     return;
   }
-  for (let i = 0; i < htmls.length; i++) {
-    if (i < _detailStepHtmls.length) {
-      if (_detailStepHtmls[i] !== htmls[i] && box.children[i]) {
-        box.children[i].outerHTML = htmls[i];   // 只动这一个节点，其余 DOM 原封不动
-      }
-    } else {
-      box.insertAdjacentHTML('beforeend', htmls[i]);  // 新步骤追加，不重建旧节点
-    }
+  // 逐行定点改：不销毁任何已有节点（保留 hover title、文本选中和动画状态）
+  for (let i = 0; i < _detailStepModels.length && i < models.length; i++) {
+    _patchStepRow(box.children[i], _detailStepModels[i], models[i]);
   }
-  _detailStepHtmls = htmls.slice();
+  // 新步骤只在末尾追加
+  for (let i = _detailStepModels.length; i < models.length; i++) {
+    box.insertAdjacentHTML('beforeend', stepRowHtml(models[i]));
+  }
+  _detailStepModels = models.slice();
 }
 
 // 实时刷新详情弹窗：全程静默增量。内容没变就一个 DOM 节点都不碰，
@@ -422,13 +478,16 @@ function refreshDetail(job) {
     if (cnt && _detailCountCache !== n) { cnt.textContent = n; _detailCountCache = n; }
   }
   const st = document.getElementById('detailStatusBox');
+  // 状态框只放静态信息：⑩ 进度条有 elapsed 秒数，每轮都在变，
+  // 混在状态框里会让整个框每 2s 被 innerHTML 重建 → 弹窗内容整块位移/闪烁。
+  // 进度条单独放 detailQcSlot，用 patchQcProgress 定点改文本与宽度。
   const statusHtml = `
       <div><span style="color:var(--text2)">状态：</span>${job.status === 'done' ? '✓ 完成' : job.status === 'running' ? '⟳ 运行中' : job.status === 'cancelled' ? '⏹ 已取消' : '✗ 失败'}</div>
       <div><span style="color:var(--text2)">开始时间：</span>${job.started_at}</div>
       <div><span style="color:var(--text2)">结束时间：</span>${job.finished_at || '—'}</div>
-      <div><span style="color:var(--text2)">产出目录：</span>${job.output || '—'}</div>
-      ${qcProgressHtml(job)}`;
+      <div><span style="color:var(--text2)">产出目录：</span>${job.output || '—'}</div>`;
   if (st && statusHtml !== _detailStatusHtml) { st.innerHTML = statusHtml; _detailStatusHtml = statusHtml; }
+  patchQcProgress('detailQcSlot', job, false);
   const tree = document.getElementById('detailTreeBox');
   const treeHtml = jobTreeBlock(job);
   if (tree && treeHtml !== _detailTreeHtml) { tree.innerHTML = treeHtml; _detailTreeHtml = treeHtml; }
@@ -795,8 +854,8 @@ async function showJobDetail(jid) {
           <div><span style="color:var(--text2)">开始时间：</span>${job.started_at}</div>
           <div><span style="color:var(--text2)">结束时间：</span>${job.finished_at || '—'}</div>
           <div><span style="color:var(--text2)">产出目录：</span>${job.output || '—'}</div>
-          ${qcProgressHtml(job)}
         </div>
+        <div id="detailQcSlot"></div>
         <div id="detailTreeBox">${jobTreeBlock(job)}</div>
         ${job.config ? jobConfigBlock(job.config) : ''}
         ${job.errors && job.errors.length ? `<div style="margin-bottom:16px;padding:10px;background:rgba(255,118,117,.1);border-radius:6px;font-size:13px;color:var(--danger);"><b>错误（致命，任务已失败）：</b>${job.errors.join('<br>')}</div>` : ''}
@@ -852,6 +911,10 @@ async function showJobDetail(jid) {
       </div>
     `;
     document.body.appendChild(overlay);
+    patchQcProgress('detailQcSlot', job, false);   // ⑩ 进度条首帧就位（后续轮询只改文本/宽度）
+    // 步骤行首屏已经在 HTML 里，直接登记状态，避免第一次轮询把整块重建一次
+    _detailStepsBoxRef = document.getElementById('detailStepsBox');
+    _detailStepModels = (job.steps || []).map(stepRowModel);
     await loadEpRegen(job);
     renderWizard(job);
     _detailModal = overlay;

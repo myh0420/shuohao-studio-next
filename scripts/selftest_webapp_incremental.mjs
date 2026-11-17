@@ -1,0 +1,347 @@
+#!/usr/bin/env node
+// ── 详情弹窗「执行记录」增量刷新回归自测 ─────────────────────────────
+// 背景：详情弹窗和向导面板的步骤列表曾被每 2s 整块 innerHTML 重建，
+// 表现为「弹出来以后整个区域一闪一闪」。本自测用真实前端代码
+// （webapp/static/core.js + jobs.js + wizard.js）+ 一个最小 DOM 垫片，
+// 断言「内容没变的行，一个 DOM 节点都不被销毁重建」。
+//
+// 跑法：node scripts/selftest_webapp_incremental.mjs
+// 退出码 0 = 全过；非 0 = 有断言失败。
+
+import fs from 'node:fs';
+import path from 'node:path';
+import vm from 'node:vm';
+import { fileURLToPath } from 'node:url';
+
+const __dirname = path.dirname(fileURLToPath(import.meta.url));
+const STATIC = path.resolve(__dirname, '..', 'webapp', 'static');
+
+// ── 最小 DOM 垫片 ────────────────────────────────────────────────
+const VOID_TAGS = new Set(['br', 'img', 'hr', 'input', 'meta', 'link']);
+
+function decodeEntities(s) {
+  return s.replace(/&quot;/g, '"').replace(/&#39;/g, "'").replace(/&lt;/g, '<')
+          .replace(/&gt;/g, '>').replace(/&nbsp;/g, ' ').replace(/&amp;/g, '&');
+}
+function escapeText(s) {
+  return String(s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+}
+
+class TextNode {
+  constructor(data) { this.nodeType = 3; this.data = String(data); this.parentElement = null; }
+  get textContent() { return this.data; }
+  set textContent(v) { this.data = String(v); }
+}
+
+class Element {
+  constructor(tagName) {
+    this.nodeType = 1;
+    this.tagName = String(tagName || 'div').toUpperCase();
+    this.childNodes = [];
+    this.parentElement = null;
+    this.attrs = {};
+    this.style = {};
+    this.scrollTop = 0;
+    this.scrollHeight = 0;
+    this.clientHeight = 0;
+  }
+  get children() { return this.childNodes.filter(n => n.nodeType === 1); }
+  get firstChild() { return this.childNodes[0] || null; }
+  get lastElementChild() { const c = this.children; return c[c.length - 1] || null; }
+  get className() { return this.attrs.class || ''; }
+  set className(v) { this.attrs.class = v; }
+  get classList() {
+    const self = this;
+    return {
+      contains(c) { return String(self.attrs.class || '').split(/\s+/).includes(c); },
+    };
+  }
+  get isConnected() {
+    let p = this;
+    while (p.parentElement) p = p.parentElement;
+    return !!p.__isRoot;
+  }
+  appendChild(node) {
+    if (node.parentElement) node.parentElement.removeChild(node);
+    node.parentElement = this;
+    this.childNodes.push(node);
+    return node;
+  }
+  removeChild(node) {
+    const i = this.childNodes.indexOf(node);
+    if (i >= 0) this.childNodes.splice(i, 1);
+    node.parentElement = null;
+    return node;
+  }
+  remove() { if (this.parentElement) this.parentElement.removeChild(this); }
+  setAttribute(k, v) { this.attrs[k] = String(v); }
+  getAttribute(k) { return Object.prototype.hasOwnProperty.call(this.attrs, k) ? this.attrs[k] : null; }
+  removeAttribute(k) { delete this.attrs[k]; }
+  set innerHTML(html) {
+    this.childNodes = [];
+    parseHTML(String(html)).forEach(n => this.appendChild(n));
+  }
+  get innerHTML() { return this.childNodes.map(serialize).join(''); }
+  get textContent() {
+    return this.childNodes.map(n => (n.nodeType === 3 ? n.data : n.textContent)).join('');
+  }
+  set textContent(v) {
+    this.childNodes = [];
+    this.appendChild(new TextNode(v));
+  }
+  insertAdjacentHTML(pos, html) {
+    if (pos !== 'beforeend') throw new Error('垫片只支持 beforeend：' + pos);
+    parseHTML(String(html)).forEach(n => this.appendChild(n));
+  }
+  querySelector(sel) { return this.querySelectorAll(sel)[0] || null; }
+  querySelectorAll(sel) {
+    const want = String(sel).trim();
+    if (!want.startsWith('.')) throw new Error('垫片只支持 class 选择器：' + sel);
+    const cls = want.slice(1);
+    const out = [];
+    const walk = (n) => {
+      for (const c of n.children) {
+        if (String(c.attrs.class || '').split(/\s+/).includes(cls)) out.push(c);
+        walk(c);
+      }
+    };
+    walk(this);
+    return out;
+  }
+}
+
+function serialize(node) {
+  if (node.nodeType === 3) return escapeText(node.data);
+  const attrs = Object.entries(node.attrs).map(([k, v]) => ` ${k}="${String(v).replace(/"/g, '&quot;')}"`).join('');
+  const style = Object.entries(node.style).filter(([, v]) => v !== '' && v != null)
+    .map(([k, v]) => `${k}:${v}`).join(';');
+  const styleAttr = style ? ` style="${style.replace(/"/g, '&quot;')}"` : '';
+  return `<${node.tagName.toLowerCase()}${attrs}${styleAttr}>${node.childNodes.map(serialize).join('')}</${node.tagName.toLowerCase()}>`;
+}
+
+// 够用的 HTML 解析器：标签 + 属性 + 文本；我们生成的片段都是良构的。
+function parseHTML(html) {
+  const root = new Element('root');
+  const stack = [root];
+  let i = 0;
+  const top = () => stack[stack.length - 1];
+  while (i < html.length) {
+    const lt = html.indexOf('<', i);
+    if (lt < 0) {
+      const txt = html.slice(i);
+      if (txt) top().appendChild(new TextNode(decodeEntities(txt)));
+      break;
+    }
+    if (lt > i) {
+      const txt = html.slice(i, lt);
+      const node = new TextNode(decodeEntities(txt));
+      top().appendChild(node);
+    }
+    if (html.startsWith('</', lt)) {
+      const gt = html.indexOf('>', lt);
+      const name = html.slice(lt + 2, gt).trim().toLowerCase();
+      for (let k = stack.length - 1; k > 0; k--) {
+        if (stack[k].tagName.toLowerCase() === name) { stack.length = k; break; }
+      }
+      i = gt + 1;
+      continue;
+    }
+    // 开始标签
+    const m = /^<([a-zA-Z][a-zA-Z0-9-]*)/.exec(html.slice(lt));
+    if (!m) { i = lt + 1; continue; }
+    const tag = m[1].toLowerCase();
+    let p = lt + m[0].length;
+    const el = new Element(tag);
+    while (p < html.length) {
+      while (p < html.length && /\s/.test(html[p])) p++;
+      if (html[p] === '>') { p++; break; }
+      if (html[p] === '/' && html[p + 1] === '>') { p += 2; break; }
+      const am = /^([a-zA-Z_:][-a-zA-Z0-9_:.]*)\s*(=\s*("([^"]*)"|'([^']*)'|([^\s"'>]+)))?/.exec(html.slice(p));
+      if (!am) { p++; continue; }
+      const name = am[1];
+      const val = am[4] !== undefined ? am[4] : (am[5] !== undefined ? am[5] : (am[6] !== undefined ? am[6] : ''));
+      el.setAttribute(name, decodeEntities(val));
+      p += am[0].length;
+    }
+    top().appendChild(el);
+    if (!VOID_TAGS.has(tag) && !html.slice(lt, p).endsWith('/>')) stack.push(el);
+    i = p;
+  }
+  // 必须拷一份：调用方（innerHTML setter）会 appendChild → removeChild 会 splice 这个数组
+  return root.childNodes.slice();
+}
+
+// document 垫片
+const registry = new Map();
+const docRoot = new Element('html');
+docRoot.__isRoot = true;
+const document = {
+  addEventListener() {},
+  removeEventListener() {},
+  createElement(tag) { return new Element(tag); },
+  getElementById(id) { return registry.get(id) || null; },
+  querySelector(sel) { return docRoot.querySelector(sel); },
+  querySelectorAll(sel) { return docRoot.querySelectorAll(sel); },
+  body: docRoot,
+};
+function mount(id, el) {
+  el.setAttribute('id', id);
+  registry.set(id, el);
+  docRoot.appendChild(el);
+  return el;
+}
+
+// ── 载入真实前端代码 ────────────────────────────────────────────
+const sandbox = {
+  document,
+  window: { location: { origin: 'http://127.0.0.1:8765', href: 'http://127.0.0.1:8765/' }, addEventListener() {} },
+  localStorage: { getItem: () => null, setItem() {}, removeItem() {} },
+  navigator: { language: 'zh-CN' },
+  fetch: async () => ({ ok: true, json: async () => ({}) }),
+  setInterval: () => 0,
+  clearInterval: () => {},
+  setTimeout: () => 0,
+  clearTimeout: () => {},
+  console,
+};
+sandbox.globalThis = sandbox;
+vm.createContext(sandbox);
+for (const f of ['core.js', 'jobs.js', 'wizard.js']) {
+  const code = fs.readFileSync(path.join(STATIC, f), 'utf8');
+  vm.runInContext(code, sandbox, { filename: f });
+}
+
+// ── 断言工具 ────────────────────────────────────────────────────
+let passed = 0;
+const failures = [];
+function ok(cond, msg) {
+  if (cond) { passed++; console.log('  ✓ ' + msg); }
+  else { failures.push(msg); console.log('  ✗ ' + msg); }
+}
+function eq(a, b, msg) { ok(a === b, `${msg}（期望 ${JSON.stringify(b)}，实际 ${JSON.stringify(a)}）`); }
+
+// ── 1. 详情弹窗执行记录：增量静默 ───────────────────────────────
+console.log('\n[1] patchDetailSteps —— 执行记录列表增量更新');
+{
+  const box = mount('detailStepsBox', new Element('div'));
+  const steps = [
+    { name: '①大纲', status: 'ok', stderr: '' },
+    { name: '②角色', status: 'running', stderr: '' },
+    { name: '③美术', status: 'skip', stderr: '本次运行 stage_plan 不含 art，该段产物未重做' },
+  ];
+  sandbox.patchDetailSteps(steps);
+  eq(box.children.length, 3, '首屏渲染出 3 行');
+  const r0 = box.children[0], r1 = box.children[1], r2 = box.children[2];
+  ok(!!box.children[1].querySelector('.sr-icon'), '行内带 .sr-icon（可定点改）');
+
+  // 第二轮：只有第 2 步 running→ok
+  const steps2 = [
+    { name: '①大纲', status: 'ok', stderr: '' },
+    { name: '②角色', status: 'ok', stderr: '' },
+    { name: '③美术', status: 'skip', stderr: '本次运行 stage_plan 不含 art，该段产物未重做' },
+  ];
+  sandbox.patchDetailSteps(steps2);
+  eq(box.children.length, 3, '行数不变');
+  ok(box.children[0] === r0 && box.children[1] === r1 && box.children[2] === r2,
+     '变化的行也没有被销毁重建（三个行节点引用保持不变）');
+  eq(box.children[1].querySelector('.sr-icon').textContent, '✓', '运行中的图标就地改成 ✓');
+
+  // 第三轮：追加一步
+  const steps3 = steps2.concat([{ name: '④剧本', status: 'ok', stderr: '' }]);
+  sandbox.patchDetailSteps(steps3);
+  eq(box.children.length, 4, '新步骤追加到末尾');
+  ok(box.children[0] === r0 && box.children[3] !== r1, '旧行仍是原节点，新行是新增节点');
+
+  // 第四轮：步骤清空重写（重启）→ 允许整块重建
+  sandbox.patchDetailSteps([{ name: '①大纲', status: 'running', stderr: '' }]);
+  eq(box.children.length, 1, '步骤被清空重写后行数正确');
+
+  // 第五轮：失败步骤补「重出」按钮（步骤名需命中 stepRegenTarget 的形态）
+  sandbox.patchDetailSteps([{ name: '⑥ten-view-陆沉', status: 'fail', stderr: 'HTTP 401' }]);
+  const row = box.children[0];
+  ok(!!row.querySelector('.sr-regen'), '失败步骤出现「重出」按钮');
+  const rowRef = row;
+  sandbox.patchDetailSteps([{ name: '③美术', status: 'fail', stderr: 'HTTP 401' }]);
+  ok(box.children[0] === rowRef, '按钮已存在时不再重建行');
+}
+
+// ── 2. ⑩ 漂移检测进度条：定点更新 ──────────────────────────────
+console.log('\n[2] patchQcProgress —— ⑩ 进度条定点更新');
+{
+  const slot = mount('detailQcSlot', new Element('div'));
+  const job = {
+    id: 'j1', status: 'running',
+    progress: { label: '⑩ 漂移检测', done: 3, total: 10, percent: 30, eta: '约 2 分', elapsed: 12 },
+  };
+  sandbox.patchQcProgress('detailQcSlot', job, false);
+  const bar = slot.querySelector('.qc-progress');
+  ok(!!bar, '进度条已渲染');
+  ok(!!slot.querySelector('.qc-label') && !!slot.querySelector('.qc-stat') && !!slot.querySelector('.qc-fill'),
+     '进度条内有可定点改的 label / stat / fill');
+
+  const job2 = { ...job, progress: { ...job.progress, done: 4, percent: 40, elapsed: 14 } };
+  sandbox.patchQcProgress('detailQcSlot', job2, false);
+  ok(slot.querySelector('.qc-progress') === bar, '进度条节点没被重建（只改文本与宽度）');
+  eq(slot.querySelector('.qc-stat').textContent.includes('4/10'), true, '统计文本已就地更新');
+  eq(slot.querySelector('.qc-fill').style.width, '40%', '填充宽度已就地更新');
+
+  sandbox.patchQcProgress('detailQcSlot', { id: 'j1', status: 'done' }, false);
+  eq(slot.children.length, 0, '任务结束后进度条自动消失');
+}
+
+// ── 3. 向导面板步骤列表：增量 + 不抢滚动 ────────────────────────
+console.log('\n[3] _wizRenderProgress —— 向导面板步骤列表增量更新');
+{
+  mount('wizProgressHead', new Element('div'));
+  const box = mount('wizSteps', new Element('div'));
+  const foot = mount('wizProgressFoot', new Element('div'));
+  box.scrollHeight = 1000; box.clientHeight = 200; box.scrollTop = 0;
+
+  const job = {
+    id: 'j2', status: 'running', output_rel: 'output/run-x',
+    steps: [
+      { name: 'gen-陈敬山(face-front)', status: 'skip', stderr: '' },
+      { name: 'ten-view-陈敬山', status: 'running', stderr: '' },
+    ],
+  };
+  sandbox._wizRenderProgress(job, 'art');
+  eq(box.children.length, 2, '向导面板渲染出 2 行');
+  const w0 = box.children[0], w1 = box.children[1];
+  ok(!!box.children[1].querySelector('.ws-icon'), '向导行内带 .ws-icon');
+
+  // 用户往上翻了（不在底部）→ 更新时不能把滚动位置拽回底部
+  box.scrollTop = 120;
+  const job2 = { ...job, steps: [
+    { name: 'gen-陈敬山(face-front)', status: 'skip', stderr: '' },
+    { name: 'ten-view-陈敬山', status: 'ok', stderr: '' },
+  ]};
+  sandbox._wizRenderProgress(job2, 'art');
+  eq(box.children.length, 2, '行数不变');
+  ok(box.children[0] === w0 && box.children[1] === w1, '向导行节点没有被销毁重建');
+  eq(box.children[1].querySelector('.ws-icon').textContent, '✓', '运行中图标就地改成 ✓');
+  eq(box.scrollTop, 120, '用户上翻时滚动位置没被拽回底部');
+
+  // 追加一步
+  sandbox._wizRenderProgress({ ...job, steps: job.steps.concat([{ name: '圣经卡-赵凯', status: 'ok', stderr: '' }]) }, 'art');
+  eq(box.children.length, 3, '新步骤追加到末尾');
+  ok(box.children[0] === w0 && box.children[1] === w1, '旧行仍是原节点');
+}
+
+// ── 4. 两个写入方不再互相抢写弹窗步骤列表 ──────────────────────
+console.log('\n[4] _wizWatch —— 阶段任务不再抢写「别的任务」的弹窗步骤列表');
+{
+  const src = fs.readFileSync(path.join(STATIC, 'wizard.js'), 'utf8');
+  const guarded = /_detailJid\s*===\s*jobId/.test(src);
+  ok(guarded, 'wizard.js 里对弹窗步骤列表的写入加了「弹窗正在看这个任务」判定');
+  const idxGuard = src.indexOf('_detailJid !== \'undefined\' && _detailJid === jobId');
+  const idxPatch = src.indexOf('patchDetailSteps(job.steps);');
+  ok(idxGuard >= 0 && idxPatch > idxGuard, '判定在 patchDetailSteps 之前');
+}
+
+console.log(`\n通过 ${passed} 项，失败 ${failures.length} 项`);
+if (failures.length) {
+  console.log('\n失败明细：');
+  failures.forEach(f => console.log('  - ' + f));
+  process.exit(1);
+}
+process.exit(0);

@@ -418,16 +418,22 @@ function _wizWatch(jobId, stage) {
     // 运行期间由本定时器独占刷新步骤列表，避免页面级轮询用父任务旧步骤覆盖它，
     // 否则点开详情跑某一步会「看不到进度实时变化，得关掉重开才看得到」。
     if (document.getElementById('jobDetailModal')) {
-      (_isStepJob(job) ? _wizRefreshStepDots : _wizRefreshDots)();
-      patchDetailSteps(job.steps);
-      const _cnt = document.getElementById('detailStepsCount');
-      if (_cnt) { const _n = (job.steps?.length || 0); _cnt.textContent = _n; _detailCountCache = _n; }
+      _wizRefreshDots();
+      // 只有「弹窗里看的正是这个阶段任务」时，才由本定时器独占刷新弹窗的步骤列表。
+      // 以前无条件 patchDetailSteps(阶段任务的 steps)：弹窗在看别的任务时，
+      // 页面级轮询（当前详情任务的 steps）和本定时器（阶段任务的 steps）会
+      // 每 2s 轮流往同一个盒子写不同内容 → 长度一变就整块 innerHTML 重建 → 一闪一闪。
+      if (typeof _detailJid !== 'undefined' && _detailJid === jobId) {
+        patchDetailSteps(job.steps);
+        const _cnt = document.getElementById('detailStepsCount');
+        if (_cnt) { const _n = (job.steps?.length || 0); _cnt.textContent = _n; _detailCountCache = _n; }
+      }
     }
     if (job.status !== 'running') {
       clearInterval(_wizTimer);
       _wizTimer = null;
       _wizStageJob = null;
-      (_isStepJob(job) ? _wizRefreshStepDots : _wizRefreshDots)();
+      _wizRefreshDots();
       refreshJobs();
       _wizRenderProgress(job, stage, true);
       // 阶段结束后立刻把详情弹窗恢复成父任务（合并同 run 目录）视角，
@@ -458,6 +464,74 @@ function _wizStepIcon(s) {
   if (s.status === 'skip') return '<span style="color:var(--text2);opacity:.6;">⊘</span>';
   return '<span style="color:var(--danger,#ff7675);">✗</span>';
 }
+function _wizIconColor(status) {
+  if (status === 'ok') return 'var(--ok,#3d8b4f)';
+  if (status === 'running') return 'var(--primary,#4a7dff)';
+  if (status === 'warn') return 'var(--warning,#c9a227)';
+  if (status === 'timeout') return 'var(--danger,#ff7675)';
+  if (status === 'skip') return 'var(--text2)';
+  return 'var(--danger,#ff7675)';
+}
+
+// ── 向导面板（详情弹窗内）的阶段步骤列表：增量静默更新 ────────────
+// 旧版每 2s 把 #wizSteps 整块 innerHTML 重建 → 步骤一多就整块闪，
+// 而且无条件 scrollTop=scrollHeight，用户往上翻看历史时每轮都被拽回底部。
+// 现在按「行」比对：未变的行一个 DOM 节点都不碰，变化的只改行内文本，
+// 新步骤只在末尾追加；滚动只在用户本来就在底部时才跟随。
+let _wizProgState = null;   // { box, head, foot, jid, stage, models:[...] }
+
+function _wizStepModel(s) {
+  return {
+    icon: (s.status === 'ok') ? '✓' : (s.status === 'running') ? '⟳' : (s.status === 'warn') ? '△'
+      : (s.status === 'timeout') ? '⏱' : (s.status === 'skip') ? '⊘' : '✗',
+    name: s.name || '',
+    err: (s.stderr || '').split('\n')[0].slice(0, 90),
+    status: s.status || '',
+    running: s.status === 'running',
+    dim: s.status === 'skip',
+  };
+}
+function _wizCreateRow(m) {
+  const d = document.createElement('div');
+  d.className = 'wiz-step-row';
+  d.style.cssText = 'display:flex;gap:8px;padding:3px 6px;border-radius:4px;';
+  const icon = document.createElement('span');
+  icon.className = 'ws-icon';
+  const name = document.createElement('span');
+  name.className = 'ws-name';
+  name.style.flex = '1';
+  const err = document.createElement('span');
+  err.className = 'ws-err';
+  err.style.cssText = 'color:var(--text2);max-width:45%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;';
+  d.appendChild(icon, name, err);
+  _wizPatchRow(d, null, m);
+  return d;
+}
+function _wizPatchRow(row, old, m) {
+  if (!row) return;
+  const icon = row.querySelector('.ws-icon');
+  if (icon) {
+    if (!old || old.icon !== m.icon) icon.textContent = m.icon;
+    const c = _wizIconColor(m.status);
+    if (icon.style.color !== c) icon.style.color = c;
+    const op = m.dim ? '.6' : '';
+    if (icon.style.opacity !== op) icon.style.opacity = op;
+  }
+  const name = row.querySelector('.ws-name');
+  if (name) {
+    if (!old || old.name !== m.name) name.textContent = m.name;
+    const op = m.dim ? '.6' : '';
+    if (name.style.opacity !== op) name.style.opacity = op;
+  }
+  const err = row.querySelector('.ws-err');
+  if (err) {
+    if (!old || old.err !== m.err) { err.textContent = m.err; err.title = m.err; }
+    if (m.err) { if (err.style.display === 'none') err.style.display = ''; }
+    else if (err.style.display !== 'none') err.style.display = 'none';
+  }
+  const bg = m.running ? 'rgba(74,125,255,.12)' : 'transparent';
+  if (row.style.background !== bg) row.style.background = bg;
+}
 
 function _wizRenderProgress(job, stage, finished) {
   const head = document.getElementById('wizProgressHead');
@@ -475,26 +549,59 @@ function _wizRenderProgress(job, stage, finished) {
        job.status === 'cancelled' ? '已取消' : '失败')
     : (running ? `正在执行：${running.name}` : '启动中…');
   const color = finished ? (job.status === 'done' && !badN ? 'var(--ok,#3d8b4f)' : 'var(--danger,#ff7675)') : 'var(--primary,#4a7dff)';
-  head.innerHTML = `<div style="display:flex;justify-content:space-between;gap:10px;flex-wrap:wrap;font-size:12px;">
-      <span><b>${st ? st.label : stage}</b> · 任务 <code>${esc(job.id)}</code></span>
-      <span style="color:${color};font-weight:600;">${finished ? '' : '⟳ '}${esc(stateTxt)}</span>
-    </div>
-    <div style="font-size:11px;color:var(--text2);margin-top:4px;">✓ ${okN} 完成 · ⊘ ${skipN} 阶段跳过 · ✗ ${badN} 失败（本阶段只跑该步，其余阶段记为跳过）</div>`;
-  box.innerHTML = steps.length
-    ? steps.map(s => {
-        const err = (s.stderr || '').split('\n')[0].slice(0, 90);
-        const bg = s.status === 'running' ? 'rgba(74,125,255,.12)' : 'transparent';
-        return `<div style="display:flex;gap:8px;padding:3px 6px;border-radius:4px;background:${bg};">
-            ${_wizStepIcon(s)}<span style="flex:1;${s.status === 'skip' ? 'opacity:.6;' : ''}">${esc(s.name)}</span>
-            ${err ? `<span style="color:var(--text2);max-width:45%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;" title="${esc(err)}">${esc(err)}</span>` : ''}
-          </div>`;
-      }).join('')
-    : '<div style="color:var(--text2);">等待步骤回传…</div>';
-  box.scrollTop = box.scrollHeight;
+
+  // ── 头部：结构固定，只改文本（不整块重建）
+  let hTitle = head.querySelector('.wp-title');
+  let hState = head.querySelector('.wp-state');
+  let hCounts = head.querySelector('.wp-counts');
+  if (!hTitle || !hState || !hCounts) {
+    head.innerHTML = `<div style="display:flex;justify-content:space-between;gap:10px;flex-wrap:wrap;font-size:12px;">
+        <span class="wp-title"></span>
+        <span class="wp-state" style="font-weight:600;"></span>
+      </div>
+      <div class="wp-counts" style="font-size:11px;color:var(--text2);margin-top:4px;"></div>`;
+    hTitle = head.querySelector('.wp-title');
+    hState = head.querySelector('.wp-state');
+    hCounts = head.querySelector('.wp-counts');
+  }
+  const titleHtml = `<b>${st ? st.label : stage}</b> · 任务 <code>${esc(job.id)}</code>`;
+  if (hTitle.innerHTML !== titleHtml) hTitle.innerHTML = titleHtml;
+  const stateFull = (finished ? '' : '⟳ ') + stateTxt;
+  if (hState.textContent !== stateFull) hState.textContent = stateFull;
+  if (hState.style.color !== color) hState.style.color = color;
+  const countsTxt = `✓ ${okN} 完成 · ⊘ ${skipN} 阶段跳过 · ✗ ${badN} 失败（本阶段只跑该步，其余阶段记为跳过）`;
+  if (hCounts.textContent !== countsTxt) hCounts.textContent = countsTxt;
+
+  // ── 步骤列表：逐行增量
+  const models = steps.map(_wizStepModel);
+  const ps = _wizProgState;
+  const needReset = !ps || ps.box !== box || ps.head !== head
+    || ps.jid !== (job.id || '') || ps.stage !== stage
+    || models.length < ps.models.length;
+  const atBottom = (box.scrollHeight - box.scrollTop - box.clientHeight) <= 24;
+  if (needReset) {
+    box.innerHTML = '';
+    models.forEach(m => box.appendChild(_wizCreateRow(m)));
+    _wizProgState = { box, head, foot, jid: job.id || '', stage, models };
+  } else {
+    for (let i = 0; i < models.length; i++) {
+      const row = box.children[i];
+      if (row) _wizPatchRow(row, ps.models[i], models[i]);
+    }
+    // 新步骤只在末尾追加
+    for (let i = ps.models.length; i < models.length; i++) {
+      box.appendChild(_wizCreateRow(models[i]));
+    }
+    while (box.children.length > models.length) box.removeChild(box.lastElementChild);
+    ps.models = models;
+  }
+  // 静默跟随：只有用户原本就贴在底部才滚到底；手动上翻看历史时完全不动。
+  if (atBottom || needReset) box.scrollTop = box.scrollHeight;
+
   if (foot) {
     const warns = job.warnings || [];
     const errs = job.errors || [];
-    foot.innerHTML = finished
+    const footHtml = finished
       ? `${errs.length ? `<div style="margin-top:6px;color:var(--danger,#ff7675);font-size:11px;">错误：${errs.slice(0, 3).map(esc).join('；')}</div>` : ''}
          ${warns.length ? `<div style="margin-top:4px;color:var(--warning,#c9a227);font-size:11px;">告警 ${warns.length} 条：${warns.slice(0, 3).map(esc).join('；')}</div>` : ''}
          <div style="margin-top:8px;display:flex;gap:8px;flex-wrap:wrap;">
@@ -511,6 +618,12 @@ function _wizRenderProgress(job, stage, finished) {
            <button class="btn btn-danger btn-sm" onclick="stopJob('${job.id}')">⏹ 停止本阶段</button>
            <span style="font-size:11px;color:var(--text2);">中途不想跑了就点停止：当前步骤会被立即终止，已完成产物保留，之后可「重启续跑」接着跑</span>
          </div>`;
+    // 底部是静态按钮/说明，内容不变就不重建 DOM（重建会打断按钮点击的 hover 态）
+    const ps2 = _wizProgState;
+    if (!ps2 || ps2.foot !== foot || ps2.footHtml !== footHtml) {
+      foot.innerHTML = footHtml;
+      _wizProgState = Object.assign({}, ps2 || {}, { foot, footHtml });
+    }
   }
 }
 
