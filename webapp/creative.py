@@ -7,6 +7,7 @@
           → 本模块 → server。本模块不 import server，可独立 import 单测。
 """
 import json
+import math
 import os
 import re
 import sys
@@ -2427,6 +2428,72 @@ def _fill_art_scenes(art_file, outline_file, bible, cfg, spec, steps, notify=Non
     return filled, f"补全 {filled} 个场景 + {filled_props} 件道具的美术设定"
 
 
+def _r1(n):
+    """复刻 novel-script.mjs 的 r1()：四舍五入到 0.1（JS 的 Math.round 远离 0 取整，
+    Python 内置 round 是银行家舍入，这里用 floor(x*10+0.5) 对齐 JS 行为）。"""
+    try:
+        x = float(n)
+    except (TypeError, ValueError):
+        return 0.0
+    return math.floor(x * 10 + 0.5) / 10.0
+
+
+def _dur_params(script):
+    """复刻 novel-script.mjs 的 paramsOf()：剧本里显式给的 params 优先，否则用代码默认。
+    返回 (charsPerSecond, actionSeconds, tolerance)。"""
+    p = (script or {}).get("params") or {}
+
+    def _num(key, dflt):
+        v = p.get(key)
+        try:
+            return float(v)
+        except (TypeError, ValueError):
+            return dflt
+
+    return _num("charsPerSecond", 4.5), _num("actionSeconds", 2.5), _num("tolerance", 0.15)
+
+
+def _episode_est(ep, cps=4.5, asec=2.5):
+    """复刻 novel-script.mjs 的 computeStats() 集估时——逐场 r1 后汇总再 r1，
+    与「每集时长」质量门的判定口径逐位对齐。
+
+    口径（照抄 JS）：
+      · 台词拍：非空白字符数 ÷ charsPerSecond（标点算停顿，也在字符数里）
+      · 动作拍：固定 actionSeconds
+      · 一个拍若同时有 line 和 action，只计台词（JS 的 if/else if）
+    护栏（裁剪下限 / 补拍上限）必须用同一口径算，否则会在门上翻车。
+    """
+    dlg = act = 0.0
+    for sc in (ep or {}).get("scenes") or []:
+        s_d = s_a = 0.0
+        for b in sc.get("flow") or []:
+            if not isinstance(b, dict):
+                continue
+            if isinstance(b.get("line"), str):
+                s_d += len(re.sub(r"\s+", "", b["line"])) / (cps or 4.5)
+            elif isinstance(b.get("action"), str):
+                s_a += asec
+        dlg += _r1(s_d)
+        act += _r1(s_a)
+    return _r1(dlg + act)
+
+
+def _episode_band(ep, script=None, tol=None):
+    """返回 (est, lo, hi)：本集估时与目标时长 ±容差 区间。targetSeconds 缺失时 lo/hi 为 None。"""
+    cps, asec, t = _dur_params(script)
+    if tol is not None:
+        t = float(tol)
+    est = _episode_est(ep, cps, asec)
+    target = (ep or {}).get("targetSeconds")
+    try:
+        target = float(target)
+    except (TypeError, ValueError):
+        target = 0
+    if target <= 0:
+        return est, None, None
+    return est, target * (1 - t), target * (1 + t)
+
+
 def _script_validate(script_file, skills_dir, outline_file=None, art_file=None):
     """跑 novel-script validate，返回 (ok, 合并后的输出文本)。不走 run()，避免污染 steps。
     outline_file / art_file 存在时追加 --outline / --art，启用角色引用、爽点认领、场景光照道具对账。"""
@@ -2521,12 +2588,31 @@ def _trim_script_agnes(script_file, problems, cfg, spec):
 
     # 逐集算配额（旧 bug：用 max(over) 对多集一刀切 → 模型按最大那集的数全局乱删，
     # 实测 86 拍全砸在别的集、没命中最省事的超标集）。现在每集自己算、只列超标集。
-    # 模型一般只删掉要求的 6~7 成，故按 1.5 倍向上取整多要一点，少删下轮补、多删落欠时长有补拍兜底。
+    # 模型一般只删掉要求的 6~7 成，故按 1.5 倍向上取整多要一点，少删下一轮再删。
+    #
+    # ⚠️ 下限护栏（2026-11-17 修）：原来「多要 1.5 倍」没有下限约束，模型照单删满就会
+    # 把本集直接删到目标区间之下。实测第 1 集 est=211.8s / 超上限 73.8s → 配额
+    # round(73.8/2.5*1.5)+1 = 45 拍 = 112.5s → 删满即 99.3s，跌破下限 102s，
+    # 反而从「超 73.8 秒」变成「欠 2.7 秒」，而 fix-gates 只删不补 → 死锁卡在门上。
+    # 现在配额上限再压一道：最多删 floor((est - lo) / actionSeconds) 拍，删完必在区间内。
     quota = {}
     need_lines = []
     for p in problems:
-        k = int(round(float(p['over']) / 2.5 * 1.5)) + 1
-        quota[int(p['ep'])] = k
+        ep_no = int(p['ep'])
+        ask = int(round(float(p['over']) / 2.5 * 1.5)) + 1
+        tgt_ep = next((e for e in (script.get("episodes") or []) if int(e.get("ep", -1)) == ep_no), None)
+        k = ask
+        if tgt_ep is not None:
+            est_now, lo_now, _hi_now = _episode_band(tgt_ep, script)
+            if lo_now is not None:
+                max_by_lo = int((est_now - lo_now) / 2.5)  # floor：删到这个数仍不低于下限
+                if max_by_lo <= 0:
+                    # 删 1 拍就会跌破下限 → 这一集本轮不让模型碰（配额 0 = 不列给它），
+                    # 留给下面的 fix-gates（它删到 ≤上限就停，且每删一拍全门复检，天然安全）。
+                    # 宁可留着「超」也别删成「欠」——超了还能再删，欠了 fix-gates 按红线不修。
+                    continue
+                k = min(ask, max_by_lo)
+        quota[ep_no] = k
         need_lines.append(
             f"- 第 {p['ep']} 集：现估 {p['est']} 秒 / 目标 {p['target']} 秒，超上限 {p['over']} 秒 → **本集最多删 {k} 拍**（只删这一集，别动其它集）")
     need = "\n".join(need_lines)
@@ -2591,6 +2677,8 @@ def _trim_script_agnes(script_file, problems, cfg, spec):
 
     removed = 0
     removed_by_ep = {}
+    # 删除前给每集留 flow 快照：合并后复检若发现本集被删到下限之下，要能原样回滚。
+    snap = {}
     for item in items:
         if not isinstance(item, dict):
             continue
@@ -2609,6 +2697,9 @@ def _trim_script_agnes(script_file, problems, cfg, spec):
         tgt_ep = next((e for e in (script.get("episodes") or []) if int(e.get("ep", -1)) == ep_no), None)
         if tgt_ep is None:
             continue
+        if ep_no not in snap:
+            snap[ep_no] = [[json.loads(json.dumps(b)) for b in (sc.get("flow") or [])]
+                           for sc in (tgt_ep.get("scenes") or [])]
         scenes = tgt_ep.get("scenes") or []
         sid = str(item.get("sceneId", "")).strip()
         sidx = item.get("sceneIndex")
@@ -2663,8 +2754,29 @@ def _trim_script_agnes(script_file, problems, cfg, spec):
     if not removed:
         return False, "没有可删的节拍（下标对不上／不在超标集／都在保护位或超本集上限）"
 
+    # ── 合并后复检（2026-11-17 新增护栏）────────────────────────────
+    # 配额只是「请求模型删多少」，模型实际删多少、删哪些场，全不可控。
+    # 这里用与时长门同一口径的估时逐集复检：若某集被删到目标区间之下（est < lo），
+    # 说明这集删过头了 → 原样回滚该集的删除（别的集保留成果），
+    # 宁可让它继续「超」也不能变成「欠」——超了下一轮还能再删，欠了 fix-gates 救不回来。
+    rolled_back = []
+    for ep_no, snap_flows in snap.items():
+        tgt_ep = next((e for e in (script.get("episodes") or []) if int(e.get("ep", -1)) == ep_no), None)
+        if tgt_ep is None:
+            continue
+        est_after, lo_after, _hi_after = _episode_band(tgt_ep, script)
+        if lo_after is None or est_after >= lo_after:
+            continue
+        # 回滚：把该集各场 flow 还原成删除前的快照
+        for sc, flow_snap in zip(tgt_ep.get("scenes") or [], snap_flows):
+            sc["flow"] = flow_snap
+        est_back, _lo, _hi = _episode_band(tgt_ep, script)
+        rolled_back.append(f"第 {ep_no} 集（删后仅 {est_after}s，跌破下限 {round(lo_after, 1)}s → 回滚，估时回到 {est_back}s）")
+
     _sync_scene_characters(script)
     Path(script_file).write_text(json.dumps(script, ensure_ascii=False, indent=2), encoding="utf-8")
+    if rolled_back:
+        return True, f"删除 {removed} 个节拍；{'；'.join(rolled_back)}"
     return True, f"删除 {removed} 个节拍"
 
 
@@ -2847,6 +2959,30 @@ def _extend_script_agnes(script_file, problems, cfg, spec):
     except Exception as e:
         return False, f"读取 script.json 失败: {e}"
 
+    # ── 每集补拍上限（2026-11-17 新增护栏）──────────────────────────
+    # 原来只在提示词里给「大概补几拍」的软建议，没有任何上限，也没有合并后复检。
+    # 实测第 6 集欠 29.5 秒（该补约 12 拍），模型一口气补了 75 拍 → est 从 72.5s
+    # 涨到 258.6s，从「欠 29.5 秒」变成「超 120.6 秒」，把问题越修越大。
+    # 现在：①按「补到目标区间上限为止」算出每集硬上限，写进提示词；
+    #      ②合并后用同一口径复检，越界的集整集回滚补拍。
+    caps = {}
+    cap_lines = []
+    for p in problems:
+        ep_no = int(p['ep'])
+        tgt_ep = next((e for e in (script.get("episodes") or []) if int(e.get("ep", -1)) == ep_no), None)
+        cap = max(1, int(round(float(p['short']) / 2.5)) + 2)
+        if tgt_ep is not None:
+            est_now, _lo_now, hi_now = _episode_band(tgt_ep, script)
+            if hi_now is not None:
+                cap_by_hi = int((hi_now - est_now) / 2.5)  # floor：补到这个数仍不超上限
+                if cap_by_hi <= 0:
+                    # 补 1 拍就会超上限 → 本轮不让模型碰这一集（宁可留着「欠」，
+                    # 下一轮闭环还会再来；补过头变成「超」比欠更难收场）。
+                    continue
+                cap = min(cap, cap_by_hi)
+        caps[ep_no] = cap
+        cap_lines.append(f"- 第 {p['ep']} 集最多补 {cap} 拍（补到目标区间上限为止，不许超）")
+
     need = "\n".join(
         f"- 第 {p['ep']} 集：现在估 {p['est']} 秒 / 目标 {p['target']} 秒，还欠 {p['short']} 秒"
         for p in problems)
@@ -2857,8 +2993,12 @@ def _extend_script_agnes(script_file, problems, cfg, spec):
 不足情况：
 {need}
 
+**每集补拍上限（硬上限，超了会被系统丢弃整集补拍）**：
+{chr(10).join(cap_lines)}
+
 估时口径：动作节拍约 2.5 秒/拍，台词约 4.5 字/秒（即每字约 0.22 秒）。
-据此把上面欠的秒数换算成要补的节拍数（一般补 {int(round(max(p['short'] for p in problems) / 2.5)) + 2} 拍左右起步）。
+据此把上面欠的秒数换算成要补的节拍数（一般补 {int(round(max(p['short'] for p in problems) / 2.5)) + 2} 拍左右起步，
+但**不得超过上面列出的每集上限**——补超了本集就从「欠时长」变成「超时长」，比现在更糟）。
 
 下面是当前剧本原文（请照里面的 sceneId 追加，保持人物位置与剧情连贯）：
 {script_json}
@@ -2906,6 +3046,11 @@ def _extend_script_agnes(script_file, problems, cfg, spec):
     # 本地合并：按 ep + sceneId 追加 flow，找不到场景就挂到该集最后一个场景
     eps = script.get("episodes") or []
     added = 0
+    # 补拍前记下每集各场的 flow 长度：合并后若某集补过头（est > 上限）要整集回滚。
+    snap_len = {}
+    # 每集已追加的拍数：模型给的拍数不受提示词上限约束（实测欠 2.7 秒被补 10 拍），
+    # 这里按 caps 的硬上限截断——上限必须是硬的，不能只是提示词里的一句建议。
+    added_by_ep = {}
     for item in items:
         if not isinstance(item, dict):
             continue
@@ -2922,6 +3067,13 @@ def _extend_script_agnes(script_file, problems, cfg, spec):
         scenes = tgt_ep.get("scenes") or []
         if not scenes:
             continue
+        cap_ep = caps.get(ep_no)
+        if cap_ep is not None:
+            room = cap_ep - added_by_ep.get(ep_no, 0)
+            if room <= 0:
+                continue          # 本集补拍额度用尽，超出的部分直接丢弃
+            if len(flow) > room:
+                flow = flow[:room]
         sid = str(item.get("sceneId", "")).strip()
         sidx = item.get("sceneIndex")
         try:
@@ -2932,14 +3084,40 @@ def _extend_script_agnes(script_file, problems, cfg, spec):
         tgt_scene.setdefault("flow", [])
         if not isinstance(tgt_scene["flow"], list):
             tgt_scene["flow"] = []
+        if ep_no not in snap_len:
+            snap_len[ep_no] = {}
         tgt_scene["flow"].extend(flow)
+        # 只记长度即可回滚：extend 只在末尾追加，截断到原长度就是原样。
+        snap_len[ep_no][id(tgt_scene)] = len(tgt_scene["flow"]) - len(flow)
+        added_by_ep[ep_no] = added_by_ep.get(ep_no, 0) + len(flow)
         added += len(flow)
 
     if not added:
-        return False, "补拍内容没能合并进剧本（ep / sceneId 对不上）"
+        return False, "补拍内容没能合并进剧本（ep / sceneId 对不上 / 超出每集补拍上限）"
+
+    # ── 合并后复检（2026-11-17 新增护栏）────────────────────────────
+    # 模型补的量完全不可控（实测欠 29.5 秒被补到超 120.6 秒）。这里用与时长门
+    # 同一口径逐集复检：补完后若 est > 目标上限 → 本集补拍整集回滚（截回原长度），
+    # 宁可留着「欠时长」也不能变成「超时长」——欠了下一轮还能再补，超了要重切。
+    rolled_back = []
+    for ep_no, scene_map in snap_len.items():
+        tgt_ep = next((e for e in eps if int(e.get("ep", -1)) == ep_no), None)
+        if tgt_ep is None:
+            continue
+        est_after, _lo_after, hi_after = _episode_band(tgt_ep, script)
+        if hi_after is None or est_after <= hi_after:
+            continue
+        for sc in tgt_ep.get("scenes") or []:
+            keep = scene_map.get(id(sc))
+            if keep is not None and isinstance(sc.get("flow"), list):
+                sc["flow"] = sc["flow"][:keep]
+        est_back, _lo2, _hi2 = _episode_band(tgt_ep, script)
+        rolled_back.append(f"第 {ep_no} 集（补后达 {est_after}s，超上限 {round(hi_after, 1)}s → 回滚，估时回到 {est_back}s）")
 
     # 补拍的台词可能来自本场次 characters 名单里没有的角色，顺手对齐，避免触发「说话人不在本场」质量门
     _sync_scene_characters(script)
 
     Path(script_file).write_text(json.dumps(script, ensure_ascii=False, indent=2), encoding="utf-8")
+    if rolled_back:
+        return True, f"追加 {added} 个节拍；{'；'.join(rolled_back)}"
     return True, f"追加 {added} 个节拍"

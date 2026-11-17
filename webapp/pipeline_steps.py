@@ -668,36 +668,50 @@ def _S7_script(ctx):
                 _notify()
                 # 时长闭环：④的 LLM 产出长度波动很大（实测同一份输入在 75s~157s 之间跳），
                 # 单靠提示词里的节拍下限治不了——把 validate 实测出的差额喂回去定向补拍 / 裁剪。
-                for attempt in range(3):
+                #
+                # 一轮内两侧都处理（2026-11-17 改）：旧版是 if under / elif over，一轮只修一侧。
+                # mixed 场景（既有超上限的集、又有欠时长的集）下 3 轮预算根本不够用——
+                # 超的集一直没裁干净，最后落到下面的 fix-gates 硬删；fix-gates 只删不补，
+                # 一旦删过头就掉进「欠时长」，而欠时长它按红线不修 → 死锁卡在门上
+                # （实测第 1 集 est 211.8s 被裁到 99.3s，欠 2.7s，无人能救）。
+                # 现在先裁超、再补欠，两侧各自带护栏（裁剪不跌破下限、补拍不超上限）。
+                for attempt in range(4):
                     ok_v, val_txt = _script_validate(script_file, SKILLS_DIR, outline_file, art_file)
                     if ok_v:
                         break
                     under = _parse_shortfall(val_txt)
                     over = _parse_overrun(val_txt)
-                    if under:
-                        fixed, note = _extend_script_agnes(script_file, under, cfg, llm_spec)
-                        label = "补拍"
-                    elif over:
-                        fixed, note = _trim_script_agnes(script_file, over, cfg, llm_spec)
-                        label = "裁剪"
-                    else:
+                    if not under and not over:
                         break  # 不是时长问题，交给下面的正式校验记录
-                    if not fixed:
-                        steps.append({"name": f"④剧本{label}(第{attempt + 1}轮)",
-                                      "status": "warn", "stderr": str(note)[:300]})
+                    progressed = False
+                    # 先裁超（超时的集会连锁影响分镜时长与素材产出），再补欠
+                    for label, problems, fn in (("裁剪", over, _trim_script_agnes),
+                                               ("补拍", under, _extend_script_agnes)):
+                        if not problems:
+                            continue
+                        try:
+                            fixed, note = fn(script_file, problems, cfg, llm_spec)
+                        except Exception as e:
+                            fixed, note = False, f"{type(e).__name__}: {e}"[:300]
+                        if not fixed:
+                            steps.append({"name": f"④剧本{label}(第{attempt + 1}轮)",
+                                          "status": "warn", "stderr": str(note)[:300]})
+                            _notify()
+                            continue
+                        progressed = True
+                        # 增删节拍后，hookBeat 与说话人名单可能失效，再对齐一次
+                        try:
+                            _s1 = json.loads(Path(script_file).read_text(encoding="utf-8"))
+                            if _fix_script_gates(_s1, outline_file, art_file):
+                                Path(script_file).write_text(
+                                    json.dumps(_s1, ensure_ascii=False, indent=2), encoding="utf-8")
+                        except Exception:
+                            pass
+                        steps.append({"name": f"④剧本{label}(第{attempt + 1}轮)", "status": "ok",
+                                      "stdout": str(note)[:300]})
                         _notify()
-                        break
-                    # 增删节拍后，hookBeat 与说话人名单可能失效，再对齐一次
-                    try:
-                        _s1 = json.loads(Path(script_file).read_text(encoding="utf-8"))
-                        if _fix_script_gates(_s1, outline_file, art_file):
-                            Path(script_file).write_text(
-                                json.dumps(_s1, ensure_ascii=False, indent=2), encoding="utf-8")
-                    except Exception:
-                        pass
-                    steps.append({"name": f"④剧本{label}(第{attempt + 1}轮)", "status": "ok",
-                                  "stdout": str(note)[:300]})
-                    _notify()
+                    if not progressed:
+                        break  # 两侧都修不动 → 交回下面的 fix-gates / 正式校验
                 # ④时长门确定性兜底：LLM 补拍/裁剪跑满 3 轮仍可能残留一两个超标集
                 #（实测 86 拍删错集、没命中最省事的集）。这里按 skill 层 fixGates 逐集删
                 #「安全可删」动作拍，每删一拍全门复检零退化才保留；欠时/高密度不伪造，
@@ -711,6 +725,28 @@ def _S7_script(ctx):
                     if Path(art_file).exists():
                         _fix_gates_cmd += ["--art", str(art_file)]
                     run("④剧本时长修复", _fix_gates_cmd, strict=False)
+                    # 收尾兜底（2026-11-17 新增）：fix-gates 只删不补（欠时长的集按红线不修），
+                    # 若它把某集删到下限之下、或前面几轮补拍都被护栏回滚了，这里再定向补一次。
+                    # 补拍带上限护栏，补过头会整集回滚，不会把「欠」修成「超」。
+                    try:
+                        _ok2, _val2 = _script_validate(script_file, SKILLS_DIR, outline_file, art_file)
+                        if not _ok2:
+                            _under2 = _parse_shortfall(_val2)
+                            if _under2:
+                                _fx, _note2 = _extend_script_agnes(script_file, _under2, cfg, llm_spec)
+                                if _fx:
+                                    try:
+                                        _s2 = json.loads(Path(script_file).read_text(encoding="utf-8"))
+                                        if _fix_script_gates(_s2, outline_file, art_file):
+                                            Path(script_file).write_text(
+                                                json.dumps(_s2, ensure_ascii=False, indent=2), encoding="utf-8")
+                                    except Exception:
+                                        pass
+                                    steps.append({"name": "④剧本补拍(收尾)", "status": "ok",
+                                                  "stdout": str(_note2)[:300]})
+                                    _notify()
+                    except Exception:
+                        pass
                 # 重新校验填充（含补拍）后的剧本
                 _validate_cmd = [NODE, str(SKILLS_DIR / "novel-script" / "scripts" / "novel-script.mjs"), "validate", str(script_file)]
                 if Path(outline_file).exists():
