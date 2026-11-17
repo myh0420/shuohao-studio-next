@@ -73,7 +73,10 @@ def _prompt_budget():
 
 
 # 网关 saved.local_path 为相对路径时的搜索根（可用 env 覆盖，便于换机）。
-GW_ROOT = Path(os.environ.get('IMAGE_GATEWAY_ROOT', r'E:/mayuh/AI/gateways/image'))
+# 默认从脚本位置推导：本脚本在 <仓库>/skills/character-refs/scripts/，网关与仓库同级
+# （<AI 根>/gateways/image）；parents[4] = <AI 根>。不硬编码任何用户目录。
+_AI_ROOT = Path(__file__).resolve().parents[4]
+GW_ROOT = Path(os.environ.get('IMAGE_GATEWAY_ROOT', str(_AI_ROOT / 'gateways' / 'image')))
 
 # ---------------------------------------------------------------- 布局骨架（照搬用户实测定稿，一字不动）
 # 两份定稿唯一差异：图生图版 CONSISTENCY 说 "as the reference image"，纯文本版说

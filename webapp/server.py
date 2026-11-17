@@ -83,6 +83,8 @@ from llm import (  # noqa: E402
     effective_proxy, _llm_spec, _llm_spec_for, _vision_spec, _vision_chat_base,
     _diagnose_img_failure, _llm_spec_chain, _llm_chat, _call_agnes_text,
 )
+# 角色描述可编辑文本 <-> asset 结构化字段（角色重出改描述用）
+from char_desc import describe as _char_desc_describe, apply_description as _char_desc_apply  # noqa: E402
 # 电影质感（去 AI 图感）+ 分集合集 的共享实现：避免 webapp 与 CLI 流水线各写一份
 sys.path.insert(0, str(SCRIPTS_DIR))
 from grade_concat import (  # noqa: E402  (import 依赖 SCRIPTS_DIR 已就位)
@@ -610,6 +612,38 @@ def _run_conflicts(output_dir, jid):
         return owner["jid"]
     return ""
 
+
+def _find_char_asset(out_dir, role):
+    """按角色名定位 cast/<角色>/asset.json（与单项重出的定位规则一致）。
+
+    先按 cast.json 对齐别名，再在 cast/ 下按目录名/asset.name 匹配；找不到返回 None。
+    """
+    cast_dir = Path(out_dir) / "cast"
+    role_name = str(role or "").strip()
+    cast_json = Path(out_dir) / "characters" / "cast.json"
+    if cast_json.exists():
+        try:
+            cd = json.loads(cast_json.read_text(encoding="utf-8"))
+            for c in cd.get("characters") or []:
+                if str(c.get("name") or "") == role_name or str(c.get("id") or "") == role_name:
+                    role_name = str(c.get("name") or role_name)
+                    break
+        except Exception:
+            pass
+    # 1) 直接按角色名做目录名
+    direct = cast_dir / role_name / "asset.json"
+    if direct.exists():
+        return direct
+    # 2) 扫描所有 asset.json 按 name 匹配
+    if cast_dir.is_dir():
+        for cand in cast_dir.glob("*/asset.json"):
+            try:
+                a = json.loads(cand.read_text(encoding="utf-8"))
+            except Exception:
+                continue
+            if str(a.get("name") or "") == role_name:
+                return cand
+    return None
 
 
 
@@ -1823,6 +1857,7 @@ _GET_ROUTES = [
     ('regex', '^/api/job/([^/]+)/keyframes$', '_h_get_job_keyframes'),
     ('regex', '^/api/job/([^/]+)/scenes$', '_h_get_job_scenes'),
     ('regex', '^/api/job/([^/]+)/characters$', '_h_get_job_characters'),
+    ('regex', '^/api/job/([^/]+)/characters/([^/]+)/description$', '_h_get_char_description'),
     ('regex', '^/api/job/([^/]+)/props$', '_h_get_job_props'),
     ('regex', '^/api/output/(.+)$', '_h_get_output'),
 ]
@@ -2301,6 +2336,7 @@ class Handler(BaseHTTPRequestHandler):
 
     def _h_get_job_characters(self, ctx):
         """── 角色十视图画廊（GET）：cast/<角色>/default/ten-view*.png ──"""
+        path, qs, data, body, content_type, m = ctx.path, ctx.qs, ctx.data, ctx.body, ctx.content_type, ctx.m
         jid = m.group(1)
         with jobs_lock:
             job = jobs.get(jid)
@@ -2338,6 +2374,32 @@ class Handler(BaseHTTPRequestHandler):
                     "hasTenView": True,
                 })
         self._send_json({"items": items, "has_characters": bool(items)})
+        return
+
+    def _h_get_char_description(self, ctx):
+        """── 角色可编辑描述（GET）：供「重出时改描述」弹窗预填 ──"""
+        path, qs, data, body, content_type, m = ctx.path, ctx.qs, ctx.data, ctx.body, ctx.content_type, ctx.m
+        jid, role = m.group(1), m.group(2)
+        with jobs_lock:
+            job = jobs.get(jid)
+        if not job:
+            self._send_json({"error": "任务不存在"}, 404)
+            return
+        out_dir = job.get("output_dir") or (
+            str(PROJECT_ROOT / job["output_rel"]) if job.get("output_rel") else "")
+        asset_path = _find_char_asset(Path(out_dir), role)
+        if not asset_path:
+            self._send_json({"error": "找不到角色「%s」的 asset.json" % role}, 404)
+            return
+        try:
+            from char_desc import load_asset
+            asset = load_asset(str(asset_path))
+            text = _char_desc_describe(asset)
+        except Exception as e:
+            self._send_json({"error": "读取角色描述失败: %s" % e}, 500)
+            return
+        self._send_json({"role": role, "description": text,
+                         "hint": "修改【】后的英文描述（出图只认英文）；改完点重出即生效。"})
         return
 
     def _h_get_job_scenes(self, ctx):
@@ -3158,6 +3220,7 @@ class Handler(BaseHTTPRequestHandler):
         kind = str(data.get("kind") or "").strip().lower()
         target_id = str(data.get("id") or "").strip()
         new_prompt = data.get("prompt")
+        new_description = data.get("description")  # 角色改描述（可编辑文本），仅 character/charview
         cascade = data.get("cascade")
         cascade = True if cascade is None else bool(cascade)
 
@@ -3218,26 +3281,9 @@ class Handler(BaseHTTPRequestHandler):
         char_dir = None
         char_view = str(data.get("view") or "").strip()
         if kind in ("character", "charview"):
-            cast_json = out_dir / "characters" / "cast.json"
-            role_name = target_id
-            if cast_json.exists():
-                try:
-                    cd = json.loads(cast_json.read_text(encoding="utf-8"))
-                    for c in cd.get("characters") or []:
-                        if str(c.get("name") or "") == target_id or str(c.get("id") or "") == target_id:
-                            role_name = str(c.get("name") or target_id)
-                            break
-                except Exception:
-                    pass
-            for cand in cast_dir.glob("*/asset.json") if cast_dir.is_dir() else []:
-                try:
-                    a = json.loads(cand.read_text(encoding="utf-8"))
-                except Exception:
-                    continue
-                if str(a.get("name") or "") == role_name:
-                    asset_path = cand
-                    char_dir = cand.parent
-                    break
+            asset_path = _find_char_asset(out_dir, target_id)
+            if asset_path:
+                char_dir = asset_path.parent
             if not asset_path:
                 self._send_json({"error": "找不到角色「%s」的 asset.json" % target_id}, 400)
                 return
@@ -3245,6 +3291,20 @@ class Handler(BaseHTTPRequestHandler):
                     "face-front", "front-full", "side-full", "back-full", "face-45"):
                 self._send_json({"error": "view 只能是 face-front/front-full/side-full/back-full/face-45"}, 400)
                 return
+            # 改描述：把可编辑文本写回 asset.json（resolvedDescription + layers/outfits 两处同步），
+            # 必须在登记后台任务之前写，worker 重出时才读到新描述。
+            if new_description is not None:
+                try:
+                    from char_desc import load_asset, save_asset
+                    _asset = load_asset(str(asset_path))
+                    _changed = _char_desc_apply(_asset, str(new_description))
+                    if not _changed:
+                        self._send_json({"error": "描述文本没有可识别的修改（格式应为【身份】... 每行一段）"}, 400)
+                        return
+                    save_asset(str(asset_path), _asset)
+                except Exception as e:
+                    self._send_json({"error": "写回角色描述失败: %s" % e}, 400)
+                    return
 
         if kind == "keyframe":
             if not board_file.exists():

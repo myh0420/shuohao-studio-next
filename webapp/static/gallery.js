@@ -155,9 +155,64 @@ function _findArtItem(art, name) {
 // kind: scene | prop | character | keyframe
 // 场景/道具会问「是否改提示词」+「是否连带重出受影响关键帧」（后者默认勾选，
 // 否则会出现旧场景图配新关键帧的混搭画面）。
+// 角色描述编辑弹窗：textarea 预填当前描述，确认返回文本、取消返回 null。
+// 自包含动态 DOM，不依赖任何 UI 库；Esc / 点遮罩 = 取消。
+function _editCharDescDialog(role, desc, hint) {
+  return new Promise(resolve => {
+    const overlay = document.createElement('div');
+    overlay.style.cssText = 'position:fixed;inset:0;background:rgba(0,0,0,.55);z-index:99999;'
+      + 'display:flex;align-items:center;justify-content:center;padding:20px;';
+    const box = document.createElement('div');
+    box.style.cssText = 'background:var(--surface,#1e1e1e);color:var(--text1,#ddd);border:1px solid var(--border,#444);'
+      + 'border-radius:8px;max-width:760px;width:100%;padding:18px;box-shadow:0 8px 40px rgba(0,0,0,.5);';
+    box.innerHTML = '<div style="font-size:15px;font-weight:600;margin-bottom:6px;">编辑角色描述 · '
+      + esc(role) + '</div>'
+      + '<div style="font-size:11px;color:var(--text2,#999);margin-bottom:10px;">'
+      + esc(hint || '改【】后的英文描述；每行一段。留空该段=不改。') + '</div>';
+    const ta = document.createElement('textarea');
+    ta.value = desc;
+    ta.rows = 16;
+    ta.spellcheck = false;
+    ta.style.cssText = 'width:100%;box-sizing:border-box;background:var(--surface2,#2a2a2a);'
+      + 'color:var(--text1,#ddd);border:1px solid var(--border,#444);border-radius:6px;'
+      + 'padding:10px;font-size:12px;line-height:1.6;font-family:ui-monospace,monospace;resize:vertical;';
+    box.appendChild(ta);
+    const bar = document.createElement('div');
+    bar.style.cssText = 'display:flex;justify-content:flex-end;gap:8px;margin-top:12px;';
+    const cancel = document.createElement('button');
+    cancel.className = 'btn btn-secondary btn-sm';
+    cancel.textContent = '取消';
+    const confirm = document.createElement('button');
+    confirm.className = 'btn btn-primary btn-sm';
+    confirm.textContent = '保存并重出';
+    bar.appendChild(cancel); bar.appendChild(confirm);
+    box.appendChild(bar);
+    overlay.appendChild(box);
+    let done = false;
+    const close = (val) => {
+      if (done) return;
+      done = true;
+      document.removeEventListener('keydown', onKey);
+      if (overlay.parentNode) overlay.parentNode.removeChild(overlay);
+      resolve(val);
+    };
+    const onKey = (e) => { if (e.key === 'Escape') close(null); };
+    cancel.onclick = () => close(null);
+    confirm.onclick = () => close(ta.value);
+    overlay.onclick = (e) => { if (e.target === overlay) close(null); };
+    document.addEventListener('keydown', onKey);
+    document.body.appendChild(overlay);
+    ta.focus();
+  });
+}
+
 async function regenAsset(btn, kind, id) {
   if (!id) { toast('该项缺少可重出的标识', 'error'); return; }
-  const jid = (document.getElementById('kfGallery') || {}).dataset?.jid
+  // 优先用按钮自带的 jid（渲染时写入 data-jid），彻底不依赖 currentJobId；
+  // 后面几个 dataset 兜底仅为兼容缓存中的旧版页面。
+  const jid = (btn.dataset && btn.dataset.jid)
+    || (document.getElementById('charGallery') || {}).dataset?.jid
+    || (document.getElementById('kfGallery') || {}).dataset?.jid
     || (document.getElementById('sceneGallery') || {}).dataset?.jid
     || (document.getElementById('propGallery') || {}).dataset?.jid
     || (typeof currentJobId !== 'undefined' ? currentJobId : '');
@@ -167,6 +222,23 @@ async function regenAsset(btn, kind, id) {
   const outputDir = job.output_rel || job.output_dir;
 
   const payload = { output_dir: outputDir, kind: kind, id: id };
+
+  if (kind === 'character') {
+    // 角色十视图：拉当前描述 → 弹可编辑文本框 → 用户改完带 description 提交。
+    // 取消 = 用原描述直接重出（description 不进 payload）。
+    let desc = null, d_hint = '';
+    try {
+      const res = await fetch(API + '/api/job/' + encodeURIComponent(jid)
+        + '/characters/' + encodeURIComponent(id) + '/description');
+      const d = await res.json();
+      if (res.ok && d.description) { desc = d.description; d_hint = d.hint || ''; }
+    } catch (e) { /* 拉不到描述就退回原样重出，不阻断 */ }
+    if (desc !== null) {
+      const edited = await _editCharDescDialog(id, desc, d_hint);
+      if (edited === null) return;                // 用户取消整个重出
+      if (edited.trim() && edited !== desc) payload.description = edited;
+    }
+  }
 
   if (kind === 'scene' || kind === 'prop') {
     // 1) 改提示词再出：默认「不改」，可选「改」后填新提示词
@@ -227,11 +299,13 @@ function _pollRegenDone(jid, btn) {
 
 // 刷新所有已展开的画廊
 function refreshGalleries() {
-  const jid = (document.getElementById('kfGallery') || {}).dataset?.jid
+  const jid = (document.getElementById('charGallery') || {}).dataset?.jid
+    || (document.getElementById('kfGallery') || {}).dataset?.jid
     || (document.getElementById('sceneGallery') || {}).dataset?.jid
     || (document.getElementById('propGallery') || {}).dataset?.jid;
   if (!jid) return;
-  for (const [id, fn] of [['kfGallery', loadKeyframeGallery], ['sceneGallery', loadSceneGallery], ['propGallery', loadPropGallery]]) {
+  for (const [id, fn] of [['kfGallery', loadKeyframeGallery], ['sceneGallery', loadSceneGallery],
+                          ['propGallery', loadPropGallery], ['charGallery', loadCharacterGallery]]) {
     const box = document.getElementById(id);
     if (box && box.style.display !== 'none') { try { fn(jid); } catch (e) {} }
   }
@@ -266,17 +340,20 @@ function _renderAssetGallery(box, items, title, emptyHint, kind) {
           </div>
           <div style="font-size:11px;color:var(--text2);padding:4px 6px;display:flex;align-items:center;gap:6px;">
             <span style="flex:1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${it.name}</span>
-            ${_regenButton(it, kind)}
+            ${_regenButton(it, kind, box.dataset.jid || '')}
           </div>
         </div>`).join('')
     + '</div>';
 }
 
-// 「重出」小按钮：停止事件冒泡（否则会触发看原图）
-function _regenButton(it, kind) {
+// 「重出」小按钮：停止事件冒泡（否则会触发看原图）。
+// jid 直接写在按钮 data-jid 上：重出不再依赖全局 currentJobId 或兄弟画廊节点，
+// 否则打开旧任务详情（showJobDetail 不设 currentJobId）时取不到 jid → 请求根本不发。
+function _regenButton(it, kind, jid) {
   if (!kind) return '';
   const id = it.regenId || it.name;
-  return `<button class="btn btn-secondary btn-sm" style="padding:1px 6px;font-size:11px;flex:none;"
+  const jidAttr = jid ? ' data-jid="' + esc(String(jid)) + '"' : '';
+  return `<button class="btn btn-secondary btn-sm" style="padding:1px 6px;font-size:11px;flex:none;"${jidAttr}
     onclick="event.stopPropagation();regenAsset(this,'${kind}','${id}')">↻ 重出</button>`;
 }
 

@@ -823,7 +823,7 @@ python webapp/model-config.py test video
 
 #### ⑧ 关键帧 / ⑨ 视频首帧的三网关协议（2026-11-09 修正）
 
-上面是 ⑥ 十视图的协议；**⑧ 关键帧与 ⑨ 视频走 `scripts/provider_gen.py`，是另一套链，协议不能混用**。以 `E:\mayuh\AI\gateways\三网关API使用示例.md` 的入站契约为准：
+上面是 ⑥ 十视图的协议；**⑧ 关键帧与 ⑨ 视频走 `scripts/provider_gen.py`，是另一套链，协议不能混用**。以网关目录下的「三网关API使用示例.md」入站契约为准：
 
 > **端口口径（2026-11-15）**：Enhanced Gateways 把 LLM / 图片 / 视频网关从 `8787/8788/8789` 迁到 `8797/8798/8799`（面板 `8897`；唯一源 `config/enhanced-config.json`，`EG_*_PORT` 环境变量优先，改端口需重启该组件）。本项目的 `config/models.json` 三条 `api_base` 与 label、`TTS_GATEWAY` / `CQ_LOCAL_BASE` 两处旁路默认值、以及全部当前配置说明均已同步为新端口。**下文带日期的「续修 / 历史 bug」引用块仍保留当时的旧端口，属历史记录，不是当前配置**。网关端口现可配置，项目侧目前仍是固定值：若下次再改端口，需同步 `config/models.json` + `scripts/finalize.py`（TTS） + `skills/character-qc/scripts/backends.mjs`（漂移 QC）三处；项目侧暂未实现自动读取网关配置或 `EG_*_PORT` 覆盖。
 
@@ -928,6 +928,10 @@ IP-Adapter 是「事前」锁身份：给扩散模型加一条独立的图像特
   - `server.py` — HTTP 服务器，端口 8765
   - `start-webapp.bat` / `start-webapp.sh` — 一键启动脚本
   - 访问 http://127.0.0.1:8765
+  - **单项资产重出（报告页/详情弹窗画廊）**：任务详情底部有 关键帧/场景/道具/**角色** 画廊，每张图挂「↻ 重出」按钮，只重出这一项、不碰其他。`POST /api/regen-asset`（`output_dir`/`kind`/`id`，可选 `prompt`/`description`/`cascade`/`view`），返回后台任务 id 可查进度
+    - **角色改描述（2026-11-18）**：角色「重出」会先弹一个可编辑文本框（预填当前英文描述，按【身份】【面容】【发型】【上身】【下身与鞋】【鞋履细节】等分行）。改完保存 → `description` 随重出提交，后端 `webapp/char_desc.py` 把它**同时写回** `resolvedDescription`（composite 路线读）与 `layers`/`outfits`（direct 路线读）对应字段，两条生成路线都吃到；取消则用原描述直接重出。只认【】后的英文（出图吃英文），中文 `.text` 不动；`hash` 会失效清空（无代码消费）
+    - **修复（Failed to fetch）**：角色画廊加载曾因 `_h_get_job_characters` 漏解包 `ctx.m` 抛 NameError → `Failed to fetch`（`scripts/selftest_gallery_handlers.py` AST 锁）
+    - **修复（点了没反应）**：重出按钮原先取 jid 漏了 `charGallery`、又依赖打开旧任务详情时不会更新的 `currentJobId` → 请求根本没发。现按钮自带 `data-jid`，`regenAsset` 优先读它（`scripts/selftest_gallery_regen.mjs` 25 项）
   - **单集重跑视频（后台任务，2026-11-06 修复）**：任务详情（👁 详情）底部有各集「▶ 第N集」按钮，改完走位占位后只重切（⑦分镜）+ 重出该集（⑨视频）+ 重新合集（⑪），`POST /api/regen-episode`（入参 `output_dir`/`episode`/`parent_jid`），不碰其他集；重切依赖已配置的对话模型
     - **修复①（无反馈 → 后台任务）**：点击不再卡死无反应——改为后台线程执行，HTTP 立即返回任务 id，切镜/出视频/合集步骤实时写入「任务列表 / 详情」可随时查看进度
     - **修复②（每段10秒=1切 → 段内多切）**：`每段时长（秒）` 现在只作「段长」（≤15s），单切（cut）锁定 2–5 秒自动切成多镜（此前误把段长当单切长，导致「每段10秒=1切」且质量门报「每个分镜 2–5 秒——E01-01#1 10 秒」）

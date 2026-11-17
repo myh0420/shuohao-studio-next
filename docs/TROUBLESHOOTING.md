@@ -146,6 +146,20 @@
 ### 本机 Electron
 须同时 `app.setPath('sessionData')` + `--disk-cache-dir` + `--user-data-dir`（只重定向 userData 不够）；`target=_blank` 须显式开子窗口（`setWindowOpenHandler` 返回 `deny` 什么都不做，`main.js` 用 `routeWindowOpen/openAuxWindow` 修好）。
 
+### 画廊「加载失败: Failed to fetch」= 后端 handler 漏解包 ctx（2026-11-17）
+**信号**：点角色/场景/关键帧画廊，前端报 `加载失败: Failed to fetch`；`curl /api/job/<jid>/characters` 返回 `HTTP:000` / `exit 52`（连接被直接切断），而其它画廊 200。
+**根因**：路由表里 `('regex', ..., '_h_get_job_characters')` 会把 `m` 经 `ctx.m` 传给 handler，但该方法漏写
+`path, qs, data, body, content_type, m = ctx.path, ctx.qs, ctx.data, ctx.body, ctx.content_type, ctx.m`
+就直接用 `m.group(1)` → `NameError` → handler 抛异常、连接断开 → 前端只看到 `Failed to fetch`（不是 500、不是 JSON error，**没有 traceback**）。对照 `_h_get_job_keyframes/scenes/props` 都有这行，唯独 characters 漏了。
+**解法**：补上解包行。`py_compile` 抓不到这类错（变量名合法），用 `scripts/selftest_gallery_handlers.py` 做 AST 静态锁（所有 `_h_get_job_*` 用 `m` 前必须绑定）；别的 handler 照抄同一行。
+**生效**：后端 `.py` 改动需**重启 8765**（`webapp/start-webapp.bat`），重启不影响已完成资产。
+
+### 画廊「重出」点了没反应、网关无记录 = 前端取不到 jid（2026-11-18）
+**信号**：角色画廊能打开、重出按钮也在，但点「重出」毫无反应；网关监控无调用记录，`/api/jobs` 里也没有「单项重出」job —— 说明 **POST 根本没发出**。
+**根因**：`regenAsset` 原先从 `kfGallery/sceneGallery/propGallery` 的 `dataset.jid` + 全局 `currentJobId` 取任务 id，**唯独漏了 `charGallery`**；而 `currentJobId` 只在「提交新任务」时赋值，`showJobDetail` 打开旧/别的任务详情时**不更新**它。于是打开旧任务详情 → 角色画廊 → 重出时 jid 全空 → 前端 `toast` 后直接 `return`，不发请求。
+**解法**：根治——`_regenButton` 渲染时把 `box.dataset.jid` 写进按钮 `data-jid`，`regenAsset` 优先读 `btn.dataset.jid`；`charGallery` 补进兜底链和 `refreshGalleries`（否则重出完成不刷新角色画廊）。**不要让重出依赖全局 currentJobId 或兄弟画廊节点**——按钮自带 jid 才是唯一可靠来源。前端改动 bump 构建号两处即重载，无需重启后端。
+**自测**：`node scripts/selftest_gallery_regen.mjs`（15 项，vm 实调按钮渲染 + 无 currentJobId 场景下的 POST）。
+
 ---
 
 ## 数据与提交类
@@ -248,7 +262,7 @@ push 成功的**权威凭据是远端 ref 更新行**（`2e4546f..f537d95  main 
 
 ### 「安装目录下有用户项目目录」更新警告
 **信号**：WorkBuddy 升级时提示安装目录下有用户项目目录。
-**解法**：**误报**。数据在 `E:\mayuh\.workbuddy`（经 junction），卸载不丢。
+**解法**：**误报**。数据在用户目录的 `.workbuddy`（经 junction 重定向到非系统盘），卸载不丢。
 
 ### 自定义模型配置
-`E:\mayuh\.workbuddy\models.json`（用户级，junction 落 E 盘）：**纯数组** schema `[{id,name,vendor,apiKey,url,...}]`；写成对象 `{"models":[...]}` 会在应用重载时被重置为 `[]`（模型不出现）。项目级 `<workspace>/.workbuddy/models.json` 同格式、优先级更高。
+`~/.workbuddy/models.json`（用户级，可用 junction 重定向到数据盘）：**纯数组** schema `[{id,name,vendor,apiKey,url,...}]`；写成对象 `{"models":[...]}` 会在应用重载时被重置为 `[]`（模型不出现）。项目级 `<workspace>/.workbuddy/models.json` 同格式、优先级更高。
