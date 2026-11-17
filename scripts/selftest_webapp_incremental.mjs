@@ -233,6 +233,12 @@ console.log('\n[1] patchDetailSteps —— 执行记录列表增量更新');
   eq(box.children.length, 3, '首屏渲染出 3 行');
   const r0 = box.children[0], r1 = box.children[1], r2 = box.children[2];
   ok(!!box.children[1].querySelector('.sr-icon'), '行内带 .sr-icon（可定点改）');
+  // 行内容完整性：图标/名称/错误摘要三个槽位必须都在，且名称文本正确。
+  // （向导面板曾因多参数 appendChild 静默丢掉节点、名称整列空白，这里一并守住。）
+  ok(!!r0.querySelector('.sr-name'), '行内带 .sr-name（名称槽位存在）');
+  ok(!!r0.querySelector('.sr-err'), '行内带 .sr-err（错误摘要槽位存在）');
+  eq(r0.querySelector('.sr-name')?.textContent, '①大纲', '行内显示步骤名称');
+  ok(box.textContent.includes('②角色'), '步骤列表容器文本里能看到步骤名');
 
   // 第二轮：只有第 2 步 running→ok
   const steps2 = [
@@ -308,6 +314,16 @@ console.log('\n[3] _wizRenderProgress —— 向导面板步骤列表增量更�
   eq(box.children.length, 2, '向导面板渲染出 2 行');
   const w0 = box.children[0], w1 = box.children[1];
   ok(!!box.children[1].querySelector('.ws-icon'), '向导行内带 .ws-icon');
+
+  // 行内容完整性：appendChild 只接受一个参数，写成 appendChild(icon, name, err)
+  // 会静默丢掉 name/err —— 表现是「行在、图标在、步骤名整列空白」。
+  // 这里逐项校验行内三个槽位都在、且名称文本正确。
+  ok(!!w0.querySelector('.ws-name'), '向导行内带 .ws-name（名称槽位存在）');
+  ok(!!w0.querySelector('.ws-err'), '向导行内带 .ws-err（错误摘要槽位存在）');
+  eq(w0.querySelector('.ws-name')?.textContent, 'gen-陈敬山(face-front)', '向导行内显示步骤名称');
+  eq(w0.children.length, 3, '向导行恰好 3 个子节点（图标/名称/错误），没有静默丢失');
+  ok(box.textContent.includes('gen-陈敬山(face-front)'), '步骤列表容器文本里能看到步骤名');
+  ok(box.textContent.includes('ten-view-陈敬山'), '步骤列表容器文本里能看到第二个步骤名');
 
   // 用户往上翻了（不在底部）→ 更新时不能把滚动位置拽回底部
   box.scrollTop = 120;

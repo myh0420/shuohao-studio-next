@@ -503,7 +503,12 @@ function _wizCreateRow(m) {
   const err = document.createElement('span');
   err.className = 'ws-err';
   err.style.cssText = 'color:var(--text2);max-width:45%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;';
-  d.appendChild(icon, name, err);
+  // appendChild 只接受一个参数，多参数形式是 append()。
+  // 写成 d.appendChild(icon, name, err) 不会报错，但会静默丢掉 name/err 两个节点
+  // —— 表现是「行在、图标在、步骤名和错误摘要整列空白」。这里逐个追加。
+  d.appendChild(icon);
+  d.appendChild(name);
+  d.appendChild(err);
   _wizPatchRow(d, null, m);
   return d;
 }
