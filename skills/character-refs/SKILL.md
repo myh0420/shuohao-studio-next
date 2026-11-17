@@ -71,6 +71,7 @@ metadata:
   ② 背面不镜像正面装饰；③ 微距道具脱离人体；④ 参考图协议按引擎分流（agnes=`extra_body.image`，ark/openai=顶层 `image`）。  
   产出 `<角色>/<oid>/ten-view.v1.png`（规范文件名，下游 loadCharRefs 直接认）+ `ten-view-studio.v1.png` + `parts-studio/`。  
   流水线（run-full-pipeline 第 7 步、webapp ⑥）已默认改调它，缺 key/缺文件时自动回退旧 `gen ten-view`。详见 `README.md` 十视图章节。
+- **直接生成（direct 自动档）**：`gen <asset.json> gen-direct`（子模式优先级 `--priority img2img|txtonly`，或环境变量 `TEN_VIEW_DIRECT_PRIORITY`）。整卡 1 次出图，失败回退 composite。**纯文本子模式有 prompt 字符预算**：Agnes 上限 10000，默认压到 9600（`STUDIO_TENVIEW_PROMPT_BUDGET` 可覆盖）；超预算时 `studio_direct.py` 把 CONSISTENCY 里与 CHARACTER SOURCE 重复的身份/服装/配饰描述改成引用句（信息不丢、骨架不动），避免 HTTP 400。图生图模式不受影响。
 - **模型不锁定**：主图与派生图可以使用不同模型，重出单张也可以换模型。一致性来自「同一张锚点」，  
   不来自「同一个模型」（实测 Qwen 锚点 + GPT 派生、GPT 锚点 + Qwen 派生、同组混用都衔接得上）。  
   每张图记录自己的模型，同组混用只在报告里提醒。
@@ -249,6 +250,13 @@ node {baseDir}/scripts/selftest.mjs
 
 233 项断言，不调模型、不花额度：PNG 标识读写、检查门、输入校验、多语言确认表与报告、画风预设与换画风、提示词、过期传导、出图适配器的请求格式（Qwen 与 GPT Image 使用本地假服务器）、  
 以及使用自定义命令跑通的完整流程。改完脚本先跑这个。
+
+Python 侧另有两份纯函数回归（不烧请求）：
+
+```bash
+python {baseDir}/scripts/test_resolved_consistency.py   # resolvedDescription 单一事实源跨语言一致性
+python {baseDir}/scripts/test_prompt_budget.py          # direct 纯文本 prompt 预算 / 去重复（防 10000 字符 400）
+```
 
 ## 自带样例
 

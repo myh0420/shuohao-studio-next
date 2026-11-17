@@ -61,6 +61,17 @@ from studio_tenview import _resolve_image_backend, find_confirmed_view, _derive_
 
 CANVAS_W, CANVAS_H = 1920, 1080
 
+# 整卡 prompt 字符预算。Agnes /v1/images/generations 对 prompt 有 10000 字符硬上限，
+# 超过直接 HTTP 400 invalid_request（实测 10432 字符被拒）。留 400 余量默认 9600，
+# 避免不同引擎按字节/字符口径差异踩线。可用环境变量覆盖（便于其它上限的引擎）。
+# 仅 txtonly 超预算时触发「去重复描述」压缩；未超限 / img2img 完全零扰动。
+def _prompt_budget():
+    try:
+        return max(2000, int(os.environ.get('STUDIO_TENVIEW_PROMPT_BUDGET', '9600')))
+    except (TypeError, ValueError):
+        return 9600
+
+
 # 网关 saved.local_path 为相对路径时的搜索根（可用 env 覆盖，便于换机）。
 GW_ROOT = Path(os.environ.get('IMAGE_GATEWAY_ROOT', r'E:/mayuh/AI/gateways/image'))
 
@@ -669,9 +680,42 @@ def _accessory_suffix(asset):
     return (" " + " ".join(acc)) if acc else ""
 
 
-def build_prompt(asset, spec, mode, oid='default'):
-    """拼出完整整卡 prompt。mode = 'img2img' | 'txtonly'。骨架一字不动，只填三个插槽。"""
+def _consistency_block(asset, spec, mode, compact=False):
+    """CONSISTENCY 段。compact=True 用于纯文本超 prompt 预算时去掉与 CHARACTER SOURCE
+    重复的「身份 / 服装 / 配饰」描述（这三样在纯文本版已由 CHARACTER SOURCE 完整写全），
+    改成一句引用，信息不丢、骨架常量不动；仅省掉重复复述。"""
     is_txt = mode == 'txtonly'
+    ident, cloth = build_identity_and_outfit(spec, mode)
+    if compact:
+        ident = ("Every human panel: the EXACT SAME person as fully written in "
+                 "CHARACTER SOURCE above — same face, hair, age and identity in every panel.")
+        cloth = ("Identical outfit in every human panel: wear the garments, layers and "
+                 "accessories listed in CHARACTER SOURCE above, unchanged across all panels.")
+    else:
+        ident += _accessory_suffix(asset)
+    # 题材自适应双锁（骨架常量一字未动）：
+    #   ① 中性 wardrobe 锁 —— 恒注入，所有题材通用（含穿越/判不出）：照抄 asset 原文、
+    #      全卡一致、不自行脑补异时空单品。这是主力，穿越剧靠它保命。
+    #   ② 方向锁 —— 仅题材明确且非穿越时叠加（古装禁现代 / 现代禁古装），双保险；
+    #      crossover / neutral 不叠加，避免把穿越剧的「混搭」判成「串题材」而误禁。
+    consistency = "<<<CONSISTENCY RULES>>>\n" + ident + "\n" + cloth + "\n" + _WARDROBE_LOCK.strip()
+    era_lock = _era_lock_line(asset)
+    if era_lock:
+        consistency += "\n" + era_lock.strip()
+    consistency += "\n" + (CONSISTENCY_TAIL_TXT if is_txt else CONSISTENCY_TAIL_IMG)
+    return consistency
+
+
+def build_prompt(asset, spec, mode, oid='default', budget=None):
+    """拼出完整整卡 prompt。mode = 'img2img' | 'txtonly'。骨架一字不动，只填三个插槽。
+
+    prompt 超预算（默认见 _prompt_budget，Agnes 10000 硬限留余量）时，仅纯文本模式
+    把 CONSISTENCY 里重复的 ident/cloth/acc 压成引用句——CHARACTER SOURCE 已完整描述
+    脸/发/服装/配饰，压掉的那段是纯复述，身份锚不丢。img2img 无 CHARACTER SOURCE，
+    这三段是唯一描述源，永不压缩。未超限的两模式均逐字不变（零扰动）。"""
+    is_txt = mode == 'txtonly'
+    if budget is None:
+        budget = _prompt_budget()
     blocks = []
     if is_txt:
         blocks.append(CARD_HEAD_TXT)
@@ -688,25 +732,20 @@ def build_prompt(asset, spec, mode, oid='default'):
     blocks.append(zone_a)
     blocks.append((ZONE_B_HEAD_TXT if is_txt else ZONE_B_HEAD_IMG)
                   + "\n" + build_zone_b(spec, asset))
-    ident, cloth = build_identity_and_outfit(spec, mode)
-    if is_txt:
-        ident += _accessory_suffix(asset)
-    else:
-        # 图生图版身份行以 dev 定稿风格收尾（腕饰/无颈坠），与定稿一致。
-        ident += _accessory_suffix(asset)
-    # 题材自适应双锁（骨架常量一字未动）：
-    #   ① 中性 wardrobe 锁 —— 恒注入，所有题材通用（含穿越/判不出）：照抄 asset 原文、
-    #      全卡一致、不自行脑补异时空单品。这是主力，穿越剧靠它保命。
-    #   ② 方向锁 —— 仅题材明确且非穿越时叠加（古装禁现代 / 现代禁古装），双保险；
-    #      crossover / neutral 不叠加，避免把穿越剧的「混搭」判成「串题材」而误禁。
-    # 位置在身份+服装锚之后、TAIL 之前，对全卡所有分区生效。
-    consistency = "<<<CONSISTENCY RULES>>>\n" + ident + "\n" + cloth + "\n" + _WARDROBE_LOCK.strip()
-    era_lock = _era_lock_line(asset)
-    if era_lock:
-        consistency += "\n" + era_lock.strip()
-    consistency += "\n" + (CONSISTENCY_TAIL_TXT if is_txt else CONSISTENCY_TAIL_IMG)
-    blocks.append(consistency)
-    return "\n\n".join(blocks)
+    blocks.append(_consistency_block(asset, spec, mode))
+    prompt = "\n\n".join(blocks)
+
+    # 只有纯文本超限才压缩；图生图（无 CHARACTER SOURCE，ident/cloth 是唯一描述源）永不压。
+    if is_txt and len(prompt) > budget:
+        blocks[-1] = _consistency_block(asset, spec, mode, compact=True)
+        compact = "\n\n".join(blocks)
+        # 护栏：仅当压缩确实更短才采用。极短描述的怪 asset 压缩句可能反比原句长，
+        # 那种情况保持原样（本来也没超 10000，只是用户主动把 budget 调得极低）。
+        if len(compact) < len(prompt):
+            print(f"  [prompt 预算] txtonly {len(prompt)} > {budget}，CONSISTENCY 去重 → "
+                  f"{len(compact)} 字符（身份/服装/配饰见 CHARACTER SOURCE，锚不丢）", flush=True)
+            prompt = compact
+    return prompt
 
 
 # ---------------------------------------------------------------- 网关协议（与 studio_tenview.call_api 同源，但返回原始 JSON 以取 via / 宽度）

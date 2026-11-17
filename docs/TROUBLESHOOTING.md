@@ -232,6 +232,16 @@ push 成功的**权威凭据是远端 ref 更新行**（`2e4546f..f537d95  main 
 
 **自动检测人物区/微距区分界行不通**：逐行纹理度无跃升点（人物本身有纹理）；相邻行差分峰值抓到的是微距格**内部**的强对比边（y=736~917，各角色不同），不是真正的分界。
 
+### ⑥ direct 纯文本 prompt 超 10000 字符 → HTTP 400（2026-11-17）
+**信号**：步骤「⑥ten-view」的 txtonly 子模式报 `HTTP 400`，body `{"error":{"message":"prompt exceeds 10000 characters"...}}`；图生图子模式同轮可能撞 429 限流。最终回退 composite 保底，任务不算失败，但白烧 2 次尝试 + 产生告警。
+**根因**：`studio_direct.py::build_prompt` 拼出的纯文本整卡 prompt 无长度护栏。实测复杂角色 10432 字符（超 Agnes `/v1/images/generations` 的 10000 硬上限）。超长主因是 **CONSISTENCY 段把脸/发/服装/配饰复述了第二遍**——这些在纯文本版已由 `<<<CHARACTER SOURCE>>>` 完整写全（该段是纯文本替代参考图的唯一描述源）。
+**解法**：
+- `build_prompt` 加字符预算（默认 9600，留 400 余量；`STUDIO_TENVIEW_PROMPT_BUDGET` 可覆盖）。仅 `txtonly` 超预算时把 CONSISTENCY 的 `ident`/`cloth`/`acc_suffix` 三个**动态插槽**改成「见 CHARACTER SOURCE」的引用句；骨架常量一字不动，身份/服装/配饰锚不丢（只是不再复述第二遍）。实测 10432 → 9031。
+- **图生图永不压缩**：它没有 CHARACTER SOURCE，这三段是唯一描述源，压了就丢身份。
+- 未超预算的两模式逐字不变（零扰动）；护栏保证压缩句反比原句长时不采用。
+- 回归：`python scripts/test_prompt_budget.py`（24 项）+ `test_resolved_consistency.py`（42 项）。
+**通用教训**：给引擎硬上限留余量（10000 的限压到 9600），压缩只去「重复信息」不动「唯一信息源」——先分清哪段是另一段的复述。
+
 ---
 
 ## 环境路径类
