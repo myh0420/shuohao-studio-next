@@ -2378,8 +2378,10 @@ class Handler(BaseHTTPRequestHandler):
 
     def _h_get_char_description(self, ctx):
         """── 角色可编辑描述（GET）：供「重出时改描述」弹窗预填 ──"""
+        from urllib.parse import unquote
         path, qs, data, body, content_type, m = ctx.path, ctx.qs, ctx.data, ctx.body, ctx.content_type, ctx.m
-        jid, role = m.group(1), m.group(2)
+        # 角色名含中文，前端用 encodeURIComponent 编码进 URL path，必须解码后才能匹配 asset.json。
+        jid, role = unquote(m.group(1)), unquote(m.group(2))
         with jobs_lock:
             job = jobs.get(jid)
         if not job:

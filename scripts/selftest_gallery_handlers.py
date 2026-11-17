@@ -38,7 +38,8 @@ def main():
     tree = ast.parse(src, filename=str(SERVER))
     handlers = {}
     for node in ast.walk(tree):
-        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)) and node.name.startswith("_h_get_job_"):
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)) and (
+                node.name.startswith("_h_get_job_") or node.name == "_h_get_char_description"):
             handlers[node.name] = node
 
     for name in GALLERY:
@@ -65,6 +66,16 @@ def main():
     if ch:
         seg = ast.get_source_segment(src, ch) or ""
         check("_h_get_job_characters 显式含 ctx.m", "ctx.m" in seg)
+
+    # 角色名含中文，前端 encodeURIComponent 后放进 URL path；description handler
+    # 必须 unquote 才能匹配 asset.json。曾漏解码 → 404 → 前端静默跳过改描述弹窗。
+    desc = handlers.get("_h_get_char_description")
+    if desc:
+        seg = ast.get_source_segment(src, desc) or ""
+        check("_h_get_char_description 对路径参数 unquote", "unquote" in seg,
+              "漏 unquote → 中文角色名 404 → 改描述弹窗弹不出")
+    else:
+        check("_h_get_char_description 存在", False)
 
     print(f"\n{'ALL PASS' if _fail == 0 else f'{_fail} FAILURE(S)'}")
     return 0 if _fail == 0 else 1

@@ -226,17 +226,21 @@ async function regenAsset(btn, kind, id) {
   if (kind === 'character') {
     // 角色十视图：拉当前描述 → 弹可编辑文本框 → 用户改完带 description 提交。
     // 取消 = 用原描述直接重出（description 不进 payload）。
-    let desc = null, d_hint = '';
+    let desc = null, d_hint = '', descErr = '';
     try {
       const res = await fetch(API + '/api/job/' + encodeURIComponent(jid)
         + '/characters/' + encodeURIComponent(id) + '/description');
       const d = await res.json();
       if (res.ok && d.description) { desc = d.description; d_hint = d.hint || ''; }
-    } catch (e) { /* 拉不到描述就退回原样重出，不阻断 */ }
+      else { descErr = d.error || ('HTTP ' + res.status); }
+    } catch (e) { descErr = e.message || String(e); }
     if (desc !== null) {
       const edited = await _editCharDescDialog(id, desc, d_hint);
       if (edited === null) return;                // 用户取消整个重出
       if (edited.trim() && edited !== desc) payload.description = edited;
+    } else {
+      // 拉不到描述时明确告知，绝不静默跳过——否则用户点了重出却看不到弹框、也不知道原因。
+      toast('加载角色描述失败（' + descErr + '），本次按原样重出；想改描述请稍后重试', 'error');
     }
   }
 

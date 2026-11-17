@@ -418,6 +418,91 @@ export function seedFromScript(script, { art = null, outline = null, eps = null 
 }
 
 /* ------------------------------------------------------------------ */
+/* autofill — 用 art.json 的锚点给空骨架认图 + 排一版确定性默认站位      */
+/* ------------------------------------------------------------------ */
+/*
+ * 目的：seed 只搬骨架，places 全空；自动流水线没人拖放，站位报告是一张空表。
+ * autofill 在 seed 之后跑，给「还没定」的人排一版能过 8 门的默认站位，
+ * 让人打开报告就有可拖、可调的起点（不满意再拖，见 staging-pass.md）。
+ *
+ * 原则：
+ *   ① 只填空——place.present 已是 boolean 的一律不动（保护手动编辑）。
+ *   ② 认图用 art.json 的 anchors 当物品（readFrom=prompt，plan 确定性生成），
+ *      不调视觉模型、不花额度；真出了场景图后按 SKILL.md Step 2 重新认。
+ *   ③ 排位确定性：人按场次序分派到物品的一侧，along 同侧拉开 ≥ MIN_APART，
+ *      朝向面朝物品（on 朝房间北侧），posture 默认 stand。
+ */
+const AUTO_MIN_APART = 0.12; // 与质量门 MIN_APART 一致
+
+/** 地点还没认图时用 art anchors 造 items；已有 items 则原样保留。 */
+function autofillItems(loc, art) {
+  const items = Array.isArray(loc?.items) ? loc.items : [];
+  if (items.length) return { items, changed: false };
+  const sc = (art?.scenes ?? []).find((s) => s.id === loc?.sceneId);
+  const anchors = (sc?.anchors ?? []).map((a) => (typeof a === 'string' ? a : a?.name)).filter(Boolean);
+  if (!anchors.length) return { items: [], changed: false };
+  // plan 框确定性铺开：每件在 4×5 网格里占一格，右>左、下>上，满足 isBox。
+  const built = anchors.map((name, i) => {
+    const col = i % 4, row = Math.floor(i / 4) % 5;
+    const x = 0.05 + col * 0.23, y = 0.05 + row * 0.18;
+    return { name, plan: [x, y, x + 0.18, y + 0.13], on: i % 3 !== 0, round: false };
+  });
+  return { items: built, changed: true };
+}
+
+/** 给一个 location 文案：默认朝向——面朝物品所在方位；on 朝房间中心。 */
+function facingForItem(item, side) {
+  if (side === 'on') return 'north';
+  const opposite = { north: 'south', south: 'north', east: 'west', west: 'east' };
+  return opposite[side] ?? 'north';
+}
+
+/** 给一份 staging doc 补一版默认站位。返回 { doc, filled, recognized }。 */
+export function autofillDefaults(doc, art) {
+  const out = JSON.parse(JSON.stringify(doc ?? {}));
+  const locations = Array.isArray(out.locations) ? out.locations : [];
+  const byId = new Map(locations.map((l) => [l.sceneId, l]));
+  let recognized = 0, filled = 0;
+
+  const sideCounts = new Map(); // `${sceneIdx}:${item}:${side}` -> 已用于 along 的人数
+  for (const s of out.scenes ?? []) {
+    const loc = byId.get(s.sceneId);
+    if (!loc) continue;
+    const rec = autofillItems(loc, art);
+    if (rec.changed) { loc.items = rec.items; loc.readFrom = loc.readFrom || 'prompt'; recognized++; }
+    const items = rec.items;
+    if (!items.length) continue;
+    const used = new Map(); // item -> 已分到的人数（用于轮换 side/along）
+    for (const p of s.places ?? []) {
+      if (typeof p.present === 'boolean') continue; // 手动已定，跳过
+      const k = used.get(0) ?? 0;
+      const it = items[k % items.length];
+      used.set(0, k + 1);
+      const side = it.on ? 'on' : ['west', 'east', 'north', 'south'][k % 4];
+      const slot = k; // 同一件物品分到多人时，along 依次拉开
+      const along = side === 'on' ? 0.5 : Math.min(0.94, 0.1 + slot * (AUTO_MIN_APART + 0.05));
+      p.present = true;
+      p.item = it.name;
+      p.side = side;
+      p.along = Number(along.toFixed(3));
+      p.posture = 'stand';
+      p.facing = facingForItem(it, side);
+      filled++;
+    }
+    // 全场一个都不在场会触发 present-set 门；兜底把第一个拉进来
+    if ((s.places ?? []).length && !(s.places ?? []).some((p) => p.present)) {
+      const p0 = s.places[0];
+      const it = items[0];
+      p0.present = true; p0.item = it.name; p0.side = it.on ? 'on' : 'west';
+      p0.along = it.on ? 0.5 : 0.1; p0.posture = 'stand'; p0.facing = facingForItem(it, p0.side);
+      filled++;
+    }
+    if (!s.extras && s.extras !== 0) s.extras = 0;
+  }
+  return { doc: out, filled, recognized };
+}
+
+/* ------------------------------------------------------------------ */
 /* 质量门                                                              */
 /* ------------------------------------------------------------------ */
 
@@ -1220,6 +1305,7 @@ const USAGE = `novel-staging.mjs — novel-staging skill 的确定性工具（�
   seed <script.json> [--art a.json] [--outline o.json] [--eps 1-3]
                                          从剧本预填 staging.json 骨架（打印到 stdout）：地点、场次、出场人物
                                          给了 art.json 地点带名字；给了 outline.json 人物带名字
+  autofill <staging.json> --art a.json    给空骨架补一版确定性默认站位（用 art 锚点认图+排位，只填空位，不覆盖手动摆位）
   validate <staging.json> [--script s.json] [--art a.json]
                                          校验；有违规逐条打印并 exit 1
                                          给了 script.json 才核对出场人物跟剧本一致
@@ -1260,6 +1346,20 @@ function main(argv) {
       outline: outline ? readJson(outline) : null,
       eps: parseEps(flag(rest, '--eps')),
     });
+    console.log(JSON.stringify(doc, null, 2));
+    return;
+  }
+
+  if (cmd === 'autofill') {
+    // 给 seed 骨架补一版确定性默认站位：用 art.json 锚点认图 + 排位，只填空位。
+    // 用法：autofill <staging.json> --art a.json  → 打印补全后的 staging.json
+    const [path] = rest;
+    if (!path) throw new Error('用法：autofill <staging.json> --art a.json');
+    const artPath = flag(rest, '--art');
+    const art = artPath ? readJson(artPath) : null;
+    if (!art) throw new Error('autofill 需要 --art <art.json>（用它的场景锚点认图）');
+    const { doc, filled, recognized } = autofillDefaults(readJson(path), art);
+    console.error(`[autofill] 认图 ${recognized} 个地点、排默认站位 ${filled} 人（未改动已手动摆位的人）`);
     console.log(JSON.stringify(doc, null, 2));
     return;
   }

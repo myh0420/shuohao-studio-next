@@ -833,17 +833,33 @@ def _S8_staging(ctx):
     staging_file = ctx.staging_file
     steps = ctx.steps
     if _stage_on("storyboard_pre"):
-        # ⑤ staging：seed 产出 staging.json 骨架。
-        # 若已存在且含用户手动摆位，则跳过重新生成以保留编辑（除非 force_restage 强制重建）。
+        # ⑤ staging：seed 产出骨架 → autofill 补一版确定性默认站位（用 art 锚点认图+排位，
+        # 不调模型/不花额度）。这样站位报告打开就有可拖、可调的起点，而不是空表。
+        # 已存在且已摆位（手动或上轮 autofill）则跳过以保留编辑（除非 force_restage）。
         staging_file = output_path / "staging" / "staging.json"
         if ((resume and not _stage_requested("storyboard_pre") and staging_file.exists())
                 or (staging_file.exists() and _staging_has_manual_placements(staging_file)
                     and not cfg.get("force_restage"))):
             steps.append({"name": "⑤站位", "status": "skip",
-                          "stderr": "检测到手动摆位，跳过重新生成以保留编辑（开启 force_restage 可强制重建）"})
+                          "stderr": "existing staging has placements, kept as-is (force_restage rebuilds)"})
             _notify()
         else:
-            run("⑤站位", [NODE, str(SKILLS_DIR / "novel-staging" / "scripts" / "novel-staging.mjs"), "seed", str(script_file), "--art", str(art_file), "--outline", str(outline_file)], out_file=str(staging_file))
+            staging_mjs = str(SKILLS_DIR / "novel-staging" / "scripts" / "novel-staging.mjs")
+            run("⑤站位seed", [NODE, staging_mjs, "seed", str(script_file),
+                              "--art", str(art_file), "--outline", str(outline_file)],
+                out_file=str(staging_file))
+            # autofill 读到的是 seed 骨架、stdout 是补全版；写临时文件再原子替换，
+            # 避免读到一半 / 中断留半截 json。autofill 失败不致命：保留 seed 骨架，走兜底走位句。
+            if staging_file.exists():
+                tmp = staging_file.with_name(staging_file.name + ".autofill.tmp")
+                r = run("⑤站位默认位", [NODE, staging_mjs, "autofill", str(staging_file),
+                                        "--art", str(art_file)], out_file=str(tmp))
+                if r and tmp.exists():
+                    try:
+                        os.replace(str(tmp), str(staging_file))
+                    except OSError:
+                        pass  # 换机权限异常时保留 seed 骨架，不阻断流水线
+                        # 失败时 tmp 留作诊断，不调 unlink（WorkBuddy safe-delete 守卫会 raise SystemExit）
 
     else:
         _stage_skip("⑤站位", "storyboard_pre")

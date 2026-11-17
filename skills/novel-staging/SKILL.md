@@ -72,6 +72,8 @@ node {baseDir}/scripts/novel-staging.mjs seed <script.json> --art <art.json> --o
 
 确定性搬运：地点（按第一次出现的顺序）、每一场的集号场号、在哪个地点、光照时段、出场人物，每个人一条空的站位。**这些事实不要让模型重新想一遍。** 只要其中几集就加 `--eps 1-3`。
 
+**流水线里的默认站位（autofill）**：webapp ⑤站位在 seed 之后会自动跑 `autofill <staging.json> --art <art.json>`，用 art.json 的场景锚点当物品（readFrom=prompt）、给每个出场人排一版确定性默认站位（物品方位、沿侧拉开、站姿、朝向），**不调模型、不花额度**。`places` 里已定的（手动摆过）跳过不覆盖。这样站位报告打开就有可拖、可调的起点，而不是空表。想换成按真实场景图认的位，走下面 Step 2/3；`force_restage` 可强制重建。
+
 ### Step 2 — 认图（每个地点一次）
 
 每个地点一份任务，能并发就并发。读 `{baseDir}/references/read-pass.md`，照着做：看场景图的主视角，认出人会站在旁边、坐在上面的东西，每件写名字、另一种语言、图上的框（`box`）、平面上的位置（`plan`）、能不能坐（`on`）、是不是圆的（`round`），4–20 件，`readFrom` 写 `picture`。

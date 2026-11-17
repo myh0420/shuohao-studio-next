@@ -224,6 +224,16 @@ push 成功的**权威凭据是远端 ref 更新行**（`2e4546f..f537d95  main 
 
 ---
 
+## 站位（staging）类
+
+### 站位报告打开是一张空表 / ⑤站位一点击就完成
+**信号**：点 ⑤站位单跑，瞬间完成；`staging.json` 里 `places` 全 `null`，站位报告里没有人可拖；网关监控无调用。
+**根因**：⑤站位本来就是**确定性步骤**——`novel-staging.mjs seed` 只从剧本搬骨架（哪场、谁出场），不调模型、不花额度，所以快且网关无记录。旧版 seed 只留空 `places`，没人拖放就一直是空表，只靠 `defaultBlockingFromCast()` 在分镜阶段现编一句走位词兜底，报告里没有可拖的默认位。
+**修复**：seed 之后串 `autofill <staging.json> --art <art.json>`——用 art.json 的 `anchors` 当物品（readFrom=prompt）给每人排一版确定性默认站位（方位/along 拉开/站姿/朝向），**只填空位、不覆盖手动摆位**，产物过 8 道质量门。新任务自动带默认位；旧 run 点 ▶ 单跑 ⑤站位一次即可补上（`_staging_has_manual_placements` 对空骨架返回 False，会重新 seed+autofill）。`force_restage` 可强制重建。
+**生效**：skill `.mjs` 子进程现读、下次新跑生效；流水线改动 `pipeline_steps.py` 需重启 8765。自测 `node skills/novel-staging/scripts/selftest.mjs`（114 项，含 autofill 15 项）。
+
+---
+
 ## 十视图 / 参考图类
 
 ### 十视图 ≠ 定妆照

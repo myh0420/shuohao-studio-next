@@ -11,6 +11,7 @@ import { fileURLToPath } from 'node:url';
 import {
   ITEM_RANGE,
   MIN_APART,
+  autofillDefaults,
   blockingLines,
   defaultFacing,
   gateReport,
@@ -318,6 +319,75 @@ const ROUND = { name: '红木圆桌', alt: 'round table', plan: [0.3, 0.3, 0.7, 
   ok(english.status === 0 && /<html lang="en">/.test(english.stdout), '默认 HTML 支持英文界面');
   const conflict = render('--html', '--md');
   ok(conflict.status !== 0 && conflict.stdout === '', '格式冲突时不输出混合产物');
+}
+
+/* ---------------- autofill：确定性默认站位 ---------------- */
+{
+  // 造一份最小 art（每场景 4 锚点）+ seed 骨架（places 全空）
+  const art = {
+    scenes: [
+      { id: 'S01', name: '渡口', anchors: [
+        { name: '木栈桥' }, { name: '系缆石桩' }, { name: '旧木船' }, { name: '芦苇丛' },
+      ] },
+    ],
+  };
+  const seedDoc = {
+    source: 'selftest', lang: 'zh',
+    locations: [{ sceneId: 'S01', name: '渡口', items: [] }],
+    scenes: [{
+      ep: 1, scene: 1, sceneId: 'S01',
+      cast: [{ id: 'C01', name: '甲' }, { id: 'C02', name: '乙' }, { id: 'C03', name: '丙' }],
+      places: [
+        { id: 'C01', name: '甲', present: null, item: null, side: null, along: null, posture: null, facing: null },
+        { id: 'C02', name: '乙', present: null, item: null, side: null, along: null, posture: null, facing: null },
+        { id: 'C03', name: '丙', present: null, item: null, side: null, along: null, posture: null, facing: null },
+      ],
+      extras: 0, extrasWhere: null,
+    }],
+  };
+
+  // [1] 空骨架补满：locations 认图、places 全定位
+  const r = autofillDefaults(seedDoc, art);
+  ok(r.recognized === 1, 'autofill 认图：空 locations 用 art 锚点补上');
+  ok(r.filled === 3, 'autofill 给 3 个空格全部排位');
+  ok(r.doc.locations[0].readFrom === 'prompt', 'autofill 认图标 readFrom=prompt（按提示词推算，非按图认）');
+  ok(r.doc.locations[0].items.length === 4, 'autofill 按 anchors 造出 4 件物品');
+  ok(r.doc.scenes[0].places.every((p) => p.present === true && p.item), 'autofill 后每人都有默认站位');
+
+  // [2] 补完能过 8 门（不给 script 也过；给了也不违规）
+  ok(validateStaging(r.doc, { art }).length === 0, 'autofill 默认站位通过 8 道质量门');
+  const gates = gateReport(r.doc, { art });
+  ok(gates.every((g) => g.ok), 'autofill 默认站位 checkup 全绿');
+
+  // [3] 走位句非空、含人物名
+  const line = stagingBlocking(r.doc.scenes[0], 'zh', null);
+  ok(line && line.includes('甲') && line.includes('乙'), 'autofill 默认站位产出非空走位句');
+
+  // [4] 只填空位：已手动摆的人不动
+  const manual = JSON.parse(JSON.stringify(seedDoc));
+  manual.scenes[0].places[0].present = false;          // 手动：开场不在
+  manual.scenes[0].places[1].present = true;
+  manual.scenes[0].places[1].item = '手动专属位';        // 手动：自定义物品（不在认图清单里）
+  manual.scenes[0].places[1].side = 'north';
+  manual.scenes[0].places[1].along = 0.33;
+  manual.scenes[0].places[1].posture = 'sit';
+  manual.scenes[0].places[1].facing = 'south';
+  const r2 = autofillDefaults(manual, art);
+  ok(r2.doc.scenes[0].places[0].present === false, 'autofill 不覆盖手动 present=false');
+  ok(r2.doc.scenes[0].places[1].item === '手动专属位', 'autofill 不覆盖手动 item');
+  ok(r2.filled === 1, 'autofill 只补剩下 1 个空格');
+  ok(r2.doc.scenes[0].places[2].present === true, 'autofill 补了未手动的那个');
+
+  // [5] 幂等：已补过的再 autofill 不再改
+  const r3 = autofillDefaults(r.doc, art);
+  ok(r3.filled === 0, 'autofill 幂等：已全部定位后再跑不重复填');
+
+  // [6] 不改原对象（纯函数）
+  ok(seedDoc.scenes[0].places.every((p) => p.present === null), 'autofill 不修改传入的原 doc');
+
+  // [7] 没有 art 时不认图、不排位（安全退化）
+  const r4 = autofillDefaults(seedDoc, { scenes: [] });
+  ok(r4.filled === 0 && r4.recognized === 0, 'autofill 无 art 锚点时安全退化、不产出非法站位');
 }
 
 console.log(`✓ ${passed} 项自测全部通过`);
