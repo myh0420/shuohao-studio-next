@@ -1440,7 +1440,6 @@ def run_pipeline(novel_text, output_dir, cfg, outline_data=None, progress_callba
 # ── 缩略图工具（画廊/批量为关键帧、场景、道具生成 400px webp 缩略图）────
 
 def _scan_thumb_items(out_dir, subdir, kind):
-    """扫描 <out_dir>/<subdir> 下的 *_thumb.webp，返回画廊条目（缩略图+原图路径）。"""
     from urllib.parse import quote
     items = []
     d = os.path.join(out_dir, subdir)
@@ -1516,6 +1515,7 @@ _GET_ROUTES = [
     ('exact', '/api/jobs', '_h_get_jobs'),
     ('exact', '/api/tasks', '_h_get_tasks'),
     ('regex', '^/api/job/([^/]+)$', '_h_get_job'),
+    ('regex', '^/api/job/([^/]+)/log$', '_h_get_job_log'),
     ('regex', '^/api/job/([^/]+)/keyframes$', '_h_get_job_keyframes'),
     ('regex', '^/api/job/([^/]+)/scenes$', '_h_get_job_scenes'),
     ('regex', '^/api/job/([^/]+)/props$', '_h_get_job_props'),
@@ -1880,6 +1880,79 @@ class Handler(BaseHTTPRequestHandler):
         pub["children"] = children
         pub["sibling_count"] = sibling_count
         self._send_json(pub)
+        return
+
+    def _h_get_job_log(self, ctx):
+        """任务实时日志（增量读取）。
+
+        ?offset=<字节游标>&max=<本次最多返回字节>
+        返回 {text, offset, next_offset, size, eof, exists, status}。
+        按「完整行」切分：从 offset 读到末尾（或 max 上限），只返回到最后一个
+        \n，next_offset 落在行尾，避免多字节 UTF-8 被游标拦腰截断。
+        """
+        path, qs, data, body, content_type, m = ctx.path, ctx.qs, ctx.data, ctx.body, ctx.content_type, ctx.m
+        jid = m.group(1)
+        with jobs_lock:
+            job = jobs.get(jid)
+            status = job.get("status", "") if job else ""
+            out_dir = (job.get("output_dir") or "") if job else ""
+            if job and not out_dir and job.get("output_rel"):
+                out_dir = str(PROJECT_ROOT / job["output_rel"])
+        if not job:
+            self._send_json({"error": "任务不存在"}, 404)
+            return
+        try:
+            offset = max(0, int((qs.get("offset") or ["0"])[0]))
+        except Exception:
+            offset = 0
+        try:
+            max_bytes = int((qs.get("max") or ["131072"])[0])
+        except Exception:
+            max_bytes = 131072
+        max_bytes = max(4096, min(524288, max_bytes))
+
+        log_path = os.path.join(out_dir, "run.log") if out_dir else ""
+        base = {"offset": offset, "next_offset": offset, "size": 0,
+                "eof": True, "exists": False, "status": status, "text": ""}
+        if not log_path or not os.path.isfile(log_path):
+            self._send_json(base)
+            return
+        try:
+            size = os.path.getsize(log_path)
+            base["size"] = size
+            base["exists"] = True
+            # 任务重启会清空重写日志，游标超过文件长度时从头来
+            if offset >= size:
+                base["next_offset"] = size
+                base["eof"] = True
+                self._send_json(base)
+                return
+            with open(log_path, "rb") as f:
+                f.seek(offset)
+                chunk = f.read(max_bytes)
+            # 只截到最后一个完整换行：多字节字符不会被游标切开
+            nl = chunk.rfind(b"\n")
+            if nl < 0 and len(chunk) >= max_bytes:
+                # 单行超过本次上限（如整段 JSON 一次打印）：整段尾读再找换行，
+                # 否则游标会永远卡住。仅这种罕见情形读全量。
+                with open(log_path, "rb") as f:
+                    f.seek(offset)
+                    chunk = f.read()
+                nl = chunk.rfind(b"\n")
+            if nl < 0:
+                # 这一批还没有完整的行（超长行刚写到一半），等下次再取
+                base["next_offset"] = offset
+                base["eof"] = (offset + len(chunk)) >= size
+                self._send_json(base)
+                return
+            text = chunk[:nl + 1].decode("utf-8", errors="replace")
+            consumed = nl + 1
+            base["text"] = text
+            base["next_offset"] = offset + consumed
+            base["eof"] = (offset + len(chunk)) >= size
+        except Exception as e:
+            base["error"] = str(e)[:200]
+        self._send_json(base)
         return
 
     def _h_get_job_keyframes(self, ctx):

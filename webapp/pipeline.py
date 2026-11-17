@@ -245,6 +245,39 @@ def build_context(novel_text, output_dir, cfg, outline_data=None,
     errors = []      # 致命：缺大纲 / 剧本完全失败 —— 只有这些才判任务失败
     warnings = []    # 非致命：单角色卡失败、某集出图缺失、某段视频超时 —— 任务算成功但要提醒
 
+    # ── 任务实时日志：步骤状态时间线 ──────────────────────────────
+    # 子进程 stdout/stderr 已由 job_runtime.run_checked 逐行写进 run.log；这里
+    # 再补一行「步骤开始/结束」标记，两者合成一份按时间排序的可读日志。
+    # 按 (name → 最近状态) 去重，同一状态只写一次，避免高频 _notify 刷屏。
+    _log_seen = {}
+    _STEP_ICON = {"running": "▶", "ok": "✓", "fail": "✗", "error": "✗",
+                  "warn": "△", "skip": "-", "cancelled": "⏹", "timeout": "⏱"}
+
+    def _step_log(nm, st):
+        if not job_id or not nm or _log_seen.get(nm) == st:
+            return
+        _log_seen[nm] = st
+        _jr.runlog_line(job_id, "%s %s [%s]" % (_STEP_ICON.get(st, "·"), nm, st))
+
+    if job_id:
+        _jr.runlog_line(job_id, "==== 运行开始 %s ====" % time.strftime("%Y-%m-%d %H:%M:%S"))
+
+    # 包住 progress_callback：所有 _notify()/内层 run() 的状态推送都会经过这里，
+    # 把新增的状态变化补写进日志；原来的写 job["steps"] 回调一字不改地继续调用。
+    _orig_progress_cb = progress_callback
+
+    def _progress_with_log(snapshot):
+        if job_id:
+            try:
+                for _s in snapshot or []:
+                    _step_log(_s.get("name", ""), _s.get("status", ""))
+            except Exception:
+                pass
+        if _orig_progress_cb:
+            _orig_progress_cb(snapshot)
+
+    progress_callback = _progress_with_log
+
     def _notify():
         if progress_callback:
             # 给尚无时间字段的步骤补上完成时刻（run() 包裹的子进程步骤已带 started_at/finished_at，
@@ -290,6 +323,7 @@ def build_context(novel_text, output_dir, cfg, outline_data=None,
             return None
         steps.append({"name": name, "status": "running",
                       "started_at": time.strftime("%Y-%m-%d %H:%M:%S")})
+        _step_log(name, "running")   # 日志里立刻记一行「步骤开始」，不等本步结束
         try:
             # run_checked：启动前查取消、句柄登记到全局表、运行期间每 0.3s 查取消，
             # 命中即杀整个进程树。旧版这里用裸 Popen + communicate(timeout)，

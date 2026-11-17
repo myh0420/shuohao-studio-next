@@ -112,7 +112,6 @@ function previewScript() {
 // 改了 index.html 后，已打开的页面不必手动 Ctrl+F5：轮询里定期比对 app-build.json，
 // 版本不一致且页面空闲时自动静默重载一次并恢复当前页签。这只在「代码升级」时发生，
 // 与进度更新无关 —— 进度永远是增量 patch，不刷新页面。
-const APP_BUILD = '20261115-2';
 let _lastBuildCheck = 0;
 async function checkAppBuild() {
   if (Date.now() - _lastBuildCheck < 30000) return;   // 30s 节流，不给轮询加负担
@@ -185,7 +184,6 @@ function renderStepHtml(s) {
   const err = full.split('\n')[0].slice(0, 60);
   // 完整错误挂 title：以前只看得到 60 字残句（如「HTTP 40」），真实 401 响应体被吞掉。
   const tip = full ? esc(full.slice(0, 1500)).replace(/"/g, '&quot;') : '';
-  return `<div class="step-row" style="padding:4px 8px;border-radius:4px;margin-bottom:4px;background:var(--surface2);">${icon} <b>${esc(s.name)}</b> ${err ? '<span style="color:var(--text2);margin-left:8px;cursor:help;" title="' + tip + '">' + esc(err) + '</span>' : ''}</div>`;
 }
 function renderStepsHtml(steps) {
   if (!steps || !steps.length) return '<div class="step-empty" style="color:var(--text2);">暂无步骤记录</div>';
@@ -343,6 +341,7 @@ function jobCardHtml(j, isChild, childCount, collapsed, opts = {}) {
       ${(j.status === 'error' || j.status === 'cancelled') ? `<button class="btn btn-primary btn-sm" onclick="restartJob('${j.id}', this)">🔄 重启</button>` : ''}
       ${j.status === 'running' ? `<button class="btn btn-danger btn-sm" onclick="stopJob('${j.id}')">⏹ 停止</button>` : ''}
       <button class="btn btn-secondary btn-sm" onclick="showJobDetail('${j.id}')">👁 详情</button>
+      <button class="btn btn-secondary btn-sm" onclick="showJobLog('${j.id}')" title="实时查看该任务的执行日志（随任务推进自动刷新）">📋 日志</button>
       ${j.status !== 'running' ? `<button class="btn btn-secondary btn-sm" onclick="deleteJob('${j.id}')">🗑</button>` : ''}
     </div>`;
 }

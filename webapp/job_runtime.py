@@ -70,6 +70,67 @@ def _job_gate_log_dir(job_id):
     return d
 
 
+# ── 任务实时日志（旁路写入，绝不参与流水线判定）──────────────────────
+# 每个任务的 run 目录写一份 run.log：步骤状态切换写一行标记，子进程 stdout/stderr
+# 由 run_checked 的 drain 线程逐行追加。前端任务卡「📋 日志」走 /api/job/<jid>/log
+# 按字节游标增量拉取，实现实时滚动。
+# 所有写入 try/except 包裹：磁盘满 / 目录被锁都不允许拖垮流水线。
+_RUNLOG_LOCK = threading.Lock()
+_REDACT_RES = (
+    re.compile(r"sk-[A-Za-z0-9_\-]{12,}"),
+    re.compile(r"(?i)\b(api[_-]?key|access[_-]?token|refresh[_-]?token|bearer|secret|password)\b\s*[:=]\s*[^\s,;\"']+"),
+    re.compile(r"\beyJ[A-Za-z0-9_\-]{10,}\.[A-Za-z0-9_\-]{10,}\.[A-Za-z0-9_\-]{10,}\b"),
+)
+
+
+def _redact_log(text):
+    s = str(text)
+    for _r in _REDACT_RES:
+        s = _r.sub(lambda m: (m.group(1) + "=***") if m.lastindex else "***", s)
+    return s
+
+
+def _runlog_path(job_id):
+    d = _job_gate_log_dir(job_id)
+    return os.path.join(d, "run.log") if d else ""
+
+
+def runlog_open(job_id):
+    """打开任务日志文件（追加、行缓冲）。无 job_id / 注入未就绪时返回 None。"""
+    p = _runlog_path(job_id)
+    if not p:
+        return None
+    try:
+        os.makedirs(os.path.dirname(p), exist_ok=True)
+        return open(p, "a", encoding="utf-8", buffering=1)
+    except Exception:
+        return None
+
+
+def _runlog_emit(fh, text):
+    if not fh:
+        return
+    try:
+        with _RUNLOG_LOCK:
+            fh.write(_redact_log(text).rstrip("\r\n") + "\n")
+            fh.flush()
+    except Exception:
+        pass
+
+
+def runlog_line(job_id, text):
+    """偶发单行（步骤状态标记）：开-写-关，调用频率低。"""
+    fh = runlog_open(job_id)
+    try:
+        _runlog_emit(fh, text)
+    finally:
+        try:
+            if fh:
+                fh.close()
+        except Exception:
+            pass
+
+
 def _beat_job(job_id):
     """长子进程运行期间刷 last_update 心跳，避免看门狗把「合法的长时间子进程」
     误判成卡死（last_update 原本只在步骤完成时刷新，⑩ 漂移检测这类步骤按规模
@@ -296,6 +357,9 @@ def run_checked(job_id, args, timeout=300, env=None, cwd=None, progress_label=No
         env = dict(env)
     if _gd:
         env.setdefault("SHUOHAO_GATE_LOG_DIR", _gd)
+    # 本步骤的实时日志句柄：整步共用一个 open，drain 线程逐行 append。
+    # 关句柄统一放在 finally（含取消/超时），绝不泄漏；无 job 时为 None、零扰动。
+    _log_fh = runlog_open(job_id)
     flags = getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0) if os.name == "nt" else 0
     proc = subprocess.Popen(
         args, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
@@ -311,20 +375,20 @@ def run_checked(job_id, args, timeout=300, env=None, cwd=None, progress_label=No
     progress_state = {}
     _progress_on = bool(progress_label)
 
-    def _drain(stream, buf, for_progress=False):
+    def _drain(stream, buf, for_progress=False, tag=""):
+        # 一律逐行读：既供实时日志逐行 append，也让进度行一 flush 就能解析。
+        # "".join(buf) 与旧 stream.read() 逐字等价，stdout/stderr 返回内容零扰动。
         try:
-            if for_progress:
-                # 逐行读：readline 遇 \n 即返回，不必等子进程退出；子进程每比对完
-                # 一组 flush 一行 "[45/360] …"，这里就能近乎实时拿到进度。
-                for line in iter(stream.readline, ""):
-                    buf.append(line)
+            for line in iter(stream.readline, ""):
+                buf.append(line)
+                if _log_fh:
+                    _runlog_emit(_log_fh, tag + line.rstrip("\r\n"))
+                if for_progress:
                     m = _QC_PROGRESS_RE.search(line)
                     if m:
                         # 单键赋值，GIL 下原子；主线程只读、覆盖式写，无需加锁。
                         progress_state["done"] = m.group(1)
                         progress_state["total"] = m.group(2)
-            else:
-                buf.append(stream.read())
         except Exception:
             pass
         finally:
@@ -333,8 +397,8 @@ def run_checked(job_id, args, timeout=300, env=None, cwd=None, progress_label=No
             except Exception:
                 pass
 
-    threads = [threading.Thread(target=_drain, args=(proc.stdout, out_buf, _progress_on), daemon=True),
-               threading.Thread(target=_drain, args=(proc.stderr, err_buf, False), daemon=True)]
+    threads = [threading.Thread(target=_drain, args=(proc.stdout, out_buf, _progress_on, ""), daemon=True),
+               threading.Thread(target=_drain, args=(proc.stderr, err_buf, False, "[stderr] "), daemon=True)]
     for t in threads:
         t.start()
     _progress_t0 = time.monotonic()   # ETA 墙钟起点，仅进度步骤使用
@@ -388,6 +452,12 @@ def run_checked(job_id, args, timeout=300, env=None, cwd=None, progress_label=No
                               _progress_t0)
     finally:
         _unregister_proc(job_id, proc)
+        # 关日志句柄（取消/超时/异常都走这里），避免每步泄漏一个 fd。
+        if _log_fh:
+            try:
+                _log_fh.close()
+            except Exception:
+                pass
     stdout = "".join(out_buf)
     stderr = "".join(err_buf)
     if cancelled:
