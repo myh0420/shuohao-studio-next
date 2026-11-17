@@ -100,6 +100,23 @@
 ### 回归「是不是本轮引入的」
 用 HEAD 干净快照对照：`git archive HEAD | tar -x -C <快照>` → 复制测试桩 + 真实 run 的 **json**（不复制图片）→ 同批桩各跑一遍比 rc。
 
+### 多主题改动要 op 级切分提交
+一批改动横跨 6 个主题，且 `server.py`/`pipeline.py`/`board.py`/`core.js`/`jobs.js` 内部按主题交织 → 整文件提交会混主题、无法按功能回滚。
+
+做法：解析 `git diff -U0 HEAD` 得到 base 坐标下的变更单元（op），**第 N 组内容 = base + (组1..N 全部 op 的并集)** → 每个 commit 天然可运行，组间 diff 只呈现本组独有的 op。工具 `output/_tests/_split_commits.py` + `_commit_groups*.json`（output/ 已 gitignore，不入库）。
+
+**op 坐标三坑**：
+1. `git diff -U0` 的**纯插入** hunk（`@@ -N,0 +M,K @@`）插入点是 base 的 0-based 索引 **N**，不是 N-1（替换 hunk 才是 N-1）。算错 off-by-one，重建结果整体错位。
+2. diff 正文里以 `---`/`+++` 开头的**内容行不是文件头**（只有 hunk 之前才是）→ 遇着就 break 会漏解析后半段。
+3. Windows 上 subprocess 的 `text=True` 会把 `\n` 翻成 `\r\n`，污染写进 git 的内容 → 统一用二进制模式，比对前再做 CRLF 归一。
+
+**动手前先算目标树**：`git add -A && git write-tree` 得到目标树，验证「当前 HEAD → 目标树」的差异**正好等于剩余组的文件清单**，再动手重放。收尾再比一次「新 HEAD 的树 == 目标树」，确认内容零丢失。
+
+### `git reset --soft` 会保留旧索引
+切分/回退场景要用 **`git reset --mixed`**（索引拉回 base、工作区不动）。`--soft` 只动 HEAD、索引留在原处 → `git diff --name-only HEAD` 的基线错乱，重建坐标全偏。
+
+配套教训：**子进程必须检查返回码**。`update-index` 静默失败被吞，表现为 commit 报「no changes added to commit」，很容易误判成并发冲突。给切分脚本加两道闸：`update-index` 返回码 + 提交前 `git diff --cached --stat` 必须非空。
+
 ---
 
 ## 十视图 / 参考图类
