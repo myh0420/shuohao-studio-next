@@ -320,6 +320,27 @@ def _extract_image_bytes(resp, headers):
         json.dumps(resp, ensure_ascii=False)[:300]))
 
 
+# ── 网关响应缓存绕过（单项重出专用）────────────────────────────────
+# 现象：关键帧「重出」点了没反应、网关监控无调用记录、图片不换。
+# 根因：本地图片网关（8765 之外的 8798 enhanced-gateway）对 openai 请求按
+#   sha256(model + prompt + temperature + top_p + n + size + ...) 做响应缓存，
+#   命中即短路、不转发上游。重出时 prompt 一字不变 → 永远命中旧图。
+#   （分镜里两个镜头若 frame/shot 完全相同，正常出图也会撞成同一张图。）
+# 抓点：网关缓存 key 纳入 temperature，但网关组装上游 fwd 时**不透传** temperature
+#   （image-gateway.py 的 fwd 只带 prompt/n/size/seed/img2img 等），因此给请求加一个
+#   变化的 temperature 既能强制 cache miss，又不改变 agnes 实际收到的出图语义。
+# 用法：调用方（agnes_keyframes.py 的 --force 重出）设置环境变量
+#   SHUOHAO_IMG_CACHE_SALT 为一个随机串；本函数把它稳定映射成 (0.01,0.99) 的小数。
+#   不设该变量时返回 None → payload 不变 → 正常出图继续吃缓存（省额度），零副作用。
+def _gw_cache_buster_temperature():
+    salt = os.environ.get("SHUOHAO_IMG_CACHE_SALT") or ""
+    if not salt:
+        return None
+    import hashlib as _hl
+    # 保留 6 位小数、避开 0/1 端点；不同 salt → 不同值 → 不同缓存 key
+    return round(0.01 + (int(_hl.md5(salt.encode("utf-8")).hexdigest(), 16) % 980000) / 1000000.0, 6)
+
+
 # ── provider 适配器 ──────────────────────────────────
 class ImageProvider:
     """图片生成基类。子类实现 _generate_with_key(prompt, neg, size) -> bytes。"""
@@ -459,10 +480,18 @@ class MediaGatewayImageProvider(ImageProvider):
     响应可能含：data[].url / data[].b64_json / saved[].local_path /
     saved[].local_url / 顶层 url，由 _extract_image_bytes 逐项兜底。
     """
+    def _gateway_payload(self, prompt, neg, size):
+        payload = {"model": self.model_id, "prompt": prompt, "size": size, "n": 1}
+        # 单项重出：带 salt 时注入 temperature 让网关缓存 miss（不改出图语义，见上方说明）
+        _temp = _gw_cache_buster_temperature()
+        if _temp is not None:
+            payload["temperature"] = _temp
+        return payload
+
     def _generate_with_key(self, key, prompt, neg, size):
         url = self.api_base + "/" + self.endpoint.lstrip("/")
         full = prompt + ((" | Avoid: " + neg) if neg else "")
-        payload = {"model": self.model_id, "prompt": full, "size": size, "n": 1}
+        payload = self._gateway_payload(full, neg, size)
         # 关键：本地网关免 key，不带 Authorization 头，由网关自身上游 key 出图
         headers = {"Content-Type": "application/json"}
         resp = _http("POST", url, payload, headers, timeout=180)
@@ -484,7 +513,7 @@ class MediaGatewayImageProvider(ImageProvider):
         # 不发 response_format：agnes-image 组 supports_response_format=false，
         # 网关组装上游 fwd 时会剥掉该字段；强制 b64_json 反而可能拿到空的 b64_json。
         # ⑥ 十视图传的是 "url"，这里索性不传，让网关/上游按默认返回可用 url。
-        payload = {"model": self.model_id, "prompt": full, "size": size, "n": 1}
+        payload = self._gateway_payload(full, neg, size)
         if refs_b64:
             payload["image"] = [_gw_ref_uri(r) for r in refs_b64 if r]
         headers = {"Content-Type": "application/json"}

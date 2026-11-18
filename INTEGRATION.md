@@ -447,3 +447,14 @@ bun x electrobun dev
 - AST 静态断言：`_WIZARD_ALIASES` 含 6 粗分组、所有叶阶段（characters/art/finalize 等）可达、`_stage_on("characters"|"art"|"finalize")` 均在、`mode` 捕获与落库字段存在 → PASS。
 - 随机端口真实 HTTP 冒烟：server 启动 200、`GET /` 返回含 `modeStep` 的两模式 UI；`POST /api/run {mode:"step", stage_plan:["project"]}` 异步收 `running` 且不 500；`/api/jobs` 与 `/api/job/<id>` 均回 `mode='step'`（修复前列表接口漏带 `mode`）。`jobdb` 直连单测：step/auto 两种 mode 落库与回读一致。
 - 冒烟桩任务与临时产物已清理；当前 8765 因用户此前取消重启而停服，本次改动需重启 8765 才生效。
+
+## 续修 12：dialogue-fit 分配层根因 — 台词感知的拍号切分（2026-11-18）
+
+背景：用户报告 `E06-07#1 台词 10.6 秒装不进 10 秒`（dialogue-fit 门）。续修 4 只修了「秒数分配层」（`_assign_seconds` 放宽 ceiling 到 10），但没修「拍号分配层」：`_distribute_beats(B,n)` 按拍号把 1..B 均分成 n 个 cut，不看台词密度。真实 E06 scene1 把 beat16(3.3s,C02) + beat17(7.3s,C03，单句 33 字) 均进同一镜 = 10.6s，超 ceiling 10 → 门失败；而该场 31 拍本就分了 20 镜，两名不同说话人的两句台词完全可以各自成镜。
+
+**修法（通用，零门限改动、零额度）**：
+- `webapp/board.py::_distribute_beats(B, n, beat_secs=None, dialogue_ceiling=10)` 加可选台词秒数。当且仅当原均分存在「某段台词累计 > ceiling」的超载段时，用 DP 在**固定 n 段**内重划分边界，最小化最大段台词负载（每段至少 1 拍、连号不漏不重叠）。无超载 / 没传 secs / 单句本身就超 ceiling（那是台词真长，交回 line-length 门）时一律维持原均分——最小侵入，实测 18 场只改了那 1 个超载场。
+- 调用点（board.py seed）：`beat_secs` 取每拍 `seconds`（line 拍），与门判据同源。
+- 新自测 `scripts/selftest_dialogue_fit.py`：兼容原均分、无超载不重排、超载消除、单句超 ceiling 放弃、n≥B 边界、真实 E06 数据回归（10.6→无超载、beat17 单独成镜、段数 20 不变）。
+
+验证：dialogue_fit 自测全过；novel-storyboard selftest 454 项、站位报告自测全绿；`_assign_seconds` 对新分段复算 dialogue-fit / cut-length 零违规、总秒数 100 对齐；`py_compile`、`diff --check`、脱敏扫描 0 命中。**未改旧 run**（按要求不动历史产物）；board.py 改动需重启 8765 才生效，重跑⑦分镜即按新切分产出。

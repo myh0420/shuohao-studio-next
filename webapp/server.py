@@ -684,7 +684,8 @@ def _job_output_flags(rel):
     这里把可用性一并下发给前端，让它把未生成的入口显示成禁用态。
     """
     out = {"output_name": "", "report_ready": False,
-           "storyboard_report_ready": False, "episodes_ready": False}
+           "storyboard_report_ready": False, "staging_report_ready": False,
+           "episodes_ready": False}
     if not rel:
         return out
     try:
@@ -694,6 +695,7 @@ def _job_output_flags(rel):
         out["output_name"] = base.name
         out["report_ready"] = (base / "report.html").is_file()
         out["storyboard_report_ready"] = (base / "storyboard" / "storyboard-report.html").is_file()
+        out["staging_report_ready"] = (base / "staging" / "staging-report.html").is_file()
         out["episodes_ready"] = (base / "frames" / "episodes.html").is_file()
     except Exception:
         pass
@@ -1867,6 +1869,7 @@ _POST_ROUTES = [
     ('multipart', '/api/upload/docx', '_h_post_upload_docx'),
     ('exact', '/api/regen-episode', '_h_post_regen_episode'),
     ('exact', '/api/regen-asset', '_h_post_regen_asset'),
+    ('exact', '/api/staging/save', '_h_post_staging_save'),
     ('exact', '/api/config', '_h_post_config'),
     ('exact', '/api/models/default', '_h_post_model_default'),
     ('exact', '/api/models/failover', '_h_post_failover'),
@@ -3406,6 +3409,70 @@ class Handler(BaseHTTPRequestHandler):
             _save_job(jid, job)
         threading.Thread(target=_run_regen, daemon=True).start()
         self._send_json({"ok": True, "id": jid, "msg": "已启动重出 %s %s" % (label, target_id)})
+        return
+
+    def _h_post_staging_save(self, ctx):
+        """站位报告里的「保存到任务」：把页面拖拽后的 staging.json 写回 run 目录。
+
+        POST /api/staging/save
+          { output_rel: "output/run-xxx", staging: {...} }
+        output_rel 是报告页从自身 /api/output/ URL 反推出的 run 目录相对路径。
+        写回后立刻重渲染 staging-report.html，让报告内嵌的 ORIGINAL 基准与文件一致
+        ——否则新标签打开还是旧报告、localStorage 的脏标记 KEY 也对不上。
+        原子替换（os.replace）规避 WorkBuddy safe-delete 守卫；失败不动原文件。
+        """
+        data = ctx.data or {}
+        rel = str(data.get("output_rel") or "").strip().replace("\\", "/")
+        staging = data.get("staging")
+        if not rel:
+            self._send_json({"error": "需要 output_rel"}, 400)
+            return
+        if ".." in rel.split("/") or rel.startswith("/"):
+            self._send_json({"error": "非法路径"}, 400)
+            return
+        if not isinstance(staging, dict) or not isinstance(staging.get("scenes"), list):
+            self._send_json({"error": "staging 数据不合法（缺少 scenes 数组）"}, 400)
+            return
+        base = (Path(PROJECT_ROOT) / rel).resolve()
+        if not _is_within(base, Path(PROJECT_ROOT)) or not base.is_dir():
+            self._send_json({"error": "产出目录不存在或越权"}, 403)
+            return
+        staging_file = base / "staging" / "staging.json"
+        report_file = base / "staging" / "staging-report.html"
+        if not staging_file.is_file():
+            self._send_json({"error": "staging.json 不存在，无法保存"}, 400)
+            return
+        # 原子写：临时文件 + os.replace。绝不先删（safe-delete 守卫会 raise SystemExit）。
+        tmp = staging_file.with_name("staging.save-%s.tmp" % uuid.uuid4().hex[:8])
+        try:
+            tmp.write_text(json.dumps(staging, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+            os.replace(str(tmp), str(staging_file))
+        except SystemExit:
+            self._send_json({"error": "写回被系统守卫拦截，原文件未改动"}, 500)
+            return
+        except Exception as e:
+            self._send_json({"error": "写回失败: %s" % str(e)[:200]}, 500)
+            return
+        # 重渲染报告：让内嵌原始数据和「已保存」基准刷新。失败不影响已写回的 json，
+        # 只提示用户重开报告可能仍是旧基准（下次跑⑧报告步骤会重渲染）。
+        rd = "已保存到 staging.json"
+        try:
+            env = os.environ.copy()
+            env["SHUOHAO_SKILLS_DIR"] = str(SKILLS_DIR)
+            r = subprocess.run(
+                [NODE, str(SKILLS_DIR / "novel-staging" / "scripts" / "novel-staging.mjs"),
+                 "render", str(staging_file), "--html"],
+                cwd=str(base), env=env, capture_output=True, text=True, timeout=120)
+            if r.returncode == 0 and r.stdout.strip():
+                rtmp = report_file.with_name("staging-report-%s.tmp" % uuid.uuid4().hex[:8])
+                rtmp.write_text(r.stdout, encoding="utf-8")
+                os.replace(str(rtmp), str(report_file))
+                rd += "，报告已刷新"
+            else:
+                rd += "（报告刷新失败，重开页面可能仍是旧内容）"
+        except Exception:
+            rd += "（报告刷新失败，重开页面可能仍是旧内容）"
+        self._send_json({"ok": True, "msg": rd})
         return
 
     def _h_post_job_keyframes(self, ctx):

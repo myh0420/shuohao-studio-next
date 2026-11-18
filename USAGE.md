@@ -198,6 +198,8 @@ node novel-staging.mjs seed "$WORK/script/script.json" --art "$WORK/art/art.json
 
 产出：`staging.json`（每场开场站位，分镜的走位句从这里来）
 
+> **webapp 里**：⑤站位跑完即渲染 `staging/staging-report.html`（不必等 ⑧报告）。任务详情的「🗺 站位报告」和向导⑤的交付物都能打开它；报告里拖拽改位后可点页眉「保存到任务」直接写回当前 run，无需下载覆盖。
+
 ### Step 6 — 分镜（核心：接圣经卡）
 
 ```bash

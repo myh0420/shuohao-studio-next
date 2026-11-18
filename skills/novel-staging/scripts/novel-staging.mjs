@@ -691,6 +691,10 @@ const I18N = {
     kicker: '开场站位',
     gatePill: (n, m) => `质量门 ${n}/${m}`,
     exportJson: '导出 JSON',
+    saveTask: '保存到任务',
+    saving: '保存中…',
+    savedOk: '已保存到任务',
+    saveFail: '保存失败：',
     restore: '还原到文件里的版本',
     restoreAgain: '再点一次还原',
     edited: '页面上改过，还没导出',
@@ -737,6 +741,10 @@ const I18N = {
     kicker: 'Opening staging',
     gatePill: (n, m) => `Gates ${n}/${m}`,
     exportJson: 'Export JSON',
+    saveTask: 'Save to job',
+    saving: 'Saving…',
+    savedOk: 'Saved to job',
+    saveFail: 'Save failed: ',
     restore: 'Back to the file’s version',
     restoreAgain: 'Click again to restore',
     edited: 'Changed on this page, not exported yet',
@@ -878,9 +886,11 @@ button{font-family:var(--sans)}
 .gatepill{display:inline-flex;align-items:center;gap:6px;font:500 12px/1 var(--sans);border-radius:99px;padding:6px 12px}
 .gatepill.pass{color:var(--ok);border:1px solid var(--ok)}
 .gatepill.fail{color:var(--seal);border:1px solid var(--seal);background:var(--seal-soft)}
-.expo,.restore{font:500 11px/1 var(--sans);color:var(--ink-2);background:var(--panel);
+.expo,.restore,.savetask{font:500 11px/1 var(--sans);color:var(--ink-2);background:var(--panel);
   border:1px solid var(--rule-2);border-radius:2px;padding:7px 11px;cursor:pointer;transition:.15s}
 .expo:hover,.restore:hover{border-color:var(--seal);color:var(--seal)}
+.savetask:hover{border-color:var(--ok);color:var(--ok)}
+.savetask[disabled]{opacity:.55;cursor:default;border-color:var(--rule-2);color:var(--ink-3)}
 .expo.dirty{border-color:var(--seal);color:#fff;background:var(--seal)}
 .restore[hidden]{display:none}
 button:focus-visible,input:focus-visible{outline:2px solid var(--seal);outline-offset:2px}
@@ -1007,7 +1017,7 @@ table.items tr.lit td{background:var(--seal-soft)}
 .foot{margin-top:40px;font-size:11px;color:var(--ink-3);border-top:1px solid var(--rule);padding-top:14px}
 @media(prefers-reduced-motion:reduce){*{animation:none!important;transition:none!important}}
 @media print{
-  .expo,.restore,.copy,.tray,.pick,.extras button{display:none!important}
+  .expo,.restore,.savetask,.copy,.tray,.pick,.extras button{display:none!important}
   .page{max-width:none;padding:0}
   .card{page-break-inside:avoid}
   body{background:#fff}
@@ -1022,6 +1032,7 @@ table.items tr.lit td{background:var(--seal-soft)}
     <span class="state" aria-live="polite">${esc(t.saved)}</span>
     <span class="gatepill ${failed.length ? 'fail' : 'pass'}">${failed.length ? '✗' : '✓'} ${esc(t.gatePill(gates.length - failed.length, gates.length))}</span>
     <button class="restore" hidden>${esc(t.restore)}</button>
+    <button class="savetask" hidden>${esc(t.saveTask)}</button>
     <button class="expo" data-name="${esc(slug(doc.source || 'staging'))}-staging.json">${esc(t.exportJson)}</button>
   </span>
 </header>
@@ -1066,14 +1077,15 @@ const WORK = ${JSON.stringify(doc.lang ?? 'zh')};
 const T = ${embed({
     pickHint: t.pickHint, sit: t.sit, stand: t.stand, facing: t.facing, makeAbsent: t.makeAbsent, trayEmpty: t.trayEmpty,
     copied: t.copied, copyFailed: t.copyFailed, ok: t.ok, nobody: t.nobody, edited: t.edited, saved: t.saved,
+    saveTask: t.saveTask, saving: t.saving, savedOk: t.savedOk, saveFail: t.saveFail,
     restore: t.restore, restoreAgain: t.restoreAgain, facingNames: t.facingNames,
   })};
 const ANGLE = { north: 0, northeast: 45, east: 90, southeast: 135, south: 180, southwest: 225, west: 270, northwest: 315 };
 const ROSE = ['northwest', 'north', 'northeast', 'west', null, 'east', 'southwest', 'south', 'southeast'];
 
-const ORIGINAL = document.getElementById('staging-data').textContent;
+let ORIGINAL = document.getElementById('staging-data').textContent;
 // 页面上的改动先存在这台电脑的浏览器里，刷新不丢；文件内容变了（重新 render 过）就不再套用旧改动
-const KEY = 'novel-staging:' + ORIGINAL.length + ':' + [...ORIGINAL].reduce((h, c) => (h * 31 + c.charCodeAt(0)) | 0, 7);
+let KEY = 'novel-staging:' + ORIGINAL.length + ':' + [...ORIGINAL].reduce((h, c) => (h * 31 + c.charCodeAt(0)) | 0, 7);
 let doc = JSON.parse(ORIGINAL);
 try { const kept = localStorage.getItem(KEY); if (kept) doc = JSON.parse(kept); } catch { /* 隐私模式或禁了存储：不保存，照样能改能导出 */ }
 const selected = new Map(); // 场次序号 → 选中的人
@@ -1272,6 +1284,47 @@ document.querySelector('.expo').addEventListener('click', (e) => {
   // 别立刻回收——Safari 会抢在下载读完之前撤掉 blob
   setTimeout(() => URL.revokeObjectURL(url), 10000);
 });
+/* 保存到任务：仅当这份报告是从 webapp 的 /api/output/ 打开时才出现——
+   那种 URL 能反推出 run 目录的 output_rel，从而把改过的站位写回去。
+   本地双击 HTML 打开（file:// 或无该前缀）时不显示，保持报告作为独立工具的行为。 */
+(function () {
+  const PREFIX = '/api/output/';
+  const p = location.pathname;
+  if (!p.startsWith(PREFIX)) return;
+  const decoded = p.slice(PREFIX.length).split('/').map((s) => { try { return decodeURIComponent(s); } catch { return s; } });
+  const tail = ['staging', 'staging-report.html'];
+  if (tail.some((t, i) => decoded[decoded.length - 1 - i] !== t)) return;
+  const outputRel = decoded.slice(0, decoded.length - tail.length).join('/');
+  if (!outputRel || outputRel.includes('..')) return;
+  const btn = document.querySelector('.savetask');
+  btn.hidden = false;
+  btn.addEventListener('click', async () => {
+    if (btn.disabled) return;
+    btn.disabled = true;
+    const before = btn.textContent;
+    btn.textContent = T.saving;
+    try {
+      const resp = await fetch('/api/staging/save', {
+        method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ output_rel: outputRel, staging: doc }),
+      });
+      const out = await resp.json().catch(() => ({}));
+      if (!resp.ok || !out.ok) throw new Error(out.error || ('HTTP ' + resp.status));
+      // 写回成功：当前 doc 已成为新的文件基准。搬掉旧的 localStorage 脏标记，
+      // 避免刷新后又把旧改动套回来；ORIGINAL/KEY 一起前移，状态归「和文件一致」。
+      try { localStorage.removeItem(KEY); } catch { /* 隐私模式忽略 */ }
+      ORIGINAL = JSON.stringify(doc);
+      KEY = 'novel-staging:' + ORIGINAL.length + ':' + [...ORIGINAL].reduce((h, c) => (h * 31 + c.charCodeAt(0)) | 0, 7);
+      persist();
+      btn.textContent = T.savedOk;
+      setTimeout(() => { btn.textContent = before; btn.disabled = false; }, 2500);
+    } catch (err) {
+      btn.textContent = T.saveFail + (err?.message || '');
+      btn.disabled = false;
+      setTimeout(() => { btn.textContent = before; }, 5000);
+    }
+  });
+})();
 /* 还原：点两次，防手滑 */
 let armed = null;
 document.querySelector('.restore').addEventListener('click', (e) => {

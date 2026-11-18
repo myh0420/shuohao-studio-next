@@ -649,6 +649,19 @@ def main():
                     help="可选：SQLite 任务库路径，写入每镜头 task 记录（pending/running/failed/success + 错误 + 重试次数 + 产出路径），供「重试失败」使用")
     ap.add_argument("--job-id", default=None, help="可选：任务 ID（与 --jobdb 配合）")
     args = ap.parse_args()
+
+    # 【单项重出绕过网关缓存】--force 时给每次重出生成唯一 salt：
+    # provider_gen.MediaGatewayImageProvider 读 SHUOHAO_IMG_CACHE_SALT 把它映射成
+    # 一个变化的 temperature —— 进网关缓存 key（强制 miss）但不进上游 fwd（不改出图语义）。
+    # 不加这个 salt 时重出会命中网关按 prompt 做的响应缓存 → 网关监控无调用、图片不换。
+    # 每次重出用 时间戳+uuid 保证与上次不同；正常出图（无 --force）不设该变量，缓存照常生效。
+    if args.force:
+        try:
+            import uuid as _uuid
+            os.environ["SHUOHAO_IMG_CACHE_SALT"] = "%d-%s" % (int(time.time() * 1000), _uuid.uuid4().hex[:8])
+        except Exception:
+            pass
+
     raw_conc = args.concurrency
     if raw_conc is None:
         try:
@@ -682,12 +695,28 @@ def main():
     scene_meta = {}
     for s in ep.get("seedScenes", []):
         scene_meta[s["sceneIndex"]] = {"sceneId": s.get("sceneId"), "lighting": s.get("lighting", "")}
-    # 场景中文名从 art-seed 取
+    # 场景中文名映射 sceneId -> 场景名。
+    # 查找来源按优先级（CLI 独立链路写 frames/art/art-seed.json；webapp 流水线写 run 根的 art/art.json）：
+    #   1) frames/art/art-seed.json（与 --scenes 同级的 art/ 目录）
+    #   2) <run根>/art/art.json（--scenes 的上两级再进 art/，webapp 实际产出位置）
+    # 两个都取并合并，谁有 name 用谁，保证「场景名回落」始终有映射可用。
     scene_names = {}
-    art_p = os.path.join(os.path.dirname(args.scenes.rstrip("/\\")), "art", "art-seed.json")
-    if os.path.exists(art_p):
-        art = json.load(open(art_p, encoding="utf-8"))
-        scene_names = {s["id"]: s.get("name", s["id"]) for s in art.get("scenes", [])}
+    _kf_scenes_dir = os.path.dirname(args.scenes.rstrip("/\\"))  # .../run-xxx/frames
+    for _art_p in (
+        os.path.join(_kf_scenes_dir, "art", "art-seed.json"),
+        os.path.join(os.path.dirname(_kf_scenes_dir), "art", "art.json"),
+    ):
+        if not os.path.exists(_art_p):
+            continue
+        try:
+            _art = json.load(open(_art_p, encoding="utf-8"))
+        except Exception:
+            continue
+        for _s in _art.get("scenes", []):
+            _sid = str(_s.get("id") or "").strip()
+            _nm = str(_s.get("name") or _sid).strip()
+            if _sid and _nm and _sid not in scene_names:
+                scene_names[_sid] = _nm
 
     global CID_NAME
     CID_NAME = load_cid_map(args.refs)
@@ -778,7 +807,23 @@ def main():
         scene_id = sm.get("sceneId")
         lighting = sm.get("lighting", "")
         scene_name = scene_names.get(scene_id, scene_id or "")
-        scene_img = os.path.join(args.scenes, "%s.png" % scene_id) if scene_id else None
+        # 场景图查找：候选按「实际存在的文件」命中即停，不依赖单一命名空间。
+        #   ① <sceneId>.png   —— 旧 CLI 链路按 sceneId 命名
+        #   ② <场景名>.png     —— ③c 归位按场景名存（webapp 主流水线实际落法）
+        #   ③ <场景名 slug>.png —— 场景名含斜杠/空格时被 ③c 的 slug() 清洗成 -
+        # 全部落空才留 None（下方缺参考图统计据 has_scene 判定是否该告警）。
+        scene_img = None
+        if scene_id:
+            _slug = re.sub(r'[\s/\\:*?"<>|·]+', '-', str(scene_name or scene_id)).strip('-') or scene_id
+            _scene_candidates = [
+                os.path.join(args.scenes, "%s.png" % scene_id),
+                os.path.join(args.scenes, "%s.png" % scene_name) if scene_name and scene_name != scene_id else None,
+                os.path.join(args.scenes, "%s.png" % _slug) if _slug not in (scene_id, scene_name) else None,
+            ]
+            for _c in _scene_candidates:
+                if _c and os.path.exists(_c):
+                    scene_img = _c
+                    break
 
         for ci, cut in enumerate(seg.get("cuts", []), start=1):
             if not _cut_selected(seg["id"], ci):
@@ -975,6 +1020,16 @@ def main():
         print("  → 这些镜头的身份/场景不受约束，跨镜头一致性无法保证；"
               "请补齐对应资产后重跑本集", flush=True)
         sys.stderr.write("\n[keyframes] 缺参考图告警：%s\n" % "；".join(warn_lines))
+    else:
+        # 本轮所有参考图都已兜底命中，清除旧 run 残留的脏数据（避免下游看到已修复的假告警）。
+        if "_missingRefs" in manifest:
+            del manifest["_missingRefs"]
+            try:
+                with open(manifest_path, "w", encoding="utf-8") as f:
+                    json.dump(manifest, f, ensure_ascii=False, indent=2)
+            except Exception as e:
+                print("· 清理 _missingRefs 写盘失败：%s" % e, flush=True)
+        print("  ✓ 本集参考图完整，无缺参考图告警", flush=True)
 
 
 if __name__ == "__main__":

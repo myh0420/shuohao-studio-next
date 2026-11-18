@@ -91,7 +91,9 @@ function stepOutputLinks(key, outputRel) {
     art:           [['/art/art.json', '美术设定'], ['/art/art-report.html', '美术质检报告']],
     assets_chars:  [['/report.html', '角色圣经卡报告']],
     script:        [['/script/script.json', '剧本']],
-    storyboard_pre:[['/staging/staging.json', '站位']],
+    // 站位报告是可交互的（拖拽改位/改朝向/实时质量门），比裸 staging.json 有用得多。
+    // ⑤完成时就地渲染（pipeline_steps._render_staging_report_quiet），这里直接给入口。
+    storyboard_pre:[['/staging/staging-report.html', '站位报告'], ['/staging/staging.json', '站位 JSON']],
     storyboard:    [['/storyboard/board.json', '分镜板'], ['/storyboard/storyboard-report.html', '分镜报告']],
     keyframes:     [['/report.html', '关键帧报告']],
     videos:        [['/frames/episodes.html', '合集视频']],

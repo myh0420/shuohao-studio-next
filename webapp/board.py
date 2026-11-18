@@ -360,9 +360,20 @@ def _parse_script_beats(script_file):
     return out
 
 
-def _distribute_beats(B, n):
-    """把 1..B 连续切成 n 段（每段 [from,to]，1-based，连号不漏）。"""
+def _distribute_beats(B, n, beat_secs=None, dialogue_ceiling=10):
+    """把 1..B 连续切成 n 段（每段 [from,to]，1-based，连号不漏）。
+
+    beat_secs 可选：第 i 拍的台词秒数（非台词给 0）。给了之后，若按拍号均分
+    出现「某段台词累计 > dialogue_ceiling」的超载段，就用 DP 在同样 n 段内
+    重划分边界，最小化最大段台词负载——让长台词各自成镜，而不是被均分硬绑
+    进同一 cut 触发 dialogue-fit 门失败（越过 ceiling 的 load 装不进任何镜头）。
+
+    只在「有超载」时才重排：没有超载 / 没给 secs 时维持原均分，避免无谓改动
+    每镜认领的拍号（那会连带改变 LLM 生成的画面/H3 提示词与拍子的对应）。
+    """
     if n <= 0:
+        return []
+    if B <= 0:
         return []
     bounds = []
     for j in range(1, n + 1):
@@ -370,7 +381,54 @@ def _distribute_beats(B, n):
         end = max(start, (B * j) // n)
         bounds.append([start, end])
     bounds[-1][1] = B
-    return [(a, b) for a, b in bounds]
+    bounds = [(a, b) for a, b in bounds]
+
+    if not beat_secs or n >= B:
+        return bounds
+    secs = [float(beat_secs[i]) if i < len(beat_secs) and beat_secs[i] else 0.0 for i in range(B)]
+    cap = max(1.0, float(dialogue_ceiling))
+    prefix = [0.0] * (B + 1)
+    for i in range(B):
+        prefix[i + 1] = prefix[i] + secs[i]
+
+    def _over(bds):
+        return any(prefix[b] - prefix[a - 1] > cap + 1e-9 for a, b in bds)
+
+    if not _over(bounds):
+        return bounds
+
+    # DP：dp[k][i] = 前 i 拍切成 k 段时的最小「最大段负载」；同时记录切点以便回溯。
+    # 约束每段至少 1 拍（j 从 k-1 起、到 i-1 止），保证段数恰好 n、连号不漏。
+    INF = float("inf")
+    prev = [INF] * (B + 1)
+    choice = [[0] * (B + 1) for _ in range(n + 1)]
+    for i in range(1, B + 1):
+        prev[i] = prefix[i]  # k=1：整段
+    for k in range(2, n + 1):
+        cur = [INF] * (B + 1)
+        for i in range(k, B + 1):  # 前 i 拍切成 k 段，至少 k 拍
+            best, best_j = INF, k - 1
+            for j in range(k - 1, i):  # 末段 [j+1, i]，前 k-1 段占 [1, j]
+                v = max(prev[j], prefix[i] - prefix[j])
+                if v < best - 1e-9:
+                    best, best_j = v, j
+            cur[i] = best
+            choice[k][i] = best_j
+        prev = cur
+
+    if prev[B] == INF or prev[B] > cap + 1e-9:
+        # 即便最优切分也超 ceiling（例如单句台词本身就 > ceiling）→ 那是台词
+        # 本身过长，交给 line-length / dialogue-fit 门提示，不在这里硬切。
+        return bounds
+
+    out = []
+    i = B
+    for k in range(n, 0, -1):
+        j = choice[k][i] if k > 1 else 0
+        out.append((j + 1, i))
+        i = j
+    out.reverse()
+    return out
 
 
 def _assign_seconds(n, T, dlg, hi=5, dialogue_ceiling=10):
@@ -723,7 +781,10 @@ def _assemble_episode(epno, sbep, creative, cast_info, line_beats, art_info, ban
     # 建槽（不含秒数）
     slots = []
     for si, s in enumerate(scenes):
-        bnds = _distribute_beats(len(s['beats']), scene_cuts[si])
+        bnds = _distribute_beats(
+            len(s['beats']), scene_cuts[si],
+            beat_secs=[(b.get('seconds') if b.get('kind') == 'line' else 0) for b in s['beats']],
+            dialogue_ceiling=10)
         for (frm, to) in bnds:
             dlg = sum(b['seconds'] for b in s['beats'][frm - 1:to] if b['kind'] == 'line')
             slots.append({'sceneIndex': s['sceneIndex'], 'sceneId': s['sceneId'],

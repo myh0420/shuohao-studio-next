@@ -817,6 +817,37 @@ def _S7_script(ctx):
     ctx.script_file = script_file
 
 
+def _render_staging_report_quiet(ctx, staging_file):
+    """第⑤步产出 staging.json 后即时渲染可交互站位报告（staging-report.html）。
+
+    以前这份报告只在 ⑧报告 步骤才生成：步进/单步模式跑完⑤想打开站位报告
+    拖拽调整时，报告还不存在、前端也没有入口可点。这里在⑤就地静默渲染一份，
+    让「⑤完成 → 立刻能看能调」成立。⑧报告步骤仍会再渲染一次（幂等覆盖）。
+
+    刻意用 run_checked 而不是 ctx.run：ctx.run 会往 steps 追加一条，渲染失败
+    （strict=False）会记 warn，把「报告告警清零」倒退。这里失败只留诊断、不记 step、
+    不阻断流水线；报告文件缺失时前端按钮显示「未生成」即可。
+    """
+    try:
+        sf = Path(staging_file)
+        if not sf.exists():
+            return False
+        report = sf.parent / "staging-report.html"
+        mjs = str(SKILLS_DIR / "novel-staging" / "scripts" / "novel-staging.mjs")
+        env = getattr(ctx, "env", None)
+        job_id = getattr(ctx, "job_id", None)
+        r = run_checked(job_id,
+                        [ctx.NODE, mjs, "render", str(sf), "--html"],
+                        timeout=120, cwd=str(PROJECT_ROOT), env=env)
+        if r.returncode == 0 and r.stdout.strip():
+            report.parent.mkdir(parents=True, exist_ok=True)
+            report.write_text(r.stdout, encoding="utf-8")
+            return True
+    except Exception:
+        pass
+    return False
+
+
 def _S8_staging(ctx):
     NODE = ctx.NODE
     _notify = ctx.notify
@@ -860,6 +891,12 @@ def _S8_staging(ctx):
                     except OSError:
                         pass  # 换机权限异常时保留 seed 骨架，不阻断流水线
                         # 失败时 tmp 留作诊断，不调 unlink（WorkBuddy safe-delete 守卫会 raise SystemExit）
+
+        # ⑤ 就地渲染可交互站位报告：跑完本步就能打开拖拽调整，不必等 ⑧报告。
+        # 跳过分支（沿用已有 staging）若旧 run 没有报告也在这里补上；失败静默不记告警。
+        report = staging_file.parent / "staging-report.html"
+        if staging_file.exists() and not report.exists():
+            _render_staging_report_quiet(ctx, staging_file)
 
     else:
         _stage_skip("⑤站位", "storyboard_pre")

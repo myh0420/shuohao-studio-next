@@ -270,6 +270,11 @@ push 成功的**权威凭据是远端 ref 更新行**（`2e4546f..f537d95  main 
 
 ## 环境路径类
 
+### 关键帧「重出」点了任务成功但图片不换、网关监控无调用 = 网关响应缓存命中（2026-11-18）
+**信号**：点关键帧「重出」，任务历史里显示 `重出关键帧 E06-03:1 status=ok`、stdout 有 `✓ ... 2s 939327 bytes`，但**网关监控无调用记录、图片像素不变**；进一步发现两个不同镜头的图 md5 完全相同（如 E06-03-c1 与 E06-07-c1 都是 `4c06dbb0...`），耗时恒 2-3 秒、字节数恒定。
+**根因**：三层叠加——①上游分镜里多个镜头的 `frame/shot/camera/characters` 逐字段相同（E06 有 9 组重复 prompt），②`build_prompt` 不含镜头区分信息 → 产出一字不差的 prompt，③本地图片网关（8798 enhanced-gateway）对 openai 请求按 `sha256(model+prompt+temperature+top_p+n+size+...)` 做响应缓存（`core/cache.py::make_key`），命中即 short-circuit 直接返回旧图、不转发上游。`agnes_keyframes.py --force` 原先只跳过「本地文件已存在」检查，**没有绕开网关缓存** → 重出永远命中同一条缓存。注意这与 157 行「前端取不到 jid」是**不同的坑**：那个是 POST 根本没发，这个是 POST 发了、任务也成功了，但网关层短路。
+**解法**：抓「temperature 进缓存 key、但网关组装上游 fwd 时不透传 temperature」（`image-gateway.py` fwd 只带 prompt/n/size/seed/img2img）这个差值——给重出请求加变化的 temperature 即可强制 miss，且不改 agnes 实际收到的出图语义。`agnes_keyframes.py --force` 时设环境量 `SHUOHAO_IMG_CACHE_SALT`（时间戳+uuid），`provider_gen.py::MediaGatewayImageProvider` 读它映射成 (0,1) 的 temperature 注入 payload；不设时零副作用（正常出图继续吃缓存省额度）。只改本项目两文件、子进程现读即生效，不碰网关、不重启。自测 `scripts/selftest_keyframe_regen_cache.py`。**遗留**：正常出图撞 prompt 的 9 组镜头仍会同图（数据层问题，需重跑⑦分镜或上游去重），本次只保证「重出」可靠换图。
+
 ### 「安装目录下有用户项目目录」更新警告
 **信号**：WorkBuddy 升级时提示安装目录下有用户项目目录。
 **解法**：**误报**。数据在用户目录的 `.workbuddy`（经 junction 重定向到非系统盘），卸载不丢。
