@@ -754,6 +754,8 @@ def _inherit_run_params(cfg, data, parent_id, glob_cfg):
     第 4 个起变 120s）。
 
     规则：
+      0. 前端续跑时会直接把主任务的完整 config 作为 base 传回（含 _cfg_override 标记）；
+         若前端已发 _cfg_override=1 → 不再对任何字段做强制覆盖（用户已明确控制）。
       1. 请求没带的键 → 用主任务的值
       2. 请求带了但恰好等于全局默认值、主任务值不同、且没有显式 _cfg_override
          → 判为「表单被重置」，仍用主任务的值
@@ -778,10 +780,13 @@ def _inherit_run_params(cfg, data, parent_id, glob_cfg):
             if override:
                 continue          # 用户明确改过 → 听用户的
             gv = glob_cfg.get(k)
+            # 兼容 bool：float(True)=1.0/float(False)=0.0 语义正确但写法脆弱；
+            # 改为直接比较，与类型无关
+            dv = data[k]
             try:
-                same_as_global = float(data[k]) == float(gv)
-                diff_from_parent = float(data[k]) != float(pv)
-            except (TypeError, ValueError):
+                same_as_global = dv == gv
+                diff_from_parent = dv != pv
+            except TypeError:
                 same_as_global = diff_from_parent = False
             if same_as_global and diff_from_parent:
                 cfg[k] = pv          # 表单被重置 → 回到主任务的值

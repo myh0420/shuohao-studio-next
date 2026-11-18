@@ -107,12 +107,12 @@ function syncFormFromJobCfg(cfg) {
 }
 
 // ── 运行参数（新建任务 / 步进首任务 / 六步向导重跑共用）──────────────
-// 「重跑本步」以前只发 output_dir + stage_plan，表单上改的单集时长根本没提交，
-// 后端退回 config.json 的旧值；而大纲沿用分支又不回写 params，于是 90→120 毫无反应。
-// 三处提交统一走这里，改表单就一定带得过去。
+// 核心原则：新建时从表单读默认值；续跑时以后端主任务的实际 config 为唯一真源，
+// 前端只允许用户手动改过的那几项（时长/画风/分辨率等）覆盖。
+// 这样可以保证 _PIPELINE_CFG_KEYS 里的 30+ 配置项全部正确继承，不只是几个写死的 checkbox。
 //
 // opts.useJobCfg=true 用于「续跑同一个任务」（阶段运行）：此时若用户没明确改过
-// 表单，就用该任务实际用的参数（而不是可能已被页面刷新重置的表单值），
+// 表单，就用该任务实际用的完整 config（而不是可能被页面刷新重置的表单默认值），
 // 并给后端一个 _cfg_override 信号让后端知道「这些值是用户明确指定的」。
 function collectRunParams(opts) {
   const o = opts || {};
@@ -120,7 +120,30 @@ function collectRunParams(opts) {
   const _epsEl = document.getElementById('episodes');
   const epSec = parseInt(_secEl ? _secEl.value : '', 10) || 120;
   const eps = parseInt(_epsEl ? _epsEl.value : '', 10) || 5;
-  const out = {
+  // 续跑时以主任务的完整 config 为基线，避免后端 _inherit_run_params 对 bool 做 float() 抛 TypeError 后误判
+  if (o.useJobCfg && _curJobCfg) {
+    const base = Object.assign({}, _curJobCfg);
+    // 若用户手动点过时长/集数 → 用表单值覆盖（并标记 override）
+    if (_epSecTouched || _epsTouched) {
+      base.default_episode_seconds = epSec;
+      base.default_duration = Math.round(epSec / 60 * 100) / 100;
+      base.default_episodes = eps;
+      base._cfg_override = 1;
+    }
+    // 若用户手动点过任意开关 → 用 DOM 当前值覆盖对应 key
+    const SWITCH_IDS = ['skipSceneProps','skipVideo','skipQC','videoGrade','episodeGrade'];
+    for (const id of SWITCH_IDS) {
+      if (!_touched.has(id)) continue;
+      const el = document.getElementById(id);
+      if (!el) continue;
+      // key 命名：DOM id 是 PascalCase，config 是 snake_case
+      const key = id.replace(/[A-Z]/g, m => '_' + m.toLowerCase());
+      base[key] = !!el.checked;
+    }
+    return base;
+  }
+  // 新建 / 非续跑：从表单读默认值（行为不变）
+  return {
     default_episodes: eps,
     default_episode_seconds: epSec,
     default_duration: Math.round(epSec / 60 * 100) / 100,
@@ -134,36 +157,6 @@ function collectRunParams(opts) {
     video_grade: document.getElementById('videoGrade').checked,
     episode_grade: document.getElementById('episodeGrade').checked,
   };
-  if (o.useJobCfg && _curJobCfg) {
-    const jobSec = Number(_curJobCfg.default_episode_seconds || 0);
-    const jobEps = Number(_curJobCfg.default_episodes || 0);
-    if (_epSecTouched || _epsTouched) {
-      // 用户明确改过 → 听用户的，并告诉后端「别拿主任务的值覆盖我」。
-      out._cfg_override = 1;
-    } else {
-      if (jobSec > 0) {
-        out.default_episode_seconds = jobSec;
-        out.default_duration = Math.round(jobSec / 60 * 100) / 100;
-      }
-      if (jobEps > 0) out.default_episodes = jobEps;
-    }
-    // 开关类配置（skip_xxx）：用户没手动点过的一律用主任务的实际值
-    // config_key → checkbox DOM id 的显式映射（不能靠字符串替换推断）
-    const SWITCH_MAP = {
-      skip_scene_props: 'skipSceneProps',
-      skip_video_generation: 'skipVideo',
-      skip_drift_qc: 'skipQC',
-      video_grade: 'videoGrade',
-      episode_grade: 'episodeGrade',
-    };
-    for (const [k, domId] of Object.entries(SWITCH_MAP)) {
-      if (!(k in out)) continue;       // 非续跑：保持表单默认值
-      if (_touched.has(domId)) continue; // 用户手动改过→听用户的
-      const jv = _curJobCfg[k];
-      if (jv !== undefined) out[k] = !!jv;   // 继承主任务的实际勾选状态
-    }
-  }
-  return out;
 }
 
 function previewScript() {
