@@ -60,18 +60,25 @@ function toast(msg, type = 'success') {
 //
 // 现在把两件事分开：
 //   _curJobCfg  —— 当前任务实际用的参数（来自 job.config），续跑时以它为基准
-//   _epSecTouched/_epsTouched —— 用户是否明确动过输入框
+//   _touched    —— 用户是否明确动过输入框或勾选框（key=id）
 // 只有「用户明确改过」才听表单的；否则听任务的。
 let _curJobCfg = null;      // 当前任务实际用的参数
 let _epSecTouched = false;  // 用户是否明确动过「单集时长」
 let _epsTouched = false;    // 用户是否明确动过「集数」
+const _touched = new Set(); // 通用：用户手动点过的 input/checkbox id 集合
 
-// 用户手动改过输入框 → 后续以用户为准（不再被任务值覆盖）。
 document.addEventListener('input', (e) => {
   const t = e.target;
-  if (!t) return;
+  if (!t || !t.id) return;
   if (t.id === 'episodeSeconds') _epSecTouched = true;
   else if (t.id === 'episodes') _epsTouched = true;
+  _touched.add(t.id);
+}, true);
+// checkbox change 不走 input，需要单独监听
+document.addEventListener('change', (e) => {
+  const t = e.target;
+  if (!t || !t.id) return;
+  _touched.add(t.id);
 }, true);
 
 // 记下任务实际用的参数（只记，不改表单）。
@@ -105,7 +112,7 @@ function syncFormFromJobCfg(cfg) {
 // 三处提交统一走这里，改表单就一定带得过去。
 //
 // opts.useJobCfg=true 用于「续跑同一个任务」（阶段运行）：此时若用户没明确改过
-// 表单，就用该任务实际用的时长/集数（而不是可能已被页面刷新重置的表单值），
+// 表单，就用该任务实际用的参数（而不是可能已被页面刷新重置的表单值），
 // 并给后端一个 _cfg_override 信号让后端知道「这些值是用户明确指定的」。
 function collectRunParams(opts) {
   const o = opts || {};
@@ -139,6 +146,21 @@ function collectRunParams(opts) {
         out.default_duration = Math.round(jobSec / 60 * 100) / 100;
       }
       if (jobEps > 0) out.default_episodes = jobEps;
+    }
+    // 开关类配置（skip_xxx）：用户没手动点过的一律用主任务的实际值
+    // config_key → checkbox DOM id 的显式映射（不能靠字符串替换推断）
+    const SWITCH_MAP = {
+      skip_scene_props: 'skipSceneProps',
+      skip_video_generation: 'skipVideo',
+      skip_drift_qc: 'skipQC',
+      video_grade: 'videoGrade',
+      episode_grade: 'episodeGrade',
+    };
+    for (const [k, domId] of Object.entries(SWITCH_MAP)) {
+      if (!(k in out)) continue;       // 非续跑：保持表单默认值
+      if (_touched.has(domId)) continue; // 用户手动改过→听用户的
+      const jv = _curJobCfg[k];
+      if (jv !== undefined) out[k] = !!jv;   // 继承主任务的实际勾选状态
     }
   }
   return out;
@@ -182,7 +204,7 @@ function previewScript() {
 // 改了 index.html 后，已打开的页面不必手动 Ctrl+F5：轮询里定期比对 app-build.json，
 // 版本不一致且页面空闲时自动静默重载一次并恢复当前页签。这只在「代码升级」时发生，
 // 与进度更新无关 —— 进度永远是增量 patch，不刷新页面。
-const APP_BUILD = '20261118-5';
+const APP_BUILD = '20261118-6';
 let _lastBuildCheck = 0;
 async function checkAppBuild() {
   if (Date.now() - _lastBuildCheck < 30000) return;   // 30s 节流，不给轮询加负担
