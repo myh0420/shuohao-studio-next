@@ -318,8 +318,15 @@ function _patchStepIndicator(job) {
 // ⑩ 漂移检测进度条：文本与宽度拆出来单独算，
 // 这样「就地改文本」和「整块重建 HTML」用同一份口径，不会分叉。
 function qcProgressParts(job) {
-  if (!job || job.status !== 'running' || !job.progress) return null;
-  const p = job.progress;
+  if (!job) return null;
+  // 分步模式下 ⑩ 漂移跑在独立子任务里，结构化进度写在子任务的 job.progress；
+  // 详情弹窗停在父任务视角时，父任务自己没有 progress（而且往往是 done 状态），
+  // 所以优先取详情轮询解析、并经 _qcSourceJob() 注入的「正在跑的 ⑩ 子任务进度」。
+  // 没有活跃子任务进度时，才回退到 job 自己的进度（全流程 / 子任务自身详情）。
+  const ap = job.active_progress;
+  const p = (ap && Number(ap.total) > 0) ? ap
+          : (job.status === 'running' ? job.progress : null);
+  if (!p) return null;
   const total = Number(p.total) || 0;
   if (total <= 0) return null;
   const done = Number(p.done) || 0;
@@ -503,7 +510,7 @@ function refreshDetail(job) {
       <div><span style="color:var(--text2)">结束时间：</span>${job.finished_at || '—'}</div>
       <div><span style="color:var(--text2)">产出目录：</span>${job.output || '—'}</div>`;
   if (st && statusHtml !== _detailStatusHtml) { st.innerHTML = statusHtml; _detailStatusHtml = statusHtml; }
-  patchQcProgress('detailQcSlot', job, false);
+  patchQcProgress('detailQcSlot', _qcSourceJob(job), false);
   const tree = document.getElementById('detailTreeBox');
   const treeHtml = jobTreeBlock(job);
   if (tree && treeHtml !== _detailTreeHtml) { tree.innerHTML = treeHtml; _detailTreeHtml = treeHtml; }
@@ -653,6 +660,44 @@ async function restartJob(jid, btn, opts = {}) {
 // ── 查看任务详情（模态框）──────────────────────────────
 let _detailModal = null;
 
+// ⑩ 进度条数据源（详情弹窗）：分步模式下 ⑩ 跑在独立子任务里，进度写在子任务
+// 的 job.progress；详情停在父任务视角时父任务自己没有进度（且往往已 done）。
+// _wizWatch 每 2s 轮询那个正在跑的阶段子任务，顺手把它的结构化进度存到这里；
+// refreshDetail 画进度条时若当前任务自己没有进度，就借用它。
+// 只对 detailQcSlot 的唯一写入方 refreshDetail 生效，避免两个写入方抢写导致闪烁。
+let _activeQcProgress = null;
+function setActiveQcProgress(p) {
+  _activeQcProgress = (p && Number(p.total) > 0) ? p : null;
+}
+function _qcSourceJob(job) {
+  if (!job) return job;
+  const own = (job.progress && Number(job.progress.total) > 0) ? job.progress : null;
+  if (own) return job;                                   // 子任务自身详情：用自己的进度
+  return _activeQcProgress ? Object.assign({}, job, { active_progress: _activeQcProgress }) : job;
+}
+
+// 详情轮询拿到的是「当前详情任务」的数据，但分步模式下 ⑩ 进度写在正在跑的子任务上。
+// 若当前任务自己没有进度、且名下有 running 子任务，就查子任务详情把它的进度取来缓存，
+// 供 refreshDetail 画进度条。这样从任务列表点开父任务详情（哪怕刷新过页面、没有向导
+// watcher）也能看到进度条。找不到任何活跃进度时清空缓存，避免残留假进度。
+// 注意：只有本函数写 _activeQcProgress，是唯一数据源，不与其它定时器抢写。
+async function resolveActiveQcProgress(job) {
+  if (!job) { setActiveQcProgress(null); return; }
+  if (job.progress && Number(job.progress.total) > 0) { setActiveQcProgress(null); return; }
+  const runningKids = (job.children || []).filter(c => c.status === 'running');
+  for (const c of runningKids) {
+    try {
+      const r = await fetch(API + '/api/job/' + encodeURIComponent(c.id));
+      const cj = await r.json();
+      if (cj && !cj.error && cj.status === 'running' && cj.progress && Number(cj.progress.total) > 0) {
+        setActiveQcProgress(cj.progress);
+        return;
+      }
+    } catch (_) { /* 单个子任务查询失败不阻断，继续找下一个 */ }
+  }
+  setActiveQcProgress(null);
+}
+
 // 详情弹窗专属轮询：与「当前在哪个页签」彻底解耦。浮层是 append 到 body 的全局节点，
 // 可从概览「最近任务」、任务列表、向导面板、重启后自动打开等任意入口弹出；旧版把
 // 步骤刷新挂在仅 page==='jobs' 才跑的 jobsTimer 上，导致概览页点开就永远不更新，
@@ -669,6 +714,7 @@ function startDetailPolling() {
       const job = await res.json();
       // fetch 期间可能已关弹窗/换了任务，回填前再校验一次，避免旧数据覆盖新弹窗
       if (job.error || !document.getElementById('jobDetailModal') || _detailJid !== jid) return;
+      await resolveActiveQcProgress(job);   // ⑩ 跑在子任务上时，取子任务进度供进度条渲染
       refreshDetail(job);   // 内部带 _liveStage 守卫：阶段任务在跑时交 _wizWatch 独占
     } catch (_) { /* 单次轮询失败忽略，下一轮继续；不留僵尸定时器 */ }
   }, 2000);
@@ -683,6 +729,7 @@ function closeJobDetail() {
   if (_detailModal) { _detailModal.remove(); _detailModal = null; }
   stopDetailPolling();
   _detailJid = null;
+  setActiveQcProgress(null);   // 关弹窗即清 ⑩ 进度缓存，下次打开不留上个任务的假进度
   // 阶段进度轮询随弹窗一起停（阶段任务本身在后台继续跑，任务列表仍能看到）
   if (typeof _wizTimer !== 'undefined' && _wizTimer) { clearInterval(_wizTimer); _wizTimer = null; }
   if (typeof _wizStageJob !== 'undefined') _wizStageJob = null;
@@ -852,6 +899,7 @@ async function showJobDetail(jid) {
     const res = await fetch(API + '/api/job/' + jid);
     const job = await res.json();
     if (job.error) throw new Error(job.error);
+    await resolveActiveQcProgress(job);   // 首帧就取到 ⑩ 子任务进度，打开即见进度条
     // 打开某个任务的详情 → 把表单回填成「这个任务实际用的参数」。
     // 否则用户看到的永远是 index.html 里的静态默认值（120 秒），会以为自己的 90 秒
     // 没生效；续跑时也会把被重置后的默认值当成新参数提交。
@@ -932,7 +980,7 @@ async function showJobDetail(jid) {
       </div>
     `;
     document.body.appendChild(overlay);
-    patchQcProgress('detailQcSlot', job, false);   // ⑩ 进度条首帧就位（后续轮询只改文本/宽度）
+    patchQcProgress('detailQcSlot', _qcSourceJob(job), false);   // ⑩ 进度条首帧就位（后续轮询只改文本/宽度）
     // 步骤行首屏已经在 HTML 里，直接登记状态，避免第一次轮询把整块重建一次
     _detailStepsBoxRef = document.getElementById('detailStepsBox');
     _detailStepModels = (job.steps || []).map(stepRowModel);
