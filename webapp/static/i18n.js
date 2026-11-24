@@ -243,6 +243,7 @@
     '各步产物落同一 run 目录，可任意回退重跑。': 'All steps write to the same run dir; re-run any of them freely.',
     '✅ 确认，继续下一步 ▶': '✅ Confirm, continue to next step ▶',
     '✏️ 重跑本步': '✏️ Re-run this step',
+    '✏️ 重跑本步（沿用剧情）': '✏️ Re-run this step (keep plot)',
     '🔄 按新参数重生成大纲': '🔄 Regenerate outline with current params',
     '「重跑本步」沿用剧情、按当前表单参数刷新大纲口径并自动补登生成难点；「按新参数重生成大纲」会重新调用对话模型改写剧情，后续步骤需重跑。': '"Re-run this step" keeps the plot, refreshes the outline with current form values and auto-registers generation risks; "Regenerate outline with current params" calls the LLM again to rewrite the plot, so later steps must be re-run.',
     '将按当前表单的集数与单集时长重新生成大纲：会重新调用对话模型、剧情可能变化，后续步骤需要重跑。旧大纲会备份到 outline/ 目录。继续？': 'Regenerate the outline using the current episode count and episode length? This calls the LLM again, may change the plot, and requires re-running later steps. The old outline is backed up under outline/. Continue?',

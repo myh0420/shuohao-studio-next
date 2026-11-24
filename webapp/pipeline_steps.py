@@ -33,7 +33,7 @@ from job_runtime import (
     _PipelineCancelled, _check_cancelled, _current_job_id, run_checked,
 )
 from creative import (
-    _apply_brief_top_to_outline, _ensure_en_text, _episode_seconds, _extend_script_agnes, _fill_art_scenes, _fill_cast_persona, _fix_script_gates, _gen_intake_agnes, _gen_mob_members, _generate_outline_agnes, _generate_script_agnes, _normalize_intake, _parse_overrun, _parse_shortfall, _repair_intake_costume, _script_validate, _trim_script_agnes,
+    _apply_brief_top_to_outline, _ensure_en_text, _episode_seconds, _extend_script_agnes, _fill_art_scenes, _fill_cast_persona, _fix_script_gates, _gen_intake_agnes, _gen_mob_members, _generate_outline_agnes, _generate_script_agnes, _normalize_intake, _outline_gen_shape_error, _parse_overrun, _parse_shortfall, _repair_intake_costume, _script_validate, _trim_script_agnes,
 )
 from grade_concat import concatenate_episode_videos
 from story_bible import build_bible
@@ -272,24 +272,54 @@ def _S1_outline(ctx):
     elif outline_file.exists():
         # 沿用剧情，但把当前任务的单集时长写回 params：④seed / ④LLM / ⑤站位 /
         # ⑦分镜 各自读 secondsPerEpisode 或 minutesPerEpisode，不回写就继续按旧秒数算。
+        # ★ 先过形态门：此前形态门只挂在 AGNES 生成路径，「沿用」会把骨架态残稿
+        #（有 characters/scenes、没有 episodes）原样带下去 → ①校验连挂 5 项、
+        # ⑧报告崩在 episodes.map。期望集数取大纲自身 params.episodes，只查结构
+        # 完整性，不误伤「用户改了表单集数但仍想沿用剧情」的场景。
         _changed = None
+        _shape_why = None
+        _ol = None
         try:
-            _ol = json.loads(outline_file.read_text(encoding="utf-8"))
-            if isinstance(_ol, dict):
-                _p = _ol.get("params")
-                if not isinstance(_p, dict):
-                    _p = {}
-                    _ol["params"] = _p
-                _new_sec = _episode_seconds(cfg, _ol)
-                _old_sec = _p.get("secondsPerEpisode")
-                if _new_sec != _old_sec:
-                    _p["secondsPerEpisode"] = _new_sec
-                    _p["minutesPerEpisode"] = round(_new_sec / 60, 6)
-                    outline_file.write_text(json.dumps(_ol, ensure_ascii=False, indent=2), encoding="utf-8")
-                    _changed = (_old_sec, _new_sec)
-                ep = _p.get("episodes")
-                if isinstance(ep, int) and ep > 0:
-                    episodes_n = ep
+            _parsed = json.loads(outline_file.read_text(encoding="utf-8"))
+            if isinstance(_parsed, dict):
+                _ol = _parsed
+            else:
+                _shape_why = "顶层不是对象"
+        except Exception as e:
+            _shape_why = "outline.json 无法解析：" + str(e)[:120]
+        if _shape_why is None:
+            _p0 = _ol.get("params")
+            _want = _p0.get("episodes") if isinstance(_p0, dict) else None
+            if not isinstance(_want, int) or _want <= 0:
+                _shape_why = "params.episodes 缺失或非法"
+            else:
+                _shape_why = _outline_gen_shape_error(_ol, _want)
+        if _shape_why:
+            steps.append({
+                "name": "①大纲(沿用)",
+                "status": "fail",
+                "stderr": (f"大纲形态不合格，无法沿用：{_shape_why}。"
+                           "请点「按新参数重生成大纲」重新生成（旧稿会先备份，不会被覆盖）。"),
+            })
+            _notify()
+            errors.append("①大纲: 沿用的大纲形态不合格 - " + _shape_why)
+            return {"steps": steps, "errors": errors, "warnings": warnings,
+                    "output_dir": str(output_path)}
+        try:
+            _p = _ol.get("params")
+            if not isinstance(_p, dict):
+                _p = {}
+                _ol["params"] = _p
+            _new_sec = _episode_seconds(cfg, _ol)
+            _old_sec = _p.get("secondsPerEpisode")
+            if _new_sec != _old_sec:
+                _p["secondsPerEpisode"] = _new_sec
+                _p["minutesPerEpisode"] = round(_new_sec / 60, 6)
+                outline_file.write_text(json.dumps(_ol, ensure_ascii=False, indent=2), encoding="utf-8")
+                _changed = (_old_sec, _new_sec)
+            ep = _p.get("episodes")
+            if isinstance(ep, int) and ep > 0:
+                episodes_n = ep
         except Exception:
             pass
         steps.append({

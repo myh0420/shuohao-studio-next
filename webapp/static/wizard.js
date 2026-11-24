@@ -210,7 +210,7 @@ function _renderRunStepActions(job) {
         ${ok ? (isLast
           ? `<span style="font-size:12px;color:var(--ok,#3d8b4f);">🎉 已到最后一步（⑫成片），全部完成</span>`
           : `<button class="btn btn-primary btn-sm" onclick="nextStep('${key}')">✅ 确认，继续下一步 ▶</button>`) : ''}
-        <button class="btn btn-secondary btn-sm" onclick="runWizardStage('${job.id}','${key}',null)">✏️ 重跑本步</button>
+        <button class="btn btn-secondary btn-sm" onclick="runWizardStage('${job.id}','${key}',null)">${key === 'project' ? '✏️ 重跑本步（沿用剧情）' : '✏️ 重跑本步'}</button>
         ${key === 'project' ? `<button class="btn btn-secondary btn-sm" onclick="rerunStepRegen('${job.id}','${key}')">🔄 按新参数重生成大纲</button>` : ''}
         ${outDir ? `<button class="btn btn-secondary btn-sm" onclick="runStepFullFromHere('${outDir}')">⏩ 从此步起转全自动</button>` : ''}
         <button class="btn btn-secondary btn-sm" onclick="showJobDetail('${job.id}')">👁 本步任务详情</button>
@@ -625,7 +625,8 @@ function _wizRenderProgress(job, stage, finished) {
            ${job.output_rel ? outputLink(job.output_rel, '/report.html', '📄 报告', 'btn btn-secondary btn-sm', job.report_ready) : ''}
          </div>${_isStepJob(job) ? `<div style="margin-top:8px;display:flex;gap:8px;flex-wrap:wrap;">
            <button class="btn btn-primary btn-sm" onclick="nextStep('${stage}')">✅ 确认，继续下一步 ▶</button>
-           <button class="btn btn-secondary btn-sm" onclick="runWizardStage('${job.id}','${stage}',null)">✏️ 重跑本步</button>
+           <button class="btn btn-secondary btn-sm" onclick="runWizardStage('${job.id}','${stage}',null)">${stage === 'project' ? '✏️ 重跑本步（沿用剧情）' : '✏️ 重跑本步'}</button>
+           ${stage === 'project' ? `<button class="btn btn-secondary btn-sm" onclick="rerunStepRegen('${job.id}','${stage}')">🔄 按新参数重生成大纲</button>` : ''}
            <button class="btn btn-secondary btn-sm" onclick="runStepFullFromHere('${job.output_dir}')">⏩ 从此步起转全自动</button>
            ${stepOutputLinks(stage, job.output_rel)}
          </div>` : ''}`
