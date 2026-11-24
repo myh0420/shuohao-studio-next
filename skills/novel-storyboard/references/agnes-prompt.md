@@ -1,0 +1,54 @@
+# Agnes 视频提示词 · 写法规范（程序拼装版）
+
+Agnes 是本项目视频生成实际在用的**第三条协议线**（`board.json` 每段带 `agnesPrompt`，报告提示词面板第三个页签，`frames/<段号>/agnes-prompt.json` 直接下单给视频模型）。**但分镜师不写它**——跟 Seedance 一样，它是程序从分镜字段现拼的；本文只讲它的拼装链路和独有形态，内容规则一律以 `shot-writing.md` 为准。
+
+## 三条协议线对照（先看清分工）
+
+| 协议 | 谁产出 | 落在哪 | 规范文档 |
+| --- | --- | --- | --- |
+| MiniMax H3 | **分镜师手写** `h3Prompt` | JSON 的 `segment.h3Prompt` | `h3-prompt.md` |
+| Seedance | **程序从字段拼** | `render` 面板 / `export --protocol seedance` | `seedance-prompt.md` |
+| Agnes | **程序从分镜段拼** | `segment.agnesPrompt`（webapp ⑦ 内联生成）/ `frames/*/agnes-prompt.json` | 本文 |
+
+H3 与 Seedance 的完整写法见 `h3-prompt.md` / `seedance-prompt.md`。三者共享的**正文内容规则**（一切一个运镜、动作做得完、台词逐字、声音分层、**每切运动句必须独有防模板化**、不写画风）住在协议无关的 `shot-writing.md`，这里不重复。
+
+## 拼装链路
+
+```
+分镜段（segment + cuts）
+  → build_seedance_markdown(seg, scene)   # 先按 Seedance 结构拼
+  → parse_seedance(md)                    # 再解析
+  → to_agnes_prompt(parsed)               # 转成 Agnes 自然语言
+  = segment.agnesPrompt
+```
+
+实现在 `scripts/convert-to-agnes.py::agnes_prompt_from_segment`，由 `webapp/board.py::_enrich_agnes_prompts` 在 ⑦ 切镜落盘时内联写入 board.json；`frames/<段号>/agnes-prompt.json` 优先复用这份内联结果（`{prompt, refs}` 结构），免去再单独跑转换脚本。
+
+**结论：Agnes 的内容源头就是各切的 `shot`、构图量化字段、`blocking`、`soundscape`、`music` 和剧本台词——和 Seedance 完全同源。** 你只写分镜字段，不写 Agnes 提示词本身。
+
+## 形态：整段一段自然语言，不逐镜换行
+
+跟 H3（每 `[Shot k]` 独立一行）和 Seedance（逐镜量化字段表）不同，Agnes 拼出来是**整段一段中文自然语言**，官方公式的各项内联在一起：
+
+```
+真人电影感，古装仙侠，写实画质，电影级调色，16:9 横画幅，
+<主体身份与位置状态：谁站在哪、面朝哪；其余座位空着，没有其他人>。
+环境音效：<soundscape>
+背景音乐：<music 或 无>
+【景别】；<运镜>；<画面正文：主体动作与状态；焦距/机位/构图等量化字段>。
+```
+
+- 画风层（「真人电影感，古装仙侠，写实画质，电影级调色」）由调用方在提交时附加，不写进 `shot`
+- 台词留在画面正文里；声音分三层（台词在正文、环境声进 `环境音效：`、配乐进 `背景音乐：`）——三层的分法见 `shot-writing.md`
+- 量化字段（焦距/机位/构图/视线落点/焦点/稳定性）内联进画面正文，不单列——字段本身怎么填见 `schema.md`
+
+## C6 防模板化对 Agnes 同样成立
+
+Agnes 提示词由 `shot` 拼出，所以 **C6 的源头规则（`shot-writing.md`「每切运动句必须独有」）已经覆盖它**：各切 `shot` 若复用同一句通用运动模板，拼出来的 Agnes 正文也会是同一句，视频模型照样生成几个几乎一样的画面。
+
+- 验收兜底：`references/carry-checklist.md` 的 C6 条（H3 镜头行 / Seedance 画面行 / **Agnes 由 `shot` 拼出的画面正文**三处同理）。
+- 修复端：改各切的 `shot` 正文（不是改 `agnesPrompt` 本身——那是程序拼的，改了下次 ⑦ 重跑会被覆盖）。改完重跑 22 道门 + 重生成 Agnes 提示词。
+
+## validate 的范围
+
+22 道门**不检查 `agnesPrompt`**：它不在 JSON 契约里被当作分镜师字段，validate 也不逐字对账它。门只管 H3 的对齐指令/切点时刻/台词 `<d>`，以及 Seedance 镜头正文合规。Agnes 的正确性由「`shot` 写对 + 拼装脚本正确」两点保证——这也是为什么 C6 源头规则放在共同层、而不是给 Agnes 单开一门。

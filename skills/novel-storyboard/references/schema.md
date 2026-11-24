@@ -22,6 +22,8 @@
 
 **Seedance 视频提示词不存在 JSON 里**：它由程序从 `shot`、构图量化字段、`blocking`、`soundscape`、`music` 和剧本台词现拼（结构见 `references/seedance-prompt.md`），报告和 `export --protocol seedance` 都用同一个拼法。
 
+**Agnes 视频提示词（第三条线，程序拼）**：`segment.agnesPrompt` 由 webapp 在切镜落盘时内联生成（`convert-to-agnes.py::agnes_prompt_from_segment`），内容源与 Seedance 同源，形态是整段一段中文自然语言（结构见 `references/agnes-prompt.md`）。分镜师不手写它、validate 也不查它；视频生成直接读 `frames/<段号>/agnes-prompt.json`。
+
 ## segment（段）
 
 | 字段 | 类型 | 说明 |

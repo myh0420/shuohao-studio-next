@@ -51,6 +51,7 @@ metadata:
 | 分镜图提示词 + 镜头正文 | 分镜图提示词（`frame`，中文，直呼角色名）给图像模型配合设定图出图；镜头正文（`shot`，中文，通用身份）写这几秒发生什么。景别是枚举，中文景别词必须写进分镜图提示词 |
 | **H3 视频提示词（每段一条）** | MiniMax H3 的 I2VA 结构：固定对齐指令 + integrated_multimodal_description + overall_soundscape + non_diegetic_music。**认领节拍的台词逐字进 `<d>[Chinese] …</d>` 块**——对白、声景、配乐一段提示词全带上 |
 | **Seedance 视频提示词（每段一条，程序拼）** | 跟 H3 并列。由脚本按官方结构拼：参考图声明、段级走位、逐镜量化字段、台词 `{}`、音效 `<>`、配乐 `（）`、编号约束。模型只写每切的 `shot`，不写秒数、编号和图片引用 |
+| **Agnes 视频提示词（第三段线，程序拼）** | 本项目视频生成实际在用。webapp 在切镜落盘时把分镜段内联转成 `segment.agnesPrompt`（整段一段中文自然语言：`画风层 + 主体的位置状态 + 环境音效 + 背景音乐 + 量化字段`），视频生成直接读 `frames/<段号>/agnes-prompt.json`。内容源同 Seedance，分镜师不手写、validate 不查，见 `references/agnes-prompt.md` |
 | 构图量化字段 | 每段 `blocking`（谁在左谁在右、间距），每镜焦距／机位／构图／视线落点／焦点／稳定性——不出分镜图时，它们就是构图的全部来源 |
 | 生成批次单 | 同场景 + 同光照的镜头归一批，共用同一张环境参考图——AI 版的顺场表，脚本自动汇总 |
 | 配音对齐单 | 每句台词对到镜号——TTS 音频贴到哪一段视频，脚本自动汇总 |
@@ -89,16 +90,19 @@ node {baseDir}/scripts/novel-storyboard.mjs seed <script.json> --eps 1-3 --aspec
 
 - `{baseDir}/references/storyboard-pass.md` 和 `{baseDir}/references/schema.md`（读它们，照着做）
 - `{baseDir}/references/emotion-performance.md`（情绪表演写法，可选但推荐）
+- `{baseDir}/references/carry-checklist.md`（承接自查：**可选、默认不阻断**，门之上的导演验收，管镜头之间接不接得上；出分镜图前、交付前对照一遍）
 - 该集的 seedScenes 底稿 + 场景卡（art.json 的锚点与光照提示词）+ 角色卡（cast.json 的形象要点）
 
 流程：**先按剧情单元分段**（每段 9–15 秒、不跨场），**段内切 2–5 秒的分镜**（对话正反打、关键动作插入特写、进场三件套——切镜语法都在 storyboard-pass.md），每切写一条分镜图提示词（中文，直呼角色名）、一段镜头正文 `shot`（中文，通用身份）和六个构图字段；每段写 `blocking`、`soundscape`，有配乐再写 `music`。全部分镜图与下游生成图必须保持顶层 `aspectRatio` 指定的同一画幅。
 
-**每段的镜头正文照 `{baseDir}/references/shot-writing.md` 写**（协议无关：一切一个运镜、动作要做得完、台词逐字、声音分层、不写画风）。发给哪个视频服务，就再套哪份协议语法：MiniMax H3 见 `{baseDir}/references/h3-prompt.md`，Seedance 见 `{baseDir}/references/seedance-prompt.md`。
+**每段的镜头正文照 `{baseDir}/references/shot-writing.md` 写**（协议无关：一切一个运镜、动作要做得完、台词逐字、声音分层、每切运动句必须独有防模板化、不写画风）。发给哪个视频服务，就再套哪份协议语法：MiniMax H3 见 `{baseDir}/references/h3-prompt.md`，Seedance 见 `{baseDir}/references/seedance-prompt.md`，Agnes（程序拼、不用手写）见 `{baseDir}/references/agnes-prompt.md`。三份协议共享的正文规则都在 shot-writing.md 一份里，不各自复述。
 **情绪表演**：每个有人物的切，按 `{baseDir}/references/emotion-performance.md` 把情绪因果和可见微表演写进 `shot` 和 `h3Prompt` 的 `[Shot k]` 段落。不要用情绪标签（sad/angry/scared），用可见的生理细节和动作序列。
 
 **每段写一条 `h3Prompt`**，照 `{baseDir}/references/h3-prompt.md` 写（官方方法论的内化版，**不依赖任何外部 skill**）。官方口径默认英文（`promptLang` 可切中文），**每个镜头独立一行**。要点：首行对齐指令和 `[Shot k]` 切点时刻**由分镜秒数推导，一个字符都不许漂**（validate 逐字对账）；认领台词**逐字**进 `<d>[Chinese] …</d>`；每切的运镜词写进自己那一行；声景与配乐分进后两个字段——**声景也是动作指令，画面改了声景一起改**。
 
 **Seedance 提示词不用写**：`render` 报告的提示词面板和 `export --protocol seedance` 都会从上面这些字段现拼。视觉风格由调用方提交时附加，全局约束用 `--constraints <文件>` 给。
+
+**Agnes 提示词也不用写**：webapp 在切镜落盘时把分镜段内联转成 `segment.agnesPrompt`（报告第三页签可见），视频生成读 `frames/<段号>/agnes-prompt.json`。它和 Seedance 内容同源，C6 防模板化靠共同层 `shot-writing.md` 的「每切运动句必须独有」从源头保证——改各切的 `shot`，别直接改拼出来的 Agnes 提示词（下次落盘会覆盖）。形态与拼装链见 `references/agnes-prompt.md`。
 
 切完把 `seedScenes` 删掉。
 

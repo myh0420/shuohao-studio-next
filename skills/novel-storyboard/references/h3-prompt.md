@@ -31,7 +31,7 @@ non_diegetic_music: 1–3 句英文写配器与速度（角色听不见、只有
 
 ## 运镜词按语言
 
-内容规则（一切一个运镜、写成动作句）见 `shot-writing.md`。H3 特有的是**词的语言**：英文模式用官方词（static shot / push in / tracking shot……），中文模式用词表的中文词（固定/推/拉/跟拍……）——门按 `promptLang` 检查，且**必须落在自己那一行里**。
+内容规则（一切一个运镜、写成动作句、**每切运动句必须独有防模板化**）见 `shot-writing.md`，那份对 H3 和 Seedance 同样成立。H3 特有的是**词的语言**：英文模式用官方词（static shot / push in / tracking shot……），中文模式用词表的中文词（固定/推/拉/跟拍……）——门按 `promptLang` 检查，且**必须落在自己那一行里**。
 
 ## 说话人与台词
 
