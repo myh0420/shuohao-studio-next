@@ -251,6 +251,29 @@ def _llm_spec_chain(cfg=None):
     return specs
 
 
+def _warn_reroute(sp, headers):
+    """网关把请求静默换给了别的模型时留一条痕。
+
+    8797 在「指定模型失败后 fallback」时会给响应头
+    X-Enhanced-Route-Changed: true / -Resolved-Model / -Reason。
+    响应是 200 且通常可用，但格式契约未必一致（实例：agnes 30s 超时被换到
+    modelscope 的判分模型，拿回一篇小说续写当大纲）。不记这条，排查时只会看到
+    「JSON 无法解析」，完全不知道换了模型。
+    """
+    try:
+        if headers is None:
+            return
+        changed = str(headers.get("X-Enhanced-Route-Changed") or "").strip().lower()
+        if changed not in ("true", "1"):
+            return
+        resolved = headers.get("X-Enhanced-Route-Resolved-Model") or "?"
+        reason = headers.get("X-Enhanced-Route-Reason") or "?"
+        sys.stderr.write("[llm:%s] 注意: 请求的 %s 被网关改路由 -> %s（原因 %s）\n"
+                         % (sp.get("name"), sp.get("model_id"), resolved, reason))
+    except Exception:
+        pass
+
+
 def _llm_chat(prompt, cfg, spec, max_tokens=8192, temperature=0.7, tries=3):
     """统一的 LLM 对话调用：大纲 / 剧本 / 角色设定 / 补拍裁剪全部走这里。
 
@@ -314,10 +337,15 @@ def _llm_chat(prompt, cfg, spec, max_tokens=8192, temperature=0.7, tries=3):
                     last_err = "总预算 %ds 已耗尽" % total_budget
                     break
                 api_key = sp["pool"].pick()
+                _hdrs = {"Authorization": "Bearer " + api_key,
+                         "Content-Type": "application/json"}
+                # 重试必须绕过网关缓存：命中缓存时 3 次重试拿到的是字节级相同的同一份
+                # 响应，看起来像"模型稳定地给错"，实际一次都没重新请求。
+                # 本地 8797 识别 X-EG-NoCache 后跳过读/写缓存；其它上游忽略该头。
+                if attempt > 0:
+                    _hdrs["X-EG-NoCache"] = "1"
                 req = urllib.request.Request(
-                    _url, data=_payload,
-                    headers={"Authorization": "Bearer " + api_key, "Content-Type": "application/json"},
-                    method="POST",
+                    _url, data=_payload, headers=_hdrs, method="POST",
                 )
                 try:
                     proxy = effective_proxy(cfg)
@@ -325,9 +353,11 @@ def _llm_chat(prompt, cfg, spec, max_tokens=8192, temperature=0.7, tries=3):
                         opener = urllib.request.build_opener(
                             urllib.request.ProxyHandler({"http": proxy, "https": proxy}))
                         with opener.open(req, timeout=timeout) as resp:
+                            _warn_reroute(sp, getattr(resp, "headers", None))
                             body = resp.read().decode("utf-8")
                     else:
                         with urllib.request.urlopen(req, timeout=timeout) as resp:
+                            _warn_reroute(sp, getattr(resp, "headers", None))
                             body = resp.read().decode("utf-8")
                     # P1：成功即清零该 key 的失败计数 / 冷却（网络抖动不误伤）
                     # hasattr 防御：外部塞进来的旧 spec 可能用无 note_* 的 pool。

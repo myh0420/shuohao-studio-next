@@ -34,6 +34,10 @@ def check(label, cond, detail=""):
 
 def main():
     server = SERVER.read_text(encoding="utf-8")
+    # handler 在 P7 拆分后落在 handlers_jobs.py；写回校验的 AST 断言要看那份源码。
+    # 路由表仍在 server.py（所以上面的路由断言继续扫 server）。
+    hj = SERVER.parent / "handlers_jobs.py"
+    server_handlers = hj.read_text(encoding="utf-8") if hj.exists() else server
     pipeline = PIPELINE.read_text(encoding="utf-8")
     staging = STAGING.read_text(encoding="utf-8")
     wizard = WIZARD.read_text(encoding="utf-8")
@@ -55,11 +59,11 @@ def main():
     # ② 写回 API：路由 + handler + 安全校验
     check("POST 路由注册 /api/staging/save",
           re.search(r"\(\s*'exact'\s*,\s*'/api/staging/save'\s*,\s*'_h_post_staging_save'\s*\)", server) is not None)
-    save_fn = next((n for n in ast.walk(tree)
+    save_fn = next((n for n in ast.walk(ast.parse(server_handlers, filename=str(hj)))
                     if isinstance(n, ast.FunctionDef) and n.name == "_h_post_staging_save"), None)
     check("_h_post_staging_save handler 存在", save_fn is not None)
     if save_fn:
-        seg = ast.get_source_segment(server, save_fn) or ""
+        seg = ast.get_source_segment(server_handlers, save_fn) or ""
         check("写回校验 .. 越权", ".." in seg and "非法路径" in seg)
         check("写回校验 _is_within", "_is_within" in seg)
         check("写回用 os.replace 原子替换（不先删）", "os.replace" in seg)

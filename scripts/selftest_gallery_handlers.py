@@ -10,6 +10,9 @@ import sys
 from pathlib import Path
 
 SERVER = Path(__file__).resolve().parents[1] / "webapp" / "server.py"
+# handler 已按 P7 拆到 handlers_*.py，只扫 server.py 会「全都不存在」而假红。
+# 扫整个 webapp 目录，既覆盖原位置也覆盖拆分后的位置。
+WEBAPP = SERVER.parent
 GALLERY = (
     "_h_get_job_keyframes",
     "_h_get_job_characters",
@@ -34,13 +37,16 @@ def _names(node, ctx_type):
 
 
 def main():
-    src = SERVER.read_text(encoding="utf-8")
-    tree = ast.parse(src, filename=str(SERVER))
     handlers = {}
-    for node in ast.walk(tree):
-        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)) and (
-                node.name.startswith("_h_get_job_") or node.name == "_h_get_char_description"):
-            handlers[node.name] = node
+    src_by_name = {}
+    for py in sorted(WEBAPP.glob("*.py")):
+        src = py.read_text(encoding="utf-8")
+        tree = ast.parse(src, filename=str(py))
+        for node in ast.walk(tree):
+            if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)) and (
+                    node.name.startswith("_h_get_job_") or node.name == "_h_get_char_description"):
+                handlers[node.name] = node
+                src_by_name[node.name] = src
 
     for name in GALLERY:
         check(f"{name} 存在", name in handlers)
@@ -64,14 +70,14 @@ def main():
 
     ch = handlers.get("_h_get_job_characters")
     if ch:
-        seg = ast.get_source_segment(src, ch) or ""
+        seg = ast.get_source_segment(src_by_name["_h_get_job_characters"], ch) or ""
         check("_h_get_job_characters 显式含 ctx.m", "ctx.m" in seg)
 
     # 角色名含中文，前端 encodeURIComponent 后放进 URL path；description handler
     # 必须 unquote 才能匹配 asset.json。曾漏解码 → 404 → 前端静默跳过改描述弹窗。
     desc = handlers.get("_h_get_char_description")
     if desc:
-        seg = ast.get_source_segment(src, desc) or ""
+        seg = ast.get_source_segment(src_by_name["_h_get_char_description"], desc) or ""
         check("_h_get_char_description 对路径参数 unquote", "unquote" in seg,
               "漏 unquote → 中文角色名 404 → 改描述弹窗弹不出")
     else:

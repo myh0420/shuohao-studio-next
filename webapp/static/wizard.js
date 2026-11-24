@@ -219,22 +219,45 @@ function _renderRunStepActions(job) {
     </div>`;
 }
 
-async function _wizRefreshStepDots() {
-  if (!_wizCtx || !_wizCtx.outputRel) return;
+// 产出目录的统一比较口径（Windows 上是反斜杠，还可能有尾斜杠）
+function _normOut(p) { return String(p || '').replace(/\\/g, '/').replace(/\/+$/, ''); }
+
+// 合并「同一 run 目录下所有任务」的步骤，并给每一步打上来源戳（_jid / _at）。
+// ★ 为什么必须带戳：向导每次单步重跑都会新建一条任务记录，老记录不会消失。
+//   入口若只按「任一失败即失败」汇总，历史上任何一次失败都会把节点永久钉在 ✗ 上
+//   （实测：①大纲 一次「沿用」形态不合格失败后，后续每一步都重跑成功，节点仍显示 ✗）。
+//   带上来源后 _wizStatusOf 可以「以最近一次真正跑过该步骤的任务为准」。
+async function _fetchRunSteps() {
+  if (!_wizCtx || !_wizCtx.outputRel) return [];
+  const want = _normOut(_wizCtx.outputRel);
   let merged = [];
-  const norm = p => String(p || '').replace(/\\/g, '/').replace(/\/+$/, '');
-  const want = norm(_wizCtx.outputRel);
   try {
     const res = await fetch(API + '/api/jobs?with_steps=1');
     const jobs = await res.json();
-    (jobs || []).filter(j => norm(j.output) === want).forEach(j => {
+    (jobs || []).filter(j => _normOut(j.output) === want).forEach(j => {
+      // 已结束的任务里可能残留 running 步骤（取消/崩溃时没来得及收尾）→ 降级为 cancelled，
+      // 否则完成度会永远停在「运行中」。
       const live = j.status === 'running';
-      (j.steps || []).forEach(s => merged.push((!live && s.status === 'running') ? { name: s.name, status: 'cancelled' } : s));
+      const at = j.started_at || j.finished_at || '';
+      (j.steps || []).forEach(s => merged.push(Object.assign(
+        {},
+        (!live && s.status === 'running') ? { name: s.name, status: 'cancelled' } : s,
+        { _jid: j.id || '', _at: at })));
     });
-  } catch (_) {}
+  } catch (_) { /* 网络抖动：下面退回当前任务自身的步骤，取不到就保留旧点 */ }
   if (!merged.length) {
-    try { const r = await fetch(API + '/api/job/' + _wizCtx.jid); const j = await r.json(); merged = j.steps || []; } catch (_) {}
+    try {
+      const r = await fetch(API + '/api/job/' + _wizCtx.jid);
+      const j = await r.json();
+      merged = (j.steps || []).map(s => Object.assign({}, s, { _jid: j.id || '', _at: j.started_at || '' }));
+    } catch (_) {}
   }
+  return merged;
+}
+
+async function _wizRefreshStepDots() {
+  if (!_wizCtx || !_wizCtx.outputRel) return;
+  const merged = await _fetchRunSteps();
   STEP_NODES.forEach(st => {
     const html = _wizDotHtml(_wizStatusOf(merged, st));
     const el = document.getElementById('wizDot-' + st.key);
@@ -271,14 +294,40 @@ let _wizCtx = null;      // { jid, outputRel }
 let _wizTimer = null;    // 阶段任务轮询定时器
 let _wizStageJob = null; // 当前正在盯的阶段任务 id
 
+// 单条任务内、某个节点的状态（不再跨任务混合）
+function _wizGroupStatus(steps) {
+  if (!steps || !steps.length) return 'pending';
+  if (steps.some(s => s.status === 'running')) return 'running';
+  if (steps.some(s => s.status === 'fail' || s.status === 'error' || s.status === 'timeout')) return 'fail';
+  if (steps.some(s => s.status === 'ok' || s.status === 'warn')) return 'done';
+  if (steps.every(s => s.status === 'skip')) return 'skip';
+  return 'pending';
+}
+
+// 节点状态 = 「最近一次真正跑过该节点的任务」的结果。
+// 先把合并后的步骤按来源任务分组，按任务开始时间从新到旧找：第一条「真跑过」的记录说了算。
+// 阶段跳过 / 只留了 cancelled 记录的旧任务不算「跑过」，继续往更早的任务回看——
+// 否则「重跑本步」成功后，节点会被历史失败记录或本次 skip 卡在 ✗ / 灰色上。
 function _wizStatusOf(steps, stage) {
   const hits = (steps || []).filter(stage.match);
   if (!hits.length) return 'pending';
-  if (hits.some(s => s.status === 'running')) return 'running';
-  if (hits.some(s => s.status === 'fail' || s.status === 'error' || s.status === 'timeout')) return 'fail';
-  if (hits.some(s => s.status === 'ok' || s.status === 'warn')) return 'done';
-  if (hits.every(s => s.status === 'skip')) return 'skip';
-  return 'pending';
+  const groups = new Map();
+  hits.forEach(s => {
+    const k = s._jid || '__self__';
+    if (!groups.has(k)) groups.set(k, { at: s._at || '', steps: [] });
+    const g = groups.get(k);
+    g.steps.push(s);
+    if ((s._at || '') > g.at) g.at = s._at || '';
+  });
+  const ordered = Array.from(groups.values()).sort((a, b) => (a.at < b.at ? 1 : a.at > b.at ? -1 : 0));
+  let firstSkip = null;
+  for (const g of ordered) {
+    const st = _wizGroupStatus(g.steps);
+    if (st === 'skip') { if (!firstSkip) firstSkip = 'skip'; continue; }
+    if (st === 'pending') continue;
+    return st;
+  }
+  return firstSkip || (ordered.length ? _wizGroupStatus(ordered[0].steps) : 'pending');
 }
 
 function _wizDotHtml(status) {
@@ -310,29 +359,7 @@ function _wizRenderCards() {
 // 所以把「同一 run 目录的所有任务」的步骤合并起来判断，才能反映真实进度。
 async function _wizRefreshDots() {
   if (!_wizCtx || !_wizCtx.outputRel) return;
-  let merged = [];
-  const norm = p => String(p || '').replace(/\\/g, '/').replace(/\/+$/, '');
-  const want = norm(_wizCtx.outputRel);
-  try {
-    const res = await fetch(API + '/api/jobs?with_steps=1');
-    const jobs = await res.json();
-    (jobs || []).filter(j => norm(j.output) === want)
-      .forEach(j => {
-        // 已结束的任务里可能残留 running 步骤（取消/崩溃时没来得及收尾）→ 降级为 cancelled，
-        // 否则完成度会永远停在「运行中」。
-        const live = j.status === 'running';
-        (j.steps || []).forEach(s => merged.push(
-          (!live && s.status === 'running') ? { name: s.name, status: 'cancelled' } : s));
-      });
-  } catch (_) { /* 网络抖动就保留旧点 */ }
-  if (!merged.length) {
-    // 老任务没 steps 时退回当前任务自身的步骤
-    try {
-      const r = await fetch(API + '/api/job/' + _wizCtx.jid);
-      const j = await r.json();
-      merged = j.steps || [];
-    } catch (_) {}
-  }
+  const merged = await _fetchRunSteps();
   WIZ_STAGES.forEach(st => {
     const el = document.getElementById('wizDot-' + st.key);
     if (el) el.innerHTML = _wizDotHtml(_wizStatusOf(merged, st));

@@ -127,7 +127,18 @@ def main():
     check("_mirror_job_json 接住 SystemExit", ok, why)
     ok, why = has_except_systemexit(srv, "_watchdog_loop")
     check("_watchdog_loop 接住 SystemExit（看门狗死了就没人收尾）", ok, why)
-    ok, why = has_except_systemexit(srv, "run_job")
+    # run_job（worker）在 P7 Handler 拆分后落到 handlers_jobs.py；
+    # 只扫 server.py 会「找不到函数」而假红 —— 这里两处都查，定位与守卫意图不变。
+    ok, why = False, "server.py / handlers_jobs.py 均未找到 run_job"
+    for _f in ("server.py", "handlers_jobs.py"):
+        _p = WEBAPP / _f
+        if not _p.exists():
+            continue
+        _ok, _why = has_except_systemexit(read(_p), "run_job")
+        if _ok:
+            ok, why = True, _f + ": " + _why
+            break
+        why = _f + ": " + _why
     check("run_job（worker）接住 SystemExit", ok, why)
 
     # ── [4] 运行期模块不得再有裸 unlink ──────────────────────────────
