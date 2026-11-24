@@ -924,7 +924,10 @@ const byTier = (characters) =>
   [...characters].sort((a, b) => CHARACTER_TIERS.indexOf(a.tier) - CHARACTER_TIERS.indexOf(b.tier));
 
 export function renderMarkdown(outline, lang) {
-  const { source, params, adaptation: ad, characters, beats, episodes } = outline;
+  const { source, params, adaptation: ad, characters, beats } = outline;
+  // 骨架态大纲可能还没有 episodes（先建骨架、后填分集）；computeAssets 已按空数组兜底，
+  // 两个 renderer 也对齐同一口径，避免报告在流水线中途打开时崩在 episodes.map。
+  const episodes = Array.isArray(outline?.episodes) ? outline.episodes : [];
   const t = tOf(lang ?? outline?.lang);
   const assets = computeAssets(outline);
   const gates = gateReport(outline);
@@ -1133,7 +1136,9 @@ const htable = (cols, rows) =>
 <tbody>${rows.map((r) => `<tr>${r.map((c) => `<td>${c}</td>`).join('')}</tr>`).join('\n')}</tbody></table>`;
 
 export function renderHtml(outline, lang) {
-  const { source, params, adaptation: ad, characters, beats, episodes } = outline;
+  const { source, params, adaptation: ad, characters, beats } = outline;
+  // 同 renderMarkdown：骨架态还没有 episodes 时按空数组渲染，报告不中断。
+  const episodes = Array.isArray(outline?.episodes) ? outline.episodes : [];
   const t = tOf(lang ?? outline?.lang);
   const assets = computeAssets(outline);
   const gates = gateReport(outline);

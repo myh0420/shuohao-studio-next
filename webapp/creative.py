@@ -240,6 +240,48 @@ def _fix_orphan_characters(outline):
     return added, dropped
 
 
+def _outline_gen_shape_error(outline, expected_n):
+    """LLM 生成的大纲落盘前的确定性形态校验；返回 None=合格，否则返回不合格原因。
+
+    只查「缺了会让下游崩或静默降级」的硬结构，不碰创作内容：
+    - params.episodes 必须等于本次要求的集数（下游按它算时长/分集）
+    - episodes 必须是长度=expected_n 的数组
+    - 每集必须带 ep/synopsis/hook/suspense/sceneIds/characterIds
+      （report renderer 直接 e.sceneIds.map / e.characterIds.map，缺了就崩）
+
+    实战（run-1795507923-17ec6f00）：AGNES 只返回骨架（characters/scenes/beats，
+    没有 episodes），旧逻辑「JSON 能解析就算成功」把它标成 ✓①大纲，①校验 5 项未过
+    仅告警不阻断，一路带到 ⑧报告才崩在 episodes.map。校验前移后，这种返回直接
+    计入 3 次重试；仍不合格则报错而非静默成功。
+
+    必须放在 _drop_orphan_scenes 等修门函数**之前**：那些函数靠 episodes 统计引用，
+    episodes 缺失时会把 scenes/characters 几乎删空，先修门等于先毁数据。
+    """
+    if not isinstance(outline, dict):
+        return "顶层不是对象"
+    params = outline.get("params")
+    got_n = params.get("episodes") if isinstance(params, dict) else None
+    if got_n != expected_n:
+        return f"params.episodes={got_n!r} 与要求的 {expected_n} 不符"
+    eps = outline.get("episodes")
+    if not isinstance(eps, list):
+        return "缺 episodes 数组"
+    if len(eps) != expected_n:
+        return f"episodes 长度 {len(eps)} != {expected_n}"
+    for i, ep in enumerate(eps, 1):
+        if not isinstance(ep, dict):
+            return f"第 {i} 集不是对象"
+        if not isinstance(ep.get("ep"), int):
+            return f"第 {i} 集缺合法 ep"
+        for k in ("synopsis", "hook", "suspense"):
+            if not isinstance(ep.get(k), str):
+                return f"第 {i} 集缺 {k}"
+        for k in ("sceneIds", "characterIds"):
+            if not isinstance(ep.get(k), list):
+                return f"第 {i} 集缺 {k}"
+    return None
+
+
 def _generate_outline_agnes(novel_text, cfg, outline_file, spec=None):
     """用 LLM（模型配置里的「对话模型」）从小说原文生成 outline.json。"""
     episodes_n = int(cfg.get("default_episodes", 5) or 5)
@@ -320,7 +362,10 @@ def _generate_outline_agnes(novel_text, cfg, outline_file, spec=None):
             if not isinstance(content, str):
                 content = str(content or "")
             outline = _repair_json(content)
-            if outline is None:
+            # 形态校验必须在修门函数之前：episodes 缺失时 _drop_orphan_scenes 会把
+            # 所有场景当空转删掉（对称：角色/道具同理），先修门等于先毁数据。
+            _shape_err = _outline_gen_shape_error(outline, episodes_n) if outline is not None else None
+            if outline is None or _shape_err:
                 # 保留完整原始响应供排查（只写模型输出，不含任何 key/凭据）
                 # ——报错里只有前 120 字符，过去多次无法判断是截断还是标点写歪。
                 _hint = ""
@@ -330,7 +375,8 @@ def _generate_outline_agnes(novel_text, cfg, outline_file, spec=None):
                     _hint = "；完整响应见 outline/%s" % _dbg.name
                 except Exception:
                     pass
-                last_err = f"LLM 返回的 JSON 无法解析（原始内容前120字符: {content[:120]}）{_hint}"
+                last_err = (f"LLM 返回的大纲形态不合格：{_shape_err}" if outline is not None
+                            else f"LLM 返回的 JSON 无法解析（原始内容前120字符: {content[:120]}）") + _hint
             else:
                 # 确定性修门：删掉 LLM 多列却没排进任何一集的空转场景，
                 # 免得 ①大纲校验 refs 门挂「场景 Sxx 从未被用到」、③ 又为它白出图。

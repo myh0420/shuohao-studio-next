@@ -558,6 +558,15 @@ ok(!/@import|url\(https?:/.test(html), 'CSS 不拉外部资源');
 // 反向验证：检测正则本身要抓得到东西
 ok(/<script\s+src=/.test('<script src="x.js">'), '外部脚本检测正则有效');
 
+// 骨架态：流水线中途（①大纲只建了骨架、episodes 尚未生成）打开报告不能崩在 episodes.map
+{
+  const skeleton = clone();
+  delete skeleton.episodes;
+  ok(renderHtml(skeleton).startsWith('<!doctype html>'), '骨架态无 episodes 时 HTML 仍完整渲染');
+  ok(renderMarkdown(skeleton).includes('#'), '骨架态无 episodes 时 Markdown 仍正常导出');
+  ok(renderHtml({ ...skeleton, episodes: null }).startsWith('<!doctype html>'), 'episodes 为 null 也按空数组兜底');
+}
+
 eq((html.match(/class="ep" /g) || []).length, 6, '6 张分集卡');
 
 // KPI 带：六张统计卡
