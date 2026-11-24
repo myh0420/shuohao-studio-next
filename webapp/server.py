@@ -2290,9 +2290,6 @@ class Handler(BaseHTTPRequestHandler):
 # ── 主函数 ──────────────────────────────────────────
 
 def main():
-    # P7: 在主函数启动前注入 mixin（此时 server 模块已完全加载）
-    _inject_handler_mixins()
-
     import argparse
     ap = argparse.ArgumentParser(description='短剧制作流水线 Web 服务器')
     ap.add_argument('--port', type=int, default=8765, help='监听端口（默认 8765）')
@@ -2306,6 +2303,9 @@ def main():
         print("  本进程直接退出，避免误标运行中的任务、双写 jobs.db 或抢占同一产出目录。")
         return
     _load_jobs()
+    # P7: init_runtime 绑定 JOBDB、_load_jobs 装载任务后再注入 mixin，
+    # 保证 mixin 里 `from server import` 拿到的是已初始化的同一套全局。
+    _inject_handler_mixins()
     _start_watchdog()
     # ThreadingHTTPServer：每请求一线程。单线程版里任何慢请求（出图探测、
     # 大目录扫描、管道轮询）都会卡住整个 UI；共享状态已由 jobs_lock 保护。
@@ -2324,7 +2324,22 @@ def main():
 
 # ── P7: 动态注入 Handler mixin 方法（避免循环导入）──────────────────────────────
 def _inject_handler_mixins():
-    """在模块加载完成后，将 mixin 的方法动态注入到 Handler 类。"""
+    """运行时把 mixin 方法注入 Handler 类。
+
+    ⚠ 关键（2026-11-24 回归修复）：mixin 文件顶部是 `from server import jobs, JOBDB …`。
+    用 `python server.py` 直接启动时主模块名是 `__main__`，sys.modules 里没有 `server`，
+    该 import 会把 server.py **二次加载成独立模块**，导致 jobs/JOBDB 等全局出现两套：
+    主程序 _load_jobs() 填的是 __main__ 那套（有任务），mixin 的 _h_* 读的是第二套（空），
+    表现为「任务列表全没了」（数据其实一条没丢，都在 jobs.db）。
+    这里先把当前主模块注册成 `server` 别名，确保 mixin import 拿到同一套全局。
+    """
+    import sys
+    _main_mod = sys.modules.get('__main__')
+    # 仅在以脚本方式启动（__main__ 就是本模块）时注册别名；
+    # 若已被 import 为 server 模块，sys.modules['server'] 已存在且是自身，不动。
+    if 'server' not in sys.modules and _main_mod is not None and getattr(_main_mod, 'Handler', None) is Handler:
+        sys.modules['server'] = _main_mod
+
     from handlers_jobs import Jobs_Mixin
     from handlers_config import Config_Mixin
 
