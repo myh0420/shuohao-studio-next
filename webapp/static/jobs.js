@@ -85,8 +85,14 @@ function pollJob(jid) {
         const _stopBtn = document.getElementById('stopRunBtn');
         if (_stopBtn) _stopBtn.style.display = 'none';
         const btn = document.getElementById('runBtn');
-        btn.disabled = false;
-        btn.textContent = job.status === 'done' ? (_isStep ? '✅ 本步完成' : '✅ 完成')
+        // 步进模式：本步跑完只是暂停等你审阅，正确下一步入口是 runStepActions 里的
+        // 「继续下一步」(nextStep())。这里若把顶部 runBtn 恢复可点，点它会重新提交一个
+        // 全新的项目任务（从头跑①大纲），丢掉当前进度——所以步进 done 仍保持禁用。
+        // 失败/取消则恢复可点，允许用户从头重开。自动模式 done 恢复可点是正常语义（可再建新任务）。
+        const _stepPaused = _isStep && job.status === 'done';
+        btn.disabled = _stepPaused;
+        btn.textContent = job.status === 'done'
+          ? (_isStep ? '✅ 本步完成（点下方「继续下一步」）' : '✅ 完成')
           : job.status === 'cancelled' ? '⏹ 已取消' : '❌ 失败';
         if (job.status === 'cancelled') {
           toast('任务已停止；已完成的产物保留，可在任务列表「🔄 重启」续跑');

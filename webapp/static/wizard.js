@@ -12,6 +12,7 @@ async function submitStepJob() {
   const outlineData = window._outlineData;
   const btn = document.getElementById('runBtn');
   if (btn) { btn.disabled = true; btn.textContent = '⏳ 初始化...'; }
+  let _started = false; // 提交成功后保持按钮禁用，由 pollJob 在任务结束时恢复；仅失败时在这里回滚
   document.getElementById('progressCard').style.display = 'block';
   _resetProgressLog('正在以步进模式提交（先建目录 + ①大纲）...');
   try {
@@ -41,12 +42,17 @@ async function submitStepJob() {
     if (_sb) { _sb.style.display = ''; _sb.disabled = false; _sb.textContent = '⏹ 停止任务'; }
     renderStepStepper(job);
     pollJob(data.id);
+    // 任务已在跑：按钮保持禁用，文案交给 pollJob/updateProgress 维护；这里只兜底设一次。
+    _started = true;
+    if (btn) { btn.disabled = true; btn.textContent = '⏳ 运行中...'; }
     // 详情弹窗若正打开，仍用原有内联面板同步显示
     if (document.getElementById('wizProgressHead')) _wizWatch(data.id, 'project');
   } catch (e) {
     toast('步进启动失败: ' + e.message, 'error');
   } finally {
-    if (btn) { btn.disabled = false; btn.textContent = '🚀 开始制作'; }
+    // 仅启动失败时回滚按钮；成功提交后必须保持禁用，直到 pollJob 收到 done/error/cancelled 才恢复。
+    // 否则任务在跑、按钮却可点，用户再点一次会提交第二个任务。
+    if (!_started && btn) { btn.disabled = false; btn.textContent = '🚀 开始制作'; }
   }
 }
 
