@@ -40,7 +40,11 @@ studio_direct.py —— 十视图「直接生成（自动档）」生成器（�
          [--priority img2img|txtonly] [--attempts N]
       --priority：子模式优先级。img2img=图生图优先（默认，零扰动）；txtonly=纯文本优先。
                   也可由环境变量 TEN_VIEW_DIRECT_PRIORITY 提供（--priority 优先）。
-退出码：0=成功；2=自动档全链未达标（上层据此回退 composite）；1=配置/输入错误。
+  python studio_direct.py <asset.json> --settle [--outfit <id>]
+      只做「异步回调落盘后」的后处理，不重新生成（见 settle_direct）。
+退出码：0=成功（或 settle 已收口）；2=自动档全链未达标（上层据此回退 composite）；
+        3=已提交异步生成（图稍后由网关回调直写，⑥ 的收口步骤等它）；
+        1=配置/输入错误（settle 用它表示「回调还没到」）。
 """
 import os
 import sys
@@ -58,6 +62,31 @@ from PIL import Image, ImageStat, ImageOps
 # 复用「成功逻辑」的规格派生与 profile 解析，保证与 composite 同源数据、同协议分流。
 from studio_tenview_spec import derive_spec, look_layers, _en, _gender_noun, _ethnicity, _strip_smile
 from studio_tenview import _resolve_image_backend, find_confirmed_view, _derive_tenview_refs
+
+# 出图异步兜底（P10 契约）：direct 整卡同样会被网关 202 掉——它一张图也是 8~9 分钟，
+# 比 composite 的每一格都更容易撞上「同步窗口先断」。
+# 配置只从环境变量继承（pipeline → character-refs.mjs → 本脚本 隔着 node，
+# CLI 参数没法逐层透传）；未配置时 configure_async 返回 False，payload 一字不改。
+_PROJ_ROOT_SD = os.path.dirname(os.path.dirname(os.path.dirname(
+    os.path.dirname(os.path.abspath(__file__)))))
+_SCRIPTS_SD = os.path.join(_PROJ_ROOT_SD, 'scripts')
+if _SCRIPTS_SD not in sys.path:
+    sys.path.insert(0, _SCRIPTS_SD)
+try:
+    from provider_gen import (configure_async, async_asset, async_task_id,  # noqa: E402
+                              AsyncSubmitted)
+except Exception:  # pragma: no cover - 极端环境下退化为纯同步
+    def configure_async(*a, **k):
+        return False
+
+    def async_asset(*a, **k):
+        return None
+
+    def async_task_id():
+        return ""
+
+    class AsyncSubmitted(Exception):
+        pass
 
 CANVAS_W, CANVAS_H = 1920, 1080
 
@@ -774,6 +803,13 @@ def _post_raw(prompt, size, ref_path, backend):
     api_base = bk['api_base'].rstrip('/')
     url = api_base + '/' + bk['endpoint'].lstrip('/')
     payload = {"model": bk['model_id'], "prompt": prompt, "n": 1}
+    # 异步契约字段（task_id / sync_callback_url / token / mode）。未启用时返回 {}，
+    # payload 与旧版逐字一致 —— 「网关没升级」时的行为 100% 不变。
+    try:
+        from provider_gen import _async_payload_fields
+        payload.update(_async_payload_fields())
+    except Exception:
+        pass
     headers = {'Content-Type': 'application/json'}
     if bk.get('api_key'):
         headers['Authorization'] = f"Bearer {bk['api_key']}"
@@ -794,7 +830,17 @@ def _post_raw(prompt, size, ref_path, backend):
                                  headers=headers, method='POST')
     with urllib.request.urlopen(req, timeout=600) as resp:
         raw = resp.read().decode('utf-8')
-    return json.loads(raw)
+    result = json.loads(raw)
+    # 202/queued：网关已受理、图还没出来。抛 AsyncSubmitted 交 run_direct 登记，
+    # 绝不能落到 generate_one 的「响应里没有可用图片」分支去换桶重试（会白烧请求）。
+    try:
+        from provider_gen import _async_check, _gw_base_of
+        _async_check(result, _gw_base_of(url))
+    except AsyncSubmitted:
+        raise
+    except Exception:
+        pass
+    return result
 
 
 def _image_bytes(data, dest):
@@ -884,11 +930,18 @@ def _make_meta(data, tmp_path, src):
             'src': src, 'cost_sec': gw.get('cost_sec')}
 
 
-def generate_one(prompt, ref_path, backend, mode, attempts=3, tmp_dir=None):
+def generate_one(prompt, ref_path, backend, mode, attempts=3, tmp_dir=None,
+                 async_id_base='', async_dest=''):
     """跑一个子模式（含换桶）。返回 (ok, 达标图路径, 元信息含尝试次数/宽度/via, 全部问题)。
 
     - mode='img2img'：agnes 系要求宽度 ≥1900（1312 判废换桶）；非 agnes 放宽 ≥1000。
     - mode='txtonly'：要求宽度 ≥1000（用户实测 1312 即合格品，不换桶判废）。
+
+    异步（P10）：async_id_base 非空时，**每次换桶尝试都登记一个独立的 asset_id**。
+    原因：契约规定「同 task_id + 参数不同 → 409」，而换桶靠的就是 prompt 前缀空白差异；
+    若整轮共用一个 task_id，第一轮已被网关判为「已完成/参数不同」后，后面几桶全废，
+    1900 宽度的救回机制就没了。独立 id = 每次都像一张新图，互不干扰。
+    202 由 _post_raw 抛 AsyncSubmitted，这里**原样上抛**（不 catch），由 run_direct 收口。
     """
     tmp_dir = tmp_dir or os.path.dirname(ref_path or '.') or '.'
     os.makedirs(tmp_dir, exist_ok=True)
@@ -898,8 +951,12 @@ def generate_one(prompt, ref_path, backend, mode, attempts=3, tmp_dir=None):
     for i, variant in enumerate(bucket_variants(prompt, n_variants)):
         tried += 1
         payload_ref = ref_path if mode == 'img2img' else None
+        if async_id_base:
+            async_asset('%s-%s%d' % (async_id_base, mode, i + 1), '十视图', async_dest)
         try:
             data = _post_raw(variant, f"{CANVAS_W}x{CANVAS_H}", payload_ref, backend)
+        except AsyncSubmitted:
+            raise              # 202 不是失败：直接上抛，别记 problems、别换桶
         except Exception as e:
             last_problems = [f"请求失败：{type(e).__name__}: {str(e)[:120]}"]
             continue
@@ -1021,6 +1078,13 @@ def run_direct(asset_path, force=False, profile=None, outfit=None, attempts=3,
     t0 = time.time()
     records = []
 
+    # 异步兜底（P10）：配置全从环境变量来，与 composite/关键帧同一套回调服务。
+    # 未配置 → 返回 False → 请求体一字不改，行为与旧版完全一致。
+    _async_on = configure_async()
+    if _async_on:
+        print("  异步兜底已启用（同步窗口内拿不到就由网关回调落盘，task_id=%s@<角色>-<子模式><桶>)"
+              % (os.environ.get('SHUOHAO_IMG_RUN_ID') or '?',), flush=True)
+
     # 按 priority 决定的顺序，依次尝试两个子模式；任一达标即重采样落盘并返回 0。
     # 图生图 / 纯文本各自的门、换桶、重采样、meta 记录逻辑保持与历史版本逐字一致，
     # 只把「序号 / 标签 / 记录 / 成功返回」按实际顺序参数化。
@@ -1037,8 +1101,24 @@ def run_direct(asset_path, force=False, profile=None, outfit=None, attempts=3,
         _head = ('带定妆图' if mode == 'img2img'
                  else '不传图，CHARACTER SOURCE 动态生成')
         print(f"{label} {_mode_cn[mode]}（{_head}，prompt {len(prompt)} 字符）", flush=True)
-        ok, tmp, meta, probs = generate_one(prompt, ref, backend, mode,
-                                            attempts=attempts, tmp_dir=asset_dir)
+        try:
+            ok, tmp, meta, probs = generate_one(
+                prompt, ref, backend, mode, attempts=attempts, tmp_dir=asset_dir,
+                async_id_base=(char_name if _async_on else ''),
+                async_dest=os.path.abspath(out1))
+        except AsyncSubmitted as a:
+            # 网关 202：整卡已在队列里，图稍后由回调**直接写** ten-view.v1.png。
+            # 关键取舍：这里**不能**转下一个子模式（图生图 202 后再跑纯文本 = 白烧一张整卡，
+            # 而且两张图会抢同一个 dest），也不能报失败（不是失败）。直接返回退出码 3，
+            # 由 character-refs.mjs 原样上报、⑥ 的收口逻辑等回调落地。
+            _record_async(a)
+            records.append({'mode': mode, 'ok': False, 'async': True,
+                            'task_id': a.task_id, 'eta': a.eta, 'poll_url': a.poll_url,
+                            'problems': ['已提交异步生成，等待网关回调落盘']})
+            _write_meta(meta_path, f'async→{mode}', records, char_name, priority=priority)
+            print(f"⏳ {_mode_cn[mode]}已提交异步生成（task_id={a.task_id}, eta={a.eta}s）"
+                  f"→ 回调直写 {out1}，本步不等了（收口见 ⑥ 异步等待）", flush=True)
+            return 3
         records.append({'mode': mode, 'ok': ok, **meta, 'problems': probs})
         if ok:
             resample_to_canvas(tmp)
@@ -1072,6 +1152,82 @@ def run_direct(asset_path, force=False, profile=None, outfit=None, attempts=3,
     return 2
 
 
+def _record_async(err):
+    """把已提交的异步任务落一条 `.img-async/<task_id>.json`（含 kind/dest/poll_url）。
+
+    记录是 ⑥ 收口与 8765 回调的共同事实源：`dest` 决定回调写哪、`status` 决定还要不要等。
+    写入失败不影响主流程（最多丢一条记录，图仍会落到 dest，只是没人等）。
+    """
+    try:
+        from provider_gen import _async_record_submitted
+        return _async_record_submitted(err)
+    except Exception as e:
+        print(f"（异步记录落盘失败，不影响出图）: {e}", flush=True)
+        return None
+
+
+def settle_direct(asset_path, outfit=None):
+    """异步回调把整卡写进 ten-view.v1.png **之后**的后处理。返回 0/1/2。
+
+    为什么必须有这一步：direct 整卡只有一张，回调端只做「把 png 写到 dest」，
+    缺少同步路径里成功后做的四件事 —— ① 重采样到精确 1920×1080（validate_ten_view
+    尺寸门硬要求）② 写 ten-view-studio.v1.png 副本 ③ 写 ten-view-direct.json
+    ④ 派生 ten-view-face / ten-view-full 参考图并登记进 asset.json。
+
+    为什么不能靠重跑 gen-direct 来补：studio_direct **恒重出整卡**（不认已有文件，
+    没有 composite 那种「已有格 skip」语义），重跑等于再烧 1~3 次出图请求。
+
+    退出码：0=已收口；1=回调还没到（文件不存在，不是错误）；2=落了但图不可用（空白/过小）。
+    """
+    asset_path = os.path.abspath(asset_path)
+    if not os.path.exists(asset_path):
+        print(f"ERR: 找不到 asset.json: {asset_path}")
+        return 1
+    with open(asset_path, 'r', encoding='utf-8') as f:
+        asset = json.load(f)
+    oid = outfit or next(iter(asset.get('outfits', {}) or {'default': 1}), 'default')
+    asset_dir = os.path.join(os.path.dirname(asset_path), oid)
+    p1 = os.path.join(asset_dir, 'ten-view.v1.png')
+    p2 = os.path.join(asset_dir, 'ten-view-studio.v1.png')
+    if not os.path.exists(p1):
+        print(f"settle: 回调还没落盘（{p1} 不存在），本次不收口", flush=True)
+        return 1
+    char_name = asset.get('name', os.path.basename(os.path.dirname(asset_path)))
+
+    # ① 尺寸门：回调写的是网关原始尺寸（1312×736 / 1920×1088 …），必须压成精确 1920×1080
+    try:
+        w, h = Image.open(p1).size
+    except Exception as e:
+        print(f"settle: 打不开落盘图（{e}），判不可用", flush=True)
+        return 2
+    if (w, h) != (CANVAS_W, CANVAS_H):
+        try:
+            resample_to_canvas(p1)
+            print(f"  settle: 重采样 {w}×{h} → {CANVAS_W}×{CANVAS_H}", flush=True)
+        except Exception as e:
+            print(f"  settle: 重采样失败（保留原图，下游尺寸门会报）: {e}", flush=True)
+    if _blank(p1):
+        print("settle: 落盘整卡近纯色（空白/生成失败），判不可用", flush=True)
+        return 2
+
+    # ② 副本 ③ meta ④ 派生参考图 —— 与同步成功路径逐字一致，保证下游零差异
+    try:
+        buf = Path(p1).read_bytes()
+        Path(p2).write_bytes(buf)
+    except Exception as e:
+        print(f"  settle: 写副本 ten-view-studio.v1.png 失败（不影响主图）: {e}", flush=True)
+    _write_meta(os.path.join(asset_dir, 'ten-view-direct.json'), 'async-landed',
+                [{'mode': 'async', 'ok': True, 'width': CANVAS_W, 'height': CANVAS_H,
+                  'problems': []}], char_name,
+                priority=os.environ.get('TEN_VIEW_DIRECT_PRIORITY'))
+    try:
+        _derive_tenview_refs(asset_dir, asset_path)
+    except Exception as e:
+        print(f"  settle: 派生参考图失败（关键帧会回落 classic）: {e}", flush=True)
+    print(f"✓ 异步整卡已收口 → {p1}", flush=True)
+    return 0
+
+
 def _write_meta(meta_path, final_mode, records, char_name, priority=None):
     try:
         Path(meta_path).write_text(json.dumps({
@@ -1093,7 +1249,12 @@ def main():
     ap.add_argument('--priority', default=None,
                     help='子模式优先级 img2img(默认,图生图优先) / txtonly(纯文本优先)；'
                          '也可由环境变量 TEN_VIEW_DIRECT_PRIORITY 提供')
+    ap.add_argument('--settle', action='store_true',
+                    help='只做「异步回调落盘后」的后处理（重采样 1920×1080 / 副本 / meta / '
+                         '派生参考图），不重新生成任何图')
     args = ap.parse_args()
+    if args.settle:
+        raise SystemExit(settle_direct(args.asset, outfit=args.outfit))
     rc = run_direct(args.asset, force=args.force, profile=args.profile,
                     outfit=args.outfit, attempts=args.attempts, priority=args.priority)
     raise SystemExit(rc)

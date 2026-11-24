@@ -124,6 +124,32 @@
 **信号**：配方字段丢失 / 镜头复用错图 / 连排判断错位 / 修复改到不该改的地方。
 **解法**：白名单重建会丢字段 → 显式透传 `recipe`；`creative[i % n_cr]` 循环复用 → 按 `cuts` 截断；连排门按 **segment 内**连续同 id 判；`fix-recipes` 只碰 `cut.recipe`/`cut.frame`；**卡片正文绝不进 prompt**。索引按 `kind: recipe` 筛、无 `kind` 放行。
 
+### ③b 九张图只落一张 = 同步超时早于网关出图（2026-11-25 起有异步兜底）
+**信号**：网关侧能看到生成了一堆图，run 的 `scene-props/` 只有 S02 一张；③b 步骤 `timeout`（1350s 左右），③c 归位只有 1 张；③b(缺图) 写「无提示词条目：（无，属出图失败）」。
+**根因**：网关单张 8~9 分钟，我方 `_http` 单请求 300s 先断（urllib read timeout），重试 4 次全撞同一张；③b 总预算 `max(600, N×150)` 又小于 N 张的实际耗时 → 子进程被看门狗 kill，只来得及写完当时那张。
+**解法（同步优先 + 异步兜底）**：③b 现在给 `provider_gen.py` 传 `--callback-base/--callback-key/--run-id/--async-dir`；网关回 202 时抛 `AsyncSubmitted`（**不算失败、不切下一个模型**），落 `.img-async/<task_id>.json` 后继续下一张；8765 的 `POST /api/image-callback` 校验 HMAC 后原子写 `scene-props/<asset_id>.png`；`③b异步出图等待` 步骤等全部终态才放行。三处实现必须一致：`webapp/img_cb.py`（task_id/密钥/记录）、`scripts/provider_gen.py`（组包+202）、`webapp/pipeline_steps.py`（收口）。
+**最容易踩的四个点**：
+1. **`AsyncSubmitted` 会被 `_http` 自己的 `except Exception` 吃掉** → 被当成网络抖动重试 4 次后报「HTTP 重试耗尽」。必须在 `_http` 里 `except AsyncSubmitted: raise` 提前接管。
+2. **202 回包的 `id` 不是我们的 task_id**（网关内部的 `img_xxx`）→ 用它当 task_id 回调会路由不到本 run。必须用我方 `run_id@asset_id` 覆盖。
+3. **mixin 注入只复制 `_h_*`，helper 会 AttributeError** → 连接被切断（客户端只见 `RemoteDisconnected`）。`_icb_*` 也必须注入，且**不能用 `@staticmethod`**（`getattr` 取出来是裸函数，挂上去 self 顶掉第一个实参）。
+4. **网关没升级会 400** → 必须「摘字段同请求重试 + 本进程后续走纯同步」，否则这次改造直接把 ③b 弄挂。
+**验证**：`python scripts/selftest_img_async.py`（80 项：编解码/鉴权/幂等/1.6MB 时延/真实子进程三态/收口/真实 HTTP 往返/dest 直写/poll 兜底/⑥ direct 202+settle+收口分流）。
+**关闭开关**：`SHUOHAO_IMG_ASYNC=0`（走纯同步，payload 与旧版一字不差）。
+
+### ⑥ direct 整卡也走异步：三个只属于 direct 的坑（2026-11-25）
+**信号**：`ten_view_mode=direct` 时 `ten-view.v1.png` 迟迟不出现；或出现后尺寸不是 1920×1080 被尺寸门拦；或 ⑥ 步骤明明没报错、`⑥十视图补跑后自检` 却报 error。
+**为什么 direct 不能套用 composite 的收口**：composite 的成卡是**拼贴**出来的，晚到的格子必须重跑一次 `gen-studio` 才进拼贴；direct 是**整卡一张**，回调直接写的就是终态文件，而且 `studio_direct.py` **恒重出整卡**（没有「已有就 skip」语义）—— 重跑等于白烧 1~3 次请求，还会和回调抢写同一个 `dest`。
+**三个坑**：
+1. **202 后不能转下一个子模式**（图生图 202 → 再跑纯文本）。`run_direct` 必须 `except AsyncSubmitted` 提前接管，记记录 + 写 meta + 返回**退出码 3**；`character-refs.mjs` 见 3 只上报不报错、不回退 composite。
+2. **换桶必须换 asset_id**（`<角色>-img2img1/2/3`）。契约规定「同 `task_id` + 参数不同 → 409」，而换桶靠的就是 prompt 前缀空白差异 —— 整轮共用一个 task_id 会让第 2、3 桶全废，1900 宽度救回机制直接失效。
+3. **回调落盘后必须补后处理**：回调只写 png，同步成功路径还做了「重采样 1920×1080 / 写 `ten-view-studio.v1.png` / 写 `ten-view-direct.json` / 派生 `ten-view-face|full`」。少这一步 → 尺寸门报错、关键帧参考图回落。用 `studio_direct.py --settle`（只后处理，不生成；返回 1=回调没到、2=图不可用）。
+**还有一个假告警**：退出码 3 会被 `run(strict=False)` 记成 `warn` → ⑥ 里要按 stdout 的「已提交异步生成」标记纠回 `ok`，否则补跑硬门会误报 error。
+
+### 网关把请求静默改路由 = 200 但不是你点的模型（2026-11-24）
+**信号**：`outline-gen-fail-attempt*.txt` 三次**字节数完全相同**、内容停在 JSON 中间；或返回的是「小说续写」而不是大纲。调用日志里 agnes 超时 → unorouter 429 → pollinations 200。
+**根因**：8797 在指定模型失败后 fallback 到别的上游，仍回 200；我方只看 HTTP 状态就信任内容。响应头 `X-Enhanced-Route-Changed: true` 是唯一线索。
+**解法**：`llm.py` 的 `_warn_reroute()` 在检测到该头时打一行 `请求的 X 被网关改路由 -> Y（原因 Z）`；重试请求带 `X-EG-NoCache: 1` 绕过网关缓存（否则 3 次重试拿的是字节级相同的同一份缓存响应，看起来像「模型稳定地给错」）。**内容完整性校验不能只靠形态门**——形态门只报「缺 episodes」，看不出是截断。
+
 ### 新增「可选挂载门」默认必须关
 **解法**：抽可导出纯函数，优先级 `显式 --no-X > --X/--fix > env > 默认关`；`--fix` 必须打开；生成链**显式传参**不吃 CLI 默认值。**门数断言用相对差值**，别硬编码门数。
 
@@ -159,6 +185,13 @@
 **根因**：`regenAsset` 原先从 `kfGallery/sceneGallery/propGallery` 的 `dataset.jid` + 全局 `currentJobId` 取任务 id，**唯独漏了 `charGallery`**；而 `currentJobId` 只在「提交新任务」时赋值，`showJobDetail` 打开旧/别的任务详情时**不更新**它。于是打开旧任务详情 → 角色画廊 → 重出时 jid 全空 → 前端 `toast` 后直接 `return`，不发请求。
 **解法**：根治——`_regenButton` 渲染时把 `box.dataset.jid` 写进按钮 `data-jid`，`regenAsset` 优先读 `btn.dataset.jid`；`charGallery` 补进兜底链和 `refreshGalleries`（否则重出完成不刷新角色画廊）。**不要让重出依赖全局 currentJobId 或兄弟画廊节点**——按钮自带 jid 才是唯一可靠来源。前端改动 bump 构建号两处即重载，无需重启后端。
 **自测**：`node scripts/selftest_gallery_regen.mjs`（15 项，vm 实调按钮渲染 + 无 currentJobId 场景下的 POST）。
+
+### 步进节点一直显示 ✗，明明已经重跑成功 = 历史失败记录污染节点汇总（2026-11-24）
+**信号**：①大纲 有一次「沿用」形态不合格失败（任务记录只剩 1 步 `①大纲(沿用) fail`），之后「重跑本步」/「按新参数重生成」都成功、弹窗步骤列表全是绿勾，**顶部 12 节点里的「① 大纲」仍是红 ✕**；任务列表里那条旧记录也照样显示 `最新: ①大纲(沿用) ✗ 共 1 步`。
+**根因**：节点圆点按「同一 run 目录下**所有**任务合并的步骤」汇总（向导每次单步重跑都新建一条任务记录，旧记录不删），而 `_wizStatusOf` 的判据是「任一 fail/error/timeout 即 fail」——历次执行被压平成一个集合，**没有时间先后**。于是任何一次历史失败都会把节点永久钉在 ✗ 上，后续成功无法覆盖。
+**解法**：合并时给每步打 `_jid`/`_at`（来源任务 + 开始时间），`_wizStatusOf` 先按来源任务分组，**从新到旧找第一条「真跑过」的记录说了算**（`skip` 与只剩 `cancelled` 的分组不算跑过，继续往更早回看）。抽 `_fetchRunSteps()` 供 6 卡 `_wizRefreshDots` 与 12 节点 `_wizRefreshStepDots` 共用，`_wizGroupStatus` 保留原「单任务内」判定。
+**别踩**：任务卡片上的「最新: … ✗」是**那条旧记录自己的**真实结果（该任务确实失败了），修节点不等于修卡片；不要把卡片也改成合并视角，否则「哪条记录失败了」就再也看不出来。
+**验证**：`node --check static/wizard.js` + 用线上 `/api/jobs?with_steps=1` 数据跑一遍 `_wizStatusOf`（① 大纲 旧口径 `fail` → 新口径 `done`）；纯前端改动，bump `APP_BUILD` 与 `app-build.json` 两处即可，无需重启 8765。
 
 ---
 

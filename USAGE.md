@@ -18,6 +18,9 @@
 | `OPENAI_API_KEY`                                    | character-refs 的 `openai` 引擎 / character-qc 兜底         | 可选                  | —                                                                          |
 | `COMFY_URL` / `COMFY_USER` / `COMFY_PASS`           | ComfyUI 本地出图引擎                                         | 用 `comfyui_local` 时 | `skills/character-refs/references/models.md`                               |
 | `SHUOHAO_MASTER_KEY`                                | 凭据加密主密钥：加密 `webapp/credentials.json` 里的 API key（绝不存明文） | 启用凭据加密时             | 可用 `webapp/master_key.json`（gitignored）替代；见 `server.py` / `encrypt_key.py` |
+| `SHUOHAO_IMG_CB_KEY`                                | ③b 图片异步回调的 HMAC 共享密钥                          | 可选；不设则由 8765 懒创建 `webapp/.jobs/img-callback.key` | 8765 与 `provider_gen.py` 必须读同一份，否则回调 401。见 Step 3b「3b-1 异步兜底」 |
+| `SHUOHAO_IMG_ASYNC`                                 | ③b 异步兜底总开关（`0`/`false`/`no` = 关闭，走纯同步）        | 可选，默认开启                       | 排查同步路径或网关未升级时用；关闭后请求体与旧版一字不差 |
+| `SHUOHAO_WEBAPP_PORT` / `SHUOHAO_WEBAPP_HOST`       | 8765 启动参数回写，供 ③b 拼回调地址（`/api/image-callback`） | 自动注入                            | `server.py` 在 `main()` 里按 `--port/--host` 设置；手工跑流水线时才需要自己设 |
 
 ### 二、路径 / 运行时类
 
@@ -178,6 +181,48 @@ python ../character-refs/scripts/agnes_sceneprops.py \
 - `comfyui_local`：无需 key，ComfyUI 需在界面预加载模型/工作流
 
 **注意**：`art.json` 里的 `image.sheet` 字段会被自动回填，分镜报告可以直接引用这些图。
+
+#### 3b-1 异步兜底（2026-11-25）：同步优先 + 网关回调
+
+单张图 8~9 分钟时，纯同步链会两头吃亏：我方单请求 300s 先断开、③b 总预算又在第 2 张就被看门狗 kill，结果是「网关出了很多张、run 里只落 1 张」。现在图片链路**三处都支持**（不是只有场景/道具）同步优先 + 异步兜底：**③b 场景与道具**（`provider_gen.py`）、**⑥ 十视图**（`studio_tenview.py` 分格 / `studio_direct.py` 整卡）、**⑧ 分镜关键帧**（`agnes_keyframes.py`）。
+
+| 环节 | 行为 |
+|---|---|
+| 请求体（仅在启用时） | 追加 `task_id` / `sync_callback_url` / `sync_callback_token` / `mode`；`max_sync_seconds` 只在显式配置时发（默认不发，让网关用它自己的 `sync_budget_sec` 判「够快就同步、否则 202」） |
+| 网关 200 带图 | 照旧同步落盘，**与旧版完全一致** |
+| 网关 202 + `poll_url` | 抛 `AsyncSubmitted`（**不算失败**，不切下一个模型、不换桶重试），调用方记一条 `.img-async/<task_id>.json` 后继续下一张/格 |
+| 网关回调 | `POST http://127.0.0.1:<port>/api/image-callback`，`Authorization: Bearer <HMAC>`；8765 校验后**原子写记录里的 `dest`**（不是猜 `scene-props/`），把记录改 `done/failed` |
+| 收口 | ③b / ⑥ / ⑧ 各自在子进程退 0 后轮询记录，**全部终态或预算耗尽**才放行下一步 |
+| 晚到的图 | ③b 补回 `image.sheetImage`；⑥ composite 重拼贴、direct 走 `--settle` 后处理；⑧ 重跑一遍补 thumb/manifest |
+| 网关不认新字段 | 400 → 自动摘字段同请求重试一次，本进程后续改走纯同步（**网关没升级也不会挂**） |
+
+`dest` 直写是关键设计：同一套回调服务三类目标，落点各不相同（`scene-props/S01.png` / `parts-studio/<格>.png` / `frames/E01/s01/f01.png`），靠 `asset_id` 猜不出来 —— 所以由**出图方**在请求前登记绝对路径，回调只做「写这个文件」。目标必须落在本 run 目录内，越界一律 400。
+
+direct 整卡另有一条专属约定：`studio_direct.py` 撞 202 时返回**退出码 3**（不是失败、不回退 composite），`character-refs.mjs` 原样上报、⑥ 把步骤状态从 warn 纠回 ok；⑥ 的收口调 `studio_direct.py --settle`，只做「重采样 1920×1080 / 写副本 / 写 meta / 派生参考图」，**绝不重跑整卡**（它没有「已有就 skip」语义，重跑等于白烧 1~3 次请求）。
+
+关键约定（三处实现必须一致：`webapp/img_cb.py` / `scripts/provider_gen.py` / `webapp/pipeline_steps.py`）：
+
+- `task_id = <run_id>@<asset_id>`（run_id 自带 `-`，所以用 `@` 作分隔符，按 `rsplit` 解）；**必须我方生成** —— 网关回包里的 `id` 是它内部编号（`img_xxx`），拿来当 task_id 会让回调路由不到本 run
+- direct 换桶时 asset_id 带桶号（`<角色>-img2img1/2/3`）：契约规定「同 task_id + 参数不同 → 409」，而换桶靠的就是 prompt 空白差异，共用一个 task_id 会让后几桶全废
+- 回调签名 `token = HMAC-SHA256(共享密钥, task_id)`；密钥在 `webapp/.jobs/img-callback.key`（0600，懒创建，已被 `.gitignore` 覆盖）。③b 走 CLI 参数，⑥/⑧ 走 `SHUOHAO_IMG_CB_KEY` 环境变量（pipeline → node → py 只能靠 env 继承）
+- 回调**同步落盘后立刻回 2xx**（实测 1.6MB 图 <3s，网关 `push_timeout_sec` 是 30s），落盘失败回 500 让网关按 1/5/15/60s 重推。刻意不做「先 ack 再后台写」：那样落盘失败会变成「已 ack 但没图」，网关标 `pushed` 永不重推，反而丢图
+- 兜底：记录里存 `poll_url` + `gw_base`，等待期每 20s 无回调就 `GET /v1/tasks/<id>` 拉一次（网关保留 24h，我方重启也能拿）
+- 回调只写 `scene-props/`，**不碰 jobs/steps**；步骤状态仍由父进程统一维护（避免跨进程双写入方抢写）
+- 幂等：同一 `task_id` 重复回调直接 200 且不覆盖已落盘的图
+
+```bash
+# 手动单跑（补图）也可用同一套异步参数；不传则纯同步、payload 一字不改
+python scripts/provider_gen.py image --profile agnes --art "$WORK/art/art.json" \
+  --outdir "$WORK/scene-props" --only S01 \
+  --callback-base "http://127.0.0.1:8765/api/image-callback" \
+  --callback-key "<与 webapp/.jobs/img-callback.key 相同>" \
+  --run-id "$(basename "$WORK")" --async-dir "$WORK/.img-async"
+
+# 排查同步路径时整机关闭异步兜底
+SHUOHAO_IMG_ASYNC=0 ...
+```
+
+回归：`python scripts/selftest_img_async.py`（80 项：task_id/签名/穿越、回调落盘+幂等+1.6MB 时延、鉴权与失败、provider_gen 组包与 202、真实子进程三态（sync / async / strict-400 降级）、真实 HTTP 往返、dest 直写与越权拒绝、poll 兜底、收口等待、⑥ direct 的 202 与 `--settle`）。
 
 ### Step 4 — 剧本
 

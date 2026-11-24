@@ -487,6 +487,161 @@ def _S5_characters(ctx):
     ctx.cast_file = cast_file
 
 
+def _img_async_args(output_path):
+    """③b 的异步兜底参数（委托 img_cb；⑥/⑧ 用同一套，保证四处口径一致）。"""
+    try:
+        import img_cb
+        return img_cb.cli_args_for(output_path)
+    except Exception:
+        return [], None
+
+
+def _img_backfill_sheet(art_file, props_dir):
+    """给「异步晚到」的图补回 image.sheetImage（gen_images_from_art 只补同步出的那批）。
+
+    不补的话 novel-art 的「设定图提示词」门与报告里的图片引用会缺这几张。
+    返回补登数量。
+    """
+    try:
+        art = json.loads(Path(art_file).read_text(encoding="utf-8"))
+    except Exception:
+        return 0
+    n = 0
+    base = Path(art_file).parent.resolve()
+    for key in ("scenes", "props"):
+        for item in art.get(key) or []:
+            img = item.get("image")
+            if not isinstance(img, dict):
+                continue
+            if (img.get("sheetImage") or "").strip():
+                continue
+            sid = str(item.get("id") or "").strip()
+            if not sid:
+                continue
+            p = Path(props_dir) / ("%s.png" % sid)
+            if not p.exists():
+                continue
+            try:
+                rel = os.path.relpath(str(p.resolve()), str(base)).replace("\\", "/")
+            except Exception:
+                continue
+            img["sheetImage"] = rel
+            n += 1
+    if n:
+        try:
+            Path(art_file).write_text(json.dumps(art, ensure_ascii=False, indent=2),
+                                      encoding="utf-8")
+        except Exception:
+            return 0
+    return n
+
+
+def _wait_async_images(run_dir, async_dir, budget_s, steps, notify, job_id="", kinds=None,
+                       match=None, label="异步出图等待"):
+    """等网关回调把异步提交的图写完，全部终态或预算耗尽才放行。
+
+    「直到这一步的所有都完成了再允许进行下一步」就落在这里：出图子进程提交完就退，
+    真正阻塞点从「卡子进程」换成「卡回调收口」，于是最慢的一张不会再被看门狗 kill。
+    具体轮询/poll_url 兜底在 `img_cb.wait_pending()` 里，③b/⑥/⑧ 共用同一份实现。
+
+    返回 (完成数, 剩余 pending 的 asset 列表)。
+    """
+    try:
+        import img_cb
+        recs = img_cb.list_records(run_dir)
+    except Exception:
+        return 0, []
+    if match:
+        recs = [r for r in recs if match(r)]
+    if not recs or all(r.get("status") in ("done", "failed") for r in recs):
+        return 0, []
+
+    step = {"name": label, "status": "running",
+            "started_at": time.strftime("%Y-%m-%d %H:%M:%S"),
+            "stdout": "等待网关回调落盘（预算 %ds）" % budget_s}
+    steps.append(step)
+    notify()
+
+    def _tick(done, total, left):
+        step["stdout"] = "异步出图：已完成 %d/%d，仍等 %d 张（%s）" % (
+            done, total, len(left), "、".join(sorted(left)[:12]))
+
+    def _stop():
+        if not job_id:
+            return False
+        try:
+            _check_cancelled(job_id, "异步出图等待")
+        except _PipelineCancelled:
+            raise
+        return False
+
+    try:
+        done, left = img_cb.wait_pending(run_dir, budget_s, on_tick=_tick,
+                                         should_stop=_stop, kinds=kinds, match=match)
+    except _PipelineCancelled:
+        step["status"] = "cancelled"
+        step["finished_at"] = time.strftime("%Y-%m-%d %H:%M:%S")
+        notify()
+        raise
+
+    if left:
+        step["status"] = "warn"
+        step["stderr"] = ("预算耗尽，仍有 %d 张未回调落盘：%s\n"
+                          "【怎么处理】图可能仍在网关队列；稍后单步重跑本步（已出图不会重出）"
+                          % (len(left), "、".join(sorted(left))))
+    else:
+        step["status"] = "ok"
+        step["stdout"] = "异步出图全部落盘（%d 张，经网关回调）" % done
+    step["finished_at"] = time.strftime("%Y-%m-%d %H:%M:%S")
+    notify()
+    return done, left
+
+
+def _tenview_async_settle(output_path, char_dir_name, tv_args, run, steps, notify, job_id="",
+                          direct=False, asset_path=None):
+    """⑥ 本角色异步收口：等网关回调把 202 的格子写进 parts-studio/，再重跑一遍。
+
+    重跑是必须的：十视图的成卡是**拼贴**出来的，晚到的那格不进拼贴就白出了。
+    gen-studio 天然支持这个语义（已有格全部 skip，只画缺的、最后重拼成卡）。
+
+    direct（整卡模式）例外：studio_direct **恒重出整卡**，没有「已有就 skip」语义，
+    重跑等于再烧 1~3 次出图请求；而且整卡只有一张、回调已经直接写到
+    ten-view.v1.png 了。所以 direct 走 `--settle`：只补同步成功路径里做的那几件事
+    （重采样 1920×1080 / 副本 / meta / 派生参考图），不生成。
+
+    返回 (完成数, 剩余格列表)；无异步记录时原样返回 (0, [])，零副作用。
+    """
+    try:
+        import img_cb
+        pref = "%s-" % char_dir_name
+        match = lambda rec, p=pref: str(rec.get("asset_id") or "").startswith(p)
+        if not any(match(r) and r.get("status") not in ("done", "failed")
+                   for r in img_cb.list_records(output_path)):
+            return 0, []
+        done, left = _wait_async_images(output_path, img_cb.async_dir(output_path), 2400,
+                                        steps, notify, job_id=job_id, kinds=("十视图",),
+                                        match=match, label="⑥异步等待-%s" % char_dir_name)
+        if done:
+            if direct and asset_path:
+                _sd = SKILLS_DIR / "character-refs" / "scripts" / "studio_direct.py"
+                run("⑥ten-view-%s(直接生成·收口)" % char_dir_name,
+                    [sys.executable, str(_sd), str(asset_path), "--settle"],
+                    strict=False, timeout=600)
+                # settle 的退出码语义：1=回调还没到（不算错），2=落了但图不可用。
+                # run() 只回 stdout，故看步骤状态 + 明确提示，让报告里能定位。
+                if steps and steps[-1].get("status") not in ("ok", None):
+                    steps.append({"name": "⑥ten-view-%s(异步落盘校验)" % char_dir_name,
+                                  "status": "warn",
+                                  "stdout": "异步整卡已落盘但未通过后处理（详见上一步输出）；"
+                                            "下游尺寸门/质检会定位"})
+                    notify()
+            elif tv_args:
+                run("⑥ten-view-%s(补拼贴)" % char_dir_name, tv_args, strict=False, timeout=1800)
+        return done, left
+    except Exception:
+        return 0, []
+
+
 def _S6_art(ctx):
     NODE = ctx.NODE
     _is_cancelled = ctx.is_cancelled
@@ -557,11 +712,28 @@ def _S6_art(ctx):
                 _want_pre = 0
             _img_timeout = max(600, _want_pre * 150)
             _b_step_idx = len(steps)
+            # 异步兜底：网关一张图 8~9 分钟，同步请求会在 300s 先断、总预算又会被看门狗
+            # kill。给了回调地址后，超预算的图由网关 202 + 回调落盘，③b 子进程提交完即退。
+            _async_args, _async_dir = _img_async_args(output_path)
             run("③b场景道具", [sys.executable, str(SCRIPTS_DIR / "provider_gen.py"), "image",
                                 "--profile", img_profile, "--art", str(art_file),
                                 "--outdir", str(output_path / "scene-props"),
-                                "--fallback-profiles", img_fb],
+                                "--fallback-profiles", img_fb] + _async_args,
                 timeout=_img_timeout)
+            # 收口：等异步提交的图全部落盘（或预算耗尽）再让 ③c 归位/下游继续
+            if _async_dir is not None:
+                _wait_async_images(output_path, _async_dir, _img_timeout,
+                                   steps, _notify, job_id=getattr(ctx, "job_id", "") or "",
+                                   kinds=("场景", "道具"))
+                # 晚到的图不入 art.json（gen_images_from_art 早已返回），这里补登 sheetImage
+                try:
+                    _n_bf = _img_backfill_sheet(art_file, output_path / "scene-props")
+                    if _n_bf:
+                        steps.append({"name": "③b补登图片引用", "status": "ok",
+                                      "stdout": "为 %d 张异步晚到的图补登 image.sheetImage" % _n_bf})
+                        _notify()
+                except Exception:
+                    pass
             # 静默跳过检测：provider_gen 遇到空提示词只写 stderr、退出码仍是 0，
             # 不检查就会出现「步骤 ok、实际 0 张图」的假成功（实测踩过）。
             # ⚠ 分母必须数「全部 scenes+props 条目」，不能只数「有 prompt 的条目」：
@@ -1191,6 +1363,21 @@ def _S9_cast(ctx):
                         if _stage_requested("assets_chars"):
                             _tv_args.append("--force")
                         run(f"⑥ten-view-{char_name}", _tv_args, strict=False, timeout=2400)
+                        # 退出码 3 = 网关 202 已受理（direct 整卡在队列里），**不是失败**。
+                        # run(strict=False) 会把它统一记成 warn，这里按 stdout 标记纠回 ok，
+                        # 免得报告里出现「⑥ 假告警」，真正的进度由下面的异步等待步骤体现。
+                        if (steps and steps[-1].get("status") == "warn"
+                                and "已提交异步生成" in (steps[-1].get("stdout") or "")):
+                            steps[-1]["status"] = "ok"
+                            steps[-1]["async"] = True
+                            _notify()
+                        # 异步收口：等本角色被 202 的格子落盘 → 重跑同命令（已有格 skip，重拼贴）
+                        # direct 例外：整卡不能重跑（恒重出），只做 --settle 后处理。
+                        _tenview_async_settle(output_path, _safe_name(char_name), _tv_args,
+                                              run, steps, _notify,
+                                              job_id=getattr(ctx, "job_id", "") or "",
+                                              direct=(_tv_cmd == "gen-direct"),
+                                              asset_path=asset_path)
                     else:
                         # 回退：直接 gen ten-view（让模型一次生成完整十视图，预算给到 1800s）
                         run(f"⑥ten-view-{char_name}", [NODE, mjs, "gen", asset_path, "ten-view"],
@@ -1227,10 +1414,24 @@ def _S9_cast(ctx):
                                 # direct 模式下这里走 gen-direct：整卡重出（无分格概念，脚本内部按
                                 # ten_view_direct_priority 排的子模式顺序尝试→回退 composite），
                                 # 补跑检测仍只看 ten-view.v1.png。
+                                _rerun_args = [NODE, mjs, _tv_cmd, asset_path, "--profile", img_profile,
+                                               "--concurrency", str(_tv_conc)]
                                 run(f"⑥补跑-{char_name}(ten-view·{'direct' if _tv_mode == 'direct' else 'studio'})",
-                                    [NODE, mjs, _tv_cmd, asset_path, "--profile", img_profile,
-                                     "--concurrency", str(_tv_conc)],
-                                    strict=False, timeout=2400)
+                                    _rerun_args, strict=False, timeout=2400)
+                                # 补跑同样可能撞上 202（网关已受理、图在队列里）：退出码 3 被
+                                # run(strict=False) 记成 warn，这里纠回 ok 并就地等收口 ——
+                                # 否则下面的「补跑后仍缺 ten-view」硬门会误报 error。
+                                if (steps and steps[-1].get("status") == "warn"
+                                        and "已提交异步生成" in (steps[-1].get("stdout") or "")):
+                                    steps[-1]["status"] = "ok"
+                                    steps[-1]["async"] = True
+                                    _notify()
+                                    _tenview_async_settle(
+                                        output_path, _safe_name(char_name), _rerun_args,
+                                        run, steps, _notify,
+                                        job_id=getattr(ctx, "job_id", "") or "",
+                                        direct=(_tv_cmd == "gen-direct"),
+                                        asset_path=asset_path)
                             else:
                                 # studio 不可用才退回旧单图生成（只跑一次）
                                 run(f"⑥补跑-{char_name}(ten-view)", [NODE, mjs, "gen", asset_path, "ten-view"],

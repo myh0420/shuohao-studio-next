@@ -210,6 +210,15 @@ def build_context(novel_text, output_dir, cfg, outline_data=None,
     # P1 失败感知 key 账本：落本任务目录，让 ③b/⑧/⑨ 各子进程（尤其 ⑨ 每段一个进程）
     # 共享「哪个 key 坏了、冷却到几点」的记忆。只存 key 哈希、绝不落明文；文件随 run 走。
     env["SHUOHAO_KEYPOOL_STATE"] = str(output_path / ".keypool-state.json")
+    # 出图异步兜底（P10 契约）：把回调地址/密钥/run_id 注入子进程环境。
+    # ⑥ 的链路是 pipeline_steps → character-refs.mjs → studio_tenview.py，跨了 node，
+    # 只能靠 env 继承才能把配置带到真正发请求的那层；③b/⑧ 顺带共用同一份配置。
+    # 未启用/取不到 key 时返回 {}，这里 update 等于什么都没做（零副作用）。
+    try:
+        import img_cb as _icb_img
+        env.update(_icb_img.env_for(output_path))
+    except Exception:
+        pass
 
     # ── agnes key 解析：配置优先，环境变量回退；支持多 key 随机分配 + 密文存储 ──
     # 1) 收集配置中的 key（单个 agnes_api_key 或列表 agnes_api_keys，支持 enc: 密文）

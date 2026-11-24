@@ -118,7 +118,7 @@ if str(SCRIPTS_KF) not in sys.path:
     sys.path.insert(0, str(SCRIPTS_KF))
 from provider_gen import (build_provider, KeyPool, load_pool_for_profile,
                           PLACEHOLDER_KEYS, _extract_image_bytes, is_reachable,
-                          comfy_local_ready)
+                          comfy_local_ready, configure_async, async_asset, AsyncSubmitted)
 
 MODELS_FILE_KF = PROJ_ROOT_KF / "config" / "models.json"
 MODEL = "agnes-image-2.5-flash"
@@ -648,7 +648,23 @@ def main():
     ap.add_argument("--jobdb", default=None,
                     help="可选：SQLite 任务库路径，写入每镜头 task 记录（pending/running/failed/success + 错误 + 重试次数 + 产出路径），供「重试失败」使用")
     ap.add_argument("--job-id", default=None, help="可选：任务 ID（与 --jobdb 配合）")
+    # 异步兜底（P10 契约）：不传则纯同步，请求体一字不改
+    ap.add_argument("--callback-base", default="", help="我方回调地址；有值才启用异步兜底")
+    ap.add_argument("--callback-key", default="", help="回调签名密钥（或 env SHUOHAO_IMG_CB_KEY）")
+    ap.add_argument("--run-id", default="", help="run id（拼 task_id：<run_id>@<帧key>）")
+    ap.add_argument("--async-dir", default="", help="异步记录目录（默认 <outdir 上级>/.img-async）")
+    ap.add_argument("--async-mode", default="auto", choices=["auto", "sync", "async"])
+    ap.add_argument("--max-sync-seconds", type=int, default=0)
     args = ap.parse_args()
+
+    # 异步兜底：CLI 优先，其余从环境变量继承（pipeline 注入 SHUOHAO_IMG_CB_URL 等）。
+    # 三要素缺失时 configure_async 返回 False → 纯同步，payload 一字不改。
+    _adir = (args.async_dir or "").strip() or \
+        os.path.join(os.path.dirname(os.path.abspath(args.outdir)), ".img-async")
+    if configure_async(args.callback_base, args.callback_key, args.run_id, _adir,
+                       args.async_mode, args.max_sync_seconds):
+        sys.stderr.write("  异步兜底已启用：run=%s dir=%s\n"
+                         % (args.run_id or os.environ.get("SHUOHAO_IMG_RUN_ID"), _adir))
 
     # 【单项重出绕过网关缓存】--force 时给每次重出生成唯一 salt：
     # provider_gen.MediaGatewayImageProvider 读 SHUOHAO_IMG_CACHE_SALT 把它映射成
@@ -749,6 +765,7 @@ def main():
         return False
 
     total, done, skipped, failed = 0, 0, 0, 0
+    submitted = 0          # 网关 202 已受理、等回调的帧数（不是失败）
     tasks = []
     _print_lock = threading.Lock()
 
@@ -770,6 +787,8 @@ def main():
             # 并发时每任务独立 dead：N 个请求同时碰到网关瞬时 queue_full，
             # 不该把主 provider 永久拉黑、让整集都降级到备用链。串行时沿用共享 dead。
             _dead = set() if args.concurrency > 1 else dead
+            # 异步兜底：登记本帧的目标落盘路径，网关 202 后由 8765 回调直写这个文件
+            async_asset(key, "关键帧", os.path.abspath(t["out_png"]))
             raw = gen_with_fallback(providers, _dead, t["full_prompt"], "", args.size,
                                     t["refs_b64"], t.get("id_ref_b64", ""))
             with open(t["out_png"], "wb") as f:
@@ -777,20 +796,33 @@ def main():
             normalize_16x9(t["out_png"])
             make_thumb(t["out_png"], t["out_png"][:-4] + "_thumb.webp")
             rec.record(key, "keyframe_gen", "success", output_path=t["out_png"])
-            return (key, True, "", time.time() - t0, os.path.getsize(t["out_png"]))
+            return (key, True, "", time.time() - t0, os.path.getsize(t["out_png"]), False)
+        except AsyncSubmitted as a:
+            # 已受理 ≠ 失败：图还没出来，由回调写入 out_png。父进程等回调后再跑一遍
+            # 本集（已存在的帧会 skip，只补缩略图/manifest），所以这里不记 failed。
+            rec.record(key, "keyframe_gen", "running", error="async-queued")
+            return (key, False, "已提交异步生成(task_id=%s, eta=%ss)" % (a.task_id, a.eta),
+                    time.time() - t0, 0, True)
         except Exception as e:
             rec.record(key, "keyframe_gen", "failed", error=str(e)[:500])
-            return (key, False, str(e)[:300], time.time() - t0, 0)
+            return (key, False, str(e)[:300], time.time() - t0, 0, False)
         finally:
             # 节流仍保留：每个 worker 完成自己那张后各睡一次，N 路交错，
             # 不会瞬间对网关打满 N 个请求（gap 默认 4s）。
             if args.gap > 0:
                 time.sleep(args.gap)
 
-    def finish_one(t, key, ok, err, dt, sz):
-        """主线程串行汇总：manifest / 计数器 / 日志只在这里改，无竞态。"""
-        nonlocal done, failed
-        if ok:
+    def finish_one(t, key, ok, err, dt, sz, pending_async=False):
+        """主线程串行汇总：manifest / 计数器 / 日志只在这里改，无竞态。
+
+        pending_async=True 表示网关已 202 受理（不是失败）：既不进 manifest
+        （文件还没出来），也不计 failed，只单独计数并在结尾汇报。
+        """
+        nonlocal done, failed, submitted
+        if pending_async:
+            submitted += 1
+            log("  ⏳ %s 已提交异步（%s）" % (key, err))
+        elif ok:
             done += 1
             manifest[key] = t["entry"]
             json.dump(manifest, open(manifest_path, "w", encoding="utf-8"),
@@ -988,7 +1020,8 @@ def main():
                     finish_one(futs[fu], *fu.result())
 
     rec.close()
-    print("\n=== 完成：成功 %d，跳过 %d，失败 %d（共 %d）===" % (done, skipped, failed, total))
+    print("\n=== 完成：成功 %d，跳过 %d，异步排队 %d，失败 %d（共 %d）==="
+          % (done, skipped, submitted, failed, total))
     print("manifest: %s" % manifest_path)
 
     # 【缺参考图告警】落盘 + stderr 双通道上报：

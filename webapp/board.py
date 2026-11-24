@@ -1325,6 +1325,62 @@ def generate_videos_for_board(board_file, frames_dir, script_file, cast_dir, cfg
         _notify()
 
 
+def _wait_keyframe_async(frames_dir, ep, budget_s, steps, _notify, job_id=None):
+    """⑧ 本集异步收口：等网关回调把 202 的帧写进 frames/E##/，返回 (完成数, 剩余 key)。
+
+    与 ③b 共用 img_cb.wait_pending（含 poll_url 兜底）。board 不能 import
+    pipeline_steps（反向依赖），所以这里只做薄封装：步骤记账 + 取消检查。
+    """
+    try:
+        import img_cb
+    except Exception:
+        return 0, []
+    run_dir = Path(frames_dir).parent
+    pref = "E%02d-" % int(ep)
+    match = lambda rec, p=pref: str(rec.get("asset_id") or "").startswith(p)
+
+    step = {"name": "⑧关键帧异步等待-E%02d" % int(ep), "status": "running",
+            "started_at": time.strftime("%Y-%m-%d %H:%M:%S"),
+            "stdout": "等待网关回调落盘（预算 %ds）" % budget_s}
+    steps.append(step)
+    try:
+        _notify()
+    except Exception:
+        pass
+
+    def _tick(done, total, left):
+        step["stdout"] = "关键帧异步：已完成 %d/%d，仍等 %d 帧（%s）" % (
+            done, total, len(left), "、".join(sorted(left)[:10]))
+
+    try:
+        done, left = img_cb.wait_pending(run_dir, budget_s, on_tick=_tick,
+                                         kinds=("关键帧",), match=match)
+    except Exception as e:
+        step["status"] = "warn"
+        step["stderr"] = str(e)[:200]
+        step["finished_at"] = time.strftime("%Y-%m-%d %H:%M:%S")
+        try:
+            _notify()
+        except Exception:
+            pass
+        return 0, []
+
+    if left:
+        step["status"] = "warn"
+        step["stderr"] = ("预算耗尽，仍有 %d 帧未回调落盘：%s\n"
+                          "【怎么处理】可稍后单步重跑本集关键帧（已出的帧会跳过）"
+                          % (len(left), "、".join(sorted(left))))
+    else:
+        step["status"] = "ok"
+        step["stdout"] = "本集关键帧异步全部落盘（%d 帧）" % done
+    step["finished_at"] = time.strftime("%Y-%m-%d %H:%M:%S")
+    try:
+        _notify()
+    except Exception:
+        pass
+    return done, left
+
+
 def _generate_keyframes(board_file, cast_dir, scene_props_dir, frames_dir, cfg, agnes_pool, env, steps, _notify, only_eps=None, job_id=None):
     """关键帧生成（图片）：把 board.json 每个 cut 落成一张关键帧，供分镜/视频参考。
 
@@ -1380,6 +1436,16 @@ def _generate_keyframes(board_file, cast_dir, scene_props_dir, frames_dir, cfg, 
         if job_id:
             args += ["--jobdb", str(JOBS_DIR / "jobs.db"), "--job-id", str(job_id)]
         env["AGNES_API_KEY"] = agnes_pool.pick() if agnes_pool else (os.environ.get("AGNES_API_KEY") or "")
+        # 异步兜底（P10 契约）：网关一张图 8~9 分钟，同步会超时断连、图白烧。
+        # 传回调参数后超预算的帧由网关 202 + 回调直写目标 png；本集跑完在这里等收口，
+        # 晚到的帧再跑一遍同一命令补缩略图/manifest（已存在的帧自动 skip，很便宜）。
+        try:
+            import img_cb
+            _ka_args, _ka_dir = img_cb.cli_args_for(frames_dir.parent)
+        except Exception:
+            _ka_args, _ka_dir = [], None
+        if _ka_args:
+            args = args + _ka_args
         try:
             r = run_checked(job_id, args, timeout=1800,
                             cwd=str(PROJECT_ROOT), env=env)
@@ -1395,6 +1461,26 @@ def _generate_keyframes(board_file, cast_dir, scene_props_dir, frames_dir, cfg, 
         except Exception as e:
             steps.append({"name": f"⑨关键帧-E{int(ep):02d}", "status": "error", "stderr": str(e)[:300]})
         _notify()
+
+        # ── 异步收口：等本集被 202 的帧落盘，再补一遍缩略图/manifest ──────────
+        if _ka_dir is not None:
+            _ep_pref = "E%02d-" % int(ep)
+            _kf_match = lambda rec, p=_ep_pref: str(rec.get("asset_id") or "").startswith(p)
+            if any(True for _r in img_cb.list_records(frames_dir.parent)
+                   if _kf_match(_r) and _r.get("status") not in ("done", "failed")):
+                _done_n, _left = _wait_keyframe_async(frames_dir, int(ep), 1800, steps, _notify, job_id)
+                if _done_n:
+                    # 晚到的帧：再跑一遍（已存在的 skip → 只补 thumb/manifest）
+                    try:
+                        r2 = run_checked(job_id, args, timeout=900,
+                                         cwd=str(PROJECT_ROOT), env=env)
+                        steps.append({"name": f"⑨关键帧-E{int(ep):02d}·补登记",
+                                      "status": "ok" if r2.returncode == 0 else "warn",
+                                      "stdout": (r2.stdout or "")[-600:]})
+                    except Exception as e:
+                        steps.append({"name": f"⑨关键帧-E{int(ep):02d}·补登记",
+                                      "status": "warn", "stderr": str(e)[:200]})
+                    _notify()
 
 
 def _render_run_reports(output_path, steps=None, tag="⑧报告", env=None, job_id=None):

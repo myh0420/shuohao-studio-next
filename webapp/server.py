@@ -1867,6 +1867,7 @@ _GET_ROUTES = [
     ('regex', '^/api/job/([^/]+)/characters/([^/]+)/description$', '_h_get_char_description'),
     ('regex', '^/api/job/([^/]+)/props$', '_h_get_job_props'),
     ('regex', '^/api/output/(.+)$', '_h_get_output'),
+    ('regex', '^/api/image-task/([^/]+)$', '_h_get_image_task'),
 ]
 
 # POST 路由（顺序与原 if 链一致，正则路由按顺序匹配）
@@ -1874,6 +1875,7 @@ _POST_ROUTES = [
     ('multipart', '/api/upload/docx', '_h_post_upload_docx'),
     ('exact', '/api/regen-episode', '_h_post_regen_episode'),
     ('exact', '/api/regen-asset', '_h_post_regen_asset'),
+    ('exact', '/api/image-callback', '_h_post_image_callback'),
     ('exact', '/api/staging/save', '_h_post_staging_save'),
     ('exact', '/api/config', '_h_post_config'),
     ('exact', '/api/models/default', '_h_post_model_default'),
@@ -2296,6 +2298,17 @@ def main():
     ap.add_argument('--host', default='127.0.0.1', help='绑定地址（默认 127.0.0.1）')
     args = ap.parse_args()
 
+    # 端口回写到环境变量：③b 的异步回调地址（http://127.0.0.1:<port>/api/image-callback）
+    # 由 pipeline_steps 拼出来，它拿不到 argparse 的结果，只能经环境变量共享。
+    # 用 --port 改端口时回调才不至于打错地方。
+    os.environ["SHUOHAO_WEBAPP_PORT"] = str(args.port)
+    # 回调地址的 host 也从启动参数取（--host 0.0.0.0 时回调仍打 127.0.0.1 更稳，
+    # 但显式绑定的具体地址优先，避免多网卡机器上打错回环）
+    if args.host and args.host not in ("0.0.0.0", "::"):
+        os.environ["SHUOHAO_WEBAPP_HOST"] = str(args.host)
+    else:
+        os.environ.setdefault("SHUOHAO_WEBAPP_HOST", "127.0.0.1")
+
     # P6：运行时资源在此显式组装（import 时零副作用）。init_runtime() 内部
     # 先取单实例锁再打开 jobs.db；取锁失败直接退出，连库都不碰。
     if not init_runtime():
@@ -2342,11 +2355,15 @@ def _inject_handler_mixins():
 
     from handlers_jobs import Jobs_Mixin
     from handlers_config import Config_Mixin
+    from handlers_image_cb import ImageCallback_Mixin
 
     # 获取所有 mixin 方法（以 _h_ 开头的方法和特殊方法）
-    for mixin_cls in [Jobs_Mixin, Config_Mixin]:
+    # ⚠ 必须同时注入 handler 内部的私有 helper（如 _icb_*）：只注入 _h_* 会让
+    #   业务方法里 `self._icb_authed(...)` 抛 AttributeError → 连接被切断（selftest 抓到）。
+    for mixin_cls in [Jobs_Mixin, Config_Mixin, ImageCallback_Mixin]:
         for attr_name in dir(mixin_cls):
-            if attr_name.startswith('_h_') or attr_name in ('log_message', '_send_json', '_send_file', '_send_html', '_dispatch'):
+            if (attr_name.startswith('_h_') or attr_name.startswith('_icb_')
+                    or attr_name in ('log_message', '_send_json', '_send_file', '_send_html', '_dispatch')):
                 attr = getattr(mixin_cls, attr_name)
                 if callable(attr):
                     setattr(Handler, attr_name, attr)

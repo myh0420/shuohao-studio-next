@@ -32,6 +32,30 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from PIL import Image, ImageDraw, ImageFilter, ImageOps
 from collections import deque
 
+# 出图异步兜底（P10 契约）：⑥ 的异步配置经环境变量继承进来
+# （pipeline → character-refs.mjs → 本脚本，跨 node 只能走 env）。
+# 未配置时 configure_async 返回 False，payload 一字不改 —— 行为与旧版完全一致。
+_PROJ_ROOT_TV = os.path.dirname(os.path.dirname(os.path.dirname(
+    os.path.dirname(os.path.abspath(__file__)))))
+_SCRIPTS_TV = os.path.join(_PROJ_ROOT_TV, 'scripts')
+if _SCRIPTS_TV not in sys.path:
+    sys.path.insert(0, _SCRIPTS_TV)
+try:
+    from provider_gen import (configure_async, async_asset, async_task_id,  # noqa: E402
+                              AsyncSubmitted)
+except Exception:  # pragma: no cover - 极端环境下退化为纯同步
+    def configure_async(*a, **k):
+        return False
+
+    def async_asset(*a, **k):
+        return None
+
+    def async_task_id():
+        return ""
+
+    class AsyncSubmitted(Exception):
+        pass
+
 from studio_tenview_spec import (  # noqa: E402
     CANVAS_W, CANVAS_H, TOP_RATIO, BOT_RATIO, LEFT_RATIO, MID_RATIO, RIGHT_RATIO,
     MID_COLS, RIGHT_GRID, BOTTOM_CELLS, CELL_RATIO, STYLE_SUFFIX,
@@ -383,6 +407,12 @@ def call_api(prompt, ratio, retries=3, ref_path=None, ref_paths=None, size=None,
 
     last_err = None
     body = ''
+    # 异步兜底字段（未启用时返回 {}，payload 一字不改）
+    try:
+        from provider_gen import _async_payload_fields
+        payload.update(_async_payload_fields())
+    except Exception:
+        pass
     for attempt in range(retries):
         try:
             req = urllib.request.Request(
@@ -390,6 +420,12 @@ def call_api(prompt, ratio, retries=3, ref_path=None, ref_paths=None, size=None,
                 headers=headers, method='POST')
             with urllib.request.urlopen(req, timeout=180) as resp:
                 result = json.loads(resp.read().decode('utf-8'))
+            # 网关 202：已受理、图还没出来 → 交给调用方按「待回调」处理，不能当失败重试
+            if isinstance(result, dict) and (
+                    result.get('poll_url') or str(result.get('object') or '').endswith('.task')):
+                raise AsyncSubmitted(str(result.get('task_id') or async_task_id() or ''),
+                                     result.get('poll_url') or '',
+                                     result.get('eta_seconds') or 0)
             item = (result.get('data') or [{}])[0]
             # 兼容 b64_json / url 两种返回
             if item.get('b64_json'):
@@ -427,6 +463,8 @@ def call_api(prompt, ratio, retries=3, ref_path=None, ref_paths=None, size=None,
                 print(f'      ⚠ 比例重试 {retries} 次仍不符 {ratio}，保留当前图（下游比例门会报错定位）', flush=True)
                 return img
             return img
+        except AsyncSubmitted:
+            raise                      # 202 不是失败，直接上抛给 run_task/锚图
         except Exception as e:
             last_err = e
             try:
@@ -532,11 +570,26 @@ def ensure_anchor(asset_dir, force, spec, ref_path=None):
     ak = _agnes_backend()
     if ak['api_key']:
         bk = ak
-    data = call_api(prompt, CELL_RATIO['expr'], ref_path=ref_path, retries=5, backend=bk,
-                    append_neg=False)
+    # 异步兜底：登记这一格的最终落盘路径（回调直写这里）
+    async_asset(_cell_key(asset_dir, 'anchor'), '十视图', os.path.abspath(anchor))
+    try:
+        data = call_api(prompt, CELL_RATIO['expr'], ref_path=ref_path, retries=5, backend=bk,
+                        append_neg=False)
+    except AsyncSubmitted:
+        return None, 'async'      # 网关已受理，等回调写入 anchor.png
     with open(anchor, 'wb') as f:
         f.write(data)
     return anchor, 'ok'
+
+
+def _cell_key(asset_dir, fname):
+    """异步 task_id 的 asset 段：角色名 + 格名（同一 run 内唯一）。
+
+    asset_dir 形如 `<run>/cast/<角色>/default`，角色名取上一级目录名。
+    """
+    ch = os.path.basename(os.path.dirname(os.path.abspath(asset_dir))) or 'char'
+    stem = os.path.splitext(os.path.basename(fname))[0]
+    return '%s-%s' % (ch, stem)
 
 
 def run_task(asset_dir, task, force, ref_path=None):
@@ -555,6 +608,8 @@ def run_task(asset_dir, task, force, ref_path=None):
                 print(f'      (expr 强制 agnes 直连)', flush=True)
         if ref_path and kind in ('left', 'mid'):
             print(f'      ({kind} 挂定妆图参考: {os.path.basename(ref_path)})', flush=True)
+        # 异步兜底：登记本格落盘路径（回调直写 parts-studio/<fname>）
+        async_asset(_cell_key(asset_dir, fname), '十视图', os.path.abspath(out_path))
         data = call_api(prompt, ratio, ref_path=ref_path, retries=5, backend=bk,
                         append_neg=(kind != 'expr'))
         with open(out_path, 'wb') as f:
@@ -566,6 +621,9 @@ def run_task(asset_dir, task, force, ref_path=None):
         except Exception as e:
             print(f'      ratio fit 失败（保留原图）：{e}', flush=True)
         return kind, fname, 'ok', out_path
+    except AsyncSubmitted:
+        # 已受理：不写文件、不算失败；父进程等回调后再跑一遍 gen-studio 重拼贴
+        return kind, fname, 'async', out_path
     except Exception as e:
         return kind, fname, f'FAIL {e}', out_path
 
@@ -940,6 +998,11 @@ def main():
                          '缺省读 models.json 的 defaults.image_profile；再无则回退 AGNES_API_KEY 环境变量')
     args = ap.parse_args()
 
+    # 异步兜底（P10）：配置从环境变量继承（pipeline → mjs → 本脚本）。
+    # 未配置则返回 False，payload 一字不改；不打印噪音。
+    if configure_async():
+        print('  异步兜底已启用（环境变量继承：SHUOHAO_IMG_CB_URL/RUN_ID/ASYNC_DIR）', flush=True)
+
     # 解析出图后端：--profile 显式 > models.json 的 image_profile > AGNES_API_KEY > agnes 默认
     global BACKEND
     BACKEND = _resolve_image_backend(args.profile)
@@ -978,11 +1041,13 @@ def main():
         print('  定妆图锚定: 未找到（首次出图/群体角色），沿用纯文生图', flush=True)
     t0 = time.time()
     total_ok = total_skip = total_fail = 0
+    total_queued = 0      # 网关 202 已受理、等回调的格数（不是失败）
 
     # 表情区需要锚图：先确保标准正面中性锚图存在，expr1(平静) 复制锚图
     # 锚图优先以左区 left.png 为参考（同一张脸）；全量重出（--force）时先同步重出左区，
     # 避免锚图吃到旧图（如性别改过之后旧 left.png 还是旧人）。
     anchor_path = None
+    a_status = 'skip'      # 锚图状态：ok / skip / async（异步排队中）
     if args.only in (None, 'expr'):
         left_path = os.path.join(parts_dir(asset_dir), 'left.png')
         if args.force or not os.path.exists(left_path):
@@ -1004,12 +1069,17 @@ def main():
         # 故恢复参考图；概率性坏格由拼贴后的 _looks_like_grid 校验门自动重出兜底。
         anchor_ref = left_path if os.path.exists(left_path) else None
         anchor_path, a_status = ensure_anchor(asset_dir, args.force, spec, ref_path=anchor_ref)
-        print(f'  锚图 {a_status}'
-              f'{"(参考:" + os.path.basename(anchor_ref) + ")" if anchor_ref else "(纯文生图)"}'
-              f' -> {os.path.basename(anchor_path)}', flush=True)
-        expr1 = os.path.join(parts_dir(asset_dir), 'expr1.png')
-        shutil.copyfile(anchor_path, expr1)
-        print(f'  expr1.png(平静) <- anchor', flush=True)
+        if a_status == 'async':
+            # 网关 202：锚图还没出来。表情区全部依赖锚图，本轮直接跳过；
+            # 回调把 anchor.png 写好后，父进程会重跑本步（已有格 skip → 只补 expr 与拼贴）。
+            print(f'  ⏳ 锚图已提交异步生成，本轮跳过表情区（等回调落盘后重跑本步补齐）', flush=True)
+        else:
+            print(f'  锚图 {a_status}'
+                  f'{"(参考:" + os.path.basename(anchor_ref) + ")" if anchor_ref else "(纯文生图)"}'
+                  f' -> {os.path.basename(anchor_path)}', flush=True)
+            expr1 = os.path.join(parts_dir(asset_dir), 'expr1.png')
+            shutil.copyfile(anchor_path, expr1)
+            print(f'  expr1.png(平静) <- anchor', flush=True)
 
     if args.only:
         if args.only == 'back':
@@ -1018,10 +1088,15 @@ def main():
             tasks = [t for t in tasks if t[0] == args.only]
 
     print(f'\n=== {char_name}  共 {len(tasks)} 格 ===', flush=True)
+    # 锚图异步排队中：表情六格全依赖它，本轮不下发（否则会用纯文生图，身份直接漂）
+    _anchor_pending = (a_status == 'async' and anchor_path is None)
     with ThreadPoolExecutor(max_workers=args.concurrency) as ex:
         futs = {}
         for t in tasks:
             kind, fname = t[0], t[1]
+            if kind == 'expr' and _anchor_pending:
+                print(f'  ⏭ 跳过 {fname}：锚图异步排队中（回调落盘后重跑本步会补齐）', flush=True)
+                continue
             # 参考图分配：expr 以锚图为参考（跨格身份/服装与左区对齐）；
             # left 以 face-front 定妆图、mid1 以 front-full 定妆图为参考，把两条链合并。
             # 出表情表是 agnes 概率性随机事件，由拼贴后的 _looks_like_grid 校验门 + 自动重出兜底；
@@ -1045,6 +1120,9 @@ def main():
             elif status == 'skip':
                 total_skip += 1
                 print(f'  [{done}/{len(tasks)}] skip {fname}', flush=True)
+            elif status == 'async':
+                total_queued += 1
+                print(f'  [{done}/{len(tasks)}] ⏳   {fname}  已提交异步（等回调）', flush=True)
             else:
                 total_fail += 1
                 print(f'  [{done}/{len(tasks)}] !!   {fname}  {status}', flush=True)
@@ -1060,7 +1138,7 @@ def main():
         out2 = os.path.join(asset_dir, 'ten-view-studio.v1.png')
         composite(asset_dir, out1)
         shutil.copyfile(out1, out2)
-        print(f'\n完成  ok={total_ok} skip={total_skip} fail={total_fail}  用时 {time.time()-t0:.0f}s')
+        print(f'\n完成  ok={total_ok} skip={total_skip} 异步={total_queued} fail={total_fail}  用时 {time.time()-t0:.0f}s')
         print(f'  输出: {out1}')
         print(f'  别名: {out2}')
 
@@ -1116,7 +1194,7 @@ def main():
             composite(asset_dir, out1)
             shutil.copyfile(out1, out2)
     else:
-        print(f'\n完成(仅 {args.only or "全部"})  ok={total_ok} skip={total_skip} fail={total_fail}'
+        print(f'\n完成(仅 {args.only or "全部"})  ok={total_ok} skip={total_skip} 异步={total_queued} fail={total_fail}'
               f'  用时 {time.time()-t0:.0f}s  (素材未齐，跳过拼贴)')
     # 旧版无论 fail 多少都退出 0 → 上层把「ok=0 skip=13 fail=2、没拼贴」也标成 ✓ 成功，
     # 用户完全看不出十视图其实没做出来。有失败格就明确返回非 0（上层 strict=False 只记 △ 警告，

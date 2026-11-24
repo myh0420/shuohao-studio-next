@@ -184,20 +184,205 @@ class KeyPool:
         return len(self._keys)
 
 
+# ── 异步出图（202 + 网关回调）────────────────────────
+# 背景（2026-11-24）：③b 九张场景/道具图，网关一张 8~9 分钟，我方单请求 300s 先断、
+# 总预算 1350s 又被看门狗 kill → 「网关出了很多张，我方只落一张」。
+# 方案：同步优先 + 异步兜底。调用方（pipeline_steps ③b）传 --callback-base 时才启用，
+# **不传则 payload 与行为 100% 不变**（⑧关键帧 / 单张重出继续走老路，零风险）。
+_ASYNC_CFG = None      # {'callback_base','key','run_id','dir','mode','max_sync_seconds'}
+_ASYNC_ASSET = {"id": "", "kind": "", "dest": ""}
+
+
+def configure_async(callback_base="", key="", run_id="", async_dir="", mode="auto",
+                    max_sync_seconds=0):
+    """供其它出图脚本（⑥ studio_tenview / ⑧ agnes_keyframes）复用的异步开关。
+
+    **参数可全部省略，回落到环境变量**——这是关键：⑥ 的调用链是
+    pipeline_steps → character-refs.mjs → studio_tenview.py，中间隔着 node，
+    逐个透传 CLI 参数要改 mjs；而 env 是自然继承的，一行都不用碰 node 层：
+
+        SHUOHAO_IMG_CB_URL   回调地址
+        SHUOHAO_IMG_CB_KEY   签名密钥
+        SHUOHAO_IMG_RUN_ID   run id（拼 task_id）
+        SHUOHAO_IMG_ASYNC_DIR 异步记录目录
+
+    参数不全时**不启用**并返回 False（payload 一字不改）；启用返回 True。
+    """
+    global _ASYNC_CFG
+    cb = (callback_base or os.environ.get("SHUOHAO_IMG_CB_URL") or "").strip()
+    rid = (run_id or os.environ.get("SHUOHAO_IMG_RUN_ID") or "").strip()
+    k = (key or os.environ.get("SHUOHAO_IMG_CB_KEY") or "").strip()
+    adir = (async_dir or os.environ.get("SHUOHAO_IMG_ASYNC_DIR") or "").strip()
+    if not (cb and rid and k):
+        _ASYNC_CFG = None
+        return False
+    _ASYNC_CFG = {
+        "callback_base": cb, "key": k, "run_id": rid,
+        "dir": adir, "mode": mode or "auto",
+        "max_sync_seconds": int(max_sync_seconds or 0),
+    }
+    return True
+
+
+def async_asset(asset_id, kind="", dest=""):
+    """标出「当前这张图」的身份与最终落盘路径（回调据此直写目标文件）。
+
+    dest 必须是**绝对路径**且在 run 目录内：回调端只做「写这个文件」，
+    不再猜 scene-props/ —— 这样同一套回调能同时服务场景/道具、⑥十视图单格、⑧关键帧。
+    """
+    _ASYNC_ASSET.update({"id": str(asset_id or ""), "kind": str(kind or ""),
+                         "dest": str(dest or "")})
+
+
+def async_task_id():
+    """当前图的幂等键 `<run_id>@<asset_id>`；未启用/未登记时返回空串。"""
+    if not _ASYNC_CFG:
+        return ""
+    aid = (_ASYNC_ASSET.get("id") or "").strip()
+    if not aid:
+        return ""
+    return "%s@%s" % (_ASYNC_CFG["run_id"], aid)
+
+
+
+class AsyncSubmitted(Exception):
+    """网关回了 202：图还在排队，稍后由网关回调落盘。**不是失败**，
+    不能被故障转移链当成「这个模型挂了」而切下一个模型。"""
+
+    def __init__(self, task_id, poll_url="", eta=0, raw=None, gw_base=""):
+        self.task_id = task_id
+        self.poll_url = poll_url
+        self.eta = eta
+        self.raw = raw or {}
+        # 网关基址：回调丢失时用 poll_url 兜底拉结果（契约 §2.5「GET /v1/tasks/<id>」）
+        self.gw_base = gw_base
+        super().__init__("已提交异步生成 task_id=%s eta=%ss" % (task_id, eta))
+
+
+def _gw_base_of(url):
+    """从出图 URL 反推网关基址：.../v1/images/generations → ...（契约的 poll_url 以 /v1/ 起头）。"""
+    try:
+        s = str(url or "")
+        i = s.find("/v1/")
+        if i > 0:
+            return s[:i]
+        from urllib.parse import urlsplit
+        sp = urlsplit(s)
+        return "%s://%s" % (sp.scheme, sp.netloc) if sp.scheme else ""
+    except Exception:
+        return ""
+
+
+def _async_token(key, task_id):
+    import hashlib as _hl
+    import hmac as _hm
+    return _hm.new(str(key).encode("utf-8"), str(task_id).encode("utf-8"),
+                   _hl.sha256).hexdigest()
+
+
+def _async_payload_fields():
+    """给图片请求体补上异步契约字段；未启用异步时返回空 dict（payload 一字不改）。"""
+    if not _ASYNC_CFG or _ASYNC_CFG.get("disabled"):
+        return {}
+    aid = (_ASYNC_ASSET.get("id") or "").strip()
+    if not aid:
+        return {}
+    task_id = "%s@%s" % (_ASYNC_CFG["run_id"], aid)
+    out = {
+        "task_id": task_id,
+        "sync_callback_url": _ASYNC_CFG["callback_base"],
+        "sync_callback_token": _async_token(_ASYNC_CFG["key"], task_id),
+        "mode": _ASYNC_CFG.get("mode") or "auto",
+    }
+    try:
+        mss = int(_ASYNC_CFG.get("max_sync_seconds") or 0)
+    except Exception:
+        mss = 0
+    if mss > 0:
+        out["max_sync_seconds"] = mss
+    return out
+
+
+def _async_check(resp, gw_base=""):
+    """识别网关的 202/queued 响应 → 抛 AsyncSubmitted 让上层登记后继续下一张。"""
+    if not _ASYNC_CFG or not isinstance(resp, dict):
+        return
+    obj = str(resp.get("object") or "")
+    poll = resp.get("poll_url") or ""
+    st = str(resp.get("status") or "").lower()
+    if poll or obj.endswith(".task") or (obj.startswith("image.task")):
+        # task_id 必须用**我方生成**的 <run_id>@<asset_id>：网关回包里的 id 是它自己的
+        # 内部编号（img_xxx/shot-042），拿它当 task_id 会让回调无法路由回本 run。
+        aid = (_ASYNC_ASSET.get("id") or "").strip()
+        tid = ("%s@%s" % (_ASYNC_CFG["run_id"], aid)) if aid else ""
+        if not tid:
+            tid = str(resp.get("task_id") or resp.get("id") or "").strip()
+        raise AsyncSubmitted(tid, poll, resp.get("eta_seconds") or 0, resp, gw_base)
+    if st in ("queued", "pending", "running") and "task" in obj:
+        aid = (_ASYNC_ASSET.get("id") or "").strip()
+        tid = ("%s@%s" % (_ASYNC_CFG["run_id"], aid)) if aid else str(resp.get("id") or "")
+        raise AsyncSubmitted(tid, poll, resp.get("eta_seconds") or 0, resp, gw_base)
+
+
+def _async_record_submitted(err):
+    """把已提交的异步任务落一条记录，供 pipeline_steps 轮询、8765 回调改终态。"""
+    import time as _t
+    d = _ASYNC_CFG.get("dir") if _ASYNC_CFG else None
+    if not d:
+        return None
+    aid = (_ASYNC_ASSET.get("id") or "").strip()
+    rec = {
+        "task_id": err.task_id,
+        "run_id": _ASYNC_CFG["run_id"],
+        "asset_id": aid,
+        "kind": _ASYNC_ASSET.get("kind") or "",
+        "dest": _ASYNC_ASSET.get("dest") or "",
+        "status": "submitted",
+        "submitted_at": _t.time(),
+        "eta_seconds": err.eta,
+        "poll_url": err.poll_url,
+        "gw_base": getattr(err, "gw_base", "") or "",
+        "source": "provider_gen",
+    }
+    try:
+        os.makedirs(d, exist_ok=True)
+        safe = str(err.task_id).replace("/", "_").replace("\\", "_")
+        p = os.path.join(d, "%s.json" % safe)
+        tmp = p + ".tmp"
+        with open(tmp, "w", encoding="utf-8") as f:
+            json.dump(rec, f, ensure_ascii=False, indent=2)
+        os.replace(tmp, p)
+        return p
+    except Exception as e:
+        sys.stderr.write("  [warn] 异步记录落盘失败：%s\n" % e)
+        return None
+
+
 # ── HTTP 工具 ────────────────────────────────────────
 def _http(method, url, payload=None, headers=None, timeout=300, tries=4):
     import ssl
     last = None
+    # 异步契约：只在「启用了回调 + 图片端点」时给请求体补字段，其它路径零扰动。
+    # 网关尚未升级到新契约时可能因多出的字段回 400 —— 下面 400 分支会自动摘字段重试，
+    # 保证「网关没升级 = 退回纯同步」，绝不会因为这次改造把 ③b 弄挂。
+    _payload_async = None
+    if payload is not None and _ASYNC_CFG and "/images" in url:
+        _extra = _async_payload_fields()
+        if _extra:
+            _payload_async = dict(payload)
+            _payload_async.update(_extra)
+    _async_on = _payload_async is not None
     # P1：从请求头反推本次请求用的真实上游 key。免 key 网关不带 Authorization →
     # 反推出空串 → 记账全部跳过（「只记直连、经网关不记」，零调用点改动）。
     _key = key_from_headers(headers)
     for i in range(tries):
+        _eff_payload = _payload_async if _async_on else payload
         rem = _remaining()
         if rem <= 0:
             raise RuntimeError("生成预算耗尽（max-wait），停止重试")
         # 单次请求也受预算约束，避免 urlopen 自己挂满 300s 把 fallback 机会吃光
         req_timeout = max(1, min(timeout, rem))
-        data = json.dumps(payload).encode("utf-8") if payload is not None else None
+        data = json.dumps(_eff_payload).encode("utf-8") if _eff_payload is not None else None
         req = urllib.request.Request(url, data=data, headers=headers or {}, method=method)
         try:
             with urllib.request.urlopen(req, timeout=req_timeout) as resp:
@@ -206,9 +391,17 @@ def _http(method, url, payload=None, headers=None, timeout=300, tries=4):
                 if _key:
                     KeyPool.note_success(_key)
                 try:
-                    return json.loads(raw.decode("utf-8"))
+                    parsed = json.loads(raw.decode("utf-8"))
                 except Exception:
                     return {"_raw": raw}
+                if _ASYNC_CFG and "/images" in url:
+                    _async_check(parsed, _gw_base_of(url))   # 202/queued → 抛 AsyncSubmitted
+                return parsed
+        except AsyncSubmitted:
+            # 202 是在 `with urlopen` 的 try 块里抛出来的，若不在这里先接管，
+            # 会被下面的 `except Exception` 当成网络抖动 → 重试 4 次 → 「HTTP 重试耗尽」，
+            # 异步受理就被彻底吞掉（selftest 实测过这条）。
+            raise
         except urllib.error.HTTPError as e:
             body = e.read().decode("utf-8", "replace")
             last = "HTTP %s: %s" % (e.code, body[:300])
@@ -228,6 +421,16 @@ def _http(method, url, payload=None, headers=None, timeout=300, tries=4):
             # 立即抛专用异常，让故障转移链切到下一个模型（或让上层熔断）。
             if e.code == 429 and etype in NON_RETRYABLE_429:
                 raise QuotaExhausted(last)
+            # 400 + 本次带了异步字段 → 极可能是网关还不认识这几个字段（契约未部署）。
+            # 立刻摘字段原样重试一次，并全局关闭本次进程的异步（后续图直接走同步）：
+            # 宁可退回旧行为，也不能让 ③b 因为「网关没升级」整批失败。
+            if e.code == 400 and _async_on:
+                _async_on = False
+                if _ASYNC_CFG is not None:
+                    _ASYNC_CFG["disabled"] = True   # 本进程后续图全部改走纯同步
+                sys.stderr.write("  [warn] 网关对异步字段回 400，已摘除 task_id/sync_callback_url "
+                                 "等字段改走纯同步（本次进程不再启用异步兜底）：%s\n" % last[:200])
+                continue
             if e.code in (429, 503):
                 wait = min(15 * (i + 1), 150)
                 # 网关会在 503 里给出精确的 key 冷却剩余（retry_after_sec）。
@@ -1275,11 +1478,17 @@ def gen_images_from_art(gen_func, art_file, outdir, scene_size="1280x720", prop_
 
     早期版本这里直接吃一个 provider；改为吃生成函数，便于在调用方做多模型故障转移。
     only_ids：非空时只出这些 id（补图用），避免把已成功的图整批重出、白烧配额。
+
+    异步兜底（2026-11-24）：gen_func 可能抛 AsyncSubmitted（网关 202 已受理）。
+    这类条目**不算失败**：落一条 `.img-async/<task_id>.json` 后继续下一张，
+    等网关回调把 png 写到 scene-props/ 即可。同步/异步混跑时本轮会把
+    能同步出完的全部出完，剩下的交给回调——不再因为「最慢的一张」整批卡死。
     """
     art = json.load(open(art_file, encoding="utf-8"))
     os.makedirs(outdir, exist_ok=True)
     failed = []       # [(kind, sid, 原因)]
     succeeded = []
+    submitted = []    # [(kind, sid, task_id)]
     consecutive_fail = 0
     aborted = False
     _only = set(str(x).strip() for x in (only_ids or []) if str(x).strip())
@@ -1299,6 +1508,7 @@ def gen_images_from_art(gen_func, art_file, outdir, scene_size="1280x720", prop_
                 continue
             out = os.path.join(outdir, "%s.png" % sid)
             print("→ %s %s (%s) ..." % (kind, sid, item.get("name", "")), flush=True)
+            async_asset(sid, kind, os.path.abspath(out))
             try:
                 png = gen_func(prompt, img.get("negativePrompt", "").strip(), size)
                 with open(out, "wb") as f:
@@ -1316,6 +1526,13 @@ def gen_images_from_art(gen_func, art_file, outdir, scene_size="1280x720", prop_
                 succeeded.append(sid)
                 consecutive_fail = 0     # 中途成功 → 说明只是偶发抖动，继续出完
                 print("  ✓ %s -> %s (%d bytes)\n" % (sid, img["sheetImage"], len(png)), flush=True)
+            except AsyncSubmitted as a:
+                # 已受理，不是失败：不写 png、不计连续失败、继续下一张
+                submitted.append((kind, sid, a.task_id))
+                _async_record_submitted(a)
+                consecutive_fail = 0
+                print("  ⏳ %s 已提交异步生成（task_id=%s, eta=%ss），继续下一张\n"
+                      % (sid, a.task_id, a.eta), flush=True)
             except Exception as e:
                 # 单张失败不中断整批：以前 S01 一挂，后面 9 张一张都不试（全或无）。
                 failed.append((kind, sid, str(e)[:200]))
@@ -1330,13 +1547,17 @@ def gen_images_from_art(gen_func, art_file, outdir, scene_size="1280x720", prop_
 
     walk("scenes", "场景", scene_size)
     walk("props", "道具", prop_size)
+    async_asset("", "", "")
     # 部分成功也要回填 image.sheetImage，别让已出的图白费（image.sheet 保持英文版面指令）
     json.dump(art, open(art_file, "w", encoding="utf-8"), ensure_ascii=False, indent=2)
-    print("=== 出图结束：成功 %d 张，失败 %d 张，已回填 image.sheetImage 到 %s ===\n"
-          % (len(succeeded), len(failed), art_file), flush=True)
+    print("=== 出图结束：成功 %d 张，异步排队 %d 张，失败 %d 张，已回填 image.sheetImage 到 %s ===\n"
+          % (len(succeeded), len(submitted), len(failed), art_file), flush=True)
+    if submitted:
+        print("异步任务清单：%s\n" % "；".join("%s/%s:%s" % (k, s, t) for k, s, t in submitted),
+              flush=True)
     if failed:
         sys.stderr.write("出图失败清单：%s\n" % "；".join("%s/%s: %s" % f for f in failed))
-        if not succeeded:
+        if not succeeded and not submitted:
             raise RuntimeError("全部 %d 张出图失败：%s" % (len(failed), failed[0][2]))
 
 
@@ -1363,6 +1584,18 @@ def main():
                     help="故障转移：逗号分隔的备用 profile 名；主模型超时/503/排队时按序自动切换")
     pi.add_argument("--max-wait", type=int, default=0,
                     help="总时限秒数（0=不限）；图片是一次进程批量出多张，默认不设预算")
+    # 异步兜底（可选，不传则行为与旧版 100% 一致）
+    pi.add_argument("--callback-base", default="",
+                    help="启用异步兜底：给出我方回调地址（如 http://127.0.0.1:8765/api/image-callback）；"
+                         "不传则纯同步，payload 不变")
+    pi.add_argument("--callback-key", default="",
+                    help="回调签名密钥（HMAC-SHA256）；也可用环境变量 SHUOHAO_IMG_CB_KEY")
+    pi.add_argument("--run-id", default="", help="本任务 run id（拼 task_id 用，如 run-1795507923-17ec6f00）")
+    pi.add_argument("--async-dir", default="", help="异步记录落盘目录（默认 <outdir 上级>/.img-async）")
+    pi.add_argument("--async-mode", default="auto", choices=["auto", "sync", "async"],
+                    help="auto=能同步就同步、超预算则 202（默认）；sync=强制同步；async=直接排队")
+    pi.add_argument("--max-sync-seconds", type=int, default=0,
+                    help="覆盖网关的同步等待预算（秒）；0=不传，用网关默认")
 
     pv = sub.add_parser("video", help="视频生成（给定提示词）")
     pv.add_argument("--profile", help="models.json 中的 profile 名")
@@ -1383,6 +1616,22 @@ def main():
                     help="首帧参考图路径（③b 场景图或 ⑧ 关键帧 PNG）；⑩ QC 通过的帧由 board.py 传入。模型不支持时自动回落文生视频")
 
     args = ap.parse_args()
+
+    # 异步兜底：仅在 image 子命令 + 显式给了回调地址 + 有 run id 时启用。
+    # 三者缺一律不启用 → _ASYNC_CFG 保持 None → payload/行为与旧版逐字一致。
+    if args.cmd == "image" and (getattr(args, "callback_base", "") or "").strip():
+        _adir = (getattr(args, "async_dir", "") or "").strip() or \
+            os.path.join(os.path.dirname(os.path.abspath(args.outdir)), ".img-async")
+        if configure_async(args.callback_base, getattr(args, "callback_key", ""),
+                           getattr(args, "run_id", ""), _adir,
+                           getattr(args, "async_mode", "auto"),
+                           getattr(args, "max_sync_seconds", 0)):
+            sys.stderr.write("  异步兜底已启用：mode=%s callback=%s run=%s dir=%s\n"
+                             % (_ASYNC_CFG["mode"], _ASYNC_CFG["callback_base"],
+                                _ASYNC_CFG["run_id"], _adir))
+        else:
+            sys.stderr.write("  [warn] 异步兜底参数不全（需 callback-base + run-id + key），"
+                             "本次走纯同步\n")
 
     # 总预算：server.py 每段只给 timeout 秒（默认 300s），这里主动留 60s 余量，
     # 让进程能在硬 kill 之前自行收尾、并把机会让给后面的备用模型。
@@ -1485,6 +1734,10 @@ def main():
                 sys.stderr.write("  使用模型[%d/%d]: %s (%s)\n"
                                  % (idx + 1, len(providers), label, type(prov).__name__))
                 return gen_fn(prov, *gen_args)
+            except AsyncSubmitted:
+                # 202 是「已受理」不是「这个模型挂了」：必须原样上抛，
+                # 绝不能落到下面的 except Exception 里去切下一个模型。
+                raise
             except Exception as e:
                 last = e
                 why = "上游配额耗尽" if isinstance(e, QuotaExhausted) else "失败"

@@ -796,6 +796,15 @@ async function main(argv) {
       console.log(`✓ ${asset.name} · ${oid}：十视图【直接生成】完成到 ${join(dir, oid)}（下游读取 ${oid}/ten-view.v1.png）`);
       return;
     }
+    if (r.status === 3) {
+      // P10 异步兜底：网关 202 已受理，整卡还在队列里，稍后由回调**直接写**
+      // <oid>/ten-view.v1.png。这不是失败 —— 绝不能再跑一遍（否则抢同一个 dest、
+      // 白烧一次整卡），也不能回退 composite（会和回调抢写同一张卡）。
+      // 上层 ⑥ 的收口步骤（pipeline_steps._tenview_async_settle）会等回调落地，
+      // 再调 studio_direct.py --settle 补重采样/副本/meta/派生参考图。
+      console.log(`⏳ ${asset.name} · ${oid}：十视图【直接生成】已提交异步，回调落地后由 ⑥ 收口`);
+      return;
+    }
     if (r.status === 2) {
       // 自动档未达标 → 回退代码拼接（保底）。复用与 gen-studio 完全相同的调用，保证回退产物一致。
       console.log('↩ 直接生成未达标，自动回退代码拼接（gen-studio 分格 + 拼贴）保底…');
