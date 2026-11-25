@@ -6,7 +6,7 @@ description: |
   台词逐句带说话人与语气，时长逐集按语速确定性折算。产出 script.json + Markdown + 单页评审报告
   （时长仪表 / 分集剧本 / 场次总表 / 按角色聚合的台词本，含导出 JSON）。
   剧本管戏，分镜管拍——本 skill 不分镜头、无镜号、不写生成提示词，那些是下一层分镜 skill 的活。
-  10 道质量门全部由脚本确定性检查（每集时长 ±15%、单句 ≤35 字、说话人合法、钩子悬念落纸、
+  12 道质量门全部由脚本确定性检查（每集时长 ±15%、单句 ≤35 字、说话人合法、动作角色名对账本场、正文不写 C01 这类内部 id、钩子悬念落纸、
   钩子具象前 3 拍内兑现（hookBeat 认领冷开场）、每场至少一个动作节拍、爽点认领、
   角色/场景/光照/道具对账上游……）。
   有 outline.json 就用 seed 预填每集骨架；给 --art 连光照状态一起对账。
@@ -98,7 +98,7 @@ node {baseDir}/scripts/novel-script.mjs validate <script.json> \
   --outline <outline.json> --art <art.json>
 ```
 
-10 道质量门全是代码：每集时长在目标 ±15% 内（台词按 4.5 字/秒折算、动作按 2.5 秒/拍，`params` 可调）、单句台词 ≤ 35 字、说话人在本场人物里或标 `VO`、每集钩子悬念落纸、**钩子具象在全集前 3 拍内兑现**（`hookBeat` 认领，`params.hookWindow` 可调）、每场至少一个动作节拍、动作叙述体不混引号台词、爽点认领、角色对账、场景/光照/道具对账。
+12 道质量门全是代码：每集时长在目标 ±15% 内（台词按 4.5 字/秒折算、动作按 2.5 秒/拍，`params` 可调）、单句台词 ≤ 35 字、说话人在本场人物里或标 `VO`、每集钩子悬念落纸、**钩子具象在全集前 3 拍内兑现**（`hookBeat` 认领，`params.hookWindow` 可调）、每场至少一个动作节拍、动作叙述体不混引号台词（**含画外音**：场外嗓音引出的台词也进 `dialogue`，`speaker` 记 `VO`）、**动作文本里的角色名都属于本场人物（无角色串味／名字粘连）**、**正文写角色名而不是 `C01` 这类内部 id**（`speaker` 字段除外）、爽点认领、角色对账、场景/光照/道具对账。
 
 **有违规逐条修，改完重跑，直到通过。** 写超了先砍动作节拍再压台词；写欠了补戏不注水——加冲突不加寒暄。需要一个美术没登记的光照状态时，去 art.json 里补状态再回来，不要绕过门。
 
@@ -111,11 +111,19 @@ node {baseDir}/scripts/novel-script.mjs fix-gates <script.json> --outline <outli
 node {baseDir}/scripts/novel-script.mjs fix-prose <script.json> --outline <outline.json> --write
 # 台词长度门：超长台词按句读拆成几句（一个字不改、说话人不变）
 node {baseDir}/scripts/novel-script.mjs fix-lines <script.json> --write
+# 角色串味门：删掉粘连在人物名上的外来角色名，或换成本场那唯一一个名字
+node {baseDir}/scripts/novel-script.mjs fix-flow-cast <script.json> --outline <outline.json> --write
+# 正文里的角色 id 归一：C01 → 平安（查登记表替换，speaker 字段不动）
+node {baseDir}/scripts/novel-script.mjs fix-char-ids <script.json> --outline <outline.json> --write
 ```
 
 `fix-prose` 只搬「认得出说话人」的台词：名字对得上本场人物（或场景只有一个角色／上一句的说话人）才搬，认不出就如实报未修、交回 LLM 重写——**猜错＝把台词安到别人头上＝TTS 用错音色，比门红着更糟**。画内文字（新闻标题、屏幕字幕、招牌、写在纸上的字）不算台词，不动。
 
 `fix-lines` 按中文句读（。！？；）把超长台词拆成几句，**一个字不改**；整句没有句读可切（拆开就丢内容）就如实报未修、交回 LLM 重写——擅自截断会丢台词，比门红着更糟。
+
+`fix-char-ids` 只做查表替换：把正文（`action`／`line`／`delivery`）里混写的角色 id（`C01`）换成本场登记的名字（`平安`）。**`speaker` 字段不动**——它本来就该是 id。没有 `outline`／`cast` 就如实报未修、一个字不改。这条不修，下游分镜和生图提示词里就会出现「C01与C02背靠背」，模型认不出是谁，人物直接飘。
+
+`fix-flow-cast` 只做两件判得准的事：① 两个角色名焊成一个人（真实事故：「执法长老玄衡叟」——`C04` 与 `C03` 本是两个角色）时，删掉不属于本场的那一个名字；② 这一拍里已经有**唯一一个**本场人物名时，把外来名换成本场那个。判不出来的一律不动、如实报未修交回 LLM（同一错误段里常有两种改法：改正文本，或把该角色补进本场 `characters`）——猜错＝把别人的动作安到另一人身上，比门红着更糟。
 
 ### Step 4 — 输出与汇报
 
@@ -167,7 +175,7 @@ seed 吃 outline.json；validate/render 的 `--outline` `--art` 负责对账和�
 node {baseDir}/scripts/selftest.mjs
 ```
 
-154 项断言，不调模型、不花额度。10 道质量门每一道都有击穿用例。改完脚本先跑这个。
+293 项断言，不调模型、不花额度。12 道质量门每一道都有击穿用例。改完脚本先跑这个。
 
 ## 自带样例
 

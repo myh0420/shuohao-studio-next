@@ -3,7 +3,7 @@
 // Zero dependencies on purpose: the skill must work in any directory
 // without an npm install. Node 18+ (stdlib only).
 
-import { readFileSync, realpathSync, renameSync, writeFileSync } from 'node:fs';
+import { existsSync, readFileSync, realpathSync, renameSync, writeFileSync } from 'node:fs';
 import { basename, dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
@@ -168,8 +168,14 @@ export function gateReport(doc, ctx = {}) {
   const add = (id, label, ok, detail = '') => gates.push({ id, label, ok, detail });
   const eps = Array.isArray(doc?.episodes) ? doc.episodes : [];
   const params = paramsOf(doc);
+  // 角色登记名表（outline 优先、cast 兜底）：flow-cast 门用它认文本里的角色名
+  const flowCastNameIdx = charNameIndex(ctx);
+  const flowCastSeen = new Set();
+  // 角色 id → 名字：正文里混写 C01 的门用它（id 只该出现在 speaker 字段）
+  const proseIdIdx = charIdIndex(ctx);
+  const proseIdSeen = new Set();
   const stats = computeStats(doc);
-  const bad = { duration: [], lineLen: [], speaker: [], hook: [], hookOpen: [], noAction: [], prose: [], beats: [], chars: [], scenes: [] };
+  const bad = { duration: [], lineLen: [], speaker: [], hook: [], hookOpen: [], noAction: [], prose: [], proseIds: [], beats: [], chars: [], scenes: [], flowCast: [] };
 
   for (const [i, ep] of eps.entries()) {
     const st = stats.episodes[i];
@@ -213,6 +219,24 @@ export function gateReport(doc, ctx = {}) {
         if (typeof b?.action === 'string') {
           hasAction = true;
           if (hasNarratedDialogue(b.action)) bad.prose.push(`${label} ${sc?.sceneId ?? '?'}`);
+          // 动作文本里写了本场没登记的角色名（含两名字粘连）= 角色串味
+          if (flowCastNameIdx.size > 0 && cast.size > 0) {
+            const text = b.action;
+            const hits = scanNames(text, flowCastNameIdx);
+            for (const [hi, m] of hits.entries()) {
+              if (!isForeignName(text, m, cast, hits, hi)) continue;
+              const gluedTo = hits.filter((x, xi) => xi !== hi && x.id !== m.id
+                && ((xi < hi && x.end === m.start) || (xi > hi && x.start === m.end)))
+                .map((x) => x.name);
+              const gluedNote = gluedTo.length ? `（与「${gluedTo.join('、')}」粘连）` : '';
+              const msg = `${label} ${sc?.sceneId ?? '?'}「${m.name}」${gluedNote}不在本场人物 ${[...cast].join('/')} 里`;
+              // 同一场同一角色名只报一次（一拍一句会刷屏，细节在 fix-flow-cast 里逐拍给）
+              if (!flowCastSeen.has(msg)) {
+                flowCastSeen.add(msg);
+                bad.flowCast.push(msg);
+              }
+            }
+          }
         }
         if (typeof b?.line === 'string') {
           if (lineChars(b.line) > params.maxLineChars) {
@@ -220,6 +244,20 @@ export function gateReport(doc, ctx = {}) {
           }
           if (b.speaker !== 'VO' && !cast.has(b.speaker)) {
             bad.speaker.push(`${label} ${sc?.sceneId ?? '?'} 的「${b.speaker}」不在本场人物里`);
+          }
+        }
+        // 正文里写角色 id（C01…）：剧本要给 TTS／分镜／生图读，id 不是人话。
+        // 混写会让同一个人「一会叫平安、一会叫 C01」，提示词里模型认不出是谁。
+        if (proseIdIdx.size > 0) {
+          for (const f of PROSE_FIELDS) {
+            const t = b?.[f];
+            if (typeof t !== 'string' || !t) continue;
+            for (const h of findCharIdHits(t, proseIdIdx.keys())) {
+              const msg = `${label} ${sc?.sceneId ?? '?'} 的 ${f} 写成「${h.id}」`;
+              if (proseIdSeen.has(msg)) continue;
+              proseIdSeen.add(msg);
+              bad.proseIds.push(`${msg}（正文写名字「${proseIdIdx.get(h.id)}」）`);
+            }
           }
         }
       }
@@ -271,10 +309,16 @@ export function gateReport(doc, ctx = {}) {
   add('duration', `每集时长在目标 ±${Math.round(params.tolerance * 100)}% 内`, eps.length > 0 && bad.duration.length === 0, bad.duration.join('；'));
   add('line-length', `单句台词 ≤ ${params.maxLineChars} 字`, bad.lineLen.length === 0, bad.lineLen.join('；'));
   add('speaker', '说话人在本场人物里，或明确标画外音 VO', bad.speaker.length === 0, bad.speaker.join('；'));
+  add('flow-cast', '动作文本里的角色名都属于本场人物（无角色串味／名字粘连）',
+    bad.flowCast.length === 0,
+    flowCastNameIdx.size === 0 ? '未提供 outline/cast，本门跳过（视为通过）' : bad.flowCast.join('；'));
   add('hook-cliff', '每集开场钩子与结尾悬念都落在纸面', eps.length > 0 && bad.hook.length === 0, bad.hook.join('；'));
   add('hook-open', `钩子的具象在本集前 ${params.hookWindow} 拍内兑现（hookBeat 认领）`, eps.length > 0 && bad.hookOpen.length === 0, bad.hookOpen.join('；'));
   add('has-action', '每场至少一个动作节拍——纯对白的场是广播剧', eps.length > 0 && bad.noAction.length === 0, bad.noAction.join('；'));
   add('action-prose', '动作描述叙述体，台词只进 dialogue 字段', bad.prose.length === 0, bad.prose.join('；'));
+  add('prose-char-id', '正文写角色名，不写 C01 这类内部 id（speaker 字段除外）',
+    proseIdIdx.size === 0 ? true : bad.proseIds.length === 0,
+    proseIdIdx.size === 0 ? '未提供 outline/cast，本门跳过（视为通过）' : bad.proseIds.join('；'));
   add('beats-claimed', '大纲爽点逐集认领', bad.beats.length === 0, outline ? bad.beats.join('；') : SKIP_OUTLINE);
   add('refs-characters', '角色引用对账大纲', bad.chars.length === 0, outline ? bad.chars.join('；') : SKIP_OUTLINE);
   add('refs-scenes', '场景／光照／道具对账美术设定', bad.scenes.length === 0, art ? bad.scenes.join('；') : SKIP_ART);
@@ -499,6 +543,19 @@ const DELIVERY_HINTS = [
 const NAME_CHARS = /[一-龥A-Za-z0-9·]/;
 
 /**
+ * 单字数词/量词——「一道」「一声」「一阵」里的「道/声/阵」是量词，不是说话动词；
+ * 剥出来的「一」也不是人名。不排掉就会把「一道嗓音传来『够了』」判成「一」在说话。
+ */
+const NUMERAL_ONLY_RE = /^[一二三四五六七八九十百千万几两半数]$/;
+
+/**
+ * 非人称发声线索：句子里没有可认领的人物，但明确在说「有个声音传出来」。
+ * 这类引号里是**画外音（VO）**，必须进 dialogue 才能配音，不是画内文字。
+ * 只收「发声体 + 传播」的封闭集，不收载体词（文件名/屏幕/便签那些照旧放行）。
+ */
+const VOICE_CUE_RE = /(嗓音|声音|人声|话音|语声|传音|呼喊|喊声|吼声|笑声|哭声|歌声|低语|传来|响起|回荡|飘来)/;
+
+/**
  * 从引号往前找说话人归属。allowedStart 之前的内容不许用来认领——
  * 归属必须在引号所在的句子里（或紧邻的、只有归属的上一句），否则会把
  * 上一句的话安到这一句头上（「老周说「甲」，苏晓「乙」」不能算成老周说的）。
@@ -522,23 +579,73 @@ const findAttribution = (text, quoteStart, allowedStart = 0) => {
     const cand = { verb: v, start: base + i, end: base + i + v.length };
     if (!best || cand.end > best.end || (cand.end === best.end && cand.verb.length > best.verb.length)) best = cand;
   }
-  if (!best) return null;
-  const before = text.slice(0, best.start);
-  const m = before.match(new RegExp(`${NAME_CHARS.source}+$`));
-  if (!m) return null;
-  const rawName = m[0];
-  // 剥表演提示词：「他低声」→ 名字「他」+ 语气「低声」
-  let name = rawName;
-  let delivery = '';
-  for (;;) {
-    const hit = DELIVERY_HINTS.find((h) => name.length >= h.length && name.endsWith(h));
-    if (!hit) break;
-    delivery = delivery ? `${hit}，${delivery}` : hit;
-    name = name.slice(0, name.length - hit.length);
+  if (best) {
+    const before = text.slice(0, best.start);
+    const m = before.match(new RegExp(`${NAME_CHARS.source}+$`));
+    if (m) {
+      const rawName = m[0];
+      // 剥表演提示词：「他低声」→ 名字「他」+ 语气「低声」
+      let name = rawName;
+      let delivery = '';
+      for (;;) {
+        const hit = DELIVERY_HINTS.find((h) => name.length >= h.length && name.endsWith(h));
+        if (!hit) break;
+        delivery = delivery ? `${hit}，${delivery}` : hit;
+        name = name.slice(0, name.length - hit.length);
+      }
+      // 剥剩「一」「三」这类数词 = 命中的是「一道」「三声」里的量词，不是人名
+      if (name && !NUMERAL_ONLY_RE.test(name)) {
+        return { name, delivery, rawStart: best.start - rawName.length, verb: best.verb };
+      }
+    }
   }
-  if (!name) return null;
-  return { name, delivery, rawStart: best.start - rawName.length, verb: best.verb };
+  // 没有可认领的人名，但同句里明确「有声音传来」→ 画外音。引号里的话照搬进
+  // dialogue（speaker 记 VO），动作里那半句「一道苍老嗓音从天穹传来」原样保留。
+  if (VOICE_CUE_RE.test(pre)) {
+    return { name: 'VO', delivery: '', rawStart: best ? best.start : quoteStart, verb: best ? best.verb : '' };
+  }
+  return null;
 };
+
+/** 角色 id → 名字（outline 优先、cast 兜底）。正文只认名字，id 是给机器用的。 */
+const charIdIndex = (ctx) => {
+  const map = new Map();
+  const add = (id, name) => {
+    if (typeof id === 'string' && id.trim() && typeof name === 'string' && name.trim() && !map.has(id.trim())) {
+      map.set(id.trim(), name.trim());
+    }
+  };
+  for (const c of ctx?.outline?.characters ?? []) add(c?.id, c?.name);
+  const castList = Array.isArray(ctx?.cast) ? ctx.cast : (ctx?.cast?.characters ?? []);
+  for (const c of castList) add(c?.id, c?.name);
+  return map;
+};
+
+/**
+ * 在正文里找角色 id（C01…）。边界按「前后不接字母数字」算——
+ * SC01／ABC01／C012 都不算，避免误伤场景号与其它编号。
+ */
+const findCharIdHits = (text, ids) => {
+  const s = String(text ?? '');
+  const hits = [];
+  for (const id of ids) {
+    let from = 0;
+    for (;;) {
+      const i = s.indexOf(id, from);
+      if (i < 0) break;
+      const prev = s[i - 1] ?? '';
+      const next = s[i + id.length] ?? '';
+      if (!/[A-Za-z0-9_]/.test(prev) && !/[A-Za-z0-9]/.test(next)) {
+        hits.push({ id, start: i, end: i + id.length });
+      }
+      from = i + id.length;
+    }
+  }
+  return hits.sort((a, b) => a.start - b.start);
+};
+
+/** 需要写人话的正文三字段（speaker 除外——它本来就该是 id）。 */
+const PROSE_FIELDS = ['action', 'line', 'delivery'];
 
 /** 角色登记名 → id（outline 优先，cast 兜底，别名一并收）。 */
 const charNameIndex = (ctx) => {
@@ -555,10 +662,86 @@ const charNameIndex = (ctx) => {
   return idx;
 };
 
+/* ------------------------------------------------------------------ */
+/* flow-cast — 动作文本里的角色名必须属于本场人物                        */
+/* ------------------------------------------------------------------ */
+/*
+ * 为什么需要：曾经出现过一整集的动作拍写的是「执法长老玄衡叟大步走下石阶」
+ * ——C04(执法长老) 与 C03(玄衡叟) 是两个不同角色，被生成模型焊成一个人，
+ * 后面几拍干脆整段写成「玄衡叟…」，而本场 cast 只有 C01/C02/C04。
+ * 原校验门只核对 `b.speaker`（台词说话人）在不在 cast 里，从不看动作文本，
+ * 于是这种串味一路放行到分镜、到关键帧，站位/角色全错。
+ *
+ * 判据：扫动作文本里出现的登记角色名，若该角色的 id 不在本场 cast 里 → 违规。
+ * 两字名（平安/如意）本身就是常用词，只认「主语句位」（拍首或标点后）以降误报；
+ * 三字及以上（玄衡叟/执法长老）才无条件认；但两个名字零间隔粘连一律算违规。
+ * 只扫 action，不扫 line —— 台词里提到别人是正常的。
+ */
+
+/** 常见「人名当普通词」的固定搭配，命中就不算角色名。 */
+const NAME_FALSE_FRIENDS = [
+  '平安无事', '平安夜', '平安喜乐', '平安回来', '平安顺遂',
+  '如意算盘', '如意郎君', '称心如意', '吉祥如意', '万事如意',
+];
+
+/** 主语句位：拍首，或紧跟在标点/空白之后。 */
+const SUBJECT_BREAK = /[，。；：、！？…—\s「」『』（）()《》〈〉"'“”‘’]/;
+
+/**
+ * 在 action 文本里扫出登记角色名（最长匹配优先，避免「执法长老」被切成「长老」）。
+ * 返回 [{ name, id, start, end }]，按出现顺序；前一条 end === 后一条 start 即「粘连」。
+ */
+const scanNames = (text, nameIdx) => {
+  const s = String(text ?? '');
+  if (!s || !nameIdx || nameIdx.size === 0) return [];
+  const names = [...nameIdx.keys()].filter(Boolean).sort((a, b) => b.length - a.length);
+  const out = [];
+  let i = 0;
+  while (i < s.length) {
+    let hit = '';
+    for (const nm of names) {
+      if (s.startsWith(nm, i)) { hit = nm; break; }
+    }
+    if (hit) {
+      out.push({ name: hit, id: nameIdx.get(hit), start: i, end: i + hit.length });
+      i += hit.length;
+    } else {
+      i += 1;
+    }
+  }
+  return out;
+};
+
+/** 命中固定搭配（如「平安无事」）时，这个位置不是角色名。 */
+const insideFalseFriend = (text, start, name) => NAME_FALSE_FRIENDS.some((phrase) => {
+  const at = phrase.indexOf(name);
+  if (at < 0) return false;
+  const begin = start - at;
+  return begin >= 0 && text.slice(begin, begin + phrase.length) === phrase;
+});
+
+/**
+ * 一条匹配是否该报违规（= 写了个不在本场人物里的角色名）。
+ * cast: Set<角色 id>；matches/idx 用于判粘连。
+ */
+const isForeignName = (text, m, cast, matches, idx) => {
+  if (!m?.id) return false;
+  if (cast.has(m.id)) return false;                        // 本场人物，正常
+  const prevGlued = idx > 0 && matches[idx - 1].end === m.start;
+  const nextGlued = idx < matches.length - 1 && matches[idx + 1].start === m.end;
+  if (prevGlued || nextGlued) return true;                 // 两个名字焊在一起，一律算问题
+  if (insideFalseFriend(text, m.start, m.name)) return false;
+  if (m.name.length >= 3) return true;                     // 三字以上基本不可能是普通词
+  return m.start === 0 || SUBJECT_BREAK.test(text[m.start - 1] ?? '');  // 两字名只认主语句位
+};
+
 /** 把名字对上本场角色；对不上就返回 null（不猜）。 */
 const resolveSpeaker = (name, sceneChars, nameIdx, prevSpeaker) => {
+  if (!name) return null;
+  // 画外音不是「猜是谁」：文本已明说声音来自场外/无人认领，speaker 记 VO（门与渲染都认）
+  if (name === 'VO') return { id: 'VO', how: '画外音' };
   const ids = (sceneChars ?? []).filter((x) => typeof x === 'string');
-  if (!name || !ids.length) return null;
+  if (!ids.length) return null;
   const direct = nameIdx.get(name);
   if (direct && ids.includes(direct)) return { id: direct, how: '名字匹配' };
   // 近似名：「文远」→「周文远」，只在唯一命中时才算
@@ -837,6 +1020,197 @@ export function fixProse(doc, ctx = {}) {
 }
 
 /* ------------------------------------------------------------------ */
+/* fix-flow-cast — flow-cast 门的确定性修复端                            */
+/* ------------------------------------------------------------------ */
+/*
+/**
+ * prose-char-id 门的确定性修复端。
+ *
+ * 为什么需要：生成模型写戏时会在正文里混用角色 id（「C01与C02背靠背」）和人名
+ * （「如意咬紧牙关」），同一个人一会叫平安一会叫 C01。剧本往下游走时，分镜/生图
+ * 提示词里出现 "C01" 模型根本不认，出图人物就飘。这不是文风问题，是数据形态问题。
+ *
+ * 做法：id → 名字是 cast/outline 里的**一一映射**，替换是纯字典查表，
+ * 不改一个字、不碰 speaker 字段（它本来就该是 id）。判不出（没给 outline/cast）
+ * 就如实报，不动任何文本。
+ */
+export function fixCharIds(doc, ctx = {}) {
+  const fixed = [];
+  const unresolved = [];
+  if (!doc || !Array.isArray(doc?.episodes)) {
+    return { doc, fixed, unresolved: ['script.json 无 episodes，无法修复'] };
+  }
+  const idIdx = charIdIndex(ctx);
+  if (!idIdx.size) {
+    return { doc, fixed, unresolved: ['未提供 outline／cast，认不出角色 id，无法修复'] };
+  }
+  const ids = [...idIdx.keys()];
+  for (const ep of doc.episodes) {
+    for (const sc of ep?.scenes ?? []) {
+      for (const b of sc?.flow ?? []) {
+        if (!b || typeof b !== 'object') continue;
+        for (const f of PROSE_FIELDS) {
+          const t = b[f];
+          if (typeof t !== 'string' || !t) continue;
+          const hits = findCharIdHits(t, ids);
+          if (!hits.length) continue;
+          let out = '';
+          let cur = 0;
+          const used = [];
+          for (const h of hits) {
+            out += t.slice(cur, h.start) + idIdx.get(h.id);
+            cur = h.end;
+            used.push(idIdx.get(h.id));
+          }
+          out += t.slice(cur);
+          b[f] = out;
+          fixed.push({
+            ep: ep.ep, sceneId: sc.sceneId, field: f, before: t, after: out,
+            names: [...new Set(used)],
+          });
+        }
+      }
+    }
+  }
+  return { doc, fixed, unresolved };
+}
+
+/**
+ * fix-flow-cast — 角色串味门的确定性修复端
+ * 为什么需要：flow-cast 只诊断、不修复的话，这个门一旦红就只能整本重跑。
+ * 但「角色串味」和「名字粘连」里有一类是可以确定性判定的，交回 LLM 太浪费。
+ *
+ * 只做两件能判定的事（与 fix-prose 同构的红线：不改语义、判不出就不动）：
+ *  1. 粘连：同一拍里「本场人物的名字 + 非本场人物的名字」焊在一起（如
+ *     「执法长老玄衡叟」）——本场人物已经指明了是谁，把多余那个名字删掉即可，
+ *     一个字都不改写。
+ *  2. 替换：这一拍里已经出现了**唯一一个**本场人物的名字，而另有一个外来名字
+ *     在同一拍里当主语用——按「本场人物才是这场戏的演员」把它换成本场那个名字。
+ * 判不出来的一律不动、如实报 unresolved 交回 LLM（猜错＝把别人的动作安到另一人身上，
+ * 比门红着更糟）：
+ *  - 这一拍里没有任何本场人物名（如整拍写「玄衡叟居高临下」），无从得知该是谁；
+ *  - 这一拍里出现多个不同的本场人物名，指向不唯一。
+ *
+ * 护栏与 fix-prose 一致：每改一拍都跑全门 gateReport 复检，其它门任一退化或把
+ * 时长带内的集推出目标带，立刻回滚并交回 LLM；不放松任何阈值。
+ */
+export function fixFlowCast(doc, ctx = {}) {
+  const fixed = [];
+  const unresolved = [];
+  if (!doc || !Array.isArray(doc?.episodes)) {
+    return { doc, fixed, unresolved: ['script.json 无 episodes，无法修复'] };
+  }
+  const nameIdx = charNameIndex(ctx);
+  if (nameIdx.size === 0) {
+    return { doc, fixed, unresolved: ['拿不到角色名表（无 outline.json／cast），本门跳过'] };
+  }
+  const params = paramsOf(doc);
+  const estOf = (ep) => computeStats({ episodes: [ep], params: doc.params }).episodes[0].est;
+  const bandOk = (ep) => {
+    if (!(ep?.targetSeconds > 0)) return true;
+    const est = estOf(ep);
+    const lo = ep.targetSeconds * (1 - params.tolerance);
+    const hi = ep.targetSeconds * (1 + params.tolerance);
+    return est >= lo && est <= hi;
+  };
+  const otherSig = (gates) => gates.filter((g) => g.id !== 'flow-cast').map((g) => `${g.id}:${g.ok}`).join('|');
+  const castCount = (gates) => (gates.find((g) => g.id === 'flow-cast')?.detail ?? '')
+    .split('；').filter((s) => s.trim()).length;
+
+  /** 一拍里的修复方案：能判定就返回新文本，否则给原因。 */
+  const planBeat = (text, cast) => {
+    const hits = scanNames(text, nameIdx);
+    const foreign = hits.filter((m, i) => isForeignName(text, m, cast, hits, i));
+    if (foreign.length === 0) return { ok: false, reason: '无外来角色名' };
+    const local = [...new Map(hits.filter((m, i) => !isForeignName(text, m, cast, hits, i))
+      .map((m) => [m.id, m])).values()];
+    const localNames = new Set(local.map((m) => m.name));
+
+    // 逐处处理：从后往前替换，位置不会被打乱
+    let out = text;
+    const edits = [];
+    const unjudged = [];
+    for (const m of [...foreign].sort((a, b) => b.start - a.start)) {
+      const gluedToLocal = hits.some((x) => x.id !== m.id && x.start !== m.start
+        && ((x.end === m.start && x.start < m.start) || (x.start === m.end)));
+      if (gluedToLocal) {
+        edits.push({ kind: 'drop', name: m.name, start: m.start, end: m.end });
+        continue;
+      }
+      if (localNames.size === 1) {
+        const keep = [...localNames][0];
+        edits.push({ kind: 'replace', name: m.name, keep, start: m.start, end: m.end });
+        continue;
+      }
+      unjudged.push({ name: m.name, id: m.id });
+    }
+    for (const e of edits.sort((a, b) => b.start - a.start)) {
+      out = out.slice(0, e.start) + (e.kind === 'replace' ? e.keep : '') + out.slice(e.end);
+    }
+    out = out.replace(/^\s*([，。；、])/, '$1').replace(/\s{2,}/g, ' ').trim();
+    return { ok: true, text: out, edits, unjudged };
+  };
+
+  for (const ep of doc.episodes) {
+    for (const sc of ep?.scenes ?? []) {
+      const cast = new Set(sc?.characters ?? []);
+      if (cast.size === 0) continue;
+      for (const [bi, beat] of (sc?.flow ?? []).entries()) {
+        if (typeof beat?.action !== 'string') continue;
+        const plan = planBeat(beat.action, cast);
+        if (!plan.ok) continue;
+        const shortLabel = `第 ${ep.ep} 集 ${sc.sceneId} 第 ${bi + 1} 拍「${String(beat.action).slice(0, 14)}…」`;
+        if (plan.edits.length === 0) {
+          const names = [...new Map(plan.unjudged.map((x) => [x.name, x])).values()]
+            .map((x) => `「${x.name}」${x.id ? `(${x.id})` : ''}`).join('、');
+          unresolved.push(`${shortLabel}${names}不在本场人物（${[...cast].join('/')}）里：`
+            + '要么改正动作文本、要么把该角色补进本场 characters，交回 LLM 定夺');
+          continue;
+        }
+
+        const backup = beat.action;
+        const gatesBefore = gateReport(doc, ctx);
+        const sigBefore = otherSig(gatesBefore);
+        const castBefore = castCount(gatesBefore);
+        const bandBefore = doc.episodes.map((e) => bandOk(e));
+
+        beat.action = plan.text;
+
+        const gatesAfter = gateReport(doc, ctx);
+        const bandAfter = doc.episodes.map((e) => bandOk(e));
+        const okOthers = otherSig(gatesAfter) === sigBefore;
+        const okBand = bandAfter.every((ok, i) => ok || !bandBefore[i]);
+        const okCast = castCount(gatesAfter) < castBefore;
+        if (!okOthers || !okBand || !okCast) {
+          beat.action = backup;
+          const why = !okOthers ? '会让别的质量门退化' : (!okBand ? '会把时长带内的集推出目标带' : '本门仍未过');
+          unresolved.push(`${shortLabel}${why}，已回滚，交回 LLM`);
+          continue;
+        }
+
+        fixed.push({
+          ep: ep.ep,
+          sceneId: sc.sceneId,
+          beatIndex: bi + 1,
+          edits: plan.edits.map((e) => (e.kind === 'drop'
+            ? `删「${e.name}」`
+            : `「${e.name}」→「${e.keep}」`)).join('、'),
+          after: plan.text,
+        });
+        if (plan.unjudged.length) {
+          const names = [...new Map(plan.unjudged.map((x) => [x.name, x])).values()]
+            .map((x) => `「${x.name}」${x.id ? `(${x.id})` : ''}`).join('、');
+          unresolved.push(`${shortLabel}${names}不在本场人物（${[...cast].join('/')}）里：`
+            + '要么改正动作文本、要么把该角色补进本场 characters，交回 LLM 定夺');
+        }
+      }
+    }
+  }
+
+  return { doc, fixed, unresolved };
+}
+
+/* ------------------------------------------------------------------ */
 /* seed — 从 outline.json 确定性预填骨架                                 */
 /* ------------------------------------------------------------------ */
 /*
@@ -894,10 +1268,12 @@ const GATE_LABELS_EN = {
   'duration': 'Episode duration within ±{0}% of target',
   'line-length': 'Every line ≤ {0} characters',
   'speaker': 'Speaker is in the scene cast, or explicitly marked V.O.',
+  'flow-cast': 'Character names in action text all belong to the scene cast (no role bleed / glued names)',
   'hook-cliff': 'Hook and cliffhanger on paper for every episode',
   'hook-open': 'The hook\'s concrete image lands within the first {0} beats (claimed by hookBeat)',
   'has-action': 'At least one action beat per scene — a dialogue-only scene is radio drama',
   'action-prose': 'Action in narrative prose; dialogue only in dialogue entries',
+  'prose-char-id': 'Prose uses character names, not internal ids like C01 (speaker field excluded)',
   'beats-claimed': 'Outline beats claimed per episode',
   'refs-characters': 'Character references audited against the outline',
   'refs-scenes': 'Scenes / lighting / props audited against the art bible',
@@ -1526,6 +1902,11 @@ const USAGE = `novel-script.mjs — novel-script skill 的确定性工具（剧�
                                             不猜、不改写。传 --write 才原子写回
   fix-lines <script.json> [--write]          台词长度门确定性修复：超长台词按句读拆成几句，
                                             一个字不改；无句读可切的如实报未修，交回 LLM 重写
+  fix-flow-cast <script.json> [--write]      flow-cast 门确定性修复：把动作里「非本场人物」的角色名
+                                            删掉或换成本场那唯一一个名字；判不出该是谁的如实报
+                                            未修，交回 LLM 重写
+  fix-char-ids <script.json> [--outline o]   prose-char-id 门确定性修复：正文（动作/台词/语气）里
+           [--cast c] [--write]              混写的角色 id（C01）换成人名；speaker 字段不动
   render <script.json> [--html|--md]        渲染报告到 stdout（默认 --md）
          [--lang zh|en]                     报告界面语言（默认中文，或跟 script.json 的 lang 字段）
          [--outline o.json] [--art a.json]  给了上游就把 ID 显示成名字
@@ -1541,12 +1922,29 @@ function flag(rest, name, fallback = null) {
   return i >= 0 && rest[i + 1] ? rest[i + 1] : fallback;
 }
 
-function loadCtx(rest) {
+function loadCtx(rest, scriptPath = '') {
   const get = (name) => {
     const path = flag(rest, name);
     return path ? readJson(path) : null;
   };
-  return { outline: get('--outline'), art: get('--art'), cast: get('--cast') };
+  /*
+   * 没显式给 --outline／--cast／--art 时，按 script.json 的位置自动发现同级上游产物：
+   *   <run>/script/script.json → <run>/outline/outline.json、<run>/characters/cast.json、<run>/art/art.json
+   * 以前只有 CLI 手动传才拿得到角色表，流水线里 validate 是裸调用的，
+   * 于是「动作文本里的角色名属于本场人物」这道门在流水线里永远拿不到名表、形同虚设。
+   * 自动发现只读文件，找不到就当没有（各门按既有语义跳过）——零副作用。
+   */
+  const sibling = (rel) => {
+    if (!scriptPath) return null;
+    const p = resolve(dirname(resolve(scriptPath)), rel);
+    if (!existsSync(p)) return null;
+    try { return readJson(p); } catch { return null; }
+  };
+  return {
+    outline: get('--outline') ?? sibling(join('..', 'outline', 'outline.json')),
+    art: get('--art') ?? sibling(join('..', 'art', 'art.json')),
+    cast: get('--cast') ?? sibling(join('..', 'characters', 'cast.json')),
+  };
 }
 
 function main(argv) {
@@ -1575,7 +1973,7 @@ function main(argv) {
     const [path] = rest;
     if (!path) throw new Error(`用法：${cmd} <script.json> [--outline o.json] [--art a.json]`);
     const doc = readJson(path);
-    const ctx = loadCtx(rest);
+    const ctx = loadCtx(rest, path);
     if (!ctx.outline) console.error('⚠️ 没给 --outline，跳过角色引用与爽点认领检查');
     if (!ctx.art) console.error('⚠️ 没给 --art，跳过场景／光照／道具对账');
 
@@ -1603,7 +2001,7 @@ function main(argv) {
     const [path] = rest;
     if (!path) throw new Error('用法：fix-gates <script.json> [--outline o.json] [--art a.json] [--write]');
     const doc = readJson(path);
-    const ctx = loadCtx(rest);
+    const ctx = loadCtx(rest, path);
     if (!ctx.outline) console.error('⚠️ 没给 --outline，跳过角色引用与爽点认领检查（对账门不参与退化比对）');
     if (!ctx.art) console.error('⚠️ 没给 --art，跳过场景／光照／道具对账（对账门不参与退化比对）');
     const { removed, unresolved } = fixGates(doc, ctx);
@@ -1633,7 +2031,7 @@ function main(argv) {
     const [path] = rest;
     if (!path) throw new Error('用法：fix-prose <script.json> [--outline o.json] [--art a.json] [--write]');
     const doc = readJson(path);
-    const ctx = loadCtx(rest);
+    const ctx = loadCtx(rest, path);
     if (!ctx.outline) console.error('⚠️ 没给 --outline，说话人只能按本场 characters 里的登记名匹配');
     const { fixed, unresolved } = fixProse(doc, ctx);
     const bits = [];
@@ -1662,7 +2060,7 @@ function main(argv) {
     const [path] = rest;
     if (!path) throw new Error('用法：fix-lines <script.json> [--write]');
     const doc = readJson(path);
-    const { fixed, unresolved } = fixLines(doc, loadCtx(rest));
+    const { fixed, unresolved } = fixLines(doc, loadCtx(rest, path));
     const bits = [];
     if (fixed.length) {
       bits.push(`拆开 ${fixed.length} 处超长台词：${fixed.map((f) => `第${f.ep}集${f.sceneId}「${String(f.before).slice(0, 10)}…」→${f.after.length} 句`).join('、')}`);
@@ -1685,11 +2083,64 @@ function main(argv) {
     return;
   }
 
+  if (cmd === 'fix-char-ids') {
+    const [path] = rest;
+    if (!path) throw new Error('用法：fix-char-ids <script.json> [--outline o.json] [--cast c.json] [--write]');
+    const doc = readJson(path);
+    const { fixed, unresolved } = fixCharIds(doc, loadCtx(rest, path));
+    const bits = [];
+    if (fixed.length) {
+      const names = [...new Set(fixed.flatMap((f) => f.names))];
+      bits.push(`把 ${fixed.length} 处正文里的角色 id 换成人名（${names.join('、')}）`);
+    }
+    if (unresolved.length) bits.push(`未自动修复：${unresolved.join('；')}`);
+    const write = rest.includes('--write');
+    if (write && fixed.length) {
+      const abs = resolve(path);
+      const tmp = join(dirname(abs), `.${basename(abs)}.fixcharids.tmp`);
+      writeFileSync(tmp, `${JSON.stringify(doc, null, 2)}\n`, 'utf8');
+      renameSync(tmp, abs);
+      bits.push(`已原子写回 ${path}`);
+    } else if (!write && fixed.length) {
+      bits.push('（未传 --write，仅诊断未落盘）');
+    }
+    console.log(bits.length ? `fix-char-ids：${bits.join('；')}` : 'fix-char-ids：正文里没有混写角色 id，无需修复');
+    if (unresolved.length) process.exitCode = 1;
+    return;
+  }
+
+  if (cmd === 'fix-flow-cast') {
+    const [path] = rest;
+    if (!path) throw new Error('用法：fix-flow-cast <script.json> [--write]');
+    const doc = readJson(path);
+    const { fixed, unresolved } = fixFlowCast(doc, loadCtx(rest, path));
+    const bits = [];
+    if (fixed.length) {
+      bits.push(`修正 ${fixed.length} 拍角色串味：${fixed.map((f) => `第${f.ep}集${f.sceneId}第${f.beatIndex}拍 ${f.edits}`).join('、')}`);
+    }
+    if (unresolved.length) bits.push(`未自动修复：${unresolved.join('；')}`);
+    const write = rest.includes('--write');
+    if (write && fixed.length) {
+      // 原子写回：tmp + rename（与 fix-gates / fix-prose / fix-lines 同款）
+      const abs = resolve(path);
+      const tmp = join(dirname(abs), `.${basename(abs)}.fixflowcast.tmp`);
+      writeFileSync(tmp, `${JSON.stringify(doc, null, 2)}\n`, 'utf8');
+      renameSync(tmp, abs);
+      bits.push(`已原子写回 ${path}`);
+    } else if (!write && fixed.length) {
+      bits.push('（未传 --write，仅诊断未落盘）');
+    }
+    console.log(bits.length ? `fix-flow-cast：${bits.join('；')}` : 'fix-flow-cast：动作里的角色名已全部属于本场人物，无需修复');
+    // 有未修项时 exit 1，让编排能捕获并记 warn（与 checkup / fix-prose 语义一致）
+    if (unresolved.length) process.exitCode = 1;
+    return;
+  }
+
   if (cmd === 'render') {
     const [path] = rest;
     if (!path) throw new Error('用法：render <script.json> [--html|--md] [--lang zh|en] [--outline o.json] [--art a.json]');
     const doc = readJson(path);
-    const ctx = loadCtx(rest);
+    const ctx = loadCtx(rest, path);
     const lang = flag(rest, '--lang');
     if (lang) ctx.lang = lang;
     process.stdout.write((rest.includes('--html') ? renderHtml(doc, ctx) : renderMarkdown(doc, ctx)) + '\n');

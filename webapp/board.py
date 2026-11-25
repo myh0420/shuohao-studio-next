@@ -358,6 +358,12 @@ def _validate_board(board_file, script_file, outline_file, cast_file, recipe_car
         rc_args = [NODE, str(_SB_MJS), "fix-roll-call", str(board_file)]
         if Path(cast_file).exists():
             rc_args += ["--cast", str(cast_file)]
+        # 【根治站位】把 staging.json 的 places 一并透传给 roll-call.mjs，让它写入
+        # cut.stagingPlaces（含真实 side/item/facing/posture），下游 agnes_keyframes
+        # 读它渲染点名段；staging 缺失时不加参数、不动旧行为。
+        _sf = output_path / "staging" / "staging.json"
+        if _sf.exists():
+            rc_args += ["--staging", str(_sf)]
         try:
             rr = run_checked(_current_job_id(), rc_args, timeout=120)
             if rr.returncode != 0:
@@ -1044,8 +1050,15 @@ def _generate_storyboard_agnes(script_file, outline_file, cast_file, art_file, b
             _anch = sc.get("anchors") or []
             if isinstance(_anch, str):
                 _anch = [_anch]
-            # 锚点只取前 3 条：太多会把提示词塞满，模型反而抓不住重点
-            _anchor = "、".join(str(a).strip() for a in _anch[:3] if str(a).strip())
+            # 锚点只取前 3 条：太多会把提示词塞满，模型反而抓不住重点。
+            # 锚点元素既可能是纯字符串，也可能是 {'name':..,'desc':..} dict（art 阶段产物）。
+            # dict 必须渲染成自然语言（取 desc 优先、name 兜底），否则 str() 会把
+            # "{'name': ...}" 这种 Python 字面量泄漏进提示词，模型无法据此摆站位。
+            def _anchor_text(a):
+                if isinstance(a, dict):
+                    return str(a.get("desc") or a.get("name") or "").strip()
+                return str(a).strip()
+            _anchor = "、".join(_anchor_text(a) for a in _anch[:3] if _anchor_text(a))
             art_info[sc.get("id")] = {"name": sc.get("name", ""), "lighting": lit or "",
                                       "summary": sc.get("summary", ""), "anchor": _anchor}
     except Exception:

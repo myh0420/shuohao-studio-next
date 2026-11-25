@@ -573,12 +573,24 @@ def _generate_script_agnes(outline_file, script_file, cfg, spec, should_stop=Non
       "characters": ["C01"],
       "props": ["P01"],
       "flow": [
-        {{"action": "叙述体画面描述，一拍一件事。人物台词不许用引号（画面里写着的字可以用：纸上写的字、屏幕字幕、招牌）"}},
+        {{"action": "叙述体画面描述，一拍一件事，只写画面里发生的事，不写人物说的话"}},
         {{"speaker": "C01", "line": "台词本体，单句≤35字", "delivery": "表演提示（可省略）"}}
       ]
     }}
   ]
 }}
+
+⚠️ flow 只有上面两种节拍，每拍二选一，绝不能有第三种写法：
+  · 动作拍 {{"action": "..."}}：只写画面/动作/神态，纯叙述体。
+  · 台词拍 {{"speaker": "C0X", "line": "..."}}：凡是人物开口说的话，一句一拍。
+  ✗ 错误示范（下面这些写法会让台词整句丢失，下游「台词本」显示整集没人说话）：
+     {{"action": "平安淡淡开口：念力外泄非罪"}}           ← 台词不许夹在动作里用冒号引出
+     {{"action": "玄衡叟质问「你究竟是谁门下」"}}         ← 台词不许夹在动作里用引号
+     {{"action": "执法长老艰难吐出几个字：你的境界……"}}  ← 换个说法也一样不许
+  ✓ 正确写法：把说这句话的人拆成独立台词拍 ——
+     {{"action": "平安在台中站定，抬眼看向执法长老"}},
+     {{"speaker": "C01", "line": "念力外泄非罪"}}
+  一句话铁律：**只要有人开口说话，就必须单独写一条台词拍**；action 里一个字的人物对白都不许留（画面里写着的字，如纸上/屏幕/招牌，属于画内文字，可以留在 action，但那不是人物说的话）。
 
 本集大纲：
 {json.dumps(ep_info, ensure_ascii=False, indent=2)}
@@ -599,7 +611,7 @@ def _generate_script_agnes(outline_file, script_file, cfg, spec, should_stop=Non
     不要因为"只有一个场景"就只写十几拍。
 3e. 输出前自检一遍：把所有 flow 里的动作项与台词项加总，总数必须 ≥ {_min_beats}。
     不足就继续往下写动作拍，绝不允许在达标前收尾。
-4. 动作节拍一拍一件事，叙述体；**人物台词**不许混进动作用引号（画面里写着的字可以用引号：纸上/屏幕/招牌上的字）
+4. 动作节拍一拍一件事，纯叙述体，**只写画面里发生的事**；人物说的每一句话都必须单独写成台词拍（见上面 flow 说明），**绝不许把人物对白用冒号、引号、"开口"、"吐出几个字"等任何方式夹进 action**（画面里写着的字属于画内文字，可留在 action，但那不是人物对白）
 5. 台词节拍：speaker 是角色 id（C01 格式），line 单句 ≤35 字
 6. 最后一拍必须是悬念（没说完的话、没解释的动作、来历不明的响）
 7. 钩子要在运动中给（奔跑、追赶、挣脱、猛地按住），不是静物特写
@@ -610,6 +622,7 @@ def _generate_script_agnes(outline_file, script_file, cfg, spec, should_stop=Non
 12. 本集只用大纲给出的 sceneIds/characterIds/propIds，其它 id 一律不许出现；sceneId 只许是大纲给的纯「S+数字」（如 S03），绝不许写成 S03A、S03-2、S03_2 这类带字母/符号的变体——同一置景拆成多机位场次时仍统一写同一个 sceneId。
 13. 每一句台词（speaker/line/delivery）都必须写进所属 scene 的 flow 数组里，绝不能把台词写成与 flow 并列的 scene 层级键（例如 scene 上直接挂 speaker/line）。
 14. **每场（scene）characters 里的每个角色 ID，在本场 flow 里必须至少有一条 speaker=该角色的 line 节拍**。如果某角色只在动作里被提到（如「玄衡叟居高临下」）却没说过话，必须补一条他的台词拍（哪怕只有一句「嗯。」或「……」），不允许让任何一场 character 全程哑巴。此条比时长门优先级更高——宁可超几秒也不漏人。
+15. 输出前最后自检：逐条扫 flow，**任何 action 字段里都不许出现「：」后面跟着人物说的话**；凡是写了「谁开口说了什么」，那句话必须已经在某条台词拍的 line 里。整集台词拍不许为 0。若发现对白还夹在 action 里，就地改成「动作拍 + 台词拍」两拍再输出。
 
 只输出这一集的 JSON 对象。"""
 
@@ -829,12 +842,30 @@ def _generate_script_agnes(outline_file, script_file, cfg, spec, should_stop=Non
         prompt = _build_prompt(ep_no, eo)
         if extra_note:
             prompt = prompt + "\n\n" + extra_note
+        # 结构纠偏提示词：仅当上一轮被体检判「台词夹进 action」时，下一轮才追加。
+        # 不猜说话人、不在本地改数据，只让 LLM 按规范把整集重新拆对白 —— 这样
+        # 说话人由模型按语义正确归属，从根上杜绝「整集零台词拍」的坏剧本流出。
+        _struct_fix_note = (
+            "\n\n【上一轮结构不合格·必须纠正】你上一次把人物对白夹进了 action 字段"
+            "（例如「平安淡淡开口：够了」「执法长老吐出几个字：……」），导致这一集"
+            "台词拍缺失、下游「台词本」整集空白。请重新完整输出本集，严格遵守："
+            "flow 只有「动作拍 {\"action\":...}」与「台词拍 {\"speaker\":..,\"line\":..}」两种；"
+            "凡是人物开口说的每一句话，都必须单独写成一条台词拍（speaker 填说话人的"
+            "角色 id，line 填那句话本身）；action 里绝不许出现冒号/引号引出的人物对白。"
+            "把每句被夹住的对白都拆出来，speaker 按「到底是谁在说」填写，别张冠李戴。"
+        )
         ep_obj, last_err = None, ""
+        _need_struct_fix = False
+        # 结构体检不合格但正文可解析的最后一版：连续重生成仍不合格时兜底保留。
+        # 它至少是完整剧本（对白只是被夹在 action 里，报告仍能看到画面），
+        # 比退化成 4 拍骨架好得多；若丢弃，下游会用骨架顶替，时长门必红。
+        _struct_bad = None
         floor = _min_beats if min_beats is None else min_beats
         for attempt in range(rounds):
             content = ""
+            _attempt_prompt = prompt + (_struct_fix_note if _need_struct_fix else "")
             try:
-                content = _llm_chat(prompt, cfg, spec, max_tokens=max_tokens)
+                content = _llm_chat(_attempt_prompt, cfg, spec, max_tokens=max_tokens)
                 ep_obj = _clean_episode(_pick_episode(_repair_json(content)), ep_no)
                 if not ep_obj:
                     # 整体 JSON 语法坏掉（少逗号 / 未转义引号 / 中间截断），
@@ -859,6 +890,17 @@ def _generate_script_agnes(outline_file, script_file, cfg, spec, should_stop=Non
                         ep_obj = None
                         last_err = f"疑似被截断（仅 {_beats} 拍 < {floor}），重试"
                 if ep_obj:
+                    # ── 结构体检（根治「台词写进 action」）──────────────
+                    # 整集把对白夹在 action 里 / 全片零台词拍 → 判本集不合格，
+                    # 下一轮带纠偏提示词让 LLM 重生成（不在本地猜说话人拆台词）。
+                    _sp = _episode_structure_problem(ep_obj)
+                    if _sp:
+                        _struct_bad = ep_obj
+                        last_err = f"结构不合格：{_sp}，带纠偏提示词重生成"
+                        ep_obj = None
+                        _need_struct_fix = True
+                        _log(f"[script-gen] 第 {ep_no} 集第 {attempt + 1} 次结构体检不合格：{_sp}")
+                if ep_obj:
                     break
                 # 记录正文长度：空正文（0 字）与「返回了非 JSON 文本」是两种病，
                 # 以前都报「JSON 不可用」看不出区别。
@@ -871,6 +913,13 @@ def _generate_script_agnes(outline_file, script_file, cfg, spec, should_stop=Non
             _log(f"[script-gen] 第 {ep_no} 集第 {attempt + 1} 次失败: {last_err}")
             if attempt < rounds - 1:
                 time.sleep(3 * (attempt + 1))
+        if ep_obj is None and _struct_bad is not None:
+            # 连续几轮都改不掉「对白夹在 action 里」：保留最后一版完整剧本。
+            # 宁可台词本不全，也不要退化成骨架（骨架会让时长门必红、整集白跑）。
+            ep_obj = _struct_bad
+            last_err = (f"结构体检 {rounds} 轮均不合格（{last_err}），"
+                        f"保留最后一版可解析剧本，台词本可能不完整")
+            _log(f"[script-gen] 第 {ep_no} 集结构体检始终不合格，保留最后一版可解析剧本（不用骨架顶替）")
         return ep_obj, last_err
 
     _log(f"[script-gen] 并发路数={_conc}，共 {total} 集")
@@ -3164,6 +3213,66 @@ def _split_mixed_beats(script):
     return split
 
 
+# ── 单集结构体检（根治「台词被写进 action」，2026-11-25）─────────────
+# 病根：LLM 偶发把整集写成小说叙述体——人物对白用「冒号 / 引号 / 开口：」
+# 夹在 action 字段里，而不是拆成独立的 {speaker,line} 台词拍。下游报告
+# 「台词本」只读 line 字段，于是整集看起来没人说话（如 E01 明明满场对白，
+# 台词本却全空）。
+#
+# 为什么不在本地拆：台词归属是语义问题（「面对执法长老淡淡开口」里说话的是
+# 平安，不是执法长老），确定性猜说话人必然安错人，制造更隐蔽的错误。唯一
+# 安全的根治 = 生成后体检 → 判该集不合格 → 带纠偏提示词让 LLM 重生成整集。
+# 检测只认「结构信号」，不含任何小说 / 角色专有内容，跨题材通用、零误伤。
+
+# 说话 / 发声动词（封闭集）。action 是纯画面叙述，出现「说话动词 + ：+ 内容」
+# 即说明对白被夹了进来。画内文字用「写着 / 刻着 / 记下」，不在集合内 → 不误伤。
+_ACTION_EMBEDDED_SPEECH_RE = re.compile(
+    r'(低声|高声|大声|小声|沉声|冷声|厉声|哑声|颤声|怒声|失声|'
+    r'淡淡|冷冷|平淡|沙哑|缓缓|慢慢|忽然|突然|冷笑|苦笑|大笑|笑着|'
+    r'惊呼|质问|回应|喃喃|嘟囔|嘀咕|怒吼|低吼|尖叫|惨叫|自言自语|'
+    r'说|道|喊|叫|问|答|念|哼|骂|斥|吼|劝|嚷|叹|开口|出言|接话|'
+    r'发声|张口|张嘴|吐出|抛出|声音|嗓音|语气)'
+    r'[^：:。！？]{0,6}[：:]\s*\S{2,}'
+)
+
+
+def _episode_structure_problem(ep_obj):
+    """体检单集是否把人物对白塞进了 action（而非独立台词拍）。
+
+    只检测、绝不修改、绝不猜说话人。返回问题描述字符串，或 None（合格）。
+    两条跨题材通用、零误伤的结构信号，命中任一即判「本集结构不合格」：
+      A. action 拍里出现「说话/发声动词 + 冒号 + 内容」——对白被夹进画面叙述；
+      B. 整集 line 台词拍为 0 但动作拍 >= 4——全片无人说话，台词本必空。
+    只要 A 命中一条就足以判整集重生成（重生成会把所有对白正确拆开），
+    所以正则可以收得很保守，逐条漏检不影响根治效果。"""
+    if not isinstance(ep_obj, dict):
+        return "单集不是对象"
+    line_beats = 0
+    action_beats = 0
+    embedded = 0
+    for sc in (ep_obj.get("scenes") or []):
+        if not isinstance(sc, dict):
+            continue
+        for b in (sc.get("flow") or []):
+            if not isinstance(b, dict):
+                continue
+            act = b.get("action")
+            ln = b.get("line")
+            if isinstance(ln, str) and ln.strip():
+                line_beats += 1
+            elif isinstance(act, str) and act.strip():
+                action_beats += 1
+                if _ACTION_EMBEDDED_SPEECH_RE.search(act):
+                    embedded += 1
+    if line_beats == 0 and action_beats >= 4:
+        return f"整集 {action_beats} 个动作拍、0 句台词拍（台词本会整集空白）"
+    # 阈值 3：偶发一句被正则误判（「说不出的滋味：」这类叙述）不值得推翻整集，
+    # 但达到 3 条就已不是偶然，属于系统性把对白写进画面叙述。
+    if embedded >= 3:
+        return f"{embedded} 个动作拍里夹了冒号对白（对白未拆成独立台词拍）"
+    return None
+
+
 def _sync_scene_characters(script, outline_file=None, cast_file=None):
     """把 speaker + 动作文本里出现的角色 ID 一并补进所在场次的 characters 名单。
 
@@ -3257,6 +3366,9 @@ def _fix_script_gates(script, outline_file=None, art_file=None):
     n = _split_mixed_beats(script)
     if n:
         msgs.append(f"拆开 {n} 处「动作与台词同拍」")
+    # 注意：「把人物对白用冒号夹进 action」这类**整集结构错误**不在这里修——
+    # 说话人归属是语义问题，本地确定性拆分会安错人（见 _episode_structure_problem）。
+    # 根治放在生成阶段：④ 每集生成后做结构体检，不合格直接带纠偏提示词重生成。
     # 纯对白场补动作拍（has-action 门修复端）：校验前 / 各中间步骤后都要跑——
     # fix-lines、裁剪、补拍、fix-gates 都可能把某场唯一的动作拍删掉，
     # 只在生成阶段（_clean_episode）补一次不够，最终脚本仍会红。
@@ -3506,7 +3618,7 @@ def _extend_script_agnes(script_file, problems, cfg, spec):
       "sceneIndex": 1,
       "sceneId": "S01",
       "flow": [
-        {{"action": "叙述体画面描述，一拍一件事，人物台词不许用引号（画面里写着的字可以用：纸上写的字、屏幕字幕、招牌）"}},
+        {{"action": "叙述体画面描述，一拍一件事，只写画面里发生的事，不写人物说的话"}},
         {{"speaker": "C01", "line": "台词本体，单句≤35字", "delivery": "表演提示（可省略）"}}
       ]
     }}
@@ -3520,7 +3632,8 @@ def _extend_script_agnes(script_file, problems, cfg, spec):
 3. flow 项只能有两种：动作项 {{"action": "..."}} 或台词项 {{"speaker": "...", "line": "...", "delivery": "..."}}
 4. 每集最后一拍若还是原剧本的收尾，就让它继续保留——不要给结局收尾之后再补内容
 5. speaker 必须是原文里出现过的角色 id（C01 格式）；line 单句 ≤35 字
-6. 连续对白不要超过四句，中间一定要穿插动作节拍"""
+6. 连续对白不要超过四句，中间一定要穿插动作节拍
+7. **人物说的每一句话都必须单独写成台词拍**；action 里绝不许出现「：/引号/开口/吐出几个字」等任何方式夹带的人物对白（那会让台词在下游整句丢失）。画面里写着的字属于画内文字，可留在 action"""
 
     try:
         content = _llm_chat(prompt, cfg, spec, max_tokens=16384)

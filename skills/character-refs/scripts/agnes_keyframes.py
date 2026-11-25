@@ -490,16 +490,179 @@ CUT_CONTINUITY_LINE = (
     "不得因此改动人物相互之间的站位与朝向。"
 )
 
+# 【dict 泄漏清洗】board.py 上游已把 art 的 anchors dict 渲染成自然语言，但旧 run 的
+# board.json / CLI 独立链路仍可能残留 "{'name': .., 'desc': ..}" 字面量进 cut.frame。
+# 这里做幂等兜底：识别这类 Python dict 字面量，抽成自然语言环境锚点句；其余原样保留。
+# 只处理含 {'name': / {'desc': 特征的子串，不误伤正常中文描述。
+_ENV_DICT_RE = re.compile(
+    r"\{\s*['\u2018'](?:name|desc)\s*:([^}]+?)\}", re.S)
+_ENV_NAME_RE = re.compile(
+    r"\{\s*['\u2018']name\s*:\s*(?:['\u2018'\"].*?['\u2018'\"],?\s*'[\u2018']desc\s*:\s*)?(.*?)\}\s*$",
+    re.S)
+
+
+def _clean_frame(frame):
+    """把 cut.frame 里泄漏的 anchors dict 字面量渲染成自然语言；无 dict 则原样返回。
+
+    幂等：已是自然语言的 frame（无 {'name':..} 特征）直接返回，不影响正常数据。
+    兼容 ASCII 单引号 ' 、左弯引号 `\u2018`。
+    策略：找每个最外层 {} 块，从中抽 desc 值（无 desc 就取 name），丢弃键名。
+    """
+    s = str(frame or "").strip()
+    if not s or ("{'name':" not in s and "'name':" not in s):
+        return s
+
+    def _extract_from_block(block):
+        """从单个 {} 块中提取 desc（或兜底到 name）。
+
+        block 形如 {'name': '...', 'desc': '...'} ——这是 Python dict 字面量（ASCII/中文引号混合），
+        内部可能含任意标点甚至括号，所以不能用 ast.literal_eval/正则。
+        改用手动状态机：遇到左单/双弯引号 → 进入字符串模式 → 遇到匹配右引号退出。
+        只关心 "name" 和 "desc" 两个 key 的值。
+        """
+        # 找所有 key-value 对：'key': 'value' 或 "key": "value"
+        kv = {}
+        pos = 0
+        while pos < len(block):
+            # 跳过非引号和非字母开头的部分
+            if block[pos] not in ("'", '"'):
+                pos += 1
+                continue
+            quote = block[pos]
+            # 尝试读 key：expecting 'name' or 'desc'（或带中文引号 \u2018/\u2019）
+            start = pos + 1
+            end = block.find(quote, start)
+            if end < 0: break
+            key = block[start:end].strip()
+            pos = end + 1
+            # 跳过 : 与空格
+            while pos < len(block) and block[pos] in " :\t\n\r":
+                pos += 1
+            if pos >= len(block) or block[pos] not in ("'", '"'):
+                continue
+            val_quote = block[pos]
+            # 读 value：找下一个同类型引号但不被转义中断的位置
+            vs = pos + 1
+            ve = vs
+            while ve < len(block):
+                if block[ve] == '\\':
+                    ve += 2
+                    continue
+                if block[ve] == val_quote:
+                    break
+                ve += 1
+            val = block[vs:ve]
+            if key.lower() in ("name", "desc"):
+                kv[key.lower()] = val
+            pos = ve + 1
+        return kv.get("desc") or kv.get("name") or ""
+
+    out_chars = list(s)
+    i = 0
+    while i < len(out_chars):
+        if out_chars[i] != '{':
+            i += 1
+            continue
+        depth = 0
+        start = i
+        j = i
+        while j < len(out_chars):
+            if out_chars[j] == '{':
+                depth += 1
+            elif out_chars[j] == '}':
+                depth -= 1
+                if depth == 0:
+                    break
+            j += 1
+        if j >= len(out_chars):
+            break
+        block = "".join(out_chars[start:j + 1])
+        extracted = _extract_from_block(block)
+        if extracted:
+            out_chars[start:j + 1] = list(extracted)
+            i = start + len(extracted)
+        else:
+            i = j + 1
+    out = "".join(out_chars)
+    out = re.sub(r"环境锚点：\s*[（\(]\s*[）\)]\s*$", "", out)
+    return out.strip()
+
+
+def _staging_places_by_name(cut):
+    """从 cut.stagingPlaces（上游注入）构建 {人物名: place} 映射；没有则返回空 dict。
+
+    staging.json places 字段（每 scene 一场位表）：
+      [{id, name, present, item, side, along, posture, facing}, ...]
+    其中 item=场景锚点（如"中央青石演武擂台"）、side=画面相对方位（west/东等）、
+    facing=人物朝向（east/north…）。本函数把它们渲染成点名段可读的自然语言。
+    """
+    raw = (cut or {}).get("stagingPlaces") or []
+    if not isinstance(raw, list):
+        return {}
+    out = {}
+    for p in raw:
+        if not isinstance(p, dict):
+            continue
+        nm = str((p.get("name") or "")).strip()
+        if not nm:
+            continue
+        out[nm] = p
+    return out
+
+
+def _render_staging_placement(name, p):
+    """把单个 staging place 渲染成点名段读到的站位描述（不带角色重复）。"""
+    item = str((p.get("item") or "")).strip()
+    side = str((p.get("side") or "")).strip().lower()
+    facing = str((p.get("facing") or "")).strip()
+    posture = str((p.get("posture") or "stand")).strip().lower()
+    # 画面侧别转换：staging 用世界侧 west/east… 但点名段需要屏幕侧 左/右/中/后景
+    SIDE_ZH_MAP = {"left": "左", "right": "右", "center": "中", "centre": "中",
+                   "front": "前景", "back": "后景", "behind": "后景"}
+    post_zh_map = {"stand": "站立", "sit": "坐", "kneel": "跪"}
+    part = [item] if item else []
+    if side in SIDE_ZH_MAP:
+        part.append(SIDE_ZH_MAP[side])
+    if posture in post_zh_map:
+        part.append(post_zh_map[posture])
+    if facing:
+        part.append("面%s" % facing)
+    return "、".join(part)
+
 
 def roll_call_text(cut, chars):
     """优先用 board.json 已写好的 cut.rollCall（fix-roll-call 产物，含显式人数）；
-    旧 run 没有该字段时按固定次序确定性生成，保证任何镜头都有点名段。"""
+    旧 run 没有该字段时，先尝试从 stagingPlaces（上游已注入真实坐标）渲染点名段，
+    保底才回落固定 POS_CYCLE。"""
     rc = str((cut or {}).get("rollCall") or "").strip()
     if rc:
         return rc
     n = len(chars)
     bits = []
-    for i, m in enumerate(chars):
+    # 【根治站位降维】stagingPlaces 带真实坐标时用它；兜底仍用 _ROLL_POS_CYCLE 保向后兼容。
+    places_by_name = _staging_places_by_name(cut)
+    staged_used = set()
+    for m in chars:
+        nm = (m.get("name") or "")
+        if nm and nm in places_by_name:
+            p = places_by_name[nm]
+            part = _render_staging_placement(nm, p)
+            bits.append("%s（%s）" % (nm, part))
+            staged_used.add(nm)
+    unmatched = [x for x in chars if (x.get("name") or "") not in staged_used]
+    if not unmatched:
+        extras = (cut or {}).get("extrasCount") or (cut or {}).get("extras") or 0
+        try:
+            extras = int(extras)
+        except (TypeError, ValueError):
+            extras = 0
+        if extras > 0:
+            bits.append("群演×%d（后景，面貌各异）" % extras)
+            n += extras
+        bits.append("人数：%d 人" % n)
+        return "、".join(bits) + "。"
+    # 兜底：部分角色有坐标、部分没有 → 没坐标的按旧循环补位（幂等、可复现）
+    for i, m in enumerate(unmatched):
         side, facing = _ROLL_POS_CYCLE[i % len(_ROLL_POS_CYCLE)]
         bits.append("%s（%s，%s）" % (m["name"], side, facing))
     extras = (cut or {}).get("extrasCount") or (cut or {}).get("extras") or 0
@@ -520,7 +683,7 @@ def build_prompt(cut, seg, scene_name, lighting, chars, ref_notes, has_scene=Tru
     size = cut.get("size", "medium")
     lines.append("写实电影感剧照，真人实拍质感，电影级调色，16:9 横画幅。")
     lines.append("【景别（必须严格遵守）】" + FRAMING.get(size, FRAMING["medium"]))
-    lines.append("【画面】%s" % cut.get("frame", ""))
+    lines.append("【画面】%s" % _clean_frame(cut.get("frame", "")))
     lines.append(
         "【镜头语言】%s；%s；%s；%s；视线 %s；对焦 %s；稳定度 %s。"
         % (
@@ -906,7 +1069,7 @@ def main():
             # 【硬约束】所有补充进来的 cid 必须真的在 meta 里有资产：
             # ⑥ 若某角色 intake-check 失败（如 cast/<角色>/asset.json 从未生成），
             # cid 映射仍会有它，旧版补进来后 chars=[meta[c]...] 直接 KeyError 崩掉整集。
-            frame_txt = cut.get("frame") or ""
+            frame_txt = _clean_frame(cut.get("frame") or "")
             for cid, nm in CID_NAME.items():
                 if len(cids) >= 2:
                     break

@@ -200,11 +200,28 @@ export function segRollCallProblems(seg) {
 
 /** 确定性修复端：幂等、只写 rollCall / extrasCount / extrasVariants 与去模糊量词的文本。
  *  已有合格 rollCall 一律保留（人工改过的点名不被脚本覆盖）。 */
-export function fixRollCall(board, ctx = {}) {
+export function fixRollCall(board, ctx = {}, staging = null) {
   const doc = board && typeof board === 'object' ? board : {};
   const names = namesFromCtx(ctx);
   const changes = [];
   const stats = { cuts: 0, vague: 0, rollCall: 0, extras: 0 };
+  // 【根治站位】staging.places 已含精确坐标（side/item/facing/posture），直接透传到
+  // 该段所有 cut.stagingPlaces，让 agnes_keyframes::roll_call_text 能消费真实站位。
+  // staging 为空时不注入、不动旧数据，保持向后兼容。
+  const _build_staging_map = (sdata) => {
+    if (!sdata || !Array.isArray(sdata.scenes)) return null;
+    const m = new Map();
+    for (const sc of sdata.scenes) {
+      if (!sc.sceneId) continue;
+      const places = Array.isArray(sc.places)
+        ? sc.places.filter((p) => p && typeof p === 'object')
+        : [];
+      if (!places.length) continue;
+      m.set(String(sc.sceneId), places);
+    }
+    return m;
+  };
+  const _stg_map = _build_staging_map(staging);
   for (const ep of doc?.episodes ?? []) {
     for (const seg of ep?.segments ?? []) {
       // 段级走位里的「众人」按本段最大同框人数写死（比固定 3 更贴近事实，且仍是确定性）
@@ -245,6 +262,18 @@ export function fixRollCall(board, ctx = {}) {
             cut.extrasVariants = MIN_EXTRAS_VARIANTS;
             changes.push(`${cid}：群演变体补足 ${MIN_EXTRAS_VARIANTS} 个（mob-sheet 至少两副不同面孔）`);
             stats.extras += 1;
+          }
+        }
+        // 【根治站位】把 staging places 同步挂到 cut，供下游 agnes_keyframes::roll_call_text
+        // 消费真实 side/item/facing/posture；同名已有字段不覆盖（幂等、可人工改）。
+        if (_stg_map && !Array.isArray(cut.stagingPlaces)) {
+          const scene_id = (seg?.sceneId || '').trim();
+          if (scene_id) {
+            const places = _stg_map.get(scene_id);
+            if (places && places.length) {
+              cut.stagingPlaces = places;
+              changes.push(`${cid}：注入 stagingPlaces（场景 ${scene_id}）`);
+            }
           }
         }
         if (!rollCallValid(cut, names)) {

@@ -11,6 +11,8 @@ import {
   DEFAULT_PARAMS,
   computeStats,
   fixGates,
+  fixCharIds,
+  fixFlowCast,
   fixLines,
   fixProse,
   gateReport,
@@ -92,7 +94,7 @@ ok(voEntry.lines[0].sceneId === 'S01', '台词条目带场景');
 
 ok(gateReport(FIXTURE, CTX).every((g) => g.ok), '样例带上游全部门通过');
 ok(gateReport(FIXTURE).every((g) => g.ok), '不带上游也全部通过（对账门跳过）');
-eq(gateReport(FIXTURE).length, 10, '十道门');
+eq(gateReport(FIXTURE).length, 12, '十二道门');
 
 /* ---------------- 质量门：逐门击穿 ---------------- */
 
@@ -136,6 +138,92 @@ eq(gateReport(FIXTURE).length, 10, '十道门');
   const doc = clone(FIXTURE);
   doc.episodes[0].scenes[0].flow.push({ speaker: 'VO', line: '画外音不受本场人物限制。' });
   ok(gate(doc, 'speaker').ok, 'VO 合法');
+}
+// prose-char-id — 正文里混写角色 id（真实事故：E02/E08 写「C01与C02背靠背」，
+// 同一场又写「如意咬紧牙关」，同一个人一会叫人名一会叫编号，下游提示词认不出）
+{
+  const doc = clone(FIXTURE);
+  doc.episodes[0].scenes[0].flow.push({ action: 'C01与C03背靠背立于场中央。' });
+  const g = gate(doc, 'prose-char-id', CTX);
+  ok(!g.ok, '正文写角色 id 被拦');
+  ok(g.detail.includes('C01'), '报出具体 id');
+}
+// prose-char-id — speaker 字段本来就该是 id，不算违规
+{
+  const doc = clone(FIXTURE);
+  doc.episodes[0].scenes[0].flow.push({ speaker: 'C01', line: '走吧。' });
+  ok(gate(doc, 'prose-char-id', CTX).ok, 'speaker 用 id 不误伤');
+}
+// prose-char-id — 编号形态不误伤（SC01／ABC01／C012）
+{
+  const doc = clone(FIXTURE);
+  doc.episodes[0].scenes[0].flow.push({ action: '镜头切到SC01的航拍，C012号仓房起火。' });
+  ok(gate(doc, 'prose-char-id', CTX).ok, '场景号／其它编号不误伤');
+}
+// prose-char-id — 修复端把人名换回去，一个字不改
+{
+  const doc = clone(FIXTURE);
+  doc.episodes[0].scenes[0].flow.push({ action: 'C01与C03背靠背立于场中央。' });
+  const { doc: out, fixed } = fixCharIds(doc, CTX);
+  ok(fixed.length === 1, 'id 转人名落一次');
+  const beat = out.episodes[0].scenes[0].flow.at(-1);
+  ok(/^[^C]+与[^C]+背靠背/.test(beat.action) && !/C0\d/.test(beat.action), '正文里再没有 id');
+  ok(gate(out, 'prose-char-id', CTX).ok, '转完本门过');
+}
+// prose-char-id — 拿不到名表就跳过（默认零副作用）
+{
+  const doc = clone(FIXTURE);
+  doc.episodes[0].scenes[0].flow.push({ action: 'C01与C03背靠背立于场中央。' });
+  ok(gate(doc, 'prose-char-id', { outline: null, cast: null }).ok, '无名表时本门跳过');
+  const { fixed, unresolved } = fixCharIds(doc, { outline: null, cast: null });
+  ok(fixed.length === 0 && unresolved.length === 1, '无名表时修复端如实报未修、不动文本');
+}
+// flow-cast — 动作文本里写了本场没登记的角色名
+{
+  const doc = clone(FIXTURE);
+  doc.episodes[0].scenes[0].flow.push({ action: '岸上挑灯的更夫提灯从堤上走过。' });
+  const g = gate(doc, 'flow-cast', CTX);
+  ok(!g.ok, '动作里出现本场之外的角色名被拦');
+  ok(g.detail.includes('更夫'), '报出串味的角色名');
+}
+// flow-cast — 两个角色名粘连成一个人（真实事故：执法长老玄衡叟）
+{
+  const doc = clone(FIXTURE);
+  doc.episodes[0].scenes[0].flow.push({ action: '老周岸上挑灯的更夫大步走下石阶。' });
+  const g = gate(doc, 'flow-cast', CTX);
+  ok(!g.ok, '两个角色名粘连被拦');
+  ok(g.detail.includes('粘连'), '报出粘连');
+}
+// flow-cast — 台词里提到别人是正常的，只扫 action
+{
+  const doc = clone(FIXTURE);
+  doc.episodes[0].scenes[0].flow.push({ speaker: 'C03', line: '更夫那灯该添油了。' });
+  ok(gate(doc, 'flow-cast', CTX).ok, '台词提到本场外的人不误伤');
+}
+// flow-cast — 常用词不误伤（如意算盘／平安无事）
+{
+  const doc = clone(FIXTURE);
+  doc.episodes[0].scenes[0].flow.push({ action: '这如意算盘打得响，可惜没人接。' });
+  doc.episodes[0].scenes[0].characters = ['C01', 'C03', 'C04'];
+  ok(gate(doc, 'flow-cast', CTX).ok, '人名当普通词用时不误报');
+}
+// flow-cast — 拿不到名表就跳过（默认零副作用）
+{
+  const doc = clone(FIXTURE);
+  doc.episodes[0].scenes[0].flow.push({ action: '岸上挑灯的更夫提灯从堤上走过。' });
+  ok(gate(doc, 'flow-cast').ok, '没有 outline／cast 时本门跳过');
+}
+// fix-flow-cast — 粘连可确定性修掉，判不出该是谁的如实上报
+{
+  const doc = clone(FIXTURE);
+  doc.episodes[0].scenes[0].flow.push({ action: '老周岸上挑灯的更夫大步走下石阶。' });
+  doc.episodes[0].scenes[0].flow.push({ action: '岸上挑灯的更夫猛地抬头，眼里全是惊骇。' });
+  const { fixed, unresolved } = fixFlowCast(doc, CTX);
+  ok(fixed.length === 1, '粘连那一拍被确定性修掉');
+  ok(fixed[0].edits.includes('删'), '粘连的处理是删掉外来名');
+  const gluedBeat = doc.episodes[0].scenes[0].flow.find((b) => String(b.action ?? '').includes('大步走下石阶'));
+  ok(!String(gluedBeat.action).includes('更夫'), '外来名已从那一拍消失');
+  ok(unresolved.some((u) => u.includes('更夫')), '判不出该是谁的交回 LLM');
 }
 // hook-cliff
 {
@@ -187,6 +275,30 @@ eq(gateReport(FIXTURE).length, 10, '十道门');
   const doc = clone(FIXTURE);
   doc.episodes[0].scenes[0].flow.push({ action: '老周说「坐稳了」，随即撑篙。' });
   ok(!gate(doc, 'action-prose').ok, '动作里混台词引号被拦');
+}
+// action-prose：画外音——场外嗓音引出的台词也要进 dialogue（真实事故：
+// E08「一道从未出现过的苍老嗓音从天穹尽头滚滚传来——「够了。」」被当成画内文字漏放，
+// 又因为「一道」被解析成「一」在说话，修复端判不出是谁、整条卡死）
+{
+  const doc = clone(FIXTURE);
+  doc.episodes[0].scenes[0].flow.push({ action: '一道从未出现过的苍老嗓音从天穹尽头滚滚传来——「够了。」' });
+  ok(!gate(doc, 'action-prose').ok, '画外嗓音引台词被拦');
+  const { doc: out, fixed } = fixProse(doc, CTX);
+  ok(fixed.length === 1, '画外音被搬出');
+  const spoken = out.episodes[0].scenes[0].flow.filter((b) => b.line === '够了。');
+  ok(spoken.length === 1 && spoken[0].speaker === 'VO', '画外音说话人记 VO，不是瞎安到某个人头上');
+  ok(out.episodes[0].scenes[0].flow.some((b) => String(b.action ?? '').includes('苍老嗓音')),
+    '「嗓音传来」那半句原样留在动作里');
+  ok(gate(out, 'action-prose').ok, '搬完本门过');
+}
+// action-prose：数词不是说话人——「一道」「三声」里的道/声不能被当说话动词
+{
+  const doc = clone(FIXTURE);
+  doc.episodes[0].scenes[0].flow.push({ action: '一道白光闪过，他低声说「走」' });
+  const { doc: out, fixed } = fixProse(doc, CTX);
+  ok(fixed.length === 1, '「一道」不干扰说话人解析');
+  const spoken = out.episodes[0].scenes[0].flow.filter((b) => b.line === '走');
+  ok(spoken.length === 1 && spoken[0].speaker !== 'VO', '真有人名时不许退化成 VO');
 }
 // action-prose：画内文字（新闻标题/屏幕字幕/招牌…）不该当台词拦
 {
@@ -631,7 +743,7 @@ ok(html.includes('分集剧本'), '02 分集剧本');
 ok(html.includes('场次总表'), '03 场次总表');
 ok(html.includes('台词本'), '04 台词本');
 ok(html.includes('质量门'), '05 质量门');
-ok(html.includes('✓ 质量门 10 / 10'), '页眉徽章全绿');
+ok(html.includes('✓ 质量门 12 / 12'), '页眉徽章全绿');
 ok(html.includes('class="band"'), '时长条带目标区间');
 ok(html.includes('导出 JSON'), '导出按钮在');
 ok(html.includes('id="script-data"'), '数据内嵌');
@@ -674,7 +786,7 @@ ok(html.includes('lang="zh"'), '默认报告 html lang 是 zh');
   const en = renderHtml(FIXTURE, { ...CTX, lang: 'en' });
   ok(en.includes('lang="en"'), 'en 报告的 html lang 属性正确');
   ok(en.includes('Export JSON'), 'en 导出按钮标签');
-  ok(en.includes('Quality gates 10 / 10'), 'en 页眉徽章全绿');
+  ok(en.includes('Quality gates 12 / 12'), 'en 页眉徽章全绿');
   ok(en.includes('Line book'), 'en 台词本标题');
   ok(en.includes('Duration gauge'), 'en 时长仪表标题');
   ok(!en.includes('导出 JSON'), 'en 报告不含中文导出标签');

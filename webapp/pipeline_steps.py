@@ -997,6 +997,27 @@ def _S7_script(ctx):
                             json.dumps(_s3, ensure_ascii=False, indent=2), encoding="utf-8")
                 except Exception:
                     pass
+                # 角色串味门（flow-cast）的确定性修复端：LLM 写戏时会把两个角色名
+                # 焊成一个人（实测出现过「执法长老玄衡叟」——C04 与 C03 是两个角色），
+                # 也会把本场没登记的角色写进动作里。粘连这种能判定的就地删掉多余名字；
+                # 判不出该是谁的如实报未修（strict=False 记 warn），交回 LLM。
+                _flowcast_cmd = [NODE, str(SKILLS_DIR / "novel-script" / "scripts" / "novel-script.mjs"),
+                                 "fix-flow-cast", str(script_file), "--write"]
+                if Path(outline_file).exists():
+                    _flowcast_cmd += ["--outline", str(outline_file)]
+                run("④剧本角色串味修复", _flowcast_cmd, strict=False)
+                # 正文里的角色 id 归一（prose-char-id）：生成模型会在动作里混写
+                # 「C01与C02背靠背」，同一场又写「如意咬紧牙关」——同一个人一会叫
+                # 人名一会叫编号。下游分镜/生图提示词里出现 C01，模型认不出是谁，
+                # 出图人物就飘。id→人名是登记表里的查表替换，一个字不改。
+                _charids_cmd = [NODE, str(SKILLS_DIR / "novel-script" / "scripts" / "novel-script.mjs"),
+                                "fix-char-ids", str(script_file), "--write"]
+                if Path(outline_file).exists():
+                    _charids_cmd += ["--outline", str(outline_file)]
+                _cast_file = output_path / "characters" / "cast.json"
+                if _cast_file.exists():
+                    _charids_cmd += ["--cast", str(_cast_file)]
+                run("④剧本角色ID归一", _charids_cmd, strict=False)
                 # 重新校验填充（含补拍）后的剧本
                 _validate_cmd = [NODE, str(SKILLS_DIR / "novel-script" / "scripts" / "novel-script.mjs"), "validate", str(script_file)]
                 if Path(outline_file).exists():
