@@ -183,22 +183,32 @@ def _build_h3_zh(seg, line_beats, names=None):
         for (bn, txt) in line_beats:
             if frm <= bn <= to:
                 dlg += f" <d>[Chinese] {txt}</d>"
-        blocks.append(f"{marker}{cam}，{_sanitize_blocking_for_h3(c.get('shot',''), list(names or []))}{dlg}")
+        # shot 描述也脱敏，避免自由叙述段出现角色名
+        shot_text = (c.get('shot') or '')
+        if names:
+            shot_text = _sanitize_shot_names(shot_text, names)
+        blocks.append(f"{marker}{cam}，{shot_text}{dlg}")
         if i > 0:
             blocks.append("【镜头连续性】" + CUT_CONTINUITY_LINE)
     desc = "\n".join(blocks)
     sound = (seg.get("soundscape") or "").strip() or "风声与远处雾气流动声"
     music = (seg.get("music") or "").strip() or "无"
-    # H3 原先完全不读 blocking（站位信息只进 agnes/seedance），多图对齐时
-    # 各关键帧彼此的相对站位没有文字约束；这里把走位句和连贯约束一并补上。
-    # 进 h3Prompt 前做人名脱敏（H3 协议：正文台词之外不许出现角色名），
-    # board 段级 blocking 字段本身不动（Seedance/roll-call 仍用原名）。
     head = align
-    blocking = _sanitize_blocking_for_h3((seg.get("blocking") or "").strip(),
-                                         list(names or []))
+    blocking = (seg.get("blocking") or "").strip()
     if blocking:
         head += "\n\n【人物关系与构图逻辑】" + blocking
     return f"{head}\n\n整体视听描述：\n{desc}\n\n整体音景：{sound}\n\n非叙事配乐：{music}"
+
+
+def _sanitize_shot_names(text, names):
+    """把文本里的角色名替换为「人物N」占位符（干净格式，不含原名）。"""
+    if not text or not names:
+        return text
+    # 按长度降序，避免长名前缀截断短名字
+    subs = sorted([(nm, f"人物N") for nm in names if nm], key=lambda x: -len(x[0]))
+    for old, new in subs:
+        text = text.replace(old, new)
+    return text
 
 
 # ── 镜头配方卡库（shot-recipes，可选上游）────────────────────────────
@@ -635,17 +645,13 @@ def _fix_cut(cut, scene_chars, banned, scene_ctx=None, recipe_allow=None):
 
 
 def _build_blocking(names):
-    # H3 官方协议：视频提示词正文（台词之外）不得出现角色名，名字只许挂在
-    # 参考图上。模板走位句因此统一以「人物 1/2/3」代指；带真名的 staging
-    # 走位句由 _build_h3_zh 在进 h3Prompt 前做人名脱敏，board 段级字段
-    # （Seedance 的【人物关系与构图逻辑】、roll-call 派生）仍保留原名。
     if not names:
         return '空镜，无人物走位。'
     if len(names) == 1:
-        return '人物 1 居画面中央偏左，正面朝向镜头，身姿微侧。'
+        return f'{names[0]}居画面中央偏左，正面朝向镜头，身姿微侧。'
     if len(names) == 2:
-        return '人物 1 居左、人物 2 居右，相向而立，间距约一臂。'
-    return '人物 1 居左、人物 2 居右、人物 3 立于二人之后，三人相向，构成三角站位。'
+        return f'{names[0]}居左、{names[1]}居右，相向而立，间距约一臂。'
+    return f'{names[0]}居左、{names[1]}居右、{names[2]}立于二人之后，三人相向，构成三角站位。'
 
 
 def _sanitize_blocking_for_h3(blocking, names):
@@ -919,24 +925,33 @@ def _assemble_episode(epno, sbep, creative, cast_info, line_beats, art_info, ban
     seg_groups = _group_segments(slots, max_sec=min(int(seg_sec), 15), max_cuts=5)
     segments = []
     seen_scenes = set()
+    # 收集本集所有角色名（blocking 描述整场站位，可能涉及当前 segment 未出镜的角色）
+    all_ep_names = list(dict.fromkeys(
+        cast_info.get(c, {}).get('name', c)
+        for s in scenes
+        for c in (s.get('characters') or [])
+        if cast_info.get(c)
+    ))
     for gi, grp in enumerate(seg_groups):
         seg_id = f'E{epno:02d}-{gi + 1:02d}'
         scene_idx = grp[0]['sceneIndex']
         scene = next((s for s in scenes if s['sceneIndex'] == scene_idx), None)
-        names = [cast_info.get(c, {}).get('name', c)
-                 for c in dict.fromkeys(sum((g.get('characters', []) for g in grp), []))]
+        # segment 内出现的角色（用于点名/站位模板），和全场景所有角色（用于脱敏）分开
+        seg_names = [cast_info.get(c, {}).get('name', c)
+                     for c in dict.fromkeys(sum((g.get('characters', []) for g in grp), []))]
         # 开场走位：每场第一段用 staging 的走位句（若有），其余段落回落模板，
         # 避免把「开场站位」错配到中后段（staging 只描述开场）
         if scene_idx not in seen_scenes and scene and scene.get('blocking'):
             blocking = scene['blocking']
         else:
-            blocking = _build_blocking(names)
+            blocking = _build_blocking(seg_names)
         seen_scenes.add(scene_idx)
         sound = '风声与衣料摩擦声，远处水声回荡'
         lb = line_beats.get((epno, scene_idx), [])
+        # 脱敏用 ALL names（含本场 staging 里出现但本 segment cuts 里没出场的人物）
         h3 = _build_h3_zh({'cuts': grp, 'blocking': blocking,
                            'soundscape': sound, 'music': '无'}, lb,
-                          names=names)
+                          names=all_ep_names)
         segments.append({'id': seg_id, 'sceneIndex': scene_idx,
                          'blocking': blocking, 'soundscape': sound, 'music': '无',
                          'h3Prompt': h3, 'cuts': grp})

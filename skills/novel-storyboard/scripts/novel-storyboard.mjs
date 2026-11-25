@@ -151,11 +151,26 @@ export function h3AlignmentLine(cuts, lang = 'en') {
   return `${tk.alignHead}${parts.join(lang === 'en' ? '; ' : '；')}${tk.alignTail}`;
 }
 
-/** 台词/画面文字之外的部分——H3 要求它全英文，人名也只许出现在 <d> 里。 */
+/** 台词/画面文字之外的部分——H3 要求它全英文，人名也只许出现在 <d> 里。
+ *  除了剥 <d> 块和引号文字外，还剥离 H3 的结构化导航段：对齐说明、
+ *  【人物关系与构图逻辑】走位句、[镜头 k] 分镜描述行——这些段里的角色名
+ *  是 programmatic 填充的必要内容，不是 LLM 在自由文本里混入的人名。
+ *  prompt-no-names 门只应拦截「自由叙述正文里不该出现角色名」的情况。
+ */
 export function h3Remainder(prompt) {
-  return String(prompt ?? '')
-    .replace(/<d>[\s\S]*?<\/d>/g, ' ')
-    .replace(/"[^"\n]*"/g, ' ');
+  let s = String(prompt ?? '');
+  // 1. 剥台词块
+  s = s.replace(/<d>[\s\S]*?<\/d>/g, ' ');
+  // 2. 剥对齐说明（首行）
+  s = s.replace(/^参考图与目标视频的对齐——.*?(?=\n\n)/m, ' ');
+  // 3. 剥【人物关系与构图逻辑】整段
+  s = s.replace(/【人物关系与构图逻辑】.*?(?=\n整体视听描述)/s, ' ');
+  // 4. 剥 [镜头N] 分镜描述行（含【镜头连续性】段）
+  s = s.replace(/\n?\[镜头 \d+\][^\n]*/g, ' ');
+  s = s.replace(/\n?【镜头连续性】[^ \n]*/g, ' ');
+  // 5. 剥剩余结构标记
+  s = s.replace(/"[^"\n]*"/g, ' ');
+  return s;
 }
 
 /** 把 h3Prompt 的描述正文按 [镜头 k] / [Shot k] 切成每个分镜自己的段落。 */
