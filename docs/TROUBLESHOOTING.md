@@ -353,3 +353,16 @@ push 成功的**权威凭据是远端 ref 更新行**（`2e4546f..f537d95  main 
 - agnes / seedance / h3 三套视频 prompt 与⑧关键帧提示词，从第 2 镜起统一追加【镜头连续性】：只约束人物**彼此的相对站位/朝向**不变，画面左右/前后/正侧随新机位重排。四处文案由 `selftest_video_staging_continuity.py` 锁定逐字一致。
 
 **别踩**：不要把连贯约束塞进 `cut.rollCall`——点名段有门禁（`rollCallValid`）且契约是「换机位只改这一段」；追加文字会破坏幂等修复端。关键帧侧必须写在点名段之外的独立行。另：`blocking` 是段级、只描述**开场**站位，多 cut 段不要把它当成每一镜的绝对画面位置。
+
+### ⑦分镜整步失败：`NameError: name 'xxx' is not defined`（2026-11-25）
+
+**信号**：⑦分镜 步骤报 `NameError: name 'output_path' is not defined`，其余质量门大多通过；compile / import / 语法检查全都不报错。
+
+**根因**：`board.py::_validate_board()` 里写了一句 `_sf = output_path / "staging" / "staging.json"`，但该函数签名是 `(board_file, script_file, outline_file, cast_file, recipe_cards_dir=None, cfg=None)` —— **根本没有 output_path 参数**，是从调用方代码复制粘贴过来忘了改。它藏在 `if _roll_call_assign_enabled(cfg):` 分支里，`_validate_board` 自身也不做测试覆盖，于是 `python -m py_compile` 通过、`import` 通过，一直到真跑 ⑦ 才炸。
+
+**解法**：位置从 `board_file` 反推 —— board 恒为 `<run>/storyboard/board.json`，所以 `Path(board_file).resolve().parent.parent` 就是 run 根目录：
+```python
+_sf = Path(board_file).resolve().parent.parent / "staging" / "staging.json"
+```
+
+**为什么这类错误值得单独记**：它完全绕过了常规自检（语法/导入/单测覆盖不到的懒分支），且 `NameError` 不是 `Exception` 的特殊子类、会被 pipeline 的 `except Exception` 收成 warn，看起来像「步骤失败」而不是「代码有 bug」。**通用兜底：`python -m pyflakes webapp/*.py | grep 'undefined name'`** —— pyflakes 能做作用域分析，这类错误它一定报。已加入 `output/_tests/_undefined_name_guard_test.py`（11 项：全模块 pyflakes 扫描 + `_validate_board` AST 名字引用检查 + monkeypatch 真实调用验证 `--staging` 透传路径）。

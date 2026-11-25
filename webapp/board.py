@@ -361,7 +361,10 @@ def _validate_board(board_file, script_file, outline_file, cast_file, recipe_car
         # 【根治站位】把 staging.json 的 places 一并透传给 roll-call.mjs，让它写入
         # cut.stagingPlaces（含真实 side/item/facing/posture），下游 agnes_keyframes
         # 读它渲染点名段；staging 缺失时不加参数、不动旧行为。
-        _sf = output_path / "staging" / "staging.json"
+        # 位置从 board_file 反推 run 根目录：board 恒为 <run>/storyboard/board.json，
+        # 所以 parent.parent 就是 run 目录。**不能引用调用方的 output_path** ——
+        # _validate_board 的签名里没有这个参数，误用会直接 NameError 打断整条 ⑦。
+        _sf = Path(board_file).resolve().parent.parent / "staging" / "staging.json"
         if _sf.exists():
             rc_args += ["--staging", str(_sf)]
         try:
