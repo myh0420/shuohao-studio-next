@@ -1472,8 +1472,9 @@ def _generate_keyframes(board_file, cast_dir, scene_props_dir, frames_dir, cfg, 
                 if _done_n:
                     # 晚到的帧：再跑一遍（已存在的 skip → 只补 thumb/manifest）
                     try:
-                        r2 = run_checked(job_id, args, timeout=900,
-                                         cwd=str(PROJECT_ROOT), env=env)
+                        # 补登记用强制同步：收口已结束，若再撞 202 就没人等第二轮回调了。
+                        r2 = run_checked(job_id, args + ["--async-mode", "sync"],
+                                         timeout=900, cwd=str(PROJECT_ROOT), env=env)
                         steps.append({"name": f"⑨关键帧-E{int(ep):02d}·补登记",
                                       "status": "ok" if r2.returncode == 0 else "warn",
                                       "stdout": (r2.stdout or "")[-600:]})

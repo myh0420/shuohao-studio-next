@@ -26,6 +26,7 @@ import tempfile
 import threading
 import time
 import urllib.error
+import urllib.parse
 import urllib.request
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -501,6 +502,30 @@ def test_direct(tmp):
        seen and seen[0][1] == "十视图" and seen[0][2].endswith("ten-view.v1.png"), seen)
     sd._post_raw, sd.async_asset = orig_post, orig_asset
 
+    # ①b 换桶：前两桶请求失败 → 第三桶 202。三桶必须各有独立 asset_id，
+    #     否则「同 task_id + 参数不同」被网关判 409，1900 宽度的救回机制全废。
+    ids = []
+
+    def _fail_twice_then_202(*a, **k):
+        if len(ids) < 3:
+            raise RuntimeError("mock 请求失败")
+        raise sd.AsyncSubmitted("run-x@如意-img2img3", "/v1/tasks/3", 120, {}, "")
+
+    sd._post_raw = _fail_twice_then_202
+    sd.async_asset = lambda aid, kind="", dest="": ids.append(aid)
+    try:
+        sd.generate_one("a test prompt with spaces", None,
+                        {"ref_style": "top_image", "api_base": "http://127.0.0.1:1",
+                         "endpoint": "/v1/images/generations", "model_id": "m",
+                         "engine": "x"}, "img2img", attempts=3,
+                        tmp_dir=str(tmp / "d2"), async_id_base="如意",
+                        async_dest="D:/x/ten-view.v1.png")
+    except sd.AsyncSubmitted:
+        pass
+    ck("换桶 3 次登记 3 个独立 asset_id（不撞 409）",
+       ids == ["如意-img2img1", "如意-img2img2", "如意-img2img3"], ids)
+    sd._post_raw, sd.async_asset = orig_post, orig_asset
+
     # ② settle：回调落盘后的后处理（重采样 / 副本 / meta），绝不能重跑生成
     from PIL import Image
     case = tmp / "direct-settle"
@@ -565,6 +590,96 @@ def test_direct(tmp):
     ck("direct 收口绝不重跑整卡", not any("gen-direct" in str(a) for a in argv), calls)
 
 
+def test_direct_upstream(tmp):
+    """L. 只有本机 P10 网关能带回调字段；直连上游必须纯同步。
+
+    ⑥⑧ 的 provider 链 failover 到 agnes/openai/ark 直连时，上游不认
+    task_id/sync_callback_url，也永远不会 POST 回调。误带字段 = 白写
+    submitted + 收口空等满预算。
+    """
+    import provider_gen as pg
+    pg.configure_async("http://127.0.0.1:8765/api/image-callback", "k",
+                       "run-direct-upstream", str(tmp / ".img-async"))
+    pg.async_asset("S99", "场景", str(tmp / "S99.png"))
+    gw = "http://127.0.0.1:8798/v1/images/generations"
+    ck("L 本机 P10 网关允许异步", pg.async_allowed_for_url(gw), gw)
+    for u in ("https://apihub.agnes-ai.com/v1/images/generations",
+              "https://api.openai.com/v1/images/generations",
+              "https://ark.cn-beijing.volces.com/api/v3/images/generations"):
+        ck("L 直连上游不带异步字段 [%s]" % urllib.parse.urlsplit(u).netloc,
+           not pg.async_allowed_for_url(u), u)
+
+    # 端到端看真实 _http 组包：mock urlopen 捕获 Request.data
+    seen = []
+
+    class _Resp:
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *a):
+            return False
+
+        def read(self):
+            return b'{"data":[{"b64_json":""}]}'
+
+    def _fake_open(req, timeout=None):
+        seen.append(json.loads(req.data.decode("utf-8")) if req.data else {})
+        return _Resp()
+
+    orig = urllib.request.urlopen
+    urllib.request.urlopen = _fake_open
+    try:
+        pg._http("POST", gw, {"model": "m", "prompt": "p"}, {}, timeout=2, tries=1)
+        pg._http("POST", "https://apihub.agnes-ai.com/v1/images/generations",
+                 {"model": "m", "prompt": "p"}, {}, timeout=2, tries=1)
+    finally:
+        urllib.request.urlopen = orig
+    ck("L _http 给网关请求带 task_id", "task_id" in (seen[0] if seen else {}), seen)
+    ck("L _http 给直连上游一字不改",
+       not any(k in (seen[1] if len(seen) > 1 else {})
+               for k in ("task_id", "sync_callback_url", "sync_callback_token", "mode")),
+       seen)
+
+
+def test_thread_asset(tmp):
+    """K. 并发登记隔离：⑥⑧ 线程池里每格必须写自己的 dest。
+
+    真机踩到：⑧ 的 202 没落记录 → 回调被当成「未登记」，图写进 scene-props/
+    而不是 frames/。修完记录后还要防第二个坑：进程级 _ASYNC_ASSET 被并发
+    的另一格覆盖，A 的回调会写进 B 的文件。这里用屏障强制交错验证。
+    """
+    import time as _time
+    import provider_gen as pg
+    rdir = tmp / "run-thread"
+    adir = rdir / ".img-async"
+    on = pg.configure_async("http://127.0.0.1:8765/api/image-callback", "k",
+                            "run-thread", str(adir))
+    ck("K 并发用例启用异步", on, on)
+    barrier = threading.Barrier(2)
+    got = []
+
+    def worker(aid):
+        pg.async_asset(aid, "关键帧", str(rdir / "frames" / (aid + ".png")))
+        barrier.wait()             # 两边都登记完再各自收 202 → 全局 dict 必串
+        _time.sleep(0.05)
+        err = pg.AsyncSubmitted("run-thread@" + aid, "/v1/tasks/x", 10)
+        pg._async_record_submitted(err)
+        got.append((aid, err.task_id))
+
+    ts = [threading.Thread(target=worker, args=(a,)) for a in ("f1", "f2")]
+    for t in ts:
+        t.start()
+    for t in ts:
+        t.join()
+    ck("K 两线程都完成", len(got) == 2, got)
+    for aid, tid in got:
+        rec = img_cb.read_record(rdir, tid) or {}
+        ck("K %s 的 asset_id 不串" % aid, rec.get("asset_id") == aid, rec)
+        ck("K %s 的 kind 不串" % aid, rec.get("kind") == "关键帧", rec)
+        ck("K %s 的 dest 不串格" % aid,
+           rec.get("dest", "").replace("\\", "/").endswith("/frames/%s.png" % aid), rec)
+
+
 def _mock_get_gateway():
     class H(BaseHTTPRequestHandler):
         def do_GET(self):
@@ -609,6 +724,8 @@ def main():
         test_poll_fallback(tmp)
         test_wait(tmp)
         test_direct(tmp)
+        test_direct_upstream(tmp)
+        test_thread_asset(tmp)
     print("-" * 62)
     print("通过 %d 项，失败 %d 项" % (len(PASS), len(FAIL)))
     if FAIL:

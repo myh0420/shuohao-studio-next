@@ -33,6 +33,7 @@ import re
 import base64
 import hashlib
 import random
+import threading
 import argparse
 import urllib.request
 import urllib.error
@@ -190,7 +191,33 @@ class KeyPool:
 # 方案：同步优先 + 异步兜底。调用方（pipeline_steps ③b）传 --callback-base 时才启用，
 # **不传则 payload 与行为 100% 不变**（⑧关键帧 / 单张重出继续走老路，零风险）。
 _ASYNC_CFG = None      # {'callback_base','key','run_id','dir','mode','max_sync_seconds'}
-_ASYNC_ASSET = {"id": "", "kind": "", "dest": ""}
+class _ThreadLocalAsset:
+    """「当前这张图」的登记，按线程隔离（dict 风格接口，调用方无需改）。
+
+    ⑥十视图和⑧关键帧都用 ThreadPoolExecutor 并发：若用进程级 dict，
+    A 线程 async_asset(格1) 后 B 线程 async_asset(格2) 会把 A 的 dest 覆盖掉，
+    A 收到 202 时记录就写成格2 的路径 —— 回调会把格1 的图落到格2 上。
+    线程局部后，登记 → 发请求 → 收 202 → 写记录全在同一 worker 线程，天然隔离。
+    """
+
+    def __init__(self):
+        self._local = threading.local()
+
+    def _d(self):
+        d = getattr(self._local, "asset", None)
+        if d is None:
+            d = {"id": "", "kind": "", "dest": ""}
+            self._local.asset = d
+        return d
+
+    def update(self, *args, **kw):
+        self._d().update(*args, **kw)
+
+    def get(self, key, default=None):
+        return self._d().get(key, default)
+
+
+_ASYNC_ASSET = _ThreadLocalAsset()
 
 
 def configure_async(callback_base="", key="", run_id="", async_dir="", mode="auto",
@@ -280,6 +307,54 @@ def _async_token(key, task_id):
                    _hl.sha256).hexdigest()
 
 
+_P10_BASES = None
+
+
+def _p10_gateway_bases():
+    """允许接 P10 异步字段的基址：config/models.json 里 media-gateway 的出图入口。
+
+    直连上游（apihub.agnes-ai.com / api.openai.com / ark）**不支持**回调契约：
+    它们会忽略 task_id/sync_callback_url，永远不会 POST 回来。若只凭 URL 含
+    "/images" 就加字段，⑥⑧ 的 failover 链切到直连 agnes 时会白写一条 submitted
+    记录，收口阶段空等满预算。所以白名单只认配置里的本地媒体网关。
+    """
+    global _P10_BASES
+    if _P10_BASES is not None:
+        return _P10_BASES
+    bases = set()
+    try:
+        root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+        m = json.load(open(os.path.join(root, "config", "models.json"), encoding="utf-8"))
+        for name, pr in (m.get("profiles") or {}).items():
+            if name == "media-gateway-image" or "media-gateway" in str(pr.get("provider") or ""):
+                b = str(pr.get("api_base") or (pr.get("image") or {}).get("api_base") or "").rstrip("/")
+                if b:
+                    bases.add(b)
+    except Exception:
+        pass
+    _P10_BASES = bases
+    return bases
+
+
+def async_allowed_for_url(url):
+    """该 URL 是否走 P10 异步契约。未启用回调或直连上游 → False（payload 一字不改）。
+
+    除配置白名单外也放行本机回环端口：网关可能改端口（自测就用临时端口），
+    而所有直连上游都是公网域名，不会被这条误伤。
+    """
+    if not _ASYNC_CFG:
+        return False
+    u = str(url or "").rstrip("/")
+    if "/images" not in u:   # ComfyUI /prompt、LLM /chat 等绝不能被误判
+        return False
+    if any(u == b or u.startswith(b + "/") for b in _p10_gateway_bases()):
+        return True
+    try:
+        return (urllib.parse.urlsplit(u).hostname or "").lower() in ("127.0.0.1", "localhost", "::1")
+    except Exception:
+        return False
+
+
 def _async_payload_fields():
     """给图片请求体补上异步契约字段；未启用异步时返回空 dict（payload 一字不改）。"""
     if not _ASYNC_CFG or _ASYNC_CFG.get("disabled"):
@@ -366,7 +441,7 @@ def _http(method, url, payload=None, headers=None, timeout=300, tries=4):
     # 网关尚未升级到新契约时可能因多出的字段回 400 —— 下面 400 分支会自动摘字段重试，
     # 保证「网关没升级 = 退回纯同步」，绝不会因为这次改造把 ③b 弄挂。
     _payload_async = None
-    if payload is not None and _ASYNC_CFG and "/images" in url:
+    if payload is not None and async_allowed_for_url(url):
         _extra = _async_payload_fields()
         if _extra:
             _payload_async = dict(payload)
@@ -394,7 +469,7 @@ def _http(method, url, payload=None, headers=None, timeout=300, tries=4):
                     parsed = json.loads(raw.decode("utf-8"))
                 except Exception:
                     return {"_raw": raw}
-                if _ASYNC_CFG and "/images" in url:
+                if async_allowed_for_url(url):
                     _async_check(parsed, _gw_base_of(url))   # 202/queued → 抛 AsyncSubmitted
                 return parsed
         except AsyncSubmitted:

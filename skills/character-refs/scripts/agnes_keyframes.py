@@ -118,7 +118,8 @@ if str(SCRIPTS_KF) not in sys.path:
     sys.path.insert(0, str(SCRIPTS_KF))
 from provider_gen import (build_provider, KeyPool, load_pool_for_profile,
                           PLACEHOLDER_KEYS, _extract_image_bytes, is_reachable,
-                          comfy_local_ready, configure_async, async_asset, AsyncSubmitted)
+                          comfy_local_ready, configure_async, async_asset, AsyncSubmitted,
+                          _async_record_submitted)
 
 MODELS_FILE_KF = PROJ_ROOT_KF / "config" / "models.json"
 MODEL = "agnes-image-2.5-flash"
@@ -264,6 +265,11 @@ def gen_with_fallback(providers, dead, prompt, neg, size, refs_b64, id_ref_b64="
             if getattr(prov, "wants_id_ref", False):
                 return prov.generate_with_refs(prompt, neg, size, refs_b64, id_ref_b64=id_ref_b64)
             return prov.generate_with_refs(prompt, neg, size, refs_b64)
+        except AsyncSubmitted:
+            # 202 是「已受理」，不是「这个模型挂了」。若不先接管，会被下面的
+            # except Exception 当故障转移：同一个 task 连发 4 次（每个 provider 一次），
+            # 网关侧看到 4 个任务、回调 4 次，且 dead 集合被污染，后续帧全降级。
+            raise
         except Exception as e:
             last = e
             sys.stderr.write("  [failover] %s 失败：%s；切换下一个\n" % (type(prov).__name__, str(e)[:160]))
@@ -661,8 +667,13 @@ def main():
     # 三要素缺失时 configure_async 返回 False → 纯同步，payload 一字不改。
     _adir = (args.async_dir or "").strip() or \
         os.path.join(os.path.dirname(os.path.abspath(args.outdir)), ".img-async")
-    if configure_async(args.callback_base, args.callback_key, args.run_id, _adir,
-                       args.async_mode, args.max_sync_seconds):
+    # --async-mode sync 是「同步重出」的硬开关：即使父进程 env 里继承了回调三要素
+    # （QC 重出步骤就跑在流水线 env 下），也彻底不启用异步 —— 否则脚本几秒就因
+    # 202 返回，而调用方是同步等待语义，会拿着「重出成功」却还没有图往下走。
+    _async_on = ((args.async_mode or "auto") != "sync") and configure_async(
+        args.callback_base, args.callback_key, args.run_id, _adir,
+        args.async_mode, args.max_sync_seconds)
+    if _async_on:
         sys.stderr.write("  异步兜底已启用：run=%s dir=%s\n"
                          % (args.run_id or os.environ.get("SHUOHAO_IMG_RUN_ID"), _adir))
 
@@ -800,6 +811,12 @@ def main():
         except AsyncSubmitted as a:
             # 已受理 ≠ 失败：图还没出来，由回调写入 out_png。父进程等回调后再跑一遍
             # 本集（已存在的帧会 skip，只补缩略图/manifest），所以这里不记 failed。
+            # ★ 必须先落记录：8765 回调靠记录里的 dest 才知道写到 frames/E##/s##/f##.png；
+            #   没有记录时它会退化到 scene-props/<asset_id>.png（真机测试踩到过）。
+            try:
+                _async_record_submitted(a)
+            except Exception as _e:
+                log("（异步记录落盘失败，不影响出图）: %s" % _e)
             rec.record(key, "keyframe_gen", "running", error="async-queued")
             return (key, False, "已提交异步生成(task_id=%s, eta=%ss)" % (a.task_id, a.eta),
                     time.time() - t0, 0, True)

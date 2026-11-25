@@ -42,7 +42,8 @@ if _SCRIPTS_TV not in sys.path:
     sys.path.insert(0, _SCRIPTS_TV)
 try:
     from provider_gen import (configure_async, async_asset, async_task_id,  # noqa: E402
-                              AsyncSubmitted)
+                              AsyncSubmitted, _async_record_submitted,
+                              _async_check, _gw_base_of)
 except Exception:  # pragma: no cover - 极端环境下退化为纯同步
     def configure_async(*a, **k):
         return False
@@ -55,6 +56,18 @@ except Exception:  # pragma: no cover - 极端环境下退化为纯同步
 
     class AsyncSubmitted(Exception):
         pass
+
+    def _async_record_submitted(*a, **k):
+        return None
+
+    def async_allowed_for_url(*a, **k):
+        return False
+
+    def _async_check(*a, **k):
+        pass
+
+    def _gw_base_of(*a, **k):
+        return ""
 
 from studio_tenview_spec import (  # noqa: E402
     CANVAS_W, CANVAS_H, TOP_RATIO, BOT_RATIO, LEFT_RATIO, MID_RATIO, RIGHT_RATIO,
@@ -407,10 +420,12 @@ def call_api(prompt, ratio, retries=3, ref_path=None, ref_paths=None, size=None,
 
     last_err = None
     body = ''
-    # 异步兜底字段（未启用时返回 {}，payload 一字不改）
+    # 异步兜底字段：只有本机 P10 网关才认；直连上游（agnes/openai/ark）不带，
+    # 否则上游忽略回调字段却不会 POST 回来 → 白写 submitted 记录、收口空等。
     try:
-        from provider_gen import _async_payload_fields
-        payload.update(_async_payload_fields())
+        from provider_gen import _async_payload_fields, async_allowed_for_url
+        if async_allowed_for_url(url):
+            payload.update(_async_payload_fields())
     except Exception:
         pass
     for attempt in range(retries):
@@ -420,12 +435,9 @@ def call_api(prompt, ratio, retries=3, ref_path=None, ref_paths=None, size=None,
                 headers=headers, method='POST')
             with urllib.request.urlopen(req, timeout=180) as resp:
                 result = json.loads(resp.read().decode('utf-8'))
-            # 网关 202：已受理、图还没出来 → 交给调用方按「待回调」处理，不能当失败重试
-            if isinstance(result, dict) and (
-                    result.get('poll_url') or str(result.get('object') or '').endswith('.task')):
-                raise AsyncSubmitted(str(result.get('task_id') or async_task_id() or ''),
-                                     result.get('poll_url') or '',
-                                     result.get('eta_seconds') or 0)
+            # 网关 202：统一走 provider_gen 的判据（与③b/⑧同源，含 gw_base 供 poll 兜底）。
+            # task_id 仍取我方登记的 <run_id>@<asset_id>，不用网关回包里的内部 id。
+            _async_check(result, _gw_base_of(url))
             item = (result.get('data') or [{}])[0]
             # 兼容 b64_json / url 两种返回
             if item.get('b64_json'):
@@ -449,6 +461,8 @@ def call_api(prompt, ratio, retries=3, ref_path=None, ref_paths=None, size=None,
                         return call_api(prompt, ratio, retries=max(2, retries - 1),
                                         ref_path=ref_path, ref_paths=_ref_list or None,
                                         size=size, backend=_agnes_backend())
+                    except AsyncSubmitted:
+                        raise          # 202=已受理，不能被「重出失败」吞掉、更不能落错 dest
                     except Exception as e:
                         print(f'      agnes 重出失败（保留网关图）：{e}', flush=True)
             # 网关偶发忽略 size 返回 1:1（如 1024x1024）而非请求的 2:3/4:5，导致比例门失败。
@@ -575,11 +589,25 @@ def ensure_anchor(asset_dir, force, spec, ref_path=None):
     try:
         data = call_api(prompt, CELL_RATIO['expr'], ref_path=ref_path, retries=5, backend=bk,
                         append_neg=False)
-    except AsyncSubmitted:
+    except AsyncSubmitted as a:
+        _record_tv_async(a)       # 记录 dest=anchor.png，回调才知道写哪一格
         return None, 'async'      # 网关已受理，等回调写入 anchor.png
     with open(anchor, 'wb') as f:
         f.write(data)
     return anchor, 'ok'
+
+
+def _record_tv_async(err):
+    """202 受理后落 `.img-async/<task_id>.json`：记录里的 dest 决定回调写哪一格。
+
+    async_asset() 的登记是线程局部的（见 provider_gen._ThreadLocalAsset），
+    这里读到的就是本 worker 自己那格，不会被并发的其它格串掉。
+    """
+    try:
+        return _async_record_submitted(err)
+    except Exception as e:
+        print(f'（异步记录落盘失败，不影响出图）: {e}', flush=True)
+        return None
 
 
 def _cell_key(asset_dir, fname):
@@ -621,8 +649,9 @@ def run_task(asset_dir, task, force, ref_path=None):
         except Exception as e:
             print(f'      ratio fit 失败（保留原图）：{e}', flush=True)
         return kind, fname, 'ok', out_path
-    except AsyncSubmitted:
+    except AsyncSubmitted as a:
         # 已受理：不写文件、不算失败；父进程等回调后再跑一遍 gen-studio 重拼贴
+        _record_tv_async(a)       # 记录 dest=本格 out_path，回调直接写这里
         return kind, fname, 'async', out_path
     except Exception as e:
         return kind, fname, f'FAIL {e}', out_path
@@ -996,11 +1025,14 @@ def main():
     ap.add_argument('--profile', default=None,
                     help='出图 profile（config/models.json 里的 image_profile，如 agnes / ark / openai / comfyui_local）。'
                          '缺省读 models.json 的 defaults.image_profile；再无则回退 AGNES_API_KEY 环境变量')
+    ap.add_argument('--async-mode', default='auto', choices=['auto', 'sync', 'async'],
+                    help='sync=强制同步（收口后的补拼贴用：别再引入无人等待的新 202）')
     args = ap.parse_args()
 
     # 异步兜底（P10）：配置从环境变量继承（pipeline → mjs → 本脚本）。
     # 未配置则返回 False，payload 一字不改；不打印噪音。
-    if configure_async():
+    # --async-mode sync 是硬关闭：补跑时即使父进程 env 带回调三要素也不启用。
+    if (args.async_mode or 'auto') != 'sync' and configure_async(mode=args.async_mode):
         print('  异步兜底已启用（环境变量继承：SHUOHAO_IMG_CB_URL/RUN_ID/ASYNC_DIR）', flush=True)
 
     # 解析出图后端：--profile 显式 > models.json 的 image_profile > AGNES_API_KEY > agnes 默认

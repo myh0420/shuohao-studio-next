@@ -203,8 +203,13 @@ direct 整卡另有一条专属约定：`studio_direct.py` 撞 202 时返回**�
 关键约定（三处实现必须一致：`webapp/img_cb.py` / `scripts/provider_gen.py` / `webapp/pipeline_steps.py`）：
 
 - `task_id = <run_id>@<asset_id>`（run_id 自带 `-`，所以用 `@` 作分隔符，按 `rsplit` 解）；**必须我方生成** —— 网关回包里的 `id` 是它内部编号（`img_xxx`），拿来当 task_id 会让回调路由不到本 run
-- direct 换桶时 asset_id 带桶号（`<角色>-img2img1/2/3`）：契约规定「同 task_id + 参数不同 → 409」，而换桶靠的就是 prompt 空白差异，共用一个 task_id 会让后几桶全废
+- direct 换桶时 asset_id 带桶号（`<角色>-img2img1/2/3`）：契约规定「同 task_id + 参数不同 → 409」，而换桶靠的就是 prompt 空白差异，共用一个 task_id 会让后几桶全废（`selftest_img_async.py` J 段验证 3 桶 3 个 id）
+- **只有本机 P10 网关走异步**：`async_allowed_for_url()` 只认 `config/models.json` 里 media-gateway 的 api_base 与本机回环端口。failover 到 agnes/openai/ark **直连上游**时自动退回纯同步 —— 这些上游不认回调字段、也不会 POST 回来，带上只会白写 submitted、让收口空等满预算
+- 收到 202 的那一方必须立刻 `_async_record_submitted(a)`：⑥ 锚图/分格、⑧ `run_one`、⑥ direct 的 `_record_async` 都已接；漏写会让回调退化成 `scene-props/<asset_id>.png` 错落点
+- `AsyncSubmitted` 在任何 failover 链里都必须 `except AsyncSubmitted: raise` 前置，否则被 `except Exception` 当模型故障切下一个（⑧ 真机因此连发 4 次请求）
+- 资产登记 `async_asset()` 是**线程局部**的（`provider_gen._ThreadLocalAsset`）：⑥⑧ 并发时不会把 A 格的 dest 写成 B 格
 - 回调签名 `token = HMAC-SHA256(共享密钥, task_id)`；密钥在 `webapp/.jobs/img-callback.key`（0600，懒创建，已被 `.gitignore` 覆盖）。③b 走 CLI 参数，⑥/⑧ 走 `SHUOHAO_IMG_CB_KEY` 环境变量（pipeline → node → py 只能靠 env 继承）
+- **同步语义的调用点必须显式关掉异步**：⑧ QC 重出（`qc_loop.regen_argv`）、⑧ 收口后的补登记（`board.py`）、⑥ composite 收口后的补拼贴（`pipeline_steps.py`）都传 `--async-mode sync`。否则它们跑在流水线 env 下会继承回调三要素，脚本 202 秒退，而调用方拿着「重出成功」却没有图；收口已经结束，也没有第二轮等待。手动重出接口（`server._regen_keyframe` / `handlers_jobs`）用的是 `os.environ.copy()`，没有回调变量，天然纯同步
 - 回调**同步落盘后立刻回 2xx**（实测 1.6MB 图 <3s，网关 `push_timeout_sec` 是 30s），落盘失败回 500 让网关按 1/5/15/60s 重推。刻意不做「先 ack 再后台写」：那样落盘失败会变成「已 ack 但没图」，网关标 `pushed` 永不重推，反而丢图
 - 兜底：记录里存 `poll_url` + `gw_base`，等待期每 20s 无回调就 `GET /v1/tasks/<id>` 拉一次（网关保留 24h，我方重启也能拿）
 - 回调只写 `scene-props/`，**不碰 jobs/steps**；步骤状态仍由父进程统一维护（避免跨进程双写入方抢写）
@@ -222,7 +227,7 @@ python scripts/provider_gen.py image --profile agnes --art "$WORK/art/art.json" 
 SHUOHAO_IMG_ASYNC=0 ...
 ```
 
-回归：`python scripts/selftest_img_async.py`（80 项：task_id/签名/穿越、回调落盘+幂等+1.6MB 时延、鉴权与失败、provider_gen 组包与 202、真实子进程三态（sync / async / strict-400 降级）、真实 HTTP 往返、dest 直写与越权拒绝、poll 兜底、收口等待、⑥ direct 的 202 与 `--settle`）。
+回归：`python scripts/selftest_img_async.py`（95 项：task_id/签名/穿越、回调落盘+幂等+1.6MB 时延、鉴权与失败、provider_gen 组包与 202、真实子进程三态（sync / async / strict-400 降级）、真实 HTTP 往返、dest 直写与越权拒绝、poll 兜底、收口等待、⑥ direct 的 202 与 `--settle`、换桶 3 桶独立 id、并发不串格、直连上游不搭载异步字段）。
 
 ### Step 4 — 剧本
 

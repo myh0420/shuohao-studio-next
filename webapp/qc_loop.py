@@ -248,7 +248,10 @@ def regen_argv(python, kf_script, board_file, cast_dir, scene_props_dir,
             "--cut", *[str(s) for s in cut_specs],
             "--force",
             "--concurrency", str(max(1, min(8, int(concurrency)))),
-            "--gap", str(max(0.0, float(gap)))]
+            "--gap", str(max(0.0, float(gap))),
+            # QC 重出是同步步骤：跑在流水线 env 下会继承回调三要素，
+            # 不显式关掉就会 202 秒退，调用方拿着「成功」却还没有图。
+            "--async-mode", "sync"]
     if profile:
         args += ["--profile", str(profile)]
     return args

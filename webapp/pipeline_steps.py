@@ -636,7 +636,9 @@ def _tenview_async_settle(output_path, char_dir_name, tv_args, run, steps, notif
                                             "下游尺寸门/质检会定位"})
                     notify()
             elif tv_args:
-                run("⑥ten-view-%s(补拼贴)" % char_dir_name, tv_args, strict=False, timeout=1800)
+                # 收口已结束，补拼贴强制同步；否则若还有格撞 202，就没有第二轮等待了。
+                run("⑥ten-view-%s(补拼贴)" % char_dir_name,
+                    tv_args + ["--async-mode", "sync"], strict=False, timeout=1800)
         return done, left
     except Exception:
         return 0, []

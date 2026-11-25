@@ -133,7 +133,7 @@
 2. **202 回包的 `id` 不是我们的 task_id**（网关内部的 `img_xxx`）→ 用它当 task_id 回调会路由不到本 run。必须用我方 `run_id@asset_id` 覆盖。
 3. **mixin 注入只复制 `_h_*`，helper 会 AttributeError** → 连接被切断（客户端只见 `RemoteDisconnected`）。`_icb_*` 也必须注入，且**不能用 `@staticmethod`**（`getattr` 取出来是裸函数，挂上去 self 顶掉第一个实参）。
 4. **网关没升级会 400** → 必须「摘字段同请求重试 + 本进程后续走纯同步」，否则这次改造直接把 ③b 弄挂。
-**验证**：`python scripts/selftest_img_async.py`（80 项：编解码/鉴权/幂等/1.6MB 时延/真实子进程三态/收口/真实 HTTP 往返/dest 直写/poll 兜底/⑥ direct 202+settle+收口分流）。
+**验证**：`python scripts/selftest_img_async.py`（95 项：编解码/鉴权/幂等/1.6MB 时延/真实子进程三态/收口/真实 HTTP 往返/dest 直写/poll 兜底/⑥ direct 202+settle+收口分流）。
 **关闭开关**：`SHUOHAO_IMG_ASYNC=0`（走纯同步，payload 与旧版一字不差）。
 
 ### ⑥ direct 整卡也走异步：三个只属于 direct 的坑（2026-11-25）
@@ -144,6 +144,16 @@
 2. **换桶必须换 asset_id**（`<角色>-img2img1/2/3`）。契约规定「同 `task_id` + 参数不同 → 409」，而换桶靠的就是 prompt 前缀空白差异 —— 整轮共用一个 task_id 会让第 2、3 桶全废，1900 宽度救回机制直接失效。
 3. **回调落盘后必须补后处理**：回调只写 png，同步成功路径还做了「重采样 1920×1080 / 写 `ten-view-studio.v1.png` / 写 `ten-view-direct.json` / 派生 `ten-view-face|full`」。少这一步 → 尺寸门报错、关键帧参考图回落。用 `studio_direct.py --settle`（只后处理，不生成；返回 1=回调没到、2=图不可用）。
 **还有一个假告警**：退出码 3 会被 `run(strict=False)` 记成 `warn` → ⑥ 里要按 stdout 的「已提交异步生成」标记纠回 `ok`，否则补跑硬门会误报 error。
+
+### 真机联调抓到的三个坑：记录漏写 / failover 吞 202 / 直连上游误带字段（2026-11-25）
+**信号**：网关任务 `succeeded` 且回调已到，但 run 里 `frames/E##/f##.png` 没有；`.img-async/<task_id>.json` 里 `source="callback-unregistered"`、`kind`/`dest` 为空；或者⑧一步连打 4 次请求、脚本卡住 170s 才超时。
+
+1. **⑧ 的 `gen_with_fallback` 会吞掉 `AsyncSubmitted`**。它是 `except Exception` 的 failover 链，`AsyncSubmitted` 是 Exception 子类 → 被当「这个 provider 挂了」，标 dead 后切下一个；4 个 provider 各发一次同 task 请求，网关回调 4 次，`dead` 集合还被污染（后续帧全降级）。**修法**：在 `except Exception` 前加 `except AsyncSubmitted: raise`。③b 的 `_gen_with_fallback` 本来就有这道前置，⑧ 漏了。
+2. **catch 到 202 必须立刻 `_async_record_submitted(a)`**。回调端靠记录里的 `dest` 决定写哪：没记录就退化成 `scene-props/<asset_id>.png`（真机实测关键帧图落在场景目录）。⑥ `studio_tenview` 的锚图/分格、⑧ `run_one` 三处都补上；⑥ direct 早有 `_record_async`。
+3. **`_ASYNC_ASSET` 不能用进程级 dict**。⑥⑧ 都用 `ThreadPoolExecutor`：A 格 `async_asset()` 后被 B 格覆盖，A 收到 202 时记录写成 B 的 dest，回调就会把 A 的图落到 B 文件上。改为 `provider_gen._ThreadLocalAsset`（dict 接口，登记→发请求→收 202→写记录全在同一 worker 线程）。
+4. **直连上游绝不搭载异步字段**。原判断只有 `"/images" in url`，直连 `apihub.agnes-ai.com` / `api.openai.com` / ark 也中招：上游忽略 `task_id/sync_callback_url`、永远不会回调 → 白写 submitted、收口空等满预算。改为 `async_allowed_for_url(url)`：只认 `config/models.json` 里 media-gateway 的 api_base + 本机回环端口；failover 切到直连 provider 时自然退回纯同步。⑧ 经 provider 统一走 `_http`、⑥ composite `call_api`、⑥ direct `_post_raw`、③b `_http` 四处共用。
+
+**验证**：`python scripts/selftest_img_async.py`（95 项，新增 K 并发不串格、L 直连上游组包、换桶 3 桶独立 id）。真机：8798 回 202 → 1.1s 落 submitted；回调 13.7s 到达 → 记录 `source=provider_gen` + dest 正确 → 1.8MB PNG 落 `scene-props/S01.png`；⑧ 修后 7.3s 返回、**只打 1 个 provider**，回调把 1.2MB 写进 `frames/E01-03-c1.png`。关闭开关仍是 `SHUOHAO_IMG_ASYNC=0`。
 
 ### 网关把请求静默改路由 = 200 但不是你点的模型（2026-11-24）
 **信号**：`outline-gen-fail-attempt*.txt` 三次**字节数完全相同**、内容停在 JSON 中间；或返回的是「小说续写」而不是大纲。调用日志里 agnes 超时 → unorouter 429 → pollinations 200。

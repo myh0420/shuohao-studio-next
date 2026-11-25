@@ -88,6 +88,9 @@ except Exception:  # pragma: no cover - 极端环境下退化为纯同步
     class AsyncSubmitted(Exception):
         pass
 
+    def async_allowed_for_url(*a, **k):
+        return False
+
 CANVAS_W, CANVAS_H = 1920, 1080
 
 # 整卡 prompt 字符预算。Agnes /v1/images/generations 对 prompt 有 10000 字符硬上限，
@@ -803,11 +806,12 @@ def _post_raw(prompt, size, ref_path, backend):
     api_base = bk['api_base'].rstrip('/')
     url = api_base + '/' + bk['endpoint'].lstrip('/')
     payload = {"model": bk['model_id'], "prompt": prompt, "n": 1}
-    # 异步契约字段（task_id / sync_callback_url / token / mode）。未启用时返回 {}，
-    # payload 与旧版逐字一致 —— 「网关没升级」时的行为 100% 不变。
+    # 异步契约字段（task_id / sync_callback_url / token / mode）：只有本机 P10 网关认。
+    # 直连上游（agnes/openai/ark）不认回调，带上只会白写 submitted 记录、收口空等。
     try:
-        from provider_gen import _async_payload_fields
-        payload.update(_async_payload_fields())
+        from provider_gen import _async_payload_fields, async_allowed_for_url
+        if async_allowed_for_url(url):
+            payload.update(_async_payload_fields())
     except Exception:
         pass
     headers = {'Content-Type': 'application/json'}
@@ -834,8 +838,9 @@ def _post_raw(prompt, size, ref_path, backend):
     # 202/queued：网关已受理、图还没出来。抛 AsyncSubmitted 交 run_direct 登记，
     # 绝不能落到 generate_one 的「响应里没有可用图片」分支去换桶重试（会白烧请求）。
     try:
-        from provider_gen import _async_check, _gw_base_of
-        _async_check(result, _gw_base_of(url))
+        from provider_gen import _async_check, _gw_base_of, async_allowed_for_url
+        if async_allowed_for_url(url):
+            _async_check(result, _gw_base_of(url))
     except AsyncSubmitted:
         raise
     except Exception:
