@@ -890,6 +890,20 @@ python webapp/model-config.py test video
 
 > **历史 bug（已修）**：⑧ 曾把参考图放进 `extra_body.image`（那是 agnes 直连协议），经 8788 时网关完全不读入站 `extra_body` → 271 张关键帧的场景图与角色定妆图全部被丢弃，实际是纯文生图，⑩ 漂移检测只能事后补救；⑨ 首帧曾传 `image=[dataURI]` 数组 + `mode="image"`，上游按字符串解析直接失败，被 `VideoProvider.generate()` 的「首帧失败回落文生视频」兜底静默吞掉，导致「⑨ 用 ⑩ QC 通过帧作首帧」一直没真正落地。
 
+##### 模型族 → 提示词协议绑定（2026-11-25）
+
+⑨ 不再对任何引擎都发 `agnesPrompt`。`webapp/board.py::_video_profile_family()` 读 `config/models.json` 里 `video_profile` 对应的 `provider` 字段，按族选提示词源：
+
+| provider 族 | 提示词源 | 首帧参考图 | 说明 |
+| --- | --- | --- | --- |
+| `agnes` / `media-gateway` | `segment.agnesPrompt`（零扰动） | 支持，`image` 字符串 | 默认链路，行为与改动前逐字一致 |
+| `seedance` / `ark`(volc) | `frames/<段>/seedance.md`（结构化镜头表，不写秒数） | 支持，`image_url` | fal 组用 `Key` 鉴权；方舟走 `/content/generation` |
+| `minimax_h3` | `segment.h3Prompt`（含 `<Picture k>` 对齐与切点时刻） | **默认不支持**，需显式配置 | 见下 |
+
+**H3 参考图不臆造字段**：各聚合网关的 H3 参考图字段互不兼容（`image_urls`+`@Image1` / `refers[]` / `content[].role` / `first_frame_image` 都出现过），本项目直连 `api.minimaxi.com` 没有可确证契约。因此 `MinimaxVideoProvider` 默认声明 `supports_ref_image=false`，⑨ 在 `video_first_frame` 非 `off` 时写一条「⑨首帧参考图(不可用)」告警并**明确按纯文生视频生成**——不再像旧版那样静默吞掉图片。部署方确认了自家端点字段后，在 `config/models.json` 写 `"video": {..., "ref_field": "first_frame_image"}` 即可启用；命令行临时试字段可用 `provider_gen.py video --ref-field <字段名>`。多图对齐用 `--ref-images`（逗号分隔路径，按 h3Prompt 的 `<Picture k>` 顺序），⑨ 在 H3 + 首帧模式下自动传该段全部关键帧。
+
+**Agnes 链路零扰动**：`agnes` / `media-gateway` 的 `agnes-prompt.json` 文件名、内容来源、首帧字段全部保持原样。回归自测 `scripts/selftest_video_protocol_family.py`（41 项）覆盖能力声明、族映射、告警与零扰动分支。
+
 ##### 协议细节与 2026-11-09 实测结论
 
 | 项 | 结论 |

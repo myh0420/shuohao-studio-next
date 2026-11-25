@@ -324,3 +324,20 @@ push 成功的**权威凭据是远端 ref 更新行**（`2e4546f..f537d95  main 
 
 ### 自定义模型配置
 `~/.workbuddy/models.json`（用户级，可用 junction 重定向到数据盘）：**纯数组** schema `[{id,name,vendor,apiKey,url,...}]`；写成对象 `{"models":[...]}` 会在应用重载时被重置为 `[]`（模型不出现）。项目级 `<workspace>/.workbuddy/models.json` 同格式、优先级更高。
+
+### ⑨ 换视频模型却没换提示词 / 首帧图片被静默吞（2026-11-25）
+
+**信号**：把 `video_profile` 切到 `minimax_h3` 或 fal `seedance` 后，画面仍然像 Agnes 出的；日志里「首帧已用 N 段」，但成片构图完全没被关键帧锁住。
+
+**两个独立根因**：
+1. ⑨ 曾对**所有**引擎都发 `agnesPrompt`，`h3Prompt`（`<Picture k>` 对齐指令）和 `seedance.md`（`【镜头N】` 字段表）只进报告和导出包，从不下单 → 换模型不换协议，各家特有语法全废。
+2. CLI 无条件对每个 provider 调 `set_ref_image()`，注释声称「不支持时自动回落」，但回落只在 `_generate_with_key` **抛异常**时触发；`minimax_h3` / fal `seedance` / `comfyui_local` 的适配器压根不读 `self.ref_image`，不报错 → 静默吞，报告还统计「首帧已用」。
+
+**解法**：
+- `VideoProvider.supports_ref_image` 能力声明 + `set_ref_image()` 对不支持的引擎**明确打 `[warn]` 并返回 False**；`board.py` 另有「⑨首帧参考图(不可用)」汇总步骤，报告顶部告警面板可见。
+- `board.py::_video_prompt_kind(_video_profile_family(vid_profile))` 按 provider 族选提示词源：agnes/gateway 用 agnesPrompt（零扰动）、H3 用 h3Prompt、seedance/volc 用 seedance.md。
+- H3 字段**不臆造**：各家聚合网关契约互不兼容，`minimax_h3` 默认 `supports_ref_image=false`；确认了自家端点字段后在 `config/models.json` 的 `profile.video` 写 `"ref_field": "<实际字段>"` 启用。多图用 `--ref-images`，⑨ 在 H3+首帧模式下自动按段内 cut 顺序传全部关键帧。
+
+**验证**：`python scripts/selftest_video_protocol_family.py`（41 项：能力声明 / 族映射 / 告警分支 / Agnes 零扰动）；既有 95 项异步自测与 4 个回归脚本全绿。
+
+**别踩**：`VideoProvider.capability()` 必须是**实例方法**——`ref_field` 是在实例级开启原本不支持的引擎，写成 `@classmethod` 时读不到覆盖，自测里专门锁了这一条。

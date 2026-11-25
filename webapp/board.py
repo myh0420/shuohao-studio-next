@@ -44,6 +44,59 @@ from grade_concat import _find_ffmpeg, _grade_single_clip
 from run_warnings import write_run_warnings
 
 
+# ── ⑨ 视频：模型族 → 提示词协议 / 参考图能力 ─────────────────────
+# 历史上 ⑨ 无论 profile 是哪个引擎都发 agnesPrompt，把 h3Prompt / seedance.md
+# 只当报告与导出产物。换模型却不换协议 = 用 Agnes 的自然语言喂 H3/Seedance，
+# 两边的特有语法（<Picture k> 对齐 / 【镜头N】字段表）全用不上。
+# 这里按 profile 的 provider 族选提示词源；agnes / media-gateway 保持原样零扰动。
+_VIDEO_PROMPT_BY_FAMILY = {
+    "agnes": "agnes",
+    "media-gateway": "agnes",
+    "ark": "seedance",
+    "volc": "seedance",
+    "seedance": "seedance",
+    "minimax_h3": "h3",
+}
+
+
+def _video_profile_family(profile_name, models_cfg=None):
+    """读 config/models.json 里 profile 的 provider 字段（引擎族名）。
+    读不到时回落到 profile 名本身，行为与旧版一致。"""
+    try:
+        cfg = models_cfg if models_cfg is not None else json.loads(
+            (PROJECT_ROOT / "config" / "models.json").read_text(encoding="utf-8"))
+        p = (cfg.get("profiles") or {}).get(profile_name) or {}
+        return str(p.get("provider") or profile_name or "").strip().lower()
+    except Exception:
+        return str(profile_name or "").strip().lower()
+
+
+def _video_prompt_kind(family):
+    return _VIDEO_PROMPT_BY_FAMILY.get(str(family or "").lower(), "agnes")
+
+
+# 类级不支持参考图的引擎；profile.video.ref_field 显式配置时视为部署方已确证契约。
+_VIDEO_NO_REF_FAMILIES = {"minimax_h3", "comfyui_local"}
+
+
+def _video_ref_capable(profile_name, family, models_cfg=None):
+    """⑨ 首帧模式与 provider 能力对账：返回 (是否能用参考图, 原因)。
+    与 provider_gen.VideoProvider.capability() 同一口径——不在这里另造规则。"""
+    fam = str(family or "").lower()
+    if fam not in _VIDEO_NO_REF_FAMILIES:
+        return True, ""
+    try:
+        cfg = models_cfg if models_cfg is not None else json.loads(
+            (PROJECT_ROOT / "config" / "models.json").read_text(encoding="utf-8"))
+        v = ((cfg.get("profiles") or {}).get(profile_name) or {}).get("video") or {}
+        if str(v.get("ref_field") or "").strip():
+            return True, ""
+    except Exception:
+        pass
+    return False, ("%s 默认不支持首帧参考图（ref_mode=none）；如需启用，"
+                   "在 config/models.json 的 profile.video 里配置 ref_field" % (fam))
+
+
 # ──────────────────────────────────────────────────────────────
 # ⑦ 分镜切镜：把 seed 骨架交给 LLM 切成 segments/cuts，
 #    再确定性构造 h3Prompt（zh），跑 validate 反馈闭环。
@@ -1147,16 +1200,34 @@ def generate_videos_for_board(board_file, frames_dir, script_file, cast_dir, cfg
     if not manifest_file.exists():
         return
 
-    # 优先复用 ⑦分镜内联生成的 agnesPrompt（board.json），免去再单独跑 convert-to-agnes.py
-    _board_agnes = {}
+    # 按模型族选提示词源：agnes/media-gateway 沿用 agnesPrompt（零扰动）；
+    # minimax_h3 用 ⑦ 内联的 h3Prompt（含 <Picture k> 对齐指令与切点时刻）；
+    # seedance 族用 ⑨ export 出的 seedance.md（【镜头N】结构化字段表，不写秒数）。
+    _vid_family = _video_profile_family(vid_profile)
+    _prompt_kind = _video_prompt_kind(_vid_family)
+    _ref_ok, _ref_why = _video_ref_capable(vid_profile, _vid_family)
+    _ref_cap_warned = False
+    _board_agnes = {}   # agnesPrompt（原路径，零扰动）
+    _board_h3 = {}      # h3Prompt（H3 用）
+    _board_segs = {}    # segment 原对象（H3 多图要读 cuts[].frame）
     try:
         _b = json.loads(Path(board_file).read_text(encoding="utf-8"))
         for _ep in _b.get("episodes") or []:
             for _sg in _ep.get("segments") or []:
+                _sid = _sg.get("id")
+                if not _sid:
+                    continue
+                _board_segs[_sid] = _sg
                 if _sg.get("agnesPrompt"):
-                    _board_agnes[_sg.get("id")] = _sg["agnesPrompt"]
+                    _board_agnes[_sid] = _sg["agnesPrompt"]
+                if _sg.get("h3Prompt"):
+                    _board_h3[_sid] = _sg["h3Prompt"]
     except Exception:
         pass
+    steps.append({"name": "⑨提示词协议", "status": "ok",
+                  "stdout": ("video_profile=%s → provider族=%s → prompt=%s"
+                             % (vid_profile, _vid_family or "(未识别)", _prompt_kind))})
+    _notify()
 
     # sceneIndex → 场景名：⑨ 可选把场景图作为首帧（config.video_first_frame）
     _scene_name_by_idx = {}
@@ -1213,23 +1284,67 @@ def generate_videos_for_board(board_file, frames_dir, script_file, cast_dir, cfg
             if allowed is not None and seg_id not in allowed:
                 continue
             seedance_md = frames_dir / seg_id / "seedance.md"
-            prompt_json = frames_dir / seg_id / "agnes-prompt.json"
-            if _board_agnes.get(seg_id):
-                prompt_json.write_text(json.dumps({"prompt": _board_agnes[seg_id], "refs": {}}, ensure_ascii=False, indent=2), encoding="utf-8")
-            elif seedance_md.exists():
-                run_checked(job_id, [sys.executable, str(SCRIPTS_DIR / "convert-to-agnes.py"),
-                                     "--seedance", str(seedance_md), "--out", str(prompt_json)],
-                            timeout=60, env=env, cwd=str(PROJECT_ROOT))
-            if prompt_json.exists():
-                pobj = json.loads(prompt_json.read_text(encoding="utf-8"))
-                prompt_text = pobj.get("prompt", "")
+            prompt_json = frames_dir / seg_id / ("%s-prompt.json" % _prompt_kind)
+            prompt_text = ""
+            if _prompt_kind == "agnes":
+                # 原路径逐字保留：优先 ⑦ 内联 agnesPrompt，否则 seedance.md 转 agnes
+                if _board_agnes.get(seg_id):
+                    prompt_json.write_text(json.dumps({"prompt": _board_agnes[seg_id], "refs": {}}, ensure_ascii=False, indent=2), encoding="utf-8")
+                elif seedance_md.exists():
+                    run_checked(job_id, [sys.executable, str(SCRIPTS_DIR / "convert-to-agnes.py"),
+                                         "--seedance", str(seedance_md), "--out", str(prompt_json)],
+                                timeout=60, env=env, cwd=str(PROJECT_ROOT))
+                if prompt_json.exists():
+                    try:
+                        prompt_text = json.loads(prompt_json.read_text(encoding="utf-8")).get("prompt", "")
+                    except Exception:
+                        prompt_text = ""
+            elif _prompt_kind == "h3":
+                # H3 官方协议：正文手写 h3Prompt（含 <Picture k> 对齐与切点时刻）。
+                # 未生成时回落 agnesPrompt 并显式告警，不静默用错协议。
+                prompt_text = _board_h3.get(seg_id) or ""
+                if not prompt_text:
+                    prompt_text = _board_agnes.get(seg_id) or ""
+                    steps.append({"name": "⑨提示词回落", "status": "warn",
+                                  "stderr": "%s 缺 h3Prompt，已回落 agnesPrompt（H3 对齐指令不可用）" % seg_id})
+                    _notify()
+                prompt_json.write_text(json.dumps({"prompt": prompt_text, "refs": {}}, ensure_ascii=False, indent=2), encoding="utf-8")
+                # 兼容旧 CLI（resume_videos / run-full-pipeline）硬编码读 agnes-prompt.json
+                (frames_dir / seg_id / "agnes-prompt.json").write_text(
+                    json.dumps({"prompt": prompt_text, "refs": {}}, ensure_ascii=False, indent=2), encoding="utf-8")
+            else:  # seedance 族：直接发 export 出的结构化镜头表，不写秒数
+                if seedance_md.exists():
+                    prompt_text = seedance_md.read_text(encoding="utf-8")
+                elif _board_segs.get(seg_id, {}).get("blocking"):
+                    # 兜底：从 board 段字段拼一份最小结构化文本（无 seedance.md 时）
+                    _sg = _board_segs[seg_id]
+                    prompt_text = "【人物关系与构图逻辑】%s\n%s" % (
+                        _sg.get("blocking") or "", (seg.get("prompt") or ""))
+                else:
+                    prompt_text = _board_agnes.get(seg_id) or ""
+                    steps.append({"name": "⑨提示词回落", "status": "warn",
+                                  "stderr": "%s 缺 seedance.md，已回落 agnesPrompt" % seg_id})
+                    _notify()
+                prompt_json.write_text(json.dumps({"prompt": prompt_text, "refs": {}}, ensure_ascii=False, indent=2), encoding="utf-8")
+                (frames_dir / seg_id / "agnes-prompt.json").write_text(
+                    json.dumps({"prompt": prompt_text, "refs": {}}, ensure_ascii=False, indent=2), encoding="utf-8")
+            if prompt_text:
                 dur = min(max(int(seg.get("seconds", 10)), 4), 12)
                 out_video = frames_dir / f"{seg_id}.mp4"
                 # provider_gen 内部对每个片段随机挑一个 key
                 # 首帧参考图：scene=③b 场景图；keyframe/qc_passed=⑧ 关键帧（⑩ 通过后）。
                 # 部分模型不支持 image 模式，provider_gen 内部会自动回落文生视频。
                 _ref_args = []
-                if _vff_mode == "scene":
+                if _vff_mode != "off" and not _ref_ok:
+                    # 首帧模式开着但引擎不支持：明确记一条，不再假装生效。
+                    # provider_gen 也会在 set_ref_image 时打 [warn] 到步骤 stderr；
+                    # 这里再加一条汇总级步骤，报告顶部告警面板能直接看到。
+                    if not _ref_cap_warned:
+                        steps.append({"name": "⑨首帧参考图(不可用)", "status": "warn",
+                                      "stderr": _ref_why + "；本次按纯文生视频生成"})
+                        _ref_cap_warned = True
+                        _notify()
+                elif _vff_mode == "scene":
                     _sname = _scene_name_by_idx.get(seg.get("sceneIndex"))
                     if _sname:
                         _scp = Path(frames_dir) / "scenes" / f"{_sname}.png"
@@ -1245,6 +1360,15 @@ def generate_videos_for_board(board_file, frames_dir, script_file, cast_dir, cfg
                         _ff_used += 1
                     else:
                         _ff_skipped += 1
+                # H3 的 h3Prompt 用 <Picture k> 对齐每段各 cut；按 cut 序号把该段
+                # 所有关键帧按序传入，让对齐指令有实际图片可指。仅在 ref_field
+                # 已配置（provider 真支持多图）时才传，否则上面已记「不可用」告警。
+                if _prompt_kind == "h3" and _ref_ok and _vff_mode in ("keyframe", "qc_passed"):
+                    # seg_id 形如 E01-01 → 帧在 frames/E01/E01-01-cN.png
+                    _ep_dir = Path(frames_dir) / seg_id.split("-")[0] if "-" in seg_id else Path(frames_dir)
+                    _seg_frames = sorted(_ep_dir.glob(f"{seg_id}-c*.png"))
+                    if len(_seg_frames) > 1:
+                        _ref_args += ["--ref-images", ",".join(str(p) for p in _seg_frames)]
                 _step(f"⑨视频-{seg_id}", [sys.executable, str(SCRIPTS_DIR / "provider_gen.py"), "video",
                                           "--profile", vid_profile, "--prompt", prompt_text,
                                           "--out", str(out_video), "--duration", str(dur),

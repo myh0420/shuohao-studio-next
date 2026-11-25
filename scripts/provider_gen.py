@@ -1202,19 +1202,60 @@ class ComfyUIImageProvider(ImageProvider):
 class VideoProvider:
     kind = "video"
 
-    def __init__(self, api_base, model_id, endpoint, pool):
+    # ── 参考图能力声明（2026-11-25）─────────────────────────────
+    # 历史上 CLI 对每个 provider 都调 set_ref_image()，注释声称「不支持时自动回落」，
+    # 但回落只在 _generate_with_key 抛异常时触发；minimax_h3 / fal seedance /
+    # comfyui_local 的适配器压根不读 self.ref_image → 静默吞掉，日志与报告都显示
+    # 「首帧已用」，实际是纯文生视频。这里把能力显式化：不支持的 provider 直接
+    # 拒绝并打印告警，让 ⑨ 步骤 stderr 与报告能看见，不再假装生效。
+    #   supports_ref_image: 该引擎是否接受首帧参考图
+    #   ref_image_field:    仅供诊断/文档，真正拼 payload 的逻辑在各子类里
+    #   ref_mode:           "single"（一张首帧）/ "multi"（多图对齐，暂未落地）
+    supports_ref_image = False
+    ref_image_field = None
+    ref_mode = "none"
+
+    def __init__(self, api_base, model_id, endpoint, pool, opts=None):
         self.api_base = api_base.rstrip("/")
         self.model_id = model_id
         self.endpoint = endpoint
         self.pool = pool
+        # profile.video.ref_field 可覆盖默认参考图字段名（H3 各聚合网关字段名不一，
+        # 留配置项让实际部署按上游契约填，不臆造）。未配置时退回类默认值。
+        _opts = opts or {}
+        self.ref_field = _opts.get("ref_field") or self.ref_image_field
+        # 类级默认不支持、但 profile 显式配了 ref_field 时按「部署方已确证契约」放行。
+        # 这样 H3 不用改代码就能在确认字段后启用，未配置时仍保持告警。
+        if not self.supports_ref_image and self.ref_field:
+            self.supports_ref_image = True
+            self.ref_mode = "single"
         # 首帧参考图（data URL）。None = 纯文生视频。
         # 用途：把 ③b 出的场景图作为首帧，锁住同一场景在不同分镜里的空间与光比，
         # 否则「同一座演武台」在十段视频里会长出十种样子。
         self.ref_image = None
+        # 本次是否因能力不足拒绝过参考图（CLI 汇总告警用）
+        self.ref_rejected_reason = None
+        # H3 多图对齐数据（CLI --ref-images 填入），单图链路不用
+        self.ref_images_data = None
+
+    def capability(self):
+        """给 ⑨ / 报告用的能力快照，避免调用方硬编码引擎名。
+        必须是实例方法：profile.video.ref_field 会在实例级开启原本不支持的引擎，
+        类方法读不到该覆盖（2026-11-25 踩过）。"""
+        return {"supports_ref_image": bool(self.supports_ref_image),
+                "ref_image_field": self.ref_field or self.ref_image_field,
+                "ref_mode": self.ref_mode}
 
     def set_ref_image(self, path):
-        """载入首帧参考图；文件不存在就静默保持纯文本模式。"""
+        """载入首帧参考图。不支持的引擎明确告警并返回 False（不再静默吞）。"""
         if not path:
+            return False
+        if not self.supports_ref_image:
+            self.ref_rejected_reason = (
+                "%s 不支持首帧/参考图（ref_mode=%s），已按纯文生视频生成；"
+                "若要锁构图请改用 agnes/media-gateway-video 或方舟 seedance"
+                % (type(self).__name__, self.ref_mode))
+            print("[warn] " + self.ref_rejected_reason, file=sys.stderr)
             return False
         try:
             fp = Path(path)
@@ -1250,6 +1291,10 @@ class VideoProvider:
 
 
 class AgnesVideoProvider(VideoProvider):
+    supports_ref_image = True
+    ref_image_field = "image"
+    ref_mode = "single"
+
     def _generate_with_key(self, key, prompt, duration, resolution, aspect):
         url = self.api_base + "/v1/videos"
         payload = {"model": self.model_id, "prompt": prompt, "mode": "text",
@@ -1284,10 +1329,20 @@ class AgnesVideoProvider(VideoProvider):
 
 
 class SeedanceVideoProvider(VideoProvider):
-    """fal.ai Seedance。auth: Key <key>；异步队列：POST 返回 status_url 后轮询。"""
+    """fal.ai Seedance。auth: Key <key>；异步队列：POST 返回 status_url 后轮询。
+
+    2026-11-25 补参考图：fal 的 seedance 入站接受 image_url（单图 URL/data URI）。
+    字段名可用 profile.video.ref_field 覆盖；默认 image_url。
+    """
+    supports_ref_image = True
+    ref_image_field = "image_url"
+    ref_mode = "single"
+
     def _generate_with_key(self, key, prompt, duration, resolution, aspect):
         url = self.api_base + "/" + self.endpoint.lstrip("/")
         payload = {"prompt": prompt, "duration": max(4, min(12, duration)), "resolution": resolution}
+        if getattr(self, "ref_image", None):
+            payload[self.ref_field or "image_url"] = self.ref_image
         headers = {"Authorization": "Key " + key, "Content-Type": "application/json"}
         resp = _http("POST", url, payload, headers, timeout=300)
         # fal：可能直接给 video.url，或给 status_url 轮询
@@ -1313,10 +1368,31 @@ class SeedanceVideoProvider(VideoProvider):
 
 
 class MinimaxVideoProvider(VideoProvider):
-    """MiniMax H3。auth: Bearer <key>；POST 拿 task_id 后 retrieve 轮询。"""
+    """MiniMax H3。auth: Bearer <key>；POST 拿 task_id 后 retrieve 轮询。
+
+    参考图字段各家聚合网关不一致（image_urls / reference_images / refers[] /
+    content[].role / first_frame_image 都见过），本项目直连 api.minimaxi.com
+    没有可确证的契约，因此默认 ref_field=None = 声明不支持并告警。
+    部署方若确认了自家端点字段，在 config/models.json 的 profile.video 里写
+    `"ref_field": "first_frame_image"`（或实际字段名）即可启用单图首帧。
+    多图对齐（h3Prompt 的 <Picture k>）暂时没有可靠字段，不做臆造实现。
+    """
+    supports_ref_image = False
+    ref_image_field = None
+    ref_mode = "none"
+
     def _generate_with_key(self, key, prompt, duration, resolution, aspect):
         url = self.api_base + "/" + self.endpoint.lstrip("/")
         payload = {"model": self.model_id, "prompt": prompt, "duration": max(4, min(12, duration))}
+        # 仅在部署方显式配置了 ref_field 时才带参考图；字段值形态按 H3 常见的
+        # 「字符串数组」传（image_urls / reference_images 都接受数组）。
+        # h3Prompt 的 <Picture k> 对应 ref_images_data[0..]，同段 cut 顺序由 board.py 给。
+        if getattr(self, "ref_field", None):
+            _multi = getattr(self, "ref_images_data", None)
+            if _multi:
+                payload[self.ref_field] = _multi
+            elif getattr(self, "ref_image", None):
+                payload[self.ref_field] = [self.ref_image]
         headers = {"Authorization": "Bearer " + key, "Content-Type": "application/json"}
         resp = _http("POST", url, payload, headers, timeout=300)
         task_id = (resp.get("task_id") or resp.get("id") or (resp.get("data") or {}).get("task_id"))
@@ -1344,6 +1420,10 @@ class MediaGatewayVideoProvider(VideoProvider):
     """本地 media-gateway 视频服务（8799）。OpenAI 兼容 /v1/videos：
     异步提交立即拿 id，再 GET /v1/videos/<id> 轮询结果（网关也支持 ?wait= 同步模式兜底）。
     key 不校验，传任意非空串即可。结果含 local_url / url / local_path。"""
+    supports_ref_image = True
+    ref_image_field = "image"
+    ref_mode = "single"
+
     def _generate_with_key(self, key, prompt, duration, resolution, aspect):
         base = self.api_base.rstrip("/")
         url = base + "/v1/videos"
@@ -1438,6 +1518,10 @@ class ComfyUIVideoProvider(VideoProvider):
 class ArkVideoProvider(VideoProvider):
     """火山方舟 豆包 Seedance 视频。走 /content/generation（异步 task 制）：
     POST 建任务拿 task_id，再轮询 /content/tasks/{task_id} 直到 COMPLETED 取 video.url。"""
+    supports_ref_image = True
+    ref_image_field = "image_url"
+    ref_mode = "single"
+
     def _generate_with_key(self, key, prompt, duration, resolution, aspect):
         base = self.api_base.rstrip("/")
         create_url = base + "/" + (self.endpoint or "content/generation").lstrip("/")
@@ -1476,6 +1560,7 @@ class ArkVideoProvider(VideoProvider):
 # ── provider 工厂 ────────────────────────────────────
 def build_provider(profile_name, model_type, models_cfg, pool, explicit=None):
     """根据 profile + 类型构造 provider。explicit 为显式覆盖字典。"""
+    vopts = None
     if explicit:
         base = explicit["api_base"]
         ep = explicit["endpoint"]
@@ -1492,6 +1577,9 @@ def build_provider(profile_name, model_type, models_cfg, pool, explicit=None):
         base = p.get("api_base", "")
         ep = mc.get("endpoint", "")
         mid = mc.get("model_id", "")
+        # profile.video 的完整配置传给 provider：目前用于 ref_field（H3 等引擎的
+        # 参考图字段名由部署方按实际上游确证后填入），不影响既有字段读取。
+        vopts = mc
         # 新增加的 profile 可能以任意名字命名，用 profile 内自带的 provider 字段
         # 决定底层 engine（agnes/openai/ark/minimax_h3/seedance/comfyui_local）。
         prov = p.get("provider", profile_name)
@@ -1517,7 +1605,7 @@ def build_provider(profile_name, model_type, models_cfg, pool, explicit=None):
             "comfyui_local": ComfyUIVideoProvider,
         }
         cls = mapping.get(prov, AgnesVideoProvider)
-        return cls(base, mid, ep, pool)
+        return cls(base, mid, ep, pool, opts=vopts)
 
 
 def load_pool_for_profile(profile):
@@ -1689,6 +1777,10 @@ def main():
                     help="单段视频总时限秒数（0=不限）：网关重试/429 退避/轮询/备用模型共享")
     pv.add_argument("--ref-image", default=None,
                     help="首帧参考图路径（③b 场景图或 ⑧ 关键帧 PNG）；⑩ QC 通过的帧由 board.py 传入。模型不支持时自动回落文生视频")
+    pv.add_argument("--ref-images", default=None,
+                    help="多图对齐参考（逗号分隔路径），用于 H3 h3Prompt 的 <Picture k> 对齐；需 profile.video.ref_field 已配置")
+    pv.add_argument("--ref-field", default=None,
+                    help="覆盖 profile.video.ref_field：参考图在请求体里的字段名（如 first_frame_image / reference_images）")
 
     args = ap.parse_args()
 
@@ -1788,6 +1880,16 @@ def main():
         sys.stderr.write("错误：没有任何可用模型（主模型或备用模型均不可用）\n")
         sys.exit(2)
 
+    # CLI --ref-field 覆盖所有 provider 的字段名（便于 H3 首次接通时试字段，
+    # 不必改 config/models.json）。只覆盖显式传了的，避免扰动既有链路。
+    _cli_ref_field = str(getattr(args, "ref_field", "") or "").strip()
+    if _cli_ref_field:
+        for _p in providers:
+            _p.ref_field = _cli_ref_field
+            if not _p.supports_ref_image:
+                _p.supports_ref_image = True
+                _p.ref_mode = "single"
+
     def _gen_with_fallback(gen_fn, *gen_args):
         """对 providers 逐个尝试；主模型失败（超时/503/队列）自动切下一个，不干等。
 
@@ -1832,8 +1934,10 @@ def main():
             gen_images_from_art(_img_gen, args.art, args.outdir, args.scene_size, args.prop_size,
                                 only_ids=_only_ids)
         else:
-            # 视频：把首帧参考图应用到每个 provider（不支持时该 provider 内部会自动回落文生视频）
+            # 视频：首帧参考图 / 多图对齐。provider 内部按 capability() 决定接受或告警，
+            # 不再无条件 set_ref_image 然后静默吞（2026-11-25）。
             ref = getattr(args, "ref_image", None)
+            refs_multi = [x.strip() for x in (getattr(args, "ref_images", "") or "").split(",") if x.strip()]
 
             def _vid_gen(prompt, duration, resolution, aspect):
                 def _call(p):
@@ -1842,6 +1946,27 @@ def main():
                             p.set_ref_image(ref)
                         except Exception:
                             pass
+                    if refs_multi and getattr(p, "ref_field", None):
+                        # H3 多图对齐：字段由 profile.video.ref_field / --ref-field 指定。
+                        # 用实例属性存 data URL 列表，各 provider 的 _generate_with_key
+                        # 在 ref_field 存在时读取（minimax 已支持，其余按需扩展）。
+                        try:
+                            import base64 as _b64
+                            _arr = []
+                            for _rp in refs_multi:
+                                _fp = Path(_rp)
+                                if not _fp.exists():
+                                    continue
+                                _ext = (_fp.suffix.lower().lstrip(".") or "png")
+                                if _ext == "jpg":
+                                    _ext = "jpeg"
+                                _arr.append("data:image/%s;base64,%s"
+                                            % (_ext, _b64.b64encode(_fp.read_bytes()).decode("ascii")))
+                            if _arr:
+                                p.ref_images_data = _arr
+                                p.supports_ref_image = True
+                        except Exception as _e:
+                            sys.stderr.write("  [warn] 多图参考载入选 skipped：%s\n" % str(_e)[:160])
                     return p.generate(prompt, duration, resolution, aspect)
                 return _gen_with_fallback(_call)
             data = _vid_gen(args.prompt, args.duration, args.resolution, args.aspect)
