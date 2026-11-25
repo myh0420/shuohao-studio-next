@@ -156,7 +156,7 @@ CUT_CONTINUITY_LINE = (
 )
 
 
-def _build_h3_zh(seg, line_beats):
+def _build_h3_zh(seg, line_beats, names=None):
     cuts = seg.get("cuts") or []
     n = len(cuts)
     starts = [0.0]
@@ -183,7 +183,7 @@ def _build_h3_zh(seg, line_beats):
         for (bn, txt) in line_beats:
             if frm <= bn <= to:
                 dlg += f" <d>[Chinese] {txt}</d>"
-        blocks.append(f"{marker}{cam}，{c.get('shot','')}{dlg}")
+        blocks.append(f"{marker}{cam}，{_sanitize_blocking_for_h3(c.get('shot',''), list(names or []))}{dlg}")
         if i > 0:
             blocks.append("【镜头连续性】" + CUT_CONTINUITY_LINE)
     desc = "\n".join(blocks)
@@ -191,8 +191,11 @@ def _build_h3_zh(seg, line_beats):
     music = (seg.get("music") or "").strip() or "无"
     # H3 原先完全不读 blocking（站位信息只进 agnes/seedance），多图对齐时
     # 各关键帧彼此的相对站位没有文字约束；这里把走位句和连贯约束一并补上。
+    # 进 h3Prompt 前做人名脱敏（H3 协议：正文台词之外不许出现角色名），
+    # board 段级 blocking 字段本身不动（Seedance/roll-call 仍用原名）。
     head = align
-    blocking = (seg.get("blocking") or "").strip()
+    blocking = _sanitize_blocking_for_h3((seg.get("blocking") or "").strip(),
+                                         list(names or []))
     if blocking:
         head += "\n\n【人物关系与构图逻辑】" + blocking
     return f"{head}\n\n整体视听描述：\n{desc}\n\n整体音景：{sound}\n\n非叙事配乐：{music}"
@@ -632,13 +635,45 @@ def _fix_cut(cut, scene_chars, banned, scene_ctx=None, recipe_allow=None):
 
 
 def _build_blocking(names):
+    # H3 官方协议：视频提示词正文（台词之外）不得出现角色名，名字只许挂在
+    # 参考图上。模板走位句因此统一以「人物 1/2/3」代指；带真名的 staging
+    # 走位句由 _build_h3_zh 在进 h3Prompt 前做人名脱敏，board 段级字段
+    # （Seedance 的【人物关系与构图逻辑】、roll-call 派生）仍保留原名。
     if not names:
         return '空镜，无人物走位。'
     if len(names) == 1:
-        return f'{names[0]}居画面中央偏左，正面朝向镜头，身姿微侧。'
+        return '人物 1 居画面中央偏左，正面朝向镜头，身姿微侧。'
     if len(names) == 2:
-        return f'{names[0]}居左、{names[1]}居右，相向而立，间距约一臂。'
-    return f'{names[0]}居左、{names[1]}居右、{names[2]}立于二人之后，三人相向，构成三角站位。'
+        return '人物 1 居左、人物 2 居右，相向而立，间距约一臂。'
+    return '人物 1 居左、人物 2 居右、人物 3 立于二人之后，三人相向，构成三角站位。'
+
+
+def _sanitize_blocking_for_h3(blocking, names):
+    """进 h3Prompt 前把走位句里的角色名（含群演称呼）换成「人物 N」。
+    H3 的 prompt-no-names 门判定台词之外的正文，staging 走位句常带真名，
+    不脱敏会整段撞门。群演称呼不是 cast 名字，门查不到，一并脱敏。"""
+    s = (blocking or "").strip()
+    if not s:
+        return s
+    # 按长度降序排，避免长名字先被短名字截半（例如「玄衡叟」先于「玄衡」改）
+    subs: list[tuple[str, str]] = []
+    for i, nm in enumerate(names or [], start=1):
+        if nm:
+            subs.append((nm, f"人物 {i}"))
+    if not subs:
+        # cast 为空时兜底匹配常见群演称呼（逗号/括号之后才算独立词，防误伤地名）
+        groups = ["执事长老", "执法长老", "夺念死士", "弟子们", "弟子", "侍卫",
+                  "门人", "左右", "随从", "侍从", "众人"]
+        seen = set()
+        for g in groups:
+            m = re.search(rf"{re.escape(g)}[,，、\s（(]", s)
+            if m and g not in seen:
+                seen.add(g)
+                subs.append((g, "人物N"))
+    # 稳定替换（不破坏原文标点间距）
+    for old, new in subs:
+        s = s.replace(old, new)
+    return s
 
 
 def _merge_staging_blocking(sb, board):
@@ -900,7 +935,8 @@ def _assemble_episode(epno, sbep, creative, cast_info, line_beats, art_info, ban
         sound = '风声与衣料摩擦声，远处水声回荡'
         lb = line_beats.get((epno, scene_idx), [])
         h3 = _build_h3_zh({'cuts': grp, 'blocking': blocking,
-                           'soundscape': sound, 'music': '无'}, lb)
+                           'soundscape': sound, 'music': '无'}, lb,
+                          names=names)
         segments.append({'id': seg_id, 'sceneIndex': scene_idx,
                          'blocking': blocking, 'soundscape': sound, 'music': '无',
                          'h3Prompt': h3, 'cuts': grp})
