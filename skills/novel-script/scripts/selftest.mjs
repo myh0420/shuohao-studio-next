@@ -17,12 +17,14 @@ import {
   fixProse,
   gateReport,
   lineChars,
+  overBy,
   paramsOf,
   renderHtml,
   renderMarkdown,
   sceneSeconds,
   seedFromOutline,
   slug,
+  underBy,
   validateScript,
 } from './novel-script.mjs';
 
@@ -119,6 +121,26 @@ eq(gateReport(FIXTURE).length, 12, '十二道门');
   const doc = clone(FIXTURE);
   doc.params = { tolerance: 0.01 };
   ok(!gate(doc, 'duration').ok, '容差收紧到 1% 后原样例不再达标');
+}
+// duration — 浮点边界：100×1.15 在 IEEE754 里是 114.99999999999999，
+// 估时 115.0 会被判「超 0 秒」（实测 90s 目标下报过「第 2 集超 0 秒（估 103.5s）」）。
+// 展示精度 0.1 秒，差值 < 0.05 必须视为相等，否则修复链会为 0 秒空转一轮。
+{
+  const doc = clone(FIXTURE);
+  const ep = doc.episodes[0];
+  ep.targetSeconds = 100;
+  const base = ep.scenes[0];
+  ep.scenes = [{
+    sceneId: base.sceneId,
+    characters: base.characters || [],
+    flow: Array.from({ length: 46 }, (_, i) => ({ action: `第 ${i} 拍。` })),
+  }];
+  const st = computeStats({ episodes: [ep], params: doc.params }).episodes[0];
+  eq(st.est, 115, '边界样例估时 = 46 拍 × 2.5 = 115s');
+  ok(100 * 1.15 < 115, '浮点上限确实比 115 小（这条就是当年误报的来源）');
+  ok(overBy(115, 100 * 1.15) === 0, 'overBy 吃掉浮点噪声，不判超');
+  ok(underBy(115, 100 * 0.85) === 0, 'underBy 吃掉浮点噪声，不判欠');
+  ok(gate(doc, 'duration').ok, '边界样例不再被时长门误拦（不会报「超 0 秒」）');
 }
 // line-length
 {

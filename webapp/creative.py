@@ -602,15 +602,22 @@ def _generate_script_agnes(outline_file, script_file, cfg, spec, should_stop=Non
 1. targetSeconds 必须是 {_target}（= 单集时长 {_target} 秒，来自大纲 secondsPerEpisode），不许写成别的值
 2. 必须有 hook（开场钩子效果说明）和 cliff（结尾悬念说明）
 3. 至少 1 个 scene，每个 scene 至少 1 个动作节拍
-3b. 全集动作节拍总数写满 {_min_beats}~{_max_beats} 个。估时口径：动作节拍约 2.5 秒/拍，
-    台词约 4.5 字/秒。目标是让本集估时落在 {_lo}~{_hi} 秒之间（{_target} 秒的 ±15%），
-    低于 {_lo} 秒或高于 {_hi} 秒都过不了时长质量门——宁可适当多写动作节拍，但别为了凑时长注水重复。
-3c. 本集至少 3 个 scene（同一场景内的连续戏可拆成 2-3 个机位场次），把 {_min_beats} 拍分摊到各场（拆出的多场全部写同一个 sceneId，不要用 A/B/C 之类后缀去区分场次）；
-    单场一次性堆 20 拍以上不算合格。收尾前必须交出至少 {_min_beats} 拍。
-3d. 若大纲只给了 1 个 sceneId，就重复用这个 sceneId 写满 {_min_beats} 拍（拆成多个连续场次，全部用同一个 sceneId，严禁加 A/B/C 后缀），
+3b. 【本集时长预算 {_lo}~{_hi} 秒（目标 {_target} 秒 ±15%），必须落在这个区间】
+    估时口径：动作拍 2.5 秒/拍；台词 4.5 字/秒（1 秒 ≈ 4.5 字）。
+    动作拍与台词要**互相让路**，不许两样都写满。配比示例（都落在 90 秒上下）：
+      · 动作 24 拍（60 秒） + 台词 135 字（30 秒）
+      · 动作 18 拍（45 秒） + 台词 200 字（45 秒）   ← 对话/对峙戏按这个配
+      · 动作 30 拍（75 秒） + 台词 60 字（13 秒）
+    动作拍写满 20 多个、台词又写成一大段 → 必然超上限（实测 30 句台词 + 6 个动作拍就 105 秒，
+    过不了时长门）。动作拍总数上限 {_max_beats} 拍；台词总字数上限 =（{_hi} − 动作拍数 × 2.5）× 4.5。
+3c. 本集至少 3 个 scene（同一场景内的连续戏可拆成 2-3 个机位场次），**每场至少 1 个动作拍**；
+    拆出的多场全部写同一个 sceneId，不要用 A/B/C 之类后缀去区分场次。
+    单场一次性堆 20 拍以上不算合格。全集节拍（动作 + 台词）合计不少于 {_min_beats} 拍。
+3d. 若大纲只给了 1 个 sceneId，就重复用这个 sceneId 写满预算（拆成多个连续场次，全部用同一个 sceneId，严禁加 A/B/C 后缀），
     不要因为"只有一个场景"就只写十几拍。
-3e. 输出前自检一遍：把所有 flow 里的动作项与台词项加总，总数必须 ≥ {_min_beats}。
-    不足就继续往下写动作拍，绝不允许在达标前收尾。
+3e. 输出前自检（必须按口径算一遍）：动作拍数 × 2.5 + 台词总字数 ÷ 4.5 = 本集秒数。
+    若 > {_hi}，先压台词（爽点、钩子、悬念不许删），再砍动作拍；若 < {_lo}，补动作拍。
+    必须落在 {_lo}~{_hi} 之间，同时全集节拍（动作 + 台词）不少于 {_min_beats} 拍。
 4. 动作节拍一拍一件事，纯叙述体，**只写画面里发生的事**；人物说的每一句话都必须单独写成台词拍（见上面 flow 说明），**绝不许把人物对白用冒号、引号、"开口"、"吐出几个字"等任何方式夹进 action**（画面里写着的字属于画内文字，可留在 action，但那不是人物对白）
 5. 台词节拍：speaker 是角色 id（C01 格式），line 单句 ≤35 字
 6. 最后一拍必须是悬念（没说完的话、没解释的动作、来历不明的响）
@@ -2772,6 +2779,20 @@ def _episode_est(ep, cps=4.5, asec=2.5):
     return _r1(dlg + act)
 
 
+# 时长比较的浮点噪声容差：90 × 1.15 在 IEEE754 里是 103.49999999999999，
+# 而估时正好 103.5 → `est > hi` 成立 → 报「第 2 集超 0 秒」这种自相矛盾的违规。
+# 展示精度是 0.1 秒，故差值 < 0.05 视为相等。与 novel-script.mjs 的 DUR_EPS 同口径。
+_DUR_EPS = 0.05
+
+
+def _over_by(est, hi):
+    """实际超出的秒数（未超返回 0.0）。"""
+    if hi is None:
+        return 0.0
+    d = est - hi
+    return d if d > _DUR_EPS else 0.0
+
+
 def _episode_band(ep, script=None, tol=None):
     """返回 (est, lo, hi)：本集估时与目标时长 ±容差 区间。targetSeconds 缺失时 lo/hi 为 None。"""
     cps, asec, t = _dur_params(script)
@@ -3149,7 +3170,7 @@ def _trim_script_agnes(script_file, problems, cfg, spec):
         if tgt_ep is None:
             continue
         est_after, lo_after, _hi_after = _episode_band(tgt_ep, script)
-        if lo_after is None or est_after >= lo_after:
+        if lo_after is None or est_after >= lo_after - _DUR_EPS:
             continue
         # 回滚：把该集各场 flow 还原成删除前的快照
         for sc, flow_snap in zip(tgt_ep.get("scenes") or [], snap_flows):
@@ -3163,6 +3184,267 @@ def _trim_script_agnes(script_file, problems, cfg, spec):
     if rolled_back:
         return True, f"删除 {removed} 个节拍；{'；'.join(rolled_back)}{_note}"
     return True, f"删除 {removed} 个节拍{_note}"
+
+
+def _slim_script_agnes(script_file, problems, cfg, spec):
+    """④ 台词型超时长的修复端：请 LLM 把超标集的台词**写短**（不删拍、不换说话人）。
+
+    由来（2026-11-25）：时长门 ±15% 的修复链原先只有两只手——裁剪端删动作拍、fix-gates
+    也只删动作拍（红线：不确定性删台词）。于是「话太多」的集必然卡死：实测第 2 集 30 句
+    台词、动作拍被删到每场只剩 1 拍，仍超 1.8 秒（105.3s / 上限 103.5s），fix-gates 只能报
+    「确定性不删台词、不放宽目标，交回 LLM 精简台词或重切」——而那一环从来没实现过。
+    这里补上：**语义压缩交给 LLM，数值判定与回滚留在本地**。
+
+    本地只认五条，任何一条不满足就整集回滚或跳过该句（宁可继续「超」也不许弄坏剧本）：
+      · 拍数不变（不删台词拍）、说话人不变（不许换人来说）
+      · 新台词必须是原台词的**删字版**（字符子序列）——只能删字，不许换词、改序、另写一句
+        （实测模型会把「你翻旧账做什么？」改成「衡念根非自然枯死…」，内容直接漂移）
+      · 必须真的变短，且不得砍到原长的 40% 以下（防止把一句台词掏空）
+      · 每句 ≤ maxLineChars（默认 35 字）
+      · 改完复算 est 必须 ≥ 下限 lo（压过头变「欠」比「超」更难救）
+    返回 (是否改动, 说明)。
+    """
+    if not spec:
+        return False, "未配置可用的对话模型（LLM）"
+    try:
+        script = json.loads(Path(script_file).read_text(encoding="utf-8"))
+    except Exception as e:
+        return False, f"读取 script.json 失败: {e}"
+
+    cps, _asec, _tol = _dur_params(script)
+    cps = cps or 4.5
+    try:
+        max_line = int((script.get("params") or {}).get("maxLineChars") or 35)
+    except (TypeError, ValueError):
+        max_line = 35
+
+    # 逐集算「至少要压掉多少字」：need = 超出秒数 × 4.5 字/秒，再留 20% 余量
+    #（模型一般只压到要求的七成，实测裁剪端也是这个规律）。
+    plan = []
+    for p in problems or []:
+        try:
+            ep_no = int(p.get("ep"))
+        except (TypeError, ValueError):
+            continue
+        tgt_ep = next((e for e in (script.get("episodes") or [])
+                       if int(e.get("ep", -1)) == ep_no), None)
+        if tgt_ep is None:
+            continue
+        est_now, _lo_now, hi_now = _episode_band(tgt_ep, script)
+        if not _over_by(est_now, hi_now):
+            continue                    # 前面几步可能已经压回带内（含「超 0 秒」的浮点噪声）
+        need = int(math.ceil(_over_by(est_now, hi_now) * cps * 1.2))
+        rows, chars = [], 0
+        for si, sc in enumerate(tgt_ep.get("scenes") or [], 1):
+            for bi, b in enumerate(sc.get("flow") or []):
+                ln = b.get("line")
+                if not (isinstance(ln, str) and ln.strip()):
+                    continue
+                n = len(re.sub(r"\s+", "", ln))
+                if n <= 0:
+                    continue
+                chars += n
+                rows.append(f"  场{si}({sc.get('sceneId')}) 拍{bi} [{b.get('speaker')}] {n}字：{ln}")
+        if not rows or chars <= need:
+            continue                    # 无台词可压 / 压光也回不到带内 → 交回 fix-gates 与告警
+        plan.append({"ep": ep_no, "est": est_now, "hi": hi_now,
+                     "need": need, "chars": chars, "rows": rows})
+    if not plan:
+        return False, "没有可精简的台词（已达标或无台词可压）"
+
+    need_txt = "\n".join(
+        f"- 第 {x['ep']} 集：现估 {x['est']} 秒 / 上限 {x['hi']} 秒 → "
+        f"**本集台词至少压掉 {x['need']} 字**（现有 {x['chars']} 字，压到 {x['chars'] - x['need']} 字以内）"
+        for x in plan)
+    lines_txt = "\n\n".join(f"第 {x['ep']} 集台词清单：\n" + "\n".join(x["rows"]) for x in plan)
+
+    prompt = f"""你写的短剧剧本有 {len(plan)} 集总时长超上限，而这些集的动作节拍已经删到不能再删了
+（每场只剩 1 个动作拍）。超时的原因是**台词本身太长**，需要你把台词改短。
+
+{need_txt}
+
+估时口径：台词约 4.5 字/秒（每 1 秒 ≈ 4.5 字）；动作拍 2.5 秒/拍。
+
+下面是**仅超标集**的台词清单（"拍 N" 是该场 flow 的 0 起下标，照抄别改）：
+{lines_txt}
+
+只输出**改短后的台词**，严格 JSON，不要 Markdown 围栏、不要解释。结构：
+```json
+{{
+  "slim": [
+    {{"ep": 2, "sceneIndex": 1, "beat": 3, "line": "改短后的那句话"}}
+  ]
+}}
+```
+
+硬规则：
+1. **只改台词文字，不许删台词拍、不许合并两拍、不许新加拍**——拍数与顺序必须原样保持
+2. speaker 不变：新台词必须还是原来那个角色说的话，别改成别人说
+3. 每句 ≤ {max_line} 字
+4. **只能删字**：新台词必须是原台词的「删字版」——按原顺序保留下来的字，不许换同义词、
+   不许改语序、不许重新组织句子、不许另写一句意思相近的话（本地会逐字校验，对不上就丢弃该句）
+5. 只压字数不删信息：钩子、悬念、威胁、关键设定、爽点、反转的台词必须留
+   （压法是削掉语气词、重复修饰、客套铺垫，不是把关键句删掉）
+6. 删完还得是通顺完整的一句话：不许删掉主语／谓语的核心词。反面例子：
+   「念力外泄，坏我宗大统」删成「外泄，坏我宗大统」是断头句，一律不收；
+   该删的是「你可想清楚了」里的「可」「了」这类可有可无的字
+7. 一句最多删到原来的四成——别把台词掏空成半句话
+8. 只处理上面列出的集；没列出的集一个字都不许动
+9. 只返回**改动过**的拍，没改的不必列"""
+
+    try:
+        content = _call_agnes_text(prompt, cfg, spec)
+    except urllib.error.HTTPError as e:
+        return False, f"HTTP {e.code}: {e.read().decode('utf-8', errors='replace')[:300]}"
+    except Exception as e:
+        return False, str(e)[:300]
+
+    obj = _loads_llm(content)
+    items = obj.get("slim") if isinstance(obj, dict) else None
+    if not isinstance(items, list) or not items:
+        return False, "精简台词返回为空或格式不对（未改动）"
+
+    plan_eps = {x["ep"] for x in plan}
+
+    def _pick_scene(scenes, sid, sidx):
+        """优先按场次序号命中（prompt 里给的就是「场N」），再退回 sceneId 匹配。"""
+        try:
+            si = int(sidx)
+            if 1 <= si <= len(scenes):
+                return scenes[si - 1]
+        except (TypeError, ValueError):
+            pass
+        return _match_scene_by_idx(scenes, sid, sidx)
+
+    def _is_del_only(new, old):
+        """new 是否只是 old 的「删字版」：new 必须是 old 的字符子序列（顺序不变、不换字）。"""
+        i = 0
+        for ch in old:
+            if i < len(new) and ch == new[i]:
+                i += 1
+        return i == len(new)
+
+    snap = {}          # ep → [(scene, beat_idx, 原 line)]，回滚用
+    changed = {}       # ep → 改了几句
+    skipped = []
+    for it in items:
+        if not isinstance(it, dict):
+            continue
+        try:
+            ep_no = int(it.get("ep"))
+            beat_i = int(it.get("beat"))
+        except (TypeError, ValueError):
+            continue
+        if ep_no not in plan_eps:
+            continue                    # 只认被列出的集
+        new_line = it.get("line")
+        if not (isinstance(new_line, str) and new_line.strip()):
+            continue
+        new_line = new_line.strip()
+        if len(re.sub(r"\s+", "", new_line)) > max_line:
+            skipped.append(f"第{ep_no}集拍{beat_i}超{max_line}字")
+            continue
+        tgt_ep = next((e for e in (script.get("episodes") or [])
+                       if int(e.get("ep", -1)) == ep_no), None)
+        if tgt_ep is None:
+            continue
+        scenes = tgt_ep.get("scenes") or []
+        tgt_scene = _pick_scene(scenes, it.get("sceneId"), it.get("sceneIndex"))
+        if tgt_scene is None:
+            continue
+        flow = tgt_scene.get("flow") or []
+        if beat_i < 0 or beat_i >= len(flow) or not isinstance(flow[beat_i], dict):
+            continue
+        beat = flow[beat_i]
+        old = beat.get("line")
+        if not (isinstance(old, str) and old.strip()):
+            skipped.append(f"第{ep_no}集拍{beat_i}不是台词拍")
+            continue
+        if not isinstance(beat.get("speaker"), str) or not beat.get("speaker"):
+            skipped.append(f"第{ep_no}集拍{beat_i}缺 speaker")
+            continue
+        if new_line == old.strip():
+            continue
+        # ── 内容保真三连（这一步是本修复端的安全底线）────────────────
+        # 模型只说「压短」时经常顺手改写：实测把「你翻旧账做什么？」换成
+        # 「衡念根非自然枯死，是人抽干了核心灵脉。」——字数还变多了，内容全变。
+        # 所以只接受「原台词的删字版」：字符顺序不变、只少不多，且不许掏空。
+        _old_c = re.sub(r"\s+", "", old)
+        _new_c = re.sub(r"\s+", "", new_line)
+        if len(_new_c) >= len(_old_c):
+            skipped.append(f"第{ep_no}集拍{beat_i}没变短")
+            continue
+        if len(_new_c) < max(2, int(math.ceil(len(_old_c) * 0.4))):
+            skipped.append(f"第{ep_no}集拍{beat_i}砍太狠（{len(_old_c)}→{len(_new_c)}字）")
+            continue
+        if not _is_del_only(_new_c, _old_c):
+            skipped.append(f"第{ep_no}集拍{beat_i}不是删字版（内容被改写）")
+            continue
+        # 断头句防护：原句句首 3 字至少留 1 个在新句前 6 字里。
+        # 反面实例（实测）：「念力外泄，坏我宗大统」被压成「外泄，坏我宗大统」——
+        # 主语被啃掉，读起来是残句；而「你可以理解为」→「可以理解为」应放行。
+        if not any(ch in _new_c[:6] for ch in _old_c[:3]):
+            skipped.append(f"第{ep_no}集拍{beat_i}删掉了句首（断头句）")
+            continue
+        # 句末语气不许改：原句以 。！？… 收尾的，新句必须用同一个标点收尾。
+        # 实测模型会把「就这样？宗主就这么轻易放了我？」压成陈述句，问句语气全丢。
+        if _old_c and _old_c[-1] in "。！？…" and (not _new_c or _new_c[-1] != _old_c[-1]):
+            skipped.append(f"第{ep_no}集拍{beat_i}丢了句末标点（语气被改）")
+            continue
+        snap.setdefault(ep_no, []).append((tgt_scene, beat_i, old))
+        beat["line"] = new_line
+        changed[ep_no] = changed.get(ep_no, 0) + 1
+
+    if not any(changed.values()):
+        extra = f"（{'；'.join(skipped[:3])}）" if skipped else ""
+        return False, "精简台词未产生有效改动" + extra
+
+    # ── 合并后复检（与裁剪端同构的护栏）──────────────────────────────
+    # 模型可能压得比要求狠得多，把本集直接压到下限之下 → 整集回滚该集的改动。
+    # 「欠时长」比「超时长」更难救：fix-gates 按红线只删不补。
+    rb_eps = set()
+    rolled_back = []
+    for ep_no, edits in snap.items():
+        tgt_ep = next((e for e in (script.get("episodes") or [])
+                       if int(e.get("ep", -1)) == ep_no), None)
+        if tgt_ep is None:
+            continue
+        est_after, lo_after, _hi2 = _episode_band(tgt_ep, script)
+        if lo_after is not None and est_after < lo_after - _DUR_EPS:
+            for scene, bi, old in edits:
+                scene["flow"][bi]["line"] = old
+            est_back = _episode_band(tgt_ep, script)[0]
+            rb_eps.add(ep_no)
+            rolled_back.append(f"第 {ep_no} 集（压后仅 {est_after}s，跌破下限 "
+                               f"{round(lo_after, 1)}s → 回滚，估时回到 {est_back}s）")
+
+    kept = {e: n for e, n in changed.items() if e not in rb_eps}
+    if not kept:
+        return False, ("精简台词压过头，已整集回滚，未改动"
+                       + ("；" + "；".join(rolled_back) if rolled_back else ""))
+
+    try:
+        _sync_scene_characters(script)
+    except Exception:
+        pass
+    Path(script_file).write_text(json.dumps(script, ensure_ascii=False, indent=2), encoding="utf-8")
+
+    still = []
+    for ep_no in kept:
+        tgt_ep = next((e for e in (script.get("episodes") or [])
+                       if int(e.get("ep", -1)) == ep_no), None)
+        if tgt_ep is None:
+            continue
+        est2, _lo2, hi2 = _episode_band(tgt_ep, script)
+        if _over_by(est2, hi2) > 0:
+            still.append(f"第 {ep_no} 集仍超 {round(_over_by(est2, hi2), 1)} 秒（{est2}s）")
+
+    parts = [f"精简 {sum(kept.values())} 句台词（{len(kept)} 集）"]
+    if rolled_back:
+        parts.append("；".join(rolled_back))
+    if still:
+        parts.append("未完全修复：" + "；".join(still))
+    return True, "；".join(parts)
 
 
 def _split_mixed_beats(script):

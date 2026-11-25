@@ -36,6 +36,20 @@ export const lineChars = (line) => String(line ?? '').replace(/\s+/g, '').length
 
 const r1 = (n) => Math.round(n * 10) / 10;
 
+/**
+ * 时长比较的浮点噪声容差。
+ *
+ * 90 × 1.15 在 IEEE754 里是 103.49999999999999，而估时正好 103.5，于是
+ * `est > hi` 成立 → 报「第 2 集超 0 秒（估 103.5s / 目标 90s）」这种自相矛盾的违规。
+ * 展示精度是 0.1 秒，所以差值 < 0.05 一律视为相等：不判超、不判欠、不触发修复端空转。
+ * 修复端（fix-gates / 闭环）也必须用同一口径，否则会为了「0 秒」白跑一轮。
+ */
+export const DUR_EPS = 0.05;
+/** 实际超出秒数（未超返回 0）。 */
+export const overBy = (est, hi) => (est - hi > DUR_EPS ? est - hi : 0);
+/** 实际欠的秒数（未欠返回 0）。 */
+export const underBy = (est, lo) => (lo - est > DUR_EPS ? lo - est : 0);
+
 /** 一场戏的估秒。flow 里台词按语速折算，动作节拍按固定秒数。 */
 export function sceneSeconds(scene, params = DEFAULT_PARAMS) {
   let dlg = 0;
@@ -185,8 +199,10 @@ export function gateReport(doc, ctx = {}) {
     if (ep?.targetSeconds > 0) {
       const lo = ep.targetSeconds * (1 - params.tolerance);
       const hi = ep.targetSeconds * (1 + params.tolerance);
-      if (st.est < lo) bad.duration.push(`${label}欠 ${r1(lo - st.est)} 秒（估 ${st.est}s / 目标 ${ep.targetSeconds}s）`);
-      if (st.est > hi) bad.duration.push(`${label}超 ${r1(st.est - hi)} 秒（估 ${st.est}s / 目标 ${ep.targetSeconds}s）`);
+      const _under = underBy(st.est, lo);
+      const _over = overBy(st.est, hi);
+      if (_under > 0) bad.duration.push(`${label}欠 ${r1(_under)} 秒（估 ${st.est}s / 目标 ${ep.targetSeconds}s）`);
+      if (_over > 0) bad.duration.push(`${label}超 ${r1(_over)} 秒（估 ${st.est}s / 目标 ${ep.targetSeconds}s）`);
     }
 
     // 开场钩子与结尾悬念：说明必须落在纸面
@@ -426,7 +442,7 @@ export function fixGates(doc, ctx = {}) {
     if (!(ep?.targetSeconds > 0)) continue;
     const hi = ep.targetSeconds * (1 + params.tolerance);
     // 每集独立算估时（不跨集、不用 max）——这是相对旧 _trim_script_agnes 的关键修正。
-    if (!(estOf(ep) > hi)) continue; // 欠时或达标都不动：欠时不伪造，达标无需修
+    if (!(overBy(estOf(ep), hi) > 0)) continue; // 欠时或达标都不动：欠时不伪造，达标无需修
 
     const label = `第 ${ep.ep} 集`;
     let epRemoved = 0;
@@ -481,9 +497,9 @@ export function fixGates(doc, ctx = {}) {
     }
 
     const after = estOf(ep);
-    if (after > hi) {
+    if (overBy(after, hi) > 0) {
       unresolved.push(
-        `${label}仍超 ${r1(after - hi)} 秒（估 ${after}s / 上限 ${r1(hi)}s）：` +
+        `${label}仍超 ${r1(overBy(after, hi))} 秒（估 ${after}s / 上限 ${r1(hi)}s）：` +
         `${epRemoved === 0 ? '无安全可删的动作拍（避免误伤钩子／台词／每场动作）' : `已删 ${epRemoved} 拍仍超`}，` +
         `确定性不删台词、不放宽目标，交回 LLM 精简台词或重切`,
       );
@@ -927,7 +943,7 @@ export function fixProse(doc, ctx = {}) {
     const est = estOf(ep);
     const lo = ep.targetSeconds * (1 - params.tolerance);
     const hi = ep.targetSeconds * (1 + params.tolerance);
-    return est >= lo && est <= hi;
+    return est >= lo - DUR_EPS && est <= hi + DUR_EPS;
   };
   const otherSig = (gates) => gates.filter((g) => g.id !== 'action-prose').map((g) => `${g.id}:${g.ok}`).join('|');
   const proseCount = (gates) => (gates.find((g) => g.id === 'action-prose')?.detail ?? '')
@@ -1111,7 +1127,7 @@ export function fixFlowCast(doc, ctx = {}) {
     const est = estOf(ep);
     const lo = ep.targetSeconds * (1 - params.tolerance);
     const hi = ep.targetSeconds * (1 + params.tolerance);
-    return est >= lo && est <= hi;
+    return est >= lo - DUR_EPS && est <= hi + DUR_EPS;
   };
   const otherSig = (gates) => gates.filter((g) => g.id !== 'flow-cast').map((g) => `${g.id}:${g.ok}`).join('|');
   const castCount = (gates) => (gates.find((g) => g.id === 'flow-cast')?.detail ?? '')
@@ -1518,9 +1534,9 @@ export function renderHtml(doc, ctx = {}) {
     .map((e) => {
       const lo = e.target * (1 - stats.params.tolerance);
       const hi = e.target * (1 + stats.params.tolerance);
-      const inBand = e.est >= lo && e.est <= hi;
+      const inBand = e.est >= lo - DUR_EPS && e.est <= hi + DUR_EPS;
       const pct = (v) => `${r1((v / scaleMax) * 100)}%`;
-      const status = inBand ? '' : ` <b class="over">${esc(e.est > hi ? t.overBy(r1(e.est - hi)) : t.underBy(r1(lo - e.est)))}</b>`;
+      const status = inBand ? '' : ` <b class="over">${esc(overBy(e.est, hi) > 0 ? t.overBy(r1(overBy(e.est, hi))) : t.underBy(r1(underBy(e.est, lo))))}</b>`;
       return `<div class="trow">
   <span class="tep">E${String(e.ep).padStart(2, '0')}</span>
   <div class="track">

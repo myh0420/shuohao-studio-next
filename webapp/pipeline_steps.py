@@ -33,7 +33,7 @@ from job_runtime import (
     _PipelineCancelled, _check_cancelled, _current_job_id, run_checked,
 )
 from creative import (
-    _apply_brief_top_to_outline, _ensure_en_text, _episode_seconds, _extend_script_agnes, _fill_art_scenes, _fill_cast_persona, _fix_script_gates, _gen_intake_agnes, _gen_mob_members, _generate_outline_agnes, _generate_script_agnes, _normalize_intake, _outline_gen_shape_error, _parse_overrun, _parse_shortfall, _repair_intake_costume, _script_validate, _trim_script_agnes,
+    _apply_brief_top_to_outline, _ensure_en_text, _episode_seconds, _extend_script_agnes, _fill_art_scenes, _fill_cast_persona, _fix_script_gates, _gen_intake_agnes, _gen_mob_members, _generate_outline_agnes, _generate_script_agnes, _normalize_intake, _outline_gen_shape_error, _parse_overrun, _parse_shortfall, _repair_intake_costume, _script_validate, _slim_script_agnes, _trim_script_agnes,
 )
 from grade_concat import concatenate_episode_videos
 from story_bible import build_bible
@@ -979,6 +979,31 @@ def _S7_script(ctx):
                                         pass
                                     steps.append({"name": "④剧本补拍(收尾)", "status": "ok",
                                                   "stdout": str(_note2)[:300]})
+                                    _notify()
+                    except Exception:
+                        pass
+                    # 台词型超时长（2026-11-25 新增修复端）：上面 fix-gates 只删动作拍，
+                    # 遇到「话太多」的集必然修不动——实测第 2 集 30 句台词、动作拍删到每场
+                    # 只剩 1 拍，仍超 1.8 秒，它只能报「交回 LLM 精简台词」，而那一环从来没实现。
+                    # 这里补上：LLM 只改台词文字（不删拍、不换说话人），本地复检不过整集回滚。
+                    try:
+                        _ok3, _val3 = _script_validate(script_file, SKILLS_DIR, outline_file, art_file)
+                        if not _ok3:
+                            _over3 = _parse_overrun(_val3)
+                            if _over3:
+                                _sl, _note3 = _slim_script_agnes(script_file, _over3, cfg, llm_spec)
+                                if _sl:
+                                    _ok4, _val4 = _script_validate(
+                                        script_file, SKILLS_DIR, outline_file, art_file)
+                                    _left = _parse_overrun(_val4) if not _ok4 else []
+                                    steps.append({
+                                        "name": "④剧本台词精简(超时长)",
+                                        "status": "ok" if not _left else "warn",
+                                        "stdout": str(_note3)[:300],
+                                        "stderr": "" if not _left else
+                                        "精简后台词仍超：" + "；".join(
+                                            f"第 {p['ep']} 集超 {p['over']} 秒" for p in _left)[:200],
+                                    })
                                     _notify()
                     except Exception:
                         pass
