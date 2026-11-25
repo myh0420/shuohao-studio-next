@@ -341,3 +341,15 @@ push 成功的**权威凭据是远端 ref 更新行**（`2e4546f..f537d95  main 
 **验证**：`python scripts/selftest_video_protocol_family.py`（41 项：能力声明 / 族映射 / 告警分支 / Agnes 零扰动）；既有 95 项异步自测与 4 个回归脚本全绿。
 
 **别踩**：`VideoProvider.capability()` 必须是**实例方法**——`ref_field` 是在实例级开启原本不支持的引擎，写成 `@classmethod` 时读不到覆盖，自测里专门锁了这一条。
+
+### ⑤摆的站位与⑧关键帧点名对不上 / H3 多图对齐相邻帧换位置（2026-11-25）
+
+**信号**：`staging.json` / `board.json` 的 `segment.blocking` 写「甲西侧、面朝东，乙东侧」，但 `cut.rollCall` 写「甲（左，正面）、乙（中，正面）」，两套位置互不相干；H3 用同段多张关键帧做首帧对齐时，同一个人在相邻帧位置跳变。
+
+**根因**：两条独立历史链——`blocking` 由⑤走位产出，只进 agnesPrompt / seedance.md；`cut.rollCall` 由 `roll-call.mjs::positionsFor()` 按 `POS_CYCLE` 逐镜轮换，只读 `cut.frame` 方位词，**完全不读 blocking**；而 `_build_h3_zh` 连 blocking 都不消费，H3 只有切点秒数、没有任何站位文字约束。
+
+**修法**：
+- `blockingLayout()` 从走位句解析「角色 → [画面位置, 朝向]」，优先级 `blocking` > `frame` 首人 > `POS_CYCLE`；只认屏幕相对词（居左 / 正面 / 相向…），世界方位不臆造换算。合格人工点名仍保留。
+- agnes / seedance / h3 三套视频 prompt 与⑧关键帧提示词，从第 2 镜起统一追加【镜头连续性】：只约束人物**彼此的相对站位/朝向**不变，画面左右/前后/正侧随新机位重排。四处文案由 `selftest_video_staging_continuity.py` 锁定逐字一致。
+
+**别踩**：不要把连贯约束塞进 `cut.rollCall`——点名段有门禁（`rollCallValid`）且契约是「换机位只改这一段」；追加文字会破坏幂等修复端。关键帧侧必须写在点名段之外的独立行。另：`blocking` 是段级、只描述**开场**站位，多 cut 段不要把它当成每一镜的绝对画面位置。

@@ -23,6 +23,15 @@ import json
 import argparse
 
 
+# 同段相邻镜头的站位连贯约束。只约束「人物彼此的相对关系」，
+# 画面左右/正侧仍随新机位重排，不与「换机位只改点名段」冲突。
+CUT_CONTINUITY_LINE = (
+    "本镜延续上一镜的人物站位与朝向关系：人物彼此的相对方位、面向与所处空间位置保持不变；"
+    "仅机位、景别、构图可按本镜设定改变，画面中的左右/前后/正侧随新机位重新排布，"
+    "不得因此改动人物相互之间的站位与朝向。"
+)
+
+
 def parse_seedance(raw):
     """解析 Seedance 提示词文本，返回结构化数据。"""
     lines = raw.strip().split('\n')
@@ -63,6 +72,7 @@ def parse_seedance(raw):
                 'fields': {},
                 'frame': '',
                 'dialogue': '',
+                'continuity': '',
                 'notes': []
             }
             i += 1
@@ -75,6 +85,12 @@ def parse_seedance(raw):
                 # 读下一行作为 blocking
                 if i + 1 < len(lines):
                     blocking = lines[i + 1].strip()
+                    i += 2
+                    continue
+            if tag == '镜头连续性' and current_shot:
+                # 读下一行作为本镜的相邻镜头连贯约束
+                if i + 1 < len(lines):
+                    current_shot['continuity'] = lines[i + 1].strip()
                     i += 2
                     continue
             i += 1
@@ -136,6 +152,11 @@ def to_agnes_prompt(parsed, segment_id=''):
     for shot in parsed['shots']:
         fields = shot.get('fields', {})
         shot_parts = []
+
+        # 同段相邻镜头的站位连贯（只从第 2 镜起，且只约束相对关系）
+        continuity = (shot.get('continuity') or '').strip()
+        if continuity:
+            shot_parts.append(continuity)
 
         # 景别
         size = fields.get('景别', '')
@@ -228,6 +249,9 @@ def build_seedance_markdown(seg, scene=None):
                 beats_by_index[b['n']] = b
     for ci, cut in enumerate(seg.get('cuts') or []):
         out.append(f'【镜头{ci + 1}】')
+        if ci > 0:
+            out.append('【镜头连续性】')
+            out.append(CUT_CONTINUITY_LINE)
 
         def line(k, v):
             v = (v or '').strip()

@@ -23,8 +23,72 @@ export const POS_CYCLE = [
 const CUT_TEXT_FIELDS = ['frame', 'shot', 'note'];
 const SEG_TEXT_FIELDS = ['blocking', 'note'];
 
-/** 画面位置：优先读 frame 里的显式方位词，读不到按固定次序排（确定性、可复现）。 */
-export function positionsFor(cut, n) {
+// 【站位派生】blocking 是⑤走位产出的中文长句（"甲居左、乙居右，相向而立…"）。
+// 只认「屏幕相对」词；世界方位（面朝东/北）在没有机位朝向时无法换算成画面正侧，
+// 硬翻译只会编造站位 → 一律不认，回落 POS_CYCLE。这与「换机位只改点名段」同向：
+// blocking 管人物彼此的相对站位，frame 管本机位的画面左右，两者分层不打架。
+const BLOCK_SIDE_RE = [
+  [/画面中央偏左|中央偏左|偏左|居左|画面左|左侧/, '左'],
+  [/画面中央偏右|中央偏右|偏右|居右|画面右|右侧/, '右'],
+  [/立于二人之后|立于身后|身后|后方|后景|之后/, '后景'],
+  [/前景/, '前景'],
+  [/中央|正中|居中间|居中/, '中'],
+];
+const BLOCK_FACING_RE = [
+  [/正面朝向镜头|面朝镜头|正面朝向|正面/, '正面'],
+  [/相向|面对面|对视/, '正面'],
+  [/侧身|微侧|侧对/, '侧身'],
+  [/背对|背面|背朝/, '背面'],
+];
+
+/** 走位句切分：道具名里常带「（…）」，括号内的分隔符不算切点。 */
+export function blockingClauses(text) {
+  const s = String(text ?? '');
+  const out = [];
+  let buf = '';
+  let depth = 0;
+  for (const ch of s) {
+    if (ch === '（') depth += 1;
+    if (ch === '）') depth = Math.max(0, depth - 1);
+    if (depth === 0 && /[；。;，,、]/.test(ch)) {
+      if (buf.trim()) out.push(buf.trim());
+      buf = '';
+      continue;
+    }
+    buf += ch;
+  }
+  if (buf.trim()) out.push(buf.trim());
+  return out;
+}
+
+/** 从走位句解析「角色 → [画面位置, 朝向]」。没解析到的角色不进 Map，由 POS_CYCLE 兜底。 */
+export function blockingLayout(cut, blocking = '', names = {}) {
+  const chars = Array.isArray(cut?.characters) ? cut.characters.filter(Boolean) : [];
+  const out = new Map();
+  if (!chars.length || !String(blocking ?? '').trim()) return out;
+  for (const clause of blockingClauses(blocking)) {
+    let hit = -1;
+    for (let i = 0; i < chars.length; i += 1) {
+      const id = chars[i];
+      const label = String(names[id] || id);
+      if (clause.includes(label) || clause.includes(String(id))) { hit = i; break; }
+    }
+    if (hit < 0 || out.has(chars[hit])) continue;
+    let side = null;
+    let facing = null;
+    for (const [re, v] of BLOCK_SIDE_RE) if (re.test(clause)) { side = v; break; }
+    for (const [re, v] of BLOCK_FACING_RE) if (re.test(clause)) { facing = v; break; }
+    if (side || facing) {
+      const fb = POS_CYCLE[hit % POS_CYCLE.length];
+      out.set(chars[hit], [side || fb[0], facing || fb[1]]);
+    }
+  }
+  return out;
+}
+
+/** 画面位置：blocking 给出的相对站位优先，frame 显式方位词对首人次之，
+ *  都没有才按固定次序排（确定性、可复现）。 */
+export function positionsFor(cut, n, blocking = '', names = {}) {
   const s = `${cut?.frame ?? ''} ${cut?.cameraPosition ?? ''} ${cut?.composition ?? ''}`;
   let first = null;
   if (/后景|背景里|远处/.test(s)) first = ['后景', '背面'];
@@ -32,9 +96,14 @@ export function positionsFor(cut, n) {
   else if (/左侧|画面左|偏左/.test(s)) first = ['左', '正面'];
   else if (/右侧|画面右|偏右/.test(s)) first = ['右', '正面'];
   else if (/侧身|侧面|背影|背对/.test(s)) first = ['中', '侧身'];
+  const layout = blockingLayout(cut, blocking, names);
+  const chars = Array.isArray(cut?.characters) ? cut.characters.filter(Boolean) : [];
   const out = [];
   for (let i = 0; i < n; i += 1) {
-    out.push(i === 0 && first ? first : POS_CYCLE[i % POS_CYCLE.length]);
+    let pos = layout.get(chars[i]) || null;
+    if (i === 0 && first) pos = first;
+    if (!pos) pos = POS_CYCLE[i % POS_CYCLE.length];
+    out.push(pos);
   }
   return out;
 }
@@ -48,11 +117,12 @@ export function extrasCountOf(cut) {
   return hit ? DEFAULT_EXTRAS : 0;
 }
 
-/** 点名段文本：只写谁 / 在哪 / 朝向 / 人数，不写外貌。 */
-export function makeRollCall(cut, names = {}) {
+/** 点名段文本：只写谁 / 在哪 / 朝向 / 人数，不写外貌。
+ *  blocking 是段级走位句，用于让同一段各镜的相对站位一致（不再逐镜机械轮换）。 */
+export function makeRollCall(cut, names = {}, blocking = '') {
   const chars = Array.isArray(cut?.characters) ? cut.characters.filter(Boolean) : [];
   const extras = extrasCountOf(cut);
-  const pos = positionsFor(cut, chars.length);
+  const pos = positionsFor(cut, chars.length, blocking, names);
   const entries = chars.map((id, i) => {
     const nm = String(names[id] || id);
     const [side, facing] = pos[i];
@@ -179,7 +249,9 @@ export function fixRollCall(board, ctx = {}) {
         }
         if (!rollCallValid(cut, names)) {
           const before = String(cut.rollCall ?? '').trim();
-          cut.rollCall = makeRollCall(cut, names);
+          // blocking 在上方已做过模糊量词替换，此处读到的是确定后的走位句；
+          // 合格的人工点名仍原样保留（幂等契约不变）。
+          cut.rollCall = makeRollCall(cut, names, String(seg?.blocking ?? ''));
           changes.push(before ? `${cid}：重写不合格的 rollCall` : `${cid}：补出场点名「${cut.rollCall}」`);
           stats.rollCall += 1;
         }

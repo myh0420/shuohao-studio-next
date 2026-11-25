@@ -481,6 +481,15 @@ def char_roster(m):
 # 换机位只改这一段，人物段一个字不动，脸就不会跟着机位变。
 _ROLL_POS_CYCLE = (("左", "正面"), ("中", "正面"), ("右", "侧身"), ("后景", "背面"))
 
+# 同段相邻关键帧的站位连贯约束：与三套视频 prompt 的同名常量逐字一致。
+# 【出场点名】段仍由 rollCall 独立维护（换机位只改那一段），本句是独立一行，
+# 约束的是人物彼此的相对站位/朝向，不写进点名段、不破坏其门禁校验。
+CUT_CONTINUITY_LINE = (
+    "本镜延续上一镜的人物站位与朝向关系：人物彼此的相对方位、面向与所处空间位置保持不变；"
+    "仅机位、景别、构图可按本镜设定改变，画面中的左右/前后/正侧随新机位重新排布，"
+    "不得因此改动人物相互之间的站位与朝向。"
+)
+
 
 def roll_call_text(cut, chars):
     """优先用 board.json 已写好的 cut.rollCall（fix-roll-call 产物，含显式人数）；
@@ -505,7 +514,8 @@ def roll_call_text(cut, chars):
     return "、".join(bits) + "。"
 
 
-def build_prompt(cut, seg, scene_name, lighting, chars, ref_notes, has_scene=True, extra_neg=""):
+def build_prompt(cut, seg, scene_name, lighting, chars, ref_notes, has_scene=True, extra_neg="",
+                 continuity=""):
     lines = []
     size = cut.get("size", "medium")
     lines.append("写实电影感剧照，真人实拍质感，电影级调色，16:9 横画幅。")
@@ -557,6 +567,8 @@ def build_prompt(cut, seg, scene_name, lighting, chars, ref_notes, has_scene=Tru
         # 换机位、换景别只改这一段，上面的【人物】段逐字复制，脸不随机位漂移。
         lines.append("【出场点名（只定义谁在画面哪个位置、朝向与人数；换机位只改这一段）】"
                      + roll_call_text(cut, chars))
+        if continuity:
+            lines.append("【镜头连续性】" + continuity)
         if n == 1:
             only = chars[0]["name"]
             lines.append("画面中只有「%s」一人，绝不可出现第二张脸、第二个人物、克隆或分身；"
@@ -959,7 +971,9 @@ def main():
                     missing_char_refs[m["name"]] = missing_char_refs.get(m["name"], 0) + 1
 
             prompt = build_prompt(cut, seg, scene_name, lighting, chars, ref_notes, has_scene,
-                                  extra_neg=(EMPTY_NEG if not chars else ""))
+                                  extra_neg=(EMPTY_NEG if not chars else ""),
+                                  # ci 从 1 起；第 1 镜是开场站位本身，无需「延续上一镜」
+                                  continuity=(CUT_CONTINUITY_LINE if ci > 1 else ""))
             # 群体镜头：明确告诉出图模型背景人群由多名面貌/年龄/身材各异的群众组成，
             # 避免「一堆人一个模子刻出来」的一眼假（与 pick_char_ref 的成员轮选互为表里）。
             if has_mob:

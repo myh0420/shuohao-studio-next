@@ -146,6 +146,16 @@ def _script_line_beats(script_file):
     return out
 
 
+# 同段相邻镜头的站位连贯约束：与 scripts/convert-to-agnes.py、
+# skills/novel-storyboard/scripts/novel-storyboard.mjs 的同名常量保持一致
+# （selftest_video_staging_continuity.py 锁定三者逐字相同）。
+CUT_CONTINUITY_LINE = (
+    "本镜延续上一镜的人物站位与朝向关系：人物彼此的相对方位、面向与所处空间位置保持不变；"
+    "仅机位、景别、构图可按本镜设定改变，画面中的左右/前后/正侧随新机位重新排布，"
+    "不得因此改动人物相互之间的站位与朝向。"
+)
+
+
 def _build_h3_zh(seg, line_beats):
     cuts = seg.get("cuts") or []
     n = len(cuts)
@@ -174,10 +184,18 @@ def _build_h3_zh(seg, line_beats):
             if frm <= bn <= to:
                 dlg += f" <d>[Chinese] {txt}</d>"
         blocks.append(f"{marker}{cam}，{c.get('shot','')}{dlg}")
+        if i > 0:
+            blocks.append("【镜头连续性】" + CUT_CONTINUITY_LINE)
     desc = "\n".join(blocks)
     sound = (seg.get("soundscape") or "").strip() or "风声与远处雾气流动声"
     music = (seg.get("music") or "").strip() or "无"
-    return f"{align}\n\n整体视听描述：\n{desc}\n\n整体音景：{sound}\n\n非叙事配乐：{music}"
+    # H3 原先完全不读 blocking（站位信息只进 agnes/seedance），多图对齐时
+    # 各关键帧彼此的相对站位没有文字约束；这里把走位句和连贯约束一并补上。
+    head = align
+    blocking = (seg.get("blocking") or "").strip()
+    if blocking:
+        head += "\n\n【人物关系与构图逻辑】" + blocking
+    return f"{head}\n\n整体视听描述：\n{desc}\n\n整体音景：{sound}\n\n非叙事配乐：{music}"
 
 
 # ── 镜头配方卡库（shot-recipes，可选上游）────────────────────────────
@@ -881,7 +899,8 @@ def _assemble_episode(epno, sbep, creative, cast_info, line_beats, art_info, ban
         seen_scenes.add(scene_idx)
         sound = '风声与衣料摩擦声，远处水声回荡'
         lb = line_beats.get((epno, scene_idx), [])
-        h3 = _build_h3_zh({'cuts': grp, 'soundscape': sound, 'music': '无'}, lb)
+        h3 = _build_h3_zh({'cuts': grp, 'blocking': blocking,
+                           'soundscape': sound, 'music': '无'}, lb)
         segments.append({'id': seg_id, 'sceneIndex': scene_idx,
                          'blocking': blocking, 'soundscape': sound, 'music': '无',
                          'h3Prompt': h3, 'cuts': grp})

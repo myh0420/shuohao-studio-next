@@ -37,6 +37,10 @@ export function paramsOf(doc) {
   return { ...DEFAULT_PARAMS, ...(doc?.params ?? {}) };
 }
 
+// 同段相邻镜头的站位连贯约束：只约束人物彼此的相对站位/朝向，
+// 画面左右/正侧仍随新机位重排，不与「换机位只改点名段」冲突。
+export const CUT_CONTINUITY_LINE = '本镜延续上一镜的人物站位与朝向关系：人物彼此的相对方位、面向与所处空间位置保持不变；仅机位、景别、构图可按本镜设定改变，画面中的左右/前后/正侧随新机位重新排布，不得因此改动人物相互之间的站位与朝向。';
+
 /** 景别枚举：中文词必须出现在该分镜的分镜图提示词里（分镜图提示词是中文）。 */
 export const SHOT_SIZES = {
   'extreme-wide': { zh: '大远景', phrase: 'extreme wide shot' },
@@ -251,6 +255,7 @@ export function seedancePrompt(seg, { scene = null, names = {}, image = null, co
       if (text) out.push(`${k}：${text}`);
     };
     out.push(`【镜头${ci + 1}】`);
+    if (ci > 0) out.push(`【镜头连续性】${CUT_CONTINUITY_LINE}`);
     line('焦距', cut?.lens);
     line('机位', cut?.cameraPosition);
     line('构图', cut?.composition);

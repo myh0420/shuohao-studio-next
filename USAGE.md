@@ -1620,6 +1620,16 @@ docker compose exec studio python scripts/runtime_deps.py check   # 进容器先
 - ⑧ 关键帧提示词把【人物】段（只写长相/年龄/发型/服装）与【出场点名】段（只写谁 / 位置 / 朝向 / 人数）分开，换机位只改点名段；`frames/E*/manifest.json` 另存 `rollCall` 供 L3 预检。
 - `board.py::_fix_cut` 白名单已透传 `rollCall / extrasCount / extrasVariants / extras*` —— 单集重切不会把点名抹掉（历史上 `recipe` 被抹是同一个坑）。
 
+##### 站位派生与相邻镜头连贯（2026-11-25）
+
+解决「⑤ 摆的站位和 ⑧ 关键帧点名各说各话、H3 多图对齐时同一个人在相邻帧换位置」：
+
+- **rollCall 从 blocking 派生**：`roll-call.mjs` 新增 `blockingLayout()`，把走位句里的「甲居左 / 乙居右 / 相向而立」解析成 `角色 → [画面位置, 朝向]`，供 `positionsFor()` / `makeRollCall()` 使用；`fixRollCall()` 透传 `seg.blocking`。只认**屏幕相对词**，世界方位（面朝东 / 北）在无相机朝向时无法换算，不臆造、回落 `POS_CYCLE`。优先级：`blocking` 相对站位 > `cut.frame` 显式方位（首人）> `POS_CYCLE` 兜底。**合格的人工点名仍原样保留**，修复端保持幂等。
+- **三套视频 prompt 同步加连贯约束**：`convert-to-agnes.py`（agnesPrompt 源 markdown）、`novel-storyboard.mjs::seedancePrompt`、`board.py::_build_h3_zh` 都在同段**第 2 镜起**注入一行【镜头连续性】——只约束「人物彼此的相对方位、面向与空间位置不变」，画面左右/前后/正侧随新机位重排，不与「换机位只改点名段」冲突。四处常量逐字一致，由 `selftest_video_staging_continuity.py` 锁定。
+- **H3 首次读 blocking**：此前 `_build_h3_zh` 完全不消费 blocking，多图对齐只有切点秒数、没有站位文字约束；现在把段走位句并入 H3 提示词的【人物关系与构图逻辑】。
+- **⑧ 关键帧同样加独立连贯行**：写在【出场点名】段之外的独立一行，点名段逐字不变、门禁不受影响。
+- 回归：`python scripts/selftest_video_staging_continuity.py`（29 项）+ `node skills/novel-storyboard/scripts/selftest.mjs`（454 项）。旧 run 的已有点名与已生成 prompt 不追溯修改；重跑 ⑦/⑧ 才应用新文案。
+
 #### 抽卡预算与诊断信号
 
 `qc_layers.py` 内置预算表：普通单人 3 / 双人 5 / 群像 3–8 人 12 / 大场面 8 人以上 20 / 特写 4；`diagnose` 自动报三类信号（连续 5 次崩同一处＝那一处写错了、每次崩点不同＝提示词太糊、脸每次不同＝参考图没生效）与超预算提醒（别边抽边改）。CLI：`python scripts/qc_layers_cli.py budget <board.json>` / `diagnose <attempts.json>`。
