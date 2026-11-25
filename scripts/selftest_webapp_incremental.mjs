@@ -429,6 +429,44 @@ console.log('\n[5] collectRunParams —— 续跑同一任务时的单集时长�
   eq(p.default_episode_seconds, 60, '新建任务仍以表单为准');
 }
 
+// ── 8. 详情页产出链接：ready 从 false 翻 true 后按钮必须跟着变 ─────
+// 回归现场：详情弹窗开着、阶段任务跑完把 staging-report.html 落盘，步骤列表已经
+// 实时刷出「✓报告: staging-report.html」，旁边的「🗺 站位报告」却一直写着（未生成）。
+// 根因是按钮区只在 showJobDetail 首帧渲染，refreshDetail 从不重算。
+console.log('\n[8] refreshDetail —— 产出链接的 ready 变化要跟着刷新');
+{
+  mount('detailStepsBox', new Element('div'));
+  mount('detailQcSlot', new Element('div'));
+  mount('detailTreeBox', new Element('div'));
+  const stgIn = mount('detailStgInline', new Element('span'));
+  const outLk = mount('detailOutLinks', new Element('div'));
+
+  const base = {
+    id: 'jd1', status: 'running', output: 'output\\run-x', output_rel: 'output\\run-x',
+    steps: [], report_ready: false, storyboard_report_ready: false,
+    staging_report_ready: false, episodes_ready: false,
+  };
+  sandbox.refreshDetail(base);
+  ok(stgIn.textContent.includes('未生成'), '站位报告文件不存在时标注「未生成」');
+  ok(outLk.textContent.includes('未生成'), '底部产出链接同步标注「未生成」');
+
+  // 任务跑完、报告落盘：后端 _job_output_flags 重新 stat 后把 ready 翻成 true
+  const done = Object.assign({}, base, {
+    status: 'done', report_ready: true, staging_report_ready: true,
+  });
+  sandbox.refreshDetail(done);
+  ok(!stgIn.textContent.includes('未生成'), '文件生成后「站位报告（未生成）」消失');
+  ok(stgIn.innerHTML.includes('staging-report.html'), '顶部站位报告变成真链接');
+  ok(!outLk.innerHTML.includes('站位报告（未生成）'), '底部站位报告不再与步骤列表自相矛盾');
+  ok(outLk.innerHTML.includes('分镜报告（未生成）'), '仍未产出的分镜报告照旧标「未生成」（不是一刀切全放开）');
+  ok(outLk.innerHTML.includes('staging-report.html'), '底部站位报告变成真链接');
+  ok(outLk.textContent.includes('打开报告'), '底部「打开报告」仍在');
+
+  // 反向：换回未生成状态也要能退回去（不能只单向前进）
+  sandbox.refreshDetail(base);
+  ok(stgIn.textContent.includes('未生成'), 'ready 回退时按钮也退回「未生成」');
+}
+
 console.log(`\n通过 ${passed} 项，失败 ${failures.length} 项`);
 if (failures.length) {
   console.log('\n失败明细：');

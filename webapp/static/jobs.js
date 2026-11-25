@@ -489,9 +489,34 @@ function patchDetailSteps(steps) {
 // 实时刷新详情弹窗：全程静默增量。内容没变就一个 DOM 节点都不碰，
 // 不闪、不丢滚动位置 / hover 的 title / 文本选中，也不打断弹窗里的按钮点击。
 let _detailStatusHtml = null, _detailTreeHtml = null, _detailCountCache = null;
+// 产出链接区的 ready 状态缓存。ready 由后端按磁盘 stat 实时算，会随任务推进从
+// false 翻成 true；以前这两个区块只在 showJobDetail 首帧渲染一次，于是出现
+// 「步骤列表已显示 ✓报告: staging-report.html，旁边按钮却还写着（未生成）」的自相矛盾。
+let _detailStgInlineHtml = null, _detailOutLinksHtml = null;
+
+// 站位报告入口只在「本阶段/历史步骤真的产出过」时该可点。文件在跑完后才出现，
+// 所以要能被 refreshDetail 反复重算，不能固化在首帧 HTML 里。
+function detailStgInlineHtml(job) {
+  if (!job || !job.output) return '';
+  return outputLink(job.output, '/staging/staging-report.html',
+    '🗺 站位报告（可拖拽调整）', 'btn btn-secondary btn-sm', job.staging_report_ready);
+}
+// 底部三个产出入口（报告 / 分镜报告 / 站位报告）+ 合集视频。
+// 合集那行用 `!== false` 语义（老服务不下发字段时保持可点），单独包一层才能整体重算。
+function detailOutLinksHtml(job) {
+  if (!job || !job.output) return '';
+  const main = `<div style="margin-top:16px;display:flex;gap:8px;flex-wrap:wrap;">${
+    outputLink(job.output, '/report.html', '📄 打开报告', 'btn btn-primary btn-sm', job.report_ready)}${
+    outputLink(job.output, '/storyboard/storyboard-report.html', '🎬 分镜报告', 'btn btn-secondary btn-sm', job.storyboard_report_ready)}${
+    outputLink(job.output, '/staging/staging-report.html', '🗺 站位报告', 'btn btn-secondary btn-sm', job.staging_report_ready)}</div>`;
+  const eps = job.episodes_ready !== false
+    ? `<div style="margin-top:8px;">${outputLink(job.output, '/frames/episodes.html', '🎬 打开合集视频', 'btn btn-secondary btn-sm', job.episodes_ready)}</div>`
+    : '';
+  return main + eps;
+}
 function refreshDetail(job) {
   const box = document.getElementById('detailStepsBox');
-  if (box && box !== _detailStepsBoxRef) { _detailStatusHtml = null; _detailTreeHtml = null; _detailCountCache = null; }
+  if (box && box !== _detailStepsBoxRef) { _detailStatusHtml = null; _detailTreeHtml = null; _detailCountCache = null; _detailStgInlineHtml = null; _detailOutLinksHtml = null; }
   // 仅当「当前打开的详情恰好是向导正在盯的阶段任务、且其看板定时器 _wizWatch 还在跑」
   // 时才冻结本函数对步骤列表的刷新——此时由 _wizWatch 独占实时刷新，避免页面级轮询
   // 用旧步骤覆盖它。注意：必须是 _detailJid === _wizStageJob 的精确匹配，不能用全局
@@ -520,6 +545,17 @@ function refreshDetail(job) {
   const tree = document.getElementById('detailTreeBox');
   const treeHtml = jobTreeBlock(job);
   if (tree && treeHtml !== _detailTreeHtml) { tree.innerHTML = treeHtml; _detailTreeHtml = treeHtml; }
+  // 产出链接的可用性跟着磁盘实况走：任务跑完报告落地后，按钮要从「（未生成）」变成可点。
+  const stgIn = document.getElementById('detailStgInline');
+  if (stgIn) {
+    const h = detailStgInlineHtml(job);
+    if (h !== _detailStgInlineHtml) { stgIn.innerHTML = h; _detailStgInlineHtml = h; }
+  }
+  const outLk = document.getElementById('detailOutLinks');
+  if (outLk) {
+    const h = detailOutLinksHtml(job);
+    if (h !== _detailOutLinksHtml) { outLk.innerHTML = h; _detailOutLinksHtml = h; }
+  }
 }
 
 // 详情弹窗里的「主任务 / 子任务」层级说明。
@@ -735,6 +771,7 @@ function closeJobDetail() {
   if (_detailModal) { _detailModal.remove(); _detailModal = null; }
   stopDetailPolling();
   _detailJid = null;
+  _detailStgInlineHtml = null; _detailOutLinksHtml = null;   // 换任务后重新按新 job 的首帧取值
   setActiveQcProgress(null);   // 关弹窗即清 ⑩ 进度缓存，下次打开不留上个任务的假进度
   // 阶段进度轮询随弹窗一起停（阶段任务本身在后台继续跑，任务列表仍能看到）
   if (typeof _wizTimer !== 'undefined' && _wizTimer) { clearInterval(_wizTimer); _wizTimer = null; }
@@ -949,7 +986,7 @@ async function showJobDetail(jid) {
         <div style="margin-top:16px;padding-top:16px;border-top:1px solid var(--border);">
           <div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap;margin-bottom:10px;">
             <button class="btn btn-warning btn-sm" onclick="retryFailedShots('${job.id}', this)">✂ 重试失败镜头</button>
-            ${job.output ? outputLink(job.output, '/staging/staging-report.html', '🗺 站位报告（可拖拽调整）', 'btn btn-secondary btn-sm', job.staging_report_ready) : ''}
+            <span id="detailStgInline" style="display:contents;">${detailStgInlineHtml(job)}</span>
             <button class="btn btn-secondary btn-sm" onclick="loadKeyframeGallery('${job.id}', this)">🖼 关键帧画廊</button>
             <button class="btn btn-secondary btn-sm" onclick="loadSceneGallery('${job.id}', this)">🏞 场景画廊</button>
             <button class="btn btn-secondary btn-sm" onclick="loadPropGallery('${job.id}', this)">🎬 道具画廊</button>
@@ -981,8 +1018,7 @@ async function showJobDetail(jid) {
             <div id="wizProgressFoot"></div>
           </div>
         </div>
-        ${job.output ? `<div style="margin-top:16px;display:flex;gap:8px;flex-wrap:wrap;">${outputLink(job.output, '/report.html', '📄 打开报告', 'btn btn-primary btn-sm', job.report_ready)}${outputLink(job.output, '/storyboard/storyboard-report.html', '🎬 分镜报告', 'btn btn-secondary btn-sm', job.storyboard_report_ready)}${outputLink(job.output, '/staging/staging-report.html', '🗺 站位报告', 'btn btn-secondary btn-sm', job.staging_report_ready)}</div>` : ''}
-        ${job.output && job.episodes_ready !== false ? `<div style="margin-top:8px;">${outputLink(job.output, '/frames/episodes.html', '🎬 打开合集视频', 'btn btn-secondary btn-sm', job.episodes_ready)}</div>` : ''}
+        <div id="detailOutLinks">${detailOutLinksHtml(job)}</div>
       </div>
     `;
     document.body.appendChild(overlay);
@@ -990,6 +1026,9 @@ async function showJobDetail(jid) {
     // 步骤行首屏已经在 HTML 里，直接登记状态，避免第一次轮询把整块重建一次
     _detailStepsBoxRef = document.getElementById('detailStepsBox');
     _detailStepModels = (job.steps || []).map(stepRowModel);
+    // 首帧 HTML 已按当前 ready 渲染好，登记缓存，避免第一轮轮询把它整块重设一次
+    _detailStgInlineHtml = detailStgInlineHtml(job);
+    _detailOutLinksHtml = detailOutLinksHtml(job);
     await loadEpRegen(job);
     renderWizard(job);
     _detailModal = overlay;
