@@ -609,6 +609,7 @@ def _generate_script_agnes(outline_file, script_file, cfg, spec, should_stop=Non
 11. 台词短、动作密，超过四句连续对白就闷
 12. 本集只用大纲给出的 sceneIds/characterIds/propIds，其它 id 一律不许出现；sceneId 只许是大纲给的纯「S+数字」（如 S03），绝不许写成 S03A、S03-2、S03_2 这类带字母/符号的变体——同一置景拆成多机位场次时仍统一写同一个 sceneId。
 13. 每一句台词（speaker/line/delivery）都必须写进所属 scene 的 flow 数组里，绝不能把台词写成与 flow 并列的 scene 层级键（例如 scene 上直接挂 speaker/line）。
+14. **每场（scene）characters 里的每个角色 ID，在本场 flow 里必须至少有一条 speaker=该角色的 line 节拍**。如果某角色只在动作里被提到（如「玄衡叟居高临下」）却没说过话，必须补一条他的台词拍（哪怕只有一句「嗯。」或「……」），不允许让任何一场 character 全程哑巴。此条比时长门优先级更高——宁可超几秒也不漏人。
 
 只输出这一集的 JSON 对象。"""
 
@@ -3163,12 +3164,45 @@ def _split_mixed_beats(script):
     return split
 
 
-def _sync_scene_characters(script):
-    """把台词里出现的 speaker 补进所在场次的 characters 名单。
+def _sync_scene_characters(script, outline_file=None, cast_file=None):
+    """把 speaker + 动作文本里出现的角色 ID 一并补进所在场次的 characters 名单。
 
     模型（尤其是补拍时）常给某场写了台词却没把角色加进 characters，
     会触发「说话人在本场人物里」这条质量门。这个是确定性问题，本地对齐即可。
+
+    扩展点（2026-11-25）：原来只扫 speaker 字段，但 LLM 写动作时会自然提到
+    角色名（如「玄衡叟居高临下」），这类名字没进 scene.characters 会触发
+    flow-cast 门（动作文里的角色名必须属于本场人物）。用 outline/cast 的
+    name→id 映射扫 action/line/delivery，把漏掉的 ID 补进场记，源头根治。
     返回补齐的数量。"""
+    # 构建 name→id 映射（outline 优先、cast 兜底）
+    name_to_id = {}
+    try:
+        if outline_file and Path(outline_file).exists():
+            for c in json.loads(Path(outline_file).read_text(encoding="utf-8")).get("characters") or []:
+                cid, nm = str(c.get("id","")), (c.get("name") or "").strip()
+                if cid and nm:
+                    name_to_id[nm] = cid
+                for alias in (c.get("aliases") or []) or []:
+                    alias_s = str(alias).strip()
+                    if alias_s and alias_s not in name_to_id:
+                        name_to_id[alias_s] = cid
+    except Exception:
+        pass
+    try:
+        if cast_file and Path(cast_file).exists():
+            for c in json.loads(Path(cast_file).read_text(encoding="utf-8")).get("characters") or []:
+                cid, nm = str(c.get("id","")), (c.get("name") or "").strip()
+                if cid and nm and nm not in name_to_id:
+                    name_to_id[nm] = cid
+                for alias in (c.get("aliases") or []) or []:
+                    alias_s = str(alias).strip()
+                    if alias_s and alias_s not in name_to_id:
+                        name_to_id[alias_s] = cid
+    except Exception:
+        pass
+    # 按名称长度降序排，避免短名前缀截断长名（如"平安"不能误匹配"王平安"）
+    sorted_names = sorted(name_to_id.keys(), key=len, reverse=True)
     fixed = 0
     for ep in script.get("episodes") or []:
         for sc in ep.get("scenes") or []:
@@ -3187,6 +3221,16 @@ def _sync_scene_characters(script):
                 if sp and sp not in have:
                     have.add(sp)
                     missing.append(sp)
+                # 新增：扫正文字段，用 name→id 映射把漏掉的 ID 也补进场记
+                if sorted_names:
+                    for field in ("action", "line", "delivery"):
+                        t = str(beat.get(field) or "")
+                        for nm in sorted_names:
+                            if nm in t:
+                                cid = name_to_id[nm]
+                                if cid and cid not in have:
+                                    have.add(cid)
+                                    missing.append(cid)
             if missing:
                 sc["characters"] = chars + missing
                 fixed += len(missing)
