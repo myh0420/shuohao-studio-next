@@ -38,7 +38,7 @@ def sanitize_text(text: str) -> str:
         return text
     s = text
     for old in _CAST_NAMES_SORTED:
-        s = s.replace(old, f"人物 N({old})")
+        s = s.replace(old, f"人物N")
     # 群演兜底
     groups = [
         "执事长老", "执法长老", "夺念死士", "弟子们", "弟子", "侍卫",
