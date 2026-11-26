@@ -13,7 +13,8 @@ finalize.py — 把静音短片拼成「有声成片」。
      合成前先 GET 探测一次：404 则明确告警并跳过整集配音；网络异常不妄判，保留逐行降级。
      ⚠️ Agnes（apihub）不提供 TTS 端点（2026-11-15 实测 GET /v1/audio/speech → 404
      Invalid URL），故不再是可选引擎；旧命令 --tts agnes 会明确告警并降级为仅字幕。
-  3. 生成 ASS 字幕，并用 ffmpeg 烧录字幕 + 混流配音 → 输出 final/E0x_final.mp4。
+  3. 生成 ASS 字幕，并用 ffmpeg 烧录字幕 + 混流配音 → 输出 final/E0x_final.mp4，
+     并按国标 GB 45438-2025 在成片元数据里写一份 AIGC 隐式标识（--no-aigc-label 可关）。
 
 降级策略（保证总能出"成片"）：
   - 无 TTS 引擎可用 → 仅烧录字幕（仍是有字幕的成片）。
@@ -24,20 +25,66 @@ finalize.py — 把静音短片拼成「有声成片」。
   python finalize.py --board <board.json> --script <script.json> \
       --frames <run/frames> --out <run/final> --tts edge-tts \
       [--voice ...] [--tts-key ...] [--tts-model ...] [--gateway-base ...] \
-      [--no-audio] [--sub-only]
+      [--no-audio] [--no-aigc-label] [--aigc-producer ...]
 """
 import argparse
 import glob
+import hashlib
 import json
 import os
 import shutil
 import subprocess
 import sys
 import tempfile
+import uuid
 
 LOG = []
 # 由 main() 填充；配置页「模型选择 → TTS 模型」的 model_id 经 --tts-model 传进来。
 ARGS = None
+
+# ── AIGC 隐式标识（P0-4）───────────────────────────────────────────
+# 依据《人工智能生成合成内容标识办法》第五条 + GB 45438-2025 附录 E：
+#   在成片文件元数据里写一份隐式标识，含「生成属性 / 服务提供者 / 内容编号」等要素。
+#   附录 E 格式：{"AIGC": {"Label": "1", "ContentProducer": ..., "ProduceID": ...,
+#                          "ReservedCode1": ..., "ContentPropagator": ...,
+#                          "PropagateID": ..., "ReservedCode2": ...}}
+#   Label="1" = 属于生成合成内容；首次写入时传播者=生产者、传播编号=内容编号。
+# 只写一份（国标 6.1c）：MP4 容器里同时写标准 comment 字段 + AIGC 自定义键，
+# 两者值相同、语义上是同一条标识，便于任何扫描器读到（comment 无需特殊开关，
+# AIGC 自定义键需 movflags +use_metadata_tags）。
+# 本工具是本地单机使用，无对外服务编码：producer 用可配置名称，默认 "shuohao-studio"；
+# ProduceID 由 run 目录 + 集名派生稳定 UUID，保证同一内容重导编号不变、可追溯。
+_AIGC_PRODUCER_DEFAULT = "shuohao-studio"
+_AIGC_NAMESPACE = uuid.UUID("6ba7b810-9dad-11d1-80b4-00c04fd430c8")  # 固定命名空间，编号稳定
+
+
+def aigc_label(producer, content_id):
+    """返回国标附录 E 的隐式标识 dict（仅生成，不落盘）。"""
+    p = str(producer or _AIGC_PRODUCER_DEFAULT)
+    cid = str(content_id or "")
+    return {"AIGC": {
+        "Label": "1",                       # 1=属于生成合成内容
+        "ContentProducer": p,               # 生成合成服务提供者名称或编码
+        "ProduceID": cid,                   # 服务提供者对该内容的唯一编号
+        "ReservedCode1": "",                # 预留字段 1
+        "ContentPropagator": p,             # 首次写入：传播者 = 生产者
+        "PropagateID": cid,                 # 首次写入：传播编号 = 内容编号
+        "ReservedCode2": "",                # 预留字段 2
+    }}
+
+
+def aigc_content_id(out_path):
+    """由输出文件名（含 run 标识）派生稳定内容编号（UUID5）。"""
+    seed = os.path.abspath(str(out_path)).replace("\\", "/")
+    return str(uuid.uuid5(_AIGC_NAMESPACE, seed))
+
+
+def aigc_metadata_args(label):
+    """把隐式标识转成 ffmpeg -metadata 参数；MP4 自定义键需 use_metadata_tags。"""
+    val = json.dumps(label, ensure_ascii=False, separators=(",", ":"))
+    # comment：标准标签，任何 MP4 解析器可见（值里含 AIGC 关键词即可满足合规）。
+    # AIGC：自定义键，需 +use_metadata_tags；由 finalize_episode 合并进 movflags。
+    return ["-metadata", "comment=" + val, "-metadata", "AIGC=" + val]
 
 
 def log(msg):
@@ -311,12 +358,37 @@ def finalize_episode(ep_mp4, cues, out_path, engine, voice, api_key, gateway_bas
                 "[1:a]apad,atrim=0:%f[a]" % dur, "-map", "[a]", "-c:a", "aac"]
     else:
         cmd += ["-c:a", "copy"]
-    cmd += ["-c:v", "libx264", "-preset", "fast", "-pix_fmt", "yuv420p", "-movflags", "+faststart", str(out_path)]
+    # AIGC 隐式标识（P0-4）：默认写入；--no-aigc-label 关闭。
+    # 写入失败不阻断成片：若带标识的命令失败，原样去掉标识参数重试一次。
+    aigc_on = not getattr(ARGS, "no_aigc_label", False)
+    meta_args = []
+    if aigc_on:
+        try:
+            meta_args = aigc_metadata_args(
+                aigc_label(getattr(ARGS, "aigc_producer", _AIGC_PRODUCER_DEFAULT),
+                           aigc_content_id(out_path)))
+        except Exception as e:
+            log("  AIGC 隐式标识生成失败，跳过标识：%s" % e)
+            meta_args = []
+    cmd += ["-c:v", "libx264", "-preset", "fast", "-pix_fmt", "yuv420p"]
+    if meta_args:
+        # +use_metadata_tags 让 AIGC 自定义键在 MP4 容器里落盘（comment 标准键无需此开关）
+        cmd += meta_args + ["-movflags", "+faststart+use_metadata_tags"]
+    else:
+        cmd += ["-movflags", "+faststart"]
+    cmd += [str(out_path)]
     r = subprocess.run(cmd, capture_output=True, text=True, timeout=600)
+    if r.returncode != 0 and meta_args:
+        # 标识写入失败 → 去掉标识相关参数重试，保证成片优先（零副作用兜底）
+        log("  带 AIGC 标识的 ffmpeg 失败，降级为不带标识重试：%s" % (r.stderr or "")[-200:])
+        retry = [c for c in cmd if c not in meta_args]
+        retry = [("+faststart" if c == "+faststart+use_metadata_tags" else c) for c in retry]
+        r = subprocess.run(retry, capture_output=True, text=True, timeout=600)
     if r.returncode != 0:
         log("  ffmpeg 合成失败 %s: %s" % (out_path, (r.stderr or "")[-300:]))
         return False
-    log("  ✓ 成片：%s （字幕=%s 配音=%s 时长=%.1fs）" % (out_path, has_sub, has_audio, dur))
+    log("  ✓ 成片：%s （字幕=%s 配音=%s 时长=%.1fs AIGC标识=%s）" %
+        (out_path, has_sub, has_audio, dur, bool(meta_args)))
     return True
 
 
@@ -332,6 +404,10 @@ def main():
     ap.add_argument("--tts-model", default="", help="TTS 模型 ID（配置页 tts_profile 的 model_id；缺省 tts-1）")
     ap.add_argument("--gateway-base", default="")
     ap.add_argument("--no-audio", action="store_true", help="只烧字幕不出声")
+    ap.add_argument("--no-aigc-label", action="store_true",
+                    help="不写入 AIGC 隐式标识元数据（默认按国标 GB 45438-2025 写入）")
+    ap.add_argument("--aigc-producer", default=_AIGC_PRODUCER_DEFAULT,
+                    help="AIGC 隐式标识里的服务提供者名称（默认 %s）" % _AIGC_PRODUCER_DEFAULT)
     apargs = ap.parse_args()
     global ARGS
     ARGS = apargs

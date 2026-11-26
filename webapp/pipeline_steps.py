@@ -1985,6 +1985,11 @@ def _S16_finalize(ctx):
             " / " + _tts["model"] if _tts.get("model") else "")
         if cfg.get("skip_finalize_audio"):
             _fin_args += ["--no-audio"]
+        # AIGC 隐式标识默认写入（国标 GB 45438-2025）；显式关掉才跳过
+        if cfg.get("skip_aigc_label"):
+            _fin_args += ["--no-aigc-label"]
+        if cfg.get("aigc_producer"):
+            _fin_args += ["--aigc-producer", str(cfg["aigc_producer"])]
         _eps_dir = output_path / "frames" / "episodes"
         _have_eps = list(_eps_dir.glob("E*.mp4")) if _eps_dir.exists() else []
         if has_vid and _have_eps:

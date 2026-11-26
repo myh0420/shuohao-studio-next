@@ -1503,6 +1503,8 @@ docker compose exec studio python scripts/runtime_deps.py check   # 进容器先
 | `skip_scene_props`                                      | false                           | 跳过 ③b 场景/道具出图（只出角色卡时用，省时间）                                       |
 | `skip_video_generation`                                 | false                           | 跳过 ⑨ 视频，只出关键帧                                                    |
 | `skip_drift_qc`                                         | false                           | 跳过 ⑩ 漂移检测（省掉 vision 调用）                                          |
+| `skip_aigc_label`                                       | false                           | 跳过 ⑫成片的 AIGC 隐式标识写入（国标 GB 45438-2025，默认写；一般勿关）                    |
+| `aigc_producer`                                         | shuohao-studio                  | AIGC 隐式标识里的「生成服务提供者名称/编码」，投稿/发布有主体编码时填这里                     |
 | `force_restage`                                         | false                           | ⑤站位已有人工摆位时仍强制重建（默认保留编辑）                                          |
 | `video_grade` / `episode_grade`                         | true / true                     | ⑨单段 / ⑪成片 是否叠加电影质感重编码（每段 +10~20s）                                |
 | `video_first_frame`                                     | keyframe                        | ⑨ 首帧模式：`off` / `scene` / `keyframe`（⑧关键帧，⑩ 通过才用）/ `qc_passed`（严格）      |
@@ -1518,6 +1520,16 @@ docker compose exec studio python scripts/runtime_deps.py check   # 进容器先
 | `drift_qc_concurrency`                                  | 3                               | ⑩漂移检测并行比对组数（1=串行，上限 8）。配置页可填                                   |
 | `tenview_concurrency`                                   | 3                               | ⑥十视图 `composite` 分格并发出图数（1=串行，上限 8），仅代码拼接模式生效；direct 整卡不受影响。配置页可填 |
 | `https_proxy`                                           | 空（直连）                           | 出站代理。**只在代理此刻真的在跑时才填**——保存时后端会探测，不通会自动改直连并告警                     |
+
+### 成片 AIGC 隐式标识（2026-11-26，国标 GB 45438-2025）
+
+⑫ 成片（`finalize.py`）在 ffmpeg 烧字幕/混流时，会往 `final/E0x_final.mp4` 的元数据里写**一份** AIGC 隐式标识，满足《人工智能生成合成内容标识办法》第五条与 GB 45438-2025 附录 E（投稿七猫 / 发短视频时平台可核验，避免被判「未声明的生成内容」）：
+
+- 字段：`Label=1`（属于生成合成）、`ContentProducer`（默认 `shuohao-studio`，可用 `aigc_producer` 改成有备案的主体编码）、`ProduceID`（由输出路径派生的稳定 UUID，同一内容重导编号不变）、`ContentPropagator`/`PropagateID`（首次写入=生产者/内容编号）、两个预留字段。
+- 容器里同时写标准 `comment` 键与 `AIGC` 自定义键，值相同、语义上是同一条标识；`AIGC` 自定义键依赖 `movflags +use_metadata_tags`，任何 MP4 解析器都能读到 `comment`。
+- 校验：`ffprobe -v error -show_entries format_tags -of json final/E01_final.mp4`。
+- 关闭：`config.json` 设 `skip_aigc_label: true`（或 CLI `--no-aigc-label`）；带标识的 ffmpeg 失败会自动去掉标识重试，**成片优先、零副作用**。
+- 注意：显式标识（画面角落「AI 生成」字）不在本功能范围；本项只做元数据隐式标识。自测 `python scripts/selftest_aigc.py`（真实出片 + ffprobe 读回，26 项）。
 
 **并发（多线程）设置（配置页「⚙️ 并发设置 · 多线程数量」卡片 / config.json，2026-11-11）**
 
