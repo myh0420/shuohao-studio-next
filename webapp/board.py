@@ -1368,14 +1368,45 @@ def generate_videos_for_board(board_file, frames_dir, script_file, cast_dir, cfg
     # 取不到 key 或 SHUOHAO_IMG_ASYNC=0 时参数为空 → provider_gen 走原来那条轮询路，
     # payload 与行为逐字不变（本地 ComfyUI / 直连 agnes 等不支持回调的引擎会自然跳过）。
     _async_args = []
+    _submit_mode = str(cfg.get("video_submit_mode") or "auto").lower()
+    if _submit_mode not in ("auto", "sync", "async"):
+        _submit_mode = "auto"
+    # B：异步最大在途窗口（0=不限，保持现状「全提完再统一 settle」）。
+    # 仅异步提交路径（段 rc=3）会用；同步/直连本来就一段一段提，自动忽略。
+    try:
+        _inflight_limit = int(cfg.get("video_max_inflight") or 0)
+    except (TypeError, ValueError):
+        _inflight_limit = 0
+    if _inflight_limit < 0:
+        _inflight_limit = 0
     try:
         import img_cb as _img_cb
-        _async_args, _async_dir = _img_cb.cli_args_for(frames_dir.parent)
-        if _async_args:
-            _async_args = list(_async_args) + ["--async-mode", "async"]
-            steps.append({"name": "⑨视频异步", "status": "ok",
-                          "stdout": "已启用回调模式：提交即释放，落盘目录 %s" % _async_dir})
-            _notify()
+        _ca, _async_dir = _img_cb.cli_args_for(frames_dir.parent)
+        if _ca:
+            # 有网关回调可用。auto/async 走「提交即释放、等推送落盘」；
+            # sync 走「一段出完再提交下一段」的原同步串行（不附加回调参数，
+            # provider_gen 便回到原地轮询出片的旧行为）。
+            if _submit_mode == "sync":
+                _async_args = []
+                steps.append({"name": "⑨视频提交模式", "status": "ok",
+                              "stdout": "video_submit_mode=sync：强制同步串行（一段出完再提交下一段）；"
+                                         "尾帧续接可用"})
+                _notify()
+            else:
+                _async_args = list(_ca) + ["--async-mode", "async"]
+                _tag = "强制多线程异步" if _submit_mode == "async" else "自动（配了回调→异步提交）"
+                steps.append({"name": "⑨视频提交模式", "status": "ok",
+                              "stdout": "video_submit_mode=%s：%s；提交即释放，等网关回调落盘（%s）"
+                                         "；尾帧续接在异步提交下不生效"
+                                         % (_submit_mode, _tag, _async_dir or "-")})
+                _notify()
+        else:
+            # 直连上游（无 8799 回调）：天然同步串行，与 video_submit_mode 无关。
+            if _submit_mode == "async":
+                steps.append({"name": "⑨视频提交模式", "status": "warn",
+                              "stdout": "video_submit_mode=async 但当前无网关回调（直连上游）→"
+                                         "回落同步串行；尾帧续接可用"})
+                _notify()
     except Exception:
         _async_args = []
     _pending_async = []     # [(seg_id, out_mp4)]：已提交、等回调的段
@@ -1735,6 +1766,13 @@ def generate_videos_for_board(board_file, frames_dir, script_file, cast_dir, cfg
                 # 由 `_settle_video_async` 统一补做（否则会报「未产出」的假 skip）。
                 if _queued:
                     _pending_async.append((seg_id, out_video))
+                    # B：异步最大在途窗口（_inflight_limit>0 才启用；0=现状「全提完再统一 settle」）。
+                    # 本段已提交、已计入在途；达到上限就原地等到任一回调/轮询落盘
+                    # （在途数回落到 < 上限）才放行下一段，避免上百段一次性打爆上游。
+                    # 预算耗尽仍未腾出名额则照常继续提交（退化为全量提交，不丢段、不死等）。
+                    if _inflight_limit > 0:
+                        _inflight_drain(frames_dir.parent, _inflight_limit,
+                                        job_id, _notify)
                     continue
                 # ⑨后加：若 video_grade 开，则对单段再叠加电影质感（_GRADE 三层：eq + vignette + noise）
                 # 前置门：只有视频真正产出 mp4 才叠加质感。上游配额耗尽/队列满时 out_video
@@ -1777,6 +1815,45 @@ def generate_videos_for_board(board_file, frames_dir, script_file, cast_dir, cfg
     except Exception as e:
         steps.append({"name": "⑨视频生成", "status": "error", "stderr": str(e)[:300]})
         _notify()
+
+
+def _inflight_drain(run_dir, limit, job_id=None, _notify=None, budget_s=1800, poll_every=5):
+    """B：异步提交节奏保护。已提交到 limit 段在途时，原地等到任一回调/轮询落盘
+    （在途数 < limit）才放行下一段，避免上百段一次性全塞进网关队列打爆上游。
+
+    只读 img_cb 的「视频」kind 记录在途数（status 非 done/failed），每 poll_every 秒
+    刷一次心跳；任务取消立刻冒泡 _PipelineCancelled；预算耗尽仍未腾出名额则返回
+    False，调用方照常继续提交（退化为现状「全提完再 settle」，不丢段、不死等）。
+    默认 limit=0 时本函数根本不会被调用（零扰动）。返回 True=腾出名额 / False=预算耗尽。
+    """
+    import img_cb as _icb
+    try:
+        total = int(budget_s or 0)
+    except (TypeError, ValueError):
+        total = 1800
+    t0 = time.time()
+    while True:
+        if job_id is not None:
+            _check_cancelled(job_id, "⑨视频·在途窗口")
+        try:
+            _beat_job(job_id)
+        except Exception:
+            pass
+        try:
+            inflight = sum(1 for r in _icb.list_records(run_dir)
+                           if str(r.get("kind") or "") == "视频"
+                           and r.get("status") not in ("done", "failed"))
+        except Exception:
+            inflight = 0
+        if inflight < limit:
+            return True
+        if time.time() - t0 >= total:
+            return False
+        try:
+            _notify()
+        except Exception:
+            pass
+        time.sleep(poll_every)
 
 
 def _extract_tail_frame(frames_dir, seg_id, out_video):

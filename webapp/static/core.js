@@ -155,6 +155,8 @@ function collectRunParams(opts) {
     skip_video_generation: document.getElementById('skipVideo').checked,
     skip_drift_qc: document.getElementById('skipQC').checked,
     video_tail_frame: document.getElementById('videoTailFrame')?.checked ?? false,
+    video_submit_mode: document.getElementById('videoSubmitMode')?.value || 'auto',
+    video_max_inflight: Math.max(0, parseInt(document.getElementById('videoMaxInflight')?.value || '0', 10) || 0),
     video_grade: document.getElementById('videoGrade').checked,
     episode_grade: document.getElementById('episodeGrade').checked,
   };
@@ -198,7 +200,7 @@ function previewScript() {
 // 改了 index.html 后，已打开的页面不必手动 Ctrl+F5：轮询里定期比对 app-build.json，
 // 版本不一致且页面空闲时自动静默重载一次并恢复当前页签。这只在「代码升级」时发生，
 // 与进度更新无关 —— 进度永远是增量 patch，不刷新页面。
-const APP_BUILD = '20261126-5';
+const APP_BUILD = '20261126-7';
 let _lastBuildCheck = 0;
 async function checkAppBuild() {
   if (Date.now() - _lastBuildCheck < 30000) return;   // 30s 节流，不给轮询加负担

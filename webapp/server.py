@@ -320,7 +320,8 @@ _PIPELINE_CFG_KEYS = [
     "default_genre", "default_look",
     "default_resolution", "default_duration_seconds", "skip_scene_props",
     "skip_video_generation", "skip_drift_qc", "force_restage", "video_grade",
-    "episode_grade", "video_first_frame", "video_tail_frame", "character_full_turn_views",
+    "episode_grade", "video_first_frame", "video_tail_frame", "video_submit_mode",
+    "video_max_inflight", "character_full_turn_views",
     "ten_view_refs", "ten_view_mode", "ten_view_direct_priority", "https_proxy",
     # ⑧关键帧的角色参考图来源：classic（默认，face-front/front-full）| tenview（十视图派生的单人参考图）
     "keyframe_ref_source",
@@ -1322,6 +1323,16 @@ DEFAULT_CONFIG = {
     #   qc_passed        严格版：没有 ⑩ 结论就不给首帧
     # 部分模型不支持 image 模式，provider_gen 会自动回落文生视频并打印 warn。
     "video_first_frame": "keyframe",
+    # ⑨ 视频提交模式：auto=现状（网关配了回调走异步推送，否则同步串行）；
+    # sync=强制同步串行（一段出完再提下一段）；async=强制异步提交+等网关推送。
+    # 直连上游（无 8799 回调）恒为同步串行，此值不改变行为。
+    "video_submit_mode": "auto",
+    # ⑨ 视频最大在途段数（仅 video_submit_mode=async 生效）：一次最多在途 N 段
+    # （已提交、未落盘），任一回调/轮询落盘才补提下一段，避免 110 段一次性全塞进
+    # 网关队列把上游打爆。0=不限（现状：主循环全提完再统一 settle）。
+    # 同步/直连本来就一段一段提，此值自动忽略。受网关各组 max_concurrency 闸门约束
+    # （设得比网关并行度大也不会更快，只起「提交节奏保护」作用）。
+    "video_max_inflight": 0,
     # 尾帧续接（P1-5）：开启后段 N 出片成功即抽末帧（frames/<seg>/tail-frame.png），
     # 同场景下一段优先以它作 --ref-image 首帧（比场景图/关键帧更连贯）。
     # 默认 False=完全旧行为；换场景/跨集不链，尾帧缺失自动回落现有首帧逻辑。

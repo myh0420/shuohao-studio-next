@@ -190,6 +190,21 @@
             <div style="font-size:12px;color:var(--text2);margin-left:20px;">开启后段 N 出片成功即抽末帧，同场景的段 N+1 优先以它当首帧（比场景图/关键帧连贯）；换场景不链、抽不出自动回落，默认关闭</div>
           </div>
           <div class="form-group">
+            <label>⑨ 提交模式（网关回调链路）</label>
+            <select class="form-select" id="videoSubmitMode">
+              <option value="auto" selected>自动：配了网关走异步推送，直连上游走同步串行</option>
+              <option value="sync">同步串行：一段出完再提交下一段（尾帧续接生效）</option>
+              <option value="async">多线程异步：按序提交、网关并行出片、等回调落盘（更快，尾帧续接不生效）</option>
+            </select>
+            <div class="form-group" style="margin-top:8px;">
+              <label>⑨ 最大在途段数（异步模式）</label>
+              <input type="number" id="videoMaxInflight" min="0" step="1" value="0"
+                     style="width:100px;padding:6px;border:1px solid var(--border);border-radius:6px;background:var(--bg2);color:var(--text);">
+              <div style="font-size:12px;color:var(--text2);margin-top:4px;">仅异步模式生效：0=不限（一次全提交、最后统一收口）；设为 N 则一次最多在途 N 段，落盘 1 段才补提下一段，避免上百段打爆网关队列。同步/直连忽略</div>
+            </div>
+            <div style="font-size:12px;color:var(--text2);margin-top:4px;">仅影响 8799 网关回调链路；直连上游（未配网关）恒为同步串行。要尾帧续接请选「同步串行」</div>
+          </div>
+          <div class="form-group">
             <label style="display:flex;align-items:center;gap:8px;cursor:pointer;">
               <input type="checkbox" id="videoGrade" checked style="accent-color:var(--accent)">
               ⑨ 单段视频重编码加电影质感（eq/暗角/逐帧颗粒）

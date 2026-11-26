@@ -994,7 +994,8 @@ class Jobs_Mixin:
                    "default_look", "default_resolution", "default_duration_seconds",
                    "skip_scene_props", "skip_video_generation", "skip_drift_qc",
                    "force_restage", "video_grade", "episode_grade",
-                   "video_first_frame", "video_tail_frame",
+                   "video_first_frame", "video_tail_frame", "video_submit_mode",
+                   "video_max_inflight",
                    "qc_regen_rounds", "qc_fail_action",
                    "qc_block_max_fails"]:
             if k in data:
