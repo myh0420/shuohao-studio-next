@@ -386,6 +386,14 @@ def call_api(prompt, ratio, retries=3, ref_path=None, ref_paths=None, size=None,
     # 参考图：支持多张（图生图），过滤掉不存在的路径
     _ref_list = [r for r in (list(ref_paths) if ref_paths else ([ref_path] if ref_path else [])) if r and os.path.exists(r)]
 
+    # 【硬上限】agnes-image-2.5-flash 单次最多 6 张输入图，超了整请求 400
+    # （too many input images: N provided, at most 6 allowed）。参考图链（锚图 + 已出视图）
+    # 叠加时可能超限，这里兜底截尾并明说，避免整张图白等一次超时。
+    _cap = 6 if 'agnes' in str(model_id or '').lower() else 0
+    if _cap and len(_ref_list) > _cap:
+        print(f'      ⚠ 参考图 {len(_ref_list)} 张超过 {model_id} 上限 {_cap}，保留前 {_cap} 张', flush=True)
+        _ref_list = _ref_list[:_cap]
+
     # ComfyUI 走本地工作流：无 key。参考图不再直接丢弃 —— 以前这里把 ref_path
     # 扔掉，身份完全不锁；现在交给公共层判定（未启用 ipadapter 时明确退化）。
     if ref_style == 'comfyui':

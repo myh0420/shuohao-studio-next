@@ -124,6 +124,39 @@ from provider_gen import (build_provider, KeyPool, load_pool_for_profile,
 MODELS_FILE_KF = PROJ_ROOT_KF / "config" / "models.json"
 MODEL = "agnes-image-2.5-flash"
 
+# 【参考图硬上限】agnes-image-2.5-flash 的 /v1/images/generations 一次最多接受 6 张
+# 输入图，超了整请求直接 400：`too many input images: 8 provided, at most 6 allowed`，
+# 且拿不到任何降级图（连「少几张也能画」的机会都没有）。
+# 群戏镜头（审判殿全景之类）分镜会声明 7 个角色，加 1 张场景图就是 8 张 → 整帧必失败。
+# 因此参考图必须按预算截断：场景图恒留，角色按分镜声明顺序取前 N 个（主角通常排第一），
+# 多出来的角色只写进提示词（build_prompt 仍按全量 chars 描述），不再塞参考图。
+MAX_INPUT_REFS = 6
+
+
+def _max_input_refs():
+    """本机可配置的参考图预算（默认 6，对应 agnes-image-2.5-flash 的上限）。
+
+    换到能收更多参考图的上游（如 gpt-image 16 张）时，设
+    SHUOHAO_KEYFRAME_MAX_REFS=16 即可放开，无需改代码。
+    """
+    try:
+        n = int(str(os.environ.get("SHUOHAO_KEYFRAME_MAX_REFS", "")).strip())
+        return n if n > 0 else MAX_INPUT_REFS
+    except Exception:
+        return MAX_INPUT_REFS
+
+
+def _select_ref_chars(chars, has_scene, max_refs=None):
+    """按参考图预算截断角色清单，返回 (注入参考图的角色, 被截掉的角色名)。
+
+    顺序即优先级：cut.characters 的作者顺序（主角通常排第一）+ 文本补人追加在尾部，
+    从尾部截断天然保住主角与分镜明确点到的人。场景图占 1 张额度。
+    不截断的后果不是「画差一点」，而是整帧 400（agnes 单次上限 6 张）。
+    """
+    budget = max(0, (max_refs or _max_input_refs()) - (1 if has_scene else 0))
+    kept = chars if len(chars) <= budget else chars[:budget]
+    return kept, [m["name"] for m in chars[len(kept):]]
+
 SIZE_CN = {"wide": "远景", "medium": "中景", "close": "特写"}
 
 # 景别强制指令：参考图容易把构图拉回全景，必须用文字把景别钉死
@@ -941,6 +974,9 @@ def main():
     # 于是「十视图没出来 → 关键帧裸奔」这条链一路无声。现在按集统计并在结束时汇总上报。
     missing_char_refs = {}   # 角色名 -> 涉及镜数
     missing_scene_refs = {}  # 场景名 -> 涉及镜数
+    # 【参考图被预算截断】角色名 -> 涉及镜数：不是缺资产，而是「有图但塞不下」。
+    # 单独统计，避免和上面的「缺资产」混为一谈（一个要补资产，一个只需知道少喂了几张）。
+    trimmed_char_refs = {}
 
     def _cut_selected(seg_id, ci):
         if not only_cuts:
@@ -1114,7 +1150,18 @@ def main():
                 # 非特写镜头本应带场景参考，但场景图不存在 → 场景不受约束，跨镜头必然不一致
                 missing_scene_refs[scene_name or scene_id] = missing_scene_refs.get(scene_name or scene_id, 0) + 1
             focal_hints = []
-            for m in chars:
+            # 【参考图预算截断】场景图已占 1 张，剩余额度给角色；超出的角色只留在提示词里。
+            # 不截断的后果不是「画差一点」，而是整帧 400 失败（agnes 上限 6 张）。
+            ref_chars, dropped_ref_chars = _select_ref_chars(chars, has_scene)
+            if dropped_ref_chars:
+                for _nm in dropped_ref_chars:
+                    trimmed_char_refs[_nm] = trimmed_char_refs.get(_nm, 0) + 1
+                log("  ⚠ %s 在场角色 %d 个，参考图额度只够注入 %d 个：注入「%s」，"
+                    "「%s」仅靠提示词（否则整帧 400）"
+                    % (key, len(chars), len(ref_chars),
+                       "、".join(m["name"] for m in ref_chars) or "无",
+                       "、".join(dropped_ref_chars)))
+            for m in ref_chars:
                 # 【变量名切勿改成 meta】meta 是 main() 里 load_char_meta() 返回的
                 # 「cid → 角色资产」字典，下一个 cut 还要用；早前写成 `fp, meta = ...`
                 # 会把角色字典覆盖成 pick_char_ref 的 focal 信息，第二张帧立刻
@@ -1195,6 +1242,8 @@ def main():
                     "shot": cut.get("shot"),
                     "bears": cut.get("beats"),
                     "refs": [os.path.relpath(p, args.outdir).replace("\\", "/") for p in ref_imgs],
+                    # 超预算被截掉的在场角色（不在 refs 里，只靠提示词描述）；无截断时不写
+                    **({"refDropped": dropped_ref_chars} if dropped_ref_chars else {}),
                     "file": os.path.basename(out_png),
                     "prompt": prompt,
                     "seconds": cut.get("seconds"),
@@ -1257,6 +1306,21 @@ def main():
             except Exception as e:
                 print("· 清理 _missingRefs 写盘失败：%s" % e, flush=True)
         print("  ✓ 本集参考图完整，无缺参考图告警", flush=True)
+
+    # 【参考图预算截断】与「缺资产」是两回事：这里角色有定妆照，只是塞不进单帧上限。
+    # 单独上报，避免用户误以为要补资产；也避免像 2026-11-25 那样整帧 400 白等。
+    if trimmed_char_refs:
+        _lines = []
+        for _nm, _cnt in sorted(trimmed_char_refs.items(), key=lambda kv: -kv[1]):
+            _lines.append("角色「%s」参考图未注入（%d 镜）" % (_nm, _cnt))
+        print("\n⚠ 参考图预算告警（单帧上限 %d 张）：%d 名角色的参考图被截断"
+              % (_max_input_refs(), len(trimmed_char_refs)), flush=True)
+        for _l in _lines:
+            print("  ⚠ " + _l, flush=True)
+        print("  → 画面仍按提示词画出这些人，但少了参考图约束；"
+              "要更强一致性请减少同框人数，或换支持更多参考图的上游"
+              "（SHUOHAO_KEYFRAME_MAX_REFS）", flush=True)
+        sys.stderr.write("\n[keyframes] 参考图预算截断：%s\n" % "；".join(_lines))
 
 
 if __name__ == "__main__":

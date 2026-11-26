@@ -366,3 +366,89 @@ _sf = Path(board_file).resolve().parent.parent / "staging" / "staging.json"
 ```
 
 **为什么这类错误值得单独记**：它完全绕过了常规自检（语法/导入/单测覆盖不到的懒分支），且 `NameError` 不是 `Exception` 的特殊子类、会被 pipeline 的 `except Exception` 收成 warn，看起来像「步骤失败」而不是「代码有 bug」。**通用兜底：`python -m pyflakes webapp/*.py | grep 'undefined name'`** —— pyflakes 能做作用域分析，这类错误它一定报。已加入 `output/_tests/_undefined_name_guard_test.py`（11 项：全模块 pyflakes 扫描 + `_validate_board` AST 名字引用检查 + monkeypatch 真实调用验证 `--staging` 透传路径）。
+
+### ⑧关键帧群戏镜头全灭：`too many input images: 8 provided, at most 6 allowed`（2026-11-25）
+
+**信号**：⑧关键帧某些集（E05 审判殿全景）整批失败，日志里 `refs=8`／`refs=7`，每个帧都要
+`MediaGateway → Agnes → OpenAI → Ark` 四跳全 400，白等 2-3 分钟；同集其他 `refs≤6` 的镜头正常。
+
+**根因**：agnes-image-2.5-flash 的 `/v1/images/generations` **单次最多 6 张输入图**，超了整请求
+400，拿不到任何降级图。⑧ 的参考图 = `1 张场景图 + cut.characters 里每个角色的定妆图`，
+分镜在群戏镜头里会声明 7 个角色（`平安,如意,玄衡叟,执法长老,高阶修士甲,弟子乙,弟子丙`），
+加场景图就是 8 张 → 整帧必失败。以前没暴露是因为单集角色少，人数一多就撞墙。
+
+**解法（三层，同一条判据）**：
+1. `agnes_keyframes.py::_select_ref_chars(chars, has_scene)` —— 出图前按预算选图：
+   场景图恒占 1 张，角色按 **分镜声明顺序**（主角通常排第一）取前 N 个，超出的角色
+   **只写进提示词**（`build_prompt` 仍按全量 chars 描述，画面照样画出来），不再塞参考图。
+   默认 6，可用 `SHUOHAO_KEYFRAME_MAX_REFS` 放开（换 gpt-image 16 张上游时）。
+2. `provider_gen.py::_cap_refs_for_model()` —— agnes 直连与 media-gateway 两个
+   `generate_with_refs` 都过这道兜底，只对 model 名含 `agnes` 的生效（gpt-image 不被误截）。
+3. `studio_tenview.py::call_api` / `agnes_charrefs_adapter.py` 的视图链同样截尾兜底。
+
+**为什么必须在调用方先选、不能只靠 provider 兜底**：provider 只能截尾，但提示词里的
+「图1 = 场景、图2 = 人物平安…图8 = 弟子丙」编号是按 `ref_notes` 写的；若在 provider 侧
+静默截掉后 3 张，提示词仍宣称有 8 张图 → 图文编号错位，模型会把「图6」当别人。
+所以 `agnes_keyframes` 必须先选图、再按选中的清单生成 notes，provider 只做最后一道防漏。
+
+**验证**：`scripts/selftest_ref_budget.py`（21 项：预算默认/环境变量/截尾保序/不超不改/
+gpt-image 不误伤/三处兜底结构锁）；真实跑 E05-01-c1（7 角色+场景图）→ `refs=6`、55~74s
+出图成功，stderr 明确报「弟子乙、弟子丙 参考图未注入」。
+
+### 视频「网关已经出好了，这边超时断开传不过来」（2026-11-26 起有异步兜底）
+
+**信号**：⑨ 视频段全部或大部 `warn`/`timeout`，`frames/` 里没有 mp4（或只有一个）；但
+8799 的 `/activity` 或网关任务列表里能看到对应任务 `succeeded`、文件已在网关磁盘上；
+报错通常是 `HTTP 重试耗尽: timed out`，单段耗时 4 分钟以上。
+
+**根因**：视频比图片更慢（720P/10s 常 5~15 分钟），同步 HTTP 连接撑不住这么久 ——
+网关把视频做完时我方 `urllib` 早读超时断开了，**连接断了成品就没通道回来**。
+旧实现里「断开 = 失败」，所以网关侧成功、run 侧全灭。
+
+**解法（对齐网关 P11，`EnhancedGatewaysPlus/docs/P11-VIDEO-SYNC-ASYNC.md`）**：⑨ 给
+`provider_gen.py video` 传 `--callback-base/--callback-key/--run-id/--async-dir --async-mode async`；
+请求体带 `task_id`/`sync_callback_url`/`sync_callback_token`/**`delivery:"async"`**
+（**刻意不发 `mode`**，理由见下）+ `wait=1`（只作老网关兼容）。
+网关回 202 时抛 `AsyncSubmitted` → 打印 `⏳ 视频已提交异步生成` 并 **`exit(3)`**，board 记
+`queued`、不跑质感、继续提交下一段；全部提交完后 `board._settle_video_async()` 调
+`img_cb.wait_pending(run_dir, video_async_budget=1800, kinds=("视频",))` 统一收口，
+回调按记录里的 `dest` 直写 `frames/<seg>.mp4`，逐段落盘后补做质感评分。
+
+**必须知道的七件事**：
+1. **退出码 3 = 已提交，不是失败**。`board._step()` 把 `(0, 3)` 都算 ok 并打 `queued`；
+   任何把 3 当失败的调用方都会误杀已提交的段。反之，退 3 的段还没有文件，不能跑质感、不能进合集。
+2. **投递走 `delivery`，不是 `mode`**（P11 §3.1/§3.2）。`delivery=async` → 立即 202、从不等待；
+   `sync` + 预算 → 等不到才 202。我们只在 video 上发 `delivery`，图片仍发 `mode`
+   （图片没有自己的生成模式，P10 里 `mode` 就是投递模式）。
+3. **视频绝不能发 `mode`**。网关 `normalize_video_params()` 里 `mode` 是上游视频模式
+   （`text`/`keyframe`/`reference`），且**只要显式给了 `mode`，该函数就只设 mode、不搬运
+   `image`**。误传 `mode:"async"`：老网关归一成 `text` → **首帧被丢、图生视频静默退化成
+   文生视频**（⑨ 用 QC 通过帧当首帧等于白做）。回归锁死：单测断言 `for_video=True` 无 `mode`，
+   e2e 用真实 CLI 子进程断言 stub 收到的 body 里没有 `mode`。
+4. **POST 超时必须 ≥300s**（P11 §2.4/§7）。`delivery=async` 只是不等出片，**提交阶段**仍要等
+   上游接单：队满时 `queue_full_retry` 3×30s、单次 `submit_timeout_sec=240s`。客户端提前断开
+   **不会**取消网关侧提交，但我们拿不到 `id`、连异步记录都写不出来，只能空等回调。
+   `SHUOHAO_VIDEO_POST_TIMEOUT` 可调（默认 300），实际值被 `--max-wait` 夹住。
+   *实测（2026-11-26 队满）：网关提交阶段自己耗 **214s** 才返回 `upstream congested
+   (budget exhausted)`，全程无 202 —— 旧 `timeout=60` 必然先断、连失败原因都看不到；
+   ⑨ 每段 240s 预算刚好够拿到这次失败。队列空闲时提交是几百毫秒。*
+5. **`task_id` 是 24h 幂等键**（P11 §3.1/§4.3）：同 id + 同参数重提只返回既有任务，
+   **所以提交失败可以安全重试**（我们 `tries=2`，改造前「重试造僵尸任务」的问题已消失）。
+   但**同 id + 改过的参数**会 409 `task_id_conflict` —— 典型场景是「改完分镜在同一个 run 里
+   重跑 ⑨」。`_http` 会自动加 `~rNNNNN` 后缀重提并**按新 id 重签 token**（否则回调 401）。
+6. **回调/兜底的落点要认全**（P11 §5.1/§6）：回调体是 `video.local_path`（优先）/
+   `video.local_url`（同机不同盘）/ `video.file` / `video.url`（上游临时地址，会过期）；
+   默认不内嵌 base64（`inline_video=false`，视频十几 MB）。回调丢了先 `GET /v1/videos/<id>`，
+   **404 再退 `GET /v1/tasks/<我方 task_id>`**（带 `push.state`，终态包在 `result` 里，24h 有效）。
+   解码只有一份：`img_cb._decode_cb_image()`，handler 直接委托，别各写一遍。
+7. **`SHUOHAO_IMG_ASYNC=0`** 一键回退纯同步（图片+视频同时关），排障同步路径用。
+
+**网关侧前提**：`video/video-config.json` 的 `async_callback.enabled` 必须 `true`（当前已开）。
+这个开关**不必重启网关** —— `_async_video_hook()` 每次终态都 `AP.load_cfg(CFG)` 现读，
+不是启动快照（启动时只缓存 store/pusher，且没改过推送参数就无影响）。
+
+**验证**：`scripts/selftest_video_async.py`（46 项：含 `delivery` 字段、POST 超时 300s、
+409 换 id + token 重签、`result` 嵌套、`video.local_url` 下载、`task_url` 兜底）+
+`scripts/selftest_video_async_e2e.py`（18 项：stub 按 P11 202 形状回显 `task_id`/`task_url` +
+主动回调 + 真实 CLI 子进程，断言退出码 3 / <20s 返回 / body 带 `delivery=async` 且无 `mode` /
+回调落盘 / 记录翻 done）。活服务真实回调已验证：200 + `frames/*.mp4` 落盘。

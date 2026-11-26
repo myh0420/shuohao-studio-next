@@ -327,6 +327,12 @@ def main():
     # 参考图：十视图圣经卡、侧面/背面等派生视图必须与已确认的锚点（front-full / face-front）
     # 是同一个人，所以这里把上游传来的参考图一起发给模型。
     ref_images = _build_ref_images(opts.get("refs"))
+    # agnes-image-2.5-flash 单次最多 6 张输入图，超了整请求 400（too many input images）。
+    # 视图链叠加（锚图 + 已出派生视图）可能超限，截尾兜底，别发一个注定失败的请求。
+    if len(ref_images) > 6:
+        sys.stderr.write("参考图 %d 张超过 agnes 上限 6 张，已截断尾部 %d 张\n"
+                         % (len(ref_images), len(ref_images) - 6))
+        ref_images = ref_images[:6]
     if ref_images:
         payload["image"] = ref_images
 

@@ -271,6 +271,22 @@ def async_task_id():
     return "%s@%s" % (_ASYNC_CFG["run_id"], aid)
 
 
+def video_post_timeout():
+    """视频提交的 HTTP 超时（P11 §2.4 / §7：提交阶段会被上游排队拖长，建议 ≥300s）。
+
+    客户端提前断开**不会**取消网关侧提交，但我们会拿不到 `id`、连异步记录都写不出来，
+    结果只能空等回调。所以宁可多等：默认 300s，`SHUOHAO_VIDEO_POST_TIMEOUT` 可调。
+    实际生效值还会被 `_http` 用 `_remaining()`（--max-wait 预算）夹住。
+    """
+    try:
+        n = int(str(os.environ.get("SHUOHAO_VIDEO_POST_TIMEOUT") or "").strip())
+        if n > 0:
+            return n
+    except Exception:
+        pass
+    return 300
+
+
 
 class AsyncSubmitted(Exception):
     """网关回了 202：图还在排队，稍后由网关回调落盘。**不是失败**，
@@ -341,11 +357,16 @@ def async_allowed_for_url(url):
 
     除配置白名单外也放行本机回环端口：网关可能改端口（自测就用临时端口），
     而所有直连上游都是公网域名，不会被这条误伤。
+
+    2026-11-26 起同时覆盖视频：网关 8799 侧「收字段 + 终态推送」已就绪，
+    视频改走「提交即释放、回调落盘」，不再用一条连接死等 5~10 分钟。
+    直连 agnes/openai/ark 视频端点仍被白名单挡在外面（它们不支持回调契约）。
     """
     if not _ASYNC_CFG:
         return False
     u = str(url or "").rstrip("/")
-    if "/images" not in u:   # ComfyUI /prompt、LLM /chat 等绝不能被误判
+    # ComfyUI /prompt、LLM /chat 等绝不能被误判
+    if "/images" not in u and "/videos" not in u:
         return False
     if any(u == b or u.startswith(b + "/") for b in _p10_gateway_bases()):
         return True
@@ -355,8 +376,19 @@ def async_allowed_for_url(url):
         return False
 
 
-def _async_payload_fields():
-    """给图片请求体补上异步契约字段；未启用异步时返回空 dict（payload 一字不改）。"""
+def _async_payload_fields(for_video=False):
+    """给请求体补上异步契约字段；未启用异步时返回空 dict（payload 一字不改）。
+
+    **视频不发 `mode`**：8799 的 `normalize_video_params()` 里 `mode` 是「上游视频模式」
+    （text/keyframe/reference），与 P10 契约里 `mode`（auto/sync/async）**同名不同义**。
+    而且那个函数只要看到显式 `mode` 就走「只设 mode、不搬运 image」的分支 —— 我们
+    `MediaGatewayVideoProvider` 正是为此刻意不传 mode（靠 `image` 在场自动推断）。
+    升级过的网关会先 `strip_fields` 把 mode 剥掉、侥幸不冲突；但网关一旦回滚/未升级，
+    我们注入的 `mode: "async"` 会被归一化成 `text` → **首帧 image 被丢弃、图生视频
+    静默退化成文生视频**（⑨ 用 QC 通过帧当首帧等于白做）。
+    视频网关其实**完全不读** `cb["mode"]`（202 只由 `sync_budget_sec` 决定），
+    所以这个字段对视频零收益、只有风险 —— 直接不发。
+    """
     if not _ASYNC_CFG or _ASYNC_CFG.get("disabled"):
         return {}
     aid = (_ASYNC_ASSET.get("id") or "").strip()
@@ -367,8 +399,15 @@ def _async_payload_fields():
         "task_id": task_id,
         "sync_callback_url": _ASYNC_CFG["callback_base"],
         "sync_callback_token": _async_token(_ASYNC_CFG["key"], task_id),
-        "mode": _ASYNC_CFG.get("mode") or "auto",
     }
+    if not for_video:
+        out["mode"] = _ASYNC_CFG.get("mode") or "auto"
+    else:
+        # P11（网关 docs/P11-VIDEO-SYNC-ASYNC.md §3.1）：视频的投递模式**必须**走
+        # `delivery`（auto/sync/async），`mode` 是生成模式（text/keyframe/reference）。
+        # 老网关不认 delivery 时会忽略它，此时靠下面 payload 里的 `wait=1` 保底快速返回。
+        _d = str(_ASYNC_CFG.get("mode") or "async").strip().lower()
+        out["delivery"] = _d if _d in ("auto", "sync", "async") else "async"
     try:
         mss = int(_ASYNC_CFG.get("max_sync_seconds") or 0)
     except Exception:
@@ -416,6 +455,10 @@ def _async_record_submitted(err):
         "submitted_at": _t.time(),
         "eta_seconds": err.eta,
         "poll_url": err.poll_url,
+        # P11 §6/§7：`/v1/tasks/<task_id>` 按我方 id 索引，网关重启把 vt_xxx 弄丢
+        # （原生 poll_url 404）时还能靠它把成品捞回来，24h 内有效。
+        "task_url": str((err.raw or {}).get("task_url") or ""),
+        "delivery": str((err.raw or {}).get("delivery") or ""),
         "gw_base": getattr(err, "gw_base", "") or "",
         "source": "provider_gen",
     }
@@ -442,11 +485,14 @@ def _http(method, url, payload=None, headers=None, timeout=300, tries=4):
     # 保证「网关没升级 = 退回纯同步」，绝不会因为这次改造把 ③b 弄挂。
     _payload_async = None
     if payload is not None and async_allowed_for_url(url):
-        _extra = _async_payload_fields()
+        # 视频不发 mode：网关侧 mode 是上游模式（text/keyframe/reference），
+        # 注入 "async" 会在网关切 mode 后把 image 丢掉（详见 _async_payload_fields）。
+        _extra = _async_payload_fields(for_video=("/videos" in str(url)))
         if _extra:
             _payload_async = dict(payload)
             _payload_async.update(_extra)
     _async_on = _payload_async is not None
+    _tid_conflicted = False          # 409 只换一次 id，避免无限重提
     # P1：从请求头反推本次请求用的真实上游 key。免 key 网关不带 Authorization →
     # 反推出空串 → 记账全部跳过（「只记直连、经网关不记」，零调用点改动）。
     _key = key_from_headers(headers)
@@ -506,7 +552,30 @@ def _http(method, url, payload=None, headers=None, timeout=300, tries=4):
                 sys.stderr.write("  [warn] 网关对异步字段回 400，已摘除 task_id/sync_callback_url "
                                  "等字段改走纯同步（本次进程不再启用异步兜底）：%s\n" % last[:200])
                 continue
+            # P11 §4.4：409 task_id_conflict = 同一个 task_id 换了参数。最常见场景是
+            # 「改过分镜/提示词后，在**同一个 run** 里重跑 ⑨」——task_id 是
+            # <run_id>@<segment>，没变，但 prompt 变了 → 网关拒绝。
+            # 契约要求「换了输入就换 id」（§7），这里自动加一次性后缀重提；
+            # token 必须按新 id 重签（token = HMAC(key, task_id)），否则回调会被 401。
+            if (e.code == 409 and _async_on and "/videos" in str(url) and _payload_async
+                    and not _tid_conflicted):
+                _tid_conflicted = True
+                _old = str(_payload_async.get("task_id") or "")
+                _new = "%s~r%d" % (_old, int(time.time()) % 100000)
+                _payload_async["task_id"] = _new
+                if _ASYNC_CFG and _ASYNC_CFG.get("key"):
+                    _payload_async["sync_callback_token"] = _async_token(_ASYNC_CFG["key"], _new)
+                sys.stderr.write("  [warn] task_id 冲突（同 run 改过参数），改用 %s 重提\n" % _new)
+                continue
             if e.code in (429, 503):
+                # 【视频异步：队满立刻失败，不在本地空等】
+                # 8799 的 503 是「上游视频队列已满，N 秒后再试」，等待只会在本进程里
+                # 白睡 30~150s × 10 段（正是旧 bug 的另一种形态）。异步模式下没有
+                # 「已提交」可言，直接抛出带 retry_after 的错误，让 ⑨ 快速跳过本段，
+                # 队列腾出空间后由用户/下一轮重跑补上。
+                if _async_on and "/videos" in str(url):
+                    raise RuntimeError("上游视频队列已满（建议 %ss 后重试）：%s"
+                                       % (retry_after or 30, last[:160]))
                 wait = min(15 * (i + 1), 150)
                 # 网关会在 503 里给出精确的 key 冷却剩余（retry_after_sec）。
                 # 服务端已明确说「1s 后再来」时别按 15s 退避下限硬等；
@@ -620,6 +689,25 @@ def _gw_cache_buster_temperature():
 
 
 # ── provider 适配器 ──────────────────────────────────
+# 【入站参考图硬上限】agnes-image-2.5-flash 的 /v1/images/generations 单次最多 6 张
+# 输入图，超了整请求 400（`too many input images: N provided, at most 6 allowed`），
+# 连「少喂几张也能画」的机会都没有。调用方（如 ⑧ 关键帧群戏镜头）可能算出 7-8 张，
+# 这里兜最后一道，保证任何调用路径都不会把「超限」变成整帧失败。
+# 只截尾部、不改顺序；调用方仍应自己按优先级选图，否则提示词里的「图N」编号会对不上。
+MAX_AGNES_INPUT_IMAGES = 6
+
+
+def _cap_refs_for_model(refs, model_id):
+    if not refs or "agnes" not in str(model_id or "").lower():
+        return refs
+    if len(refs) <= MAX_AGNES_INPUT_IMAGES:
+        return refs
+    sys.stderr.write("  [warn] 参考图 %d 张超过 %s 上限 %d 张，已截断尾部 %d 张\n"
+                     % (len(refs), model_id, MAX_AGNES_INPUT_IMAGES,
+                        len(refs) - MAX_AGNES_INPUT_IMAGES))
+    return refs[:MAX_AGNES_INPUT_IMAGES]
+
+
 class ImageProvider:
     """图片生成基类。子类实现 _generate_with_key(prompt, neg, size) -> bytes。"""
     kind = "image"
@@ -668,7 +756,7 @@ class AgnesImageProvider(ImageProvider):
         payload = {"model": self.model_id, "prompt": full, "size": size, "n": 1,
                    "response_format": "b64_json"}
         if refs_b64:
-            payload["extra_body"] = {"image": refs_b64}
+            payload["extra_body"] = {"image": _cap_refs_for_model(refs_b64, self.model_id)}
         key = self.pool.pick()
         headers = {"Authorization": "Bearer " + key, "Content-Type": "application/json"}
         resp = _http("POST", url, payload, headers, timeout=180)
@@ -793,7 +881,8 @@ class MediaGatewayImageProvider(ImageProvider):
         # ⑥ 十视图传的是 "url"，这里索性不传，让网关/上游按默认返回可用 url。
         payload = self._gateway_payload(full, neg, size)
         if refs_b64:
-            payload["image"] = [_gw_ref_uri(r) for r in refs_b64 if r]
+            payload["image"] = [_gw_ref_uri(r)
+                                for r in _cap_refs_for_model(refs_b64, self.model_id) if r]
         headers = {"Content-Type": "application/json"}
         resp = _http("POST", url, payload, headers, timeout=180)
         return _extract_image_bytes(resp, headers)
@@ -1441,14 +1530,49 @@ class MediaGatewayVideoProvider(VideoProvider):
             # 显式传 mode 会走另一分支、反而把 image 丢掉。
             payload["image"] = self.ref_image
         headers = {"Authorization": "Bearer " + key, "Content-Type": "application/json"}
-        # 异步提交（网关立即返回 id）
-        submit = _http("POST", url, payload, headers, timeout=60, tries=3)
+        # 【提交必须快】异步模式下最怕「网关替我们等」：上游队满时 8799 会按
+        # queue_full_retry 每 30s 重试一次（默认 4 次 = 2 分钟+），我方 60s 超时后
+        # 再重试还会**再造一个重复任务**（实测留下 status=processing 的僵尸任务）。
+        # 带上 wait=1 把网关的队满重试压到 1 次：拿不到就立刻回 503，让调用方决定重试。
+        # wait 只被网关内部用作「愿意等多久」的上限，不会透传给上游（normalize 白名单）。
+        _async_on = async_allowed_for_url(url)
+        if _async_on and "wait" not in payload:
+            # 老网关（还不认 delivery）靠这个 1s 预算快速回 202；P11 网关在
+            # delivery=async 时**忽略 wait**（§3.1），所以两种网关下都安全。
+            payload["wait"] = 1
+        # P11 §2.4/§7：提交阶段可能被上游排队拖长（queue_full_retry 3×30s、
+        # submit_timeout_sec 240s），POST 超时必须给足，否则拿不到 id。
+        # 提交失败的重试现在**安全**：网关以 task_id 做 24h 幂等键，同参数重提只会
+        # 返回既有任务（§4.3），不会再像以前那样造出重复任务/僵尸任务。
+        submit = _http("POST", url, payload, headers,
+                       timeout=(video_post_timeout() if _async_on else 300),
+                       tries=(2 if _async_on else 3))
+        # 同步快路：网关已经把成品给了（命中缓存 / 上游同步返回），照旧直接拿字节
+        if isinstance(submit, dict) and (submit.get("local_url") or submit.get("local_path")
+                                         or submit.get("url")):
+            return self._to_bytes(submit, headers)
         vid = (submit or {}).get("id") or (submit or {}).get("video_id") \
               or ((submit or {}).get("data") or [{}])[0].get("id")
         if not vid:
-            # 退化：同步等待模式（一次调用拿最终结果）
-            sync = _http("POST", url + "?wait=600", payload, headers, timeout=600, tries=1)
+            # 退化：同步等待模式（一次调用拿最终结果）。
+            # 必须摘掉上面为「快速失败」加的 wait=1，否则这里只会等 1 秒就拿不到成品。
+            _sync_payload = {k: v for k, v in payload.items() if k != "wait"}
+            sync = _http("POST", url + "?wait=600", _sync_payload, headers, timeout=600, tries=1)
             return self._to_bytes(sync, headers)
+        # 【视频异步】提交已成功，别再用一条连接死等 5~10 分钟。
+        # 旧行为：轮询 100×8s，而调用方预算只给 240s → 进程被杀，网关却还在出，
+        # 成品永远回不来（2026-11-26「视频已生成、这边超时断开」）。
+        # 新行为：登记 dest 后抛 AsyncSubmitted，网关出完 POST 回调直写那个 mp4。
+        # 未启用异步 / 未登记 dest 时 async_task_id() 为空 → 原样走轮询，零行为变化。
+        if async_allowed_for_url(url):
+            _tid = async_task_id()
+            if _tid:
+                # task_id 用网关回显的（409 自动换 id 后与本地拼的不一致时以网关为准）
+                _tid = str((submit or {}).get("task_id") or _tid)
+                # 主兜底用原生 poll_url（顶层字段，形态已验）；`task_url`
+                # （/v1/tasks/<task_id>，按我方 id 索引、带 push.state）由
+                # _async_record_submitted 单独存，网关重启导致 vt_xxx 404 时用它救。
+                raise AsyncSubmitted(_tid, "%s/v1/videos/%s" % (base, vid), 0, submit, base)
         # 轮询直到完成
         final = None
         for _ in range(100):
@@ -1781,21 +1905,52 @@ def main():
                     help="多图对齐参考（逗号分隔路径），用于 H3 h3Prompt 的 <Picture k> 对齐；需 profile.video.ref_field 已配置")
     pv.add_argument("--ref-field", default=None,
                     help="覆盖 profile.video.ref_field：参考图在请求体里的字段名（如 first_frame_image / reference_images）")
+    # 视频异步回调（与图片同一套 P10 契约；不传则纯同步，行为与旧版逐字一致）
+    pv.add_argument("--callback-base", default="",
+                    help="启用异步回调：我方回调地址（http://127.0.0.1:8765/api/image-callback）；"
+                         "不传则提交后原地轮询，payload 不变")
+    pv.add_argument("--callback-key", default="",
+                    help="回调签名密钥（HMAC-SHA256）；也可用环境变量 SHUOHAO_VID_CB_KEY")
+    pv.add_argument("--run-id", default="", help="本任务 run id（拼 task_id 用）")
+    pv.add_argument("--async-dir", default="", help="异步记录落盘目录（默认 <out 上级>/.img-async，与图片共用）")
+    pv.add_argument("--async-mode", default="async", choices=["auto", "sync", "async"],
+                    help="视频默认 async=提交即释放；sync=老行为（原地轮询到出片）")
+    pv.add_argument("--max-sync-seconds", type=int, default=0,
+                    help="覆盖网关同步等待预算（秒）；0=不传，用网关默认")
 
     args = ap.parse_args()
 
-    # 异步兜底：仅在 image 子命令 + 显式给了回调地址 + 有 run id 时启用。
+    # 异步兜底：仅在显式给了回调地址 + 有 run id + 有 key 时启用。
     # 三者缺一律不启用 → _ASYNC_CFG 保持 None → payload/行为与旧版逐字一致。
-    if args.cmd == "image" and (getattr(args, "callback_base", "") or "").strip():
+    # 2026-11-26 起 image / video 共用同一套契约（视频走「提交即释放 + 回调落盘」），
+    # 投递模式按网关 P11 用 `delivery`（图片仍走 `mode`，图片没有自己的生成模式）。
+    _ask_async = args.cmd in ("image", "video") and \
+        bool((getattr(args, "callback_base", "") or "").strip())
+    # 视频 `--async-mode sync` = 要老行为（原地轮询到出片）→ 干脆不启用异步：
+    # 否则照样注入回调字段，202 一来自进程就退 3，调用方反而拿不到成品。
+    if _ask_async and args.cmd == "video" and \
+            (getattr(args, "async_mode", "") or "async") == "sync":
+        sys.stderr.write("  按 --async-mode sync 走纯同步（原样轮询到出片）\n")
+        _ask_async = False
+    if _ask_async:
+        _out_dir = getattr(args, "outdir", "") or os.path.dirname(os.path.abspath(args.out))
         _adir = (getattr(args, "async_dir", "") or "").strip() or \
-            os.path.join(os.path.dirname(os.path.abspath(args.outdir)), ".img-async")
-        if configure_async(args.callback_base, getattr(args, "callback_key", ""),
-                           getattr(args, "run_id", ""), _adir,
-                           getattr(args, "async_mode", "auto"),
+            os.path.join(os.path.dirname(os.path.abspath(_out_dir)), ".img-async")
+        # 视频默认 async（提交就释放）；图片保持 auto（能同步就同步）
+        _amode = getattr(args, "async_mode", None) or ("auto" if args.cmd == "image" else "async")
+        # 视频的回调密钥允许走独立环境变量，避免和图片那套混用
+        _ckey = (getattr(args, "callback_key", "") or "").strip()
+        if not _ckey and args.cmd == "video":
+            _ckey = (os.environ.get("SHUOHAO_VID_CB_KEY") or "").strip()
+        if configure_async(args.callback_base, _ckey,
+                           getattr(args, "run_id", ""), _adir, _amode,
                            getattr(args, "max_sync_seconds", 0)):
             sys.stderr.write("  异步兜底已启用：mode=%s callback=%s run=%s dir=%s\n"
                              % (_ASYNC_CFG["mode"], _ASYNC_CFG["callback_base"],
                                 _ASYNC_CFG["run_id"], _adir))
+            if args.cmd == "video":
+                # 视频必须登记「这一段的成品该落到哪个 mp4」，回调据此直写
+                async_asset(Path(args.out).stem, "视频", os.path.abspath(args.out))
         else:
             sys.stderr.write("  [warn] 异步兜底参数不全（需 callback-base + run-id + key），"
                              "本次走纯同步\n")
@@ -1969,7 +2124,18 @@ def main():
                             sys.stderr.write("  [warn] 多图参考载入选 skipped：%s\n" % str(_e)[:160])
                     return p.generate(prompt, duration, resolution, aspect)
                 return _gen_with_fallback(_call)
-            data = _vid_gen(args.prompt, args.duration, args.resolution, args.aspect)
+            try:
+                data = _vid_gen(args.prompt, args.duration, args.resolution, args.aspect)
+            except AsyncSubmitted as _a:
+                # 已提交 = 不是失败。落一条记录（含 dest），由网关终态回调把 mp4 写进来。
+                # 退出码 3 是与调用方的约定：board 见到 3 就知道「本段在排队」，
+                # 既不算失败（不触发熔断），也不当成功（不急着做质感/合集）。
+                _async_record_submitted(_a)
+                print("⏳ 视频已提交异步生成：task_id=%s%s" % (
+                    _a.task_id, ("，eta≈%ss" % _a.eta) if _a.eta else ""))
+                print("   网关出片后回调直写：%s" % args.out)
+                print("   退出码 3＝已提交（不是失败），调用方请继续提交下一段")
+                sys.exit(3)
             with open(args.out, "wb") as f:
                 f.write(data)
             print("✓ 视频已保存: %s (%d bytes)" % (args.out, len(data)))

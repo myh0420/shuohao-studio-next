@@ -1237,6 +1237,23 @@ def generate_videos_for_board(board_file, frames_dir, script_file, cast_dir, cfg
     if cfg.get("skip_video_generation", False):
         return
 
+    # ⑨ 视频异步（与 ③b/⑧ 同一套 P10 回调）：启用后每段「提交即释放」，网关出完直接
+    # POST 回调写 frames/<seg>.mp4；不再用一条连接死等 5~10 分钟被自己的预算/看门狗切断。
+    # 取不到 key 或 SHUOHAO_IMG_ASYNC=0 时参数为空 → provider_gen 走原来那条轮询路，
+    # payload 与行为逐字不变（本地 ComfyUI / 直连 agnes 等不支持回调的引擎会自然跳过）。
+    _async_args = []
+    try:
+        import img_cb as _img_cb
+        _async_args, _async_dir = _img_cb.cli_args_for(frames_dir.parent)
+        if _async_args:
+            _async_args = list(_async_args) + ["--async-mode", "async"]
+            steps.append({"name": "⑨视频异步", "status": "ok",
+                          "stdout": "已启用回调模式：提交即释放，落盘目录 %s" % _async_dir})
+            _notify()
+    except Exception:
+        _async_args = []
+    _pending_async = []     # [(seg_id, out_mp4)]：已提交、等回调的段
+
     def _step(name, args, out_file=None, timeout=300):
         # ⑨ 视频循环此前完全不查取消标记：任务被标 cancelled 后仍一段接一段出视频，
         # 每段还卡满 300s 超时，能继续烧几小时。启动前 + 运行中都查一次。
@@ -1247,10 +1264,16 @@ def generate_videos_for_board(board_file, frames_dir, script_file, cast_dir, cfg
         try:
             r = run_checked(job_id, args, timeout=timeout,
                             cwd=str(PROJECT_ROOT), env=env)
-            ok = r.returncode == 0
+            # 退出码 3 = 「已提交异步」（provider_gen video 专用约定），不是失败：
+            # 既不能算成功（文件还没来，质感/合集不能跑），也不能触发连续失败熔断。
+            ok = r.returncode in (0, 3)
             steps[-1]["status"] = "ok" if ok else "warn"
+            if r.returncode == 3:
+                steps[-1]["queued"] = True
+                steps[-1]["stdout"] = ((r.stdout or "")
+                                       + "\n（退出码 3：已提交异步，等网关回调落盘）")[:2000]
             steps[-1]["finished_at"] = time.strftime("%Y-%m-%d %H:%M:%S")
-            steps[-1]["stdout"] = (r.stdout or "")[:2000]
+            steps[-1]["stdout"] = steps[-1]["stdout"] or (r.stdout or "")[:2000]
             steps[-1]["stderr"] = (r.stderr or "")[:2000]
             if out_file and r.stdout:
                 Path(out_file).parent.mkdir(parents=True, exist_ok=True)
@@ -1360,6 +1383,39 @@ def generate_videos_for_board(board_file, frames_dir, script_file, cast_dir, cfg
         except Exception:
             allowed = None
 
+    def _grade_one(seg_id, out_video, vstat):
+        """单段电影质感（三层：eq + vignette + noise）。
+
+        从主循环里抽出来是为了**异步段也能补做**：回调落盘时视频早已不在本轮
+        生成窗口内，不抽出来就只能给同步生成的段做质感。
+        前置门：只有 mp4 真的存在且非空才跑 ffmpeg（上游失败/预算耗尽时绝不启动）。
+        """
+        if not cfg.get("video_grade", True):
+            return
+        _p = Path(out_video)
+        if vstat == "ok" and _p.exists() and _p.stat().st_size > 0:
+            vid_path = _p.resolve()
+            _ffmpeg = _find_ffmpeg()
+            if _ffmpeg:
+                # 不用 _step(..., [])：空 argv 交给 run_checked → subprocess 在 Windows
+                # 抛 [WinError 87]，凭空多一条 error step。这里手动插占位再回填状态。
+                _qname = f"⑨质感-{seg_id}"
+                _qstep = {"name": _qname, "status": "running",
+                          "started_at": time.strftime("%Y-%m-%d %H:%M:%S")}
+                steps.append(_qstep)
+                _notify()
+                _qok = _grade_single_clip(_ffmpeg, vid_path, vid_path, steps, _qname, True)
+                _qstep["status"] = "ok" if _qok else "warn"
+                _qstep["finished_at"] = time.strftime("%Y-%m-%d %H:%M:%S")
+                _notify()
+            else:
+                steps.append({"name": f"⑨质感-{seg_id}", "status": "warn",
+                              "stderr": "未找到 ffmpeg，跳过单段重编码"})
+        else:
+            steps.append({"name": f"⑨质感-{seg_id}", "status": "skip",
+                          "stderr": "视频未产出（上游失败/预算耗尽），跳过质感，待修好上游后续跑"})
+            _notify()
+
     try:
         manifest = json.loads(manifest_file.read_text(encoding="utf-8"))
         _consec_fail = 0
@@ -1461,10 +1517,12 @@ def generate_videos_for_board(board_file, frames_dir, script_file, cast_dir, cfg
                                           "--resolution", cfg.get("default_resolution", "720P"),
                                           "--fallback-profiles", vid_fb,
                                           "--max-wait", str(VIDEO_MAX_WAIT),
+                                          *_async_args,
                                           *_ref_args], timeout=VIDEO_SEG_TIMEOUT)
                 # 连续失败熔断：上游配额耗尽 / 队列满时逐段空等只会白烧数小时。
                 # 必须在 ⑨质感 step 插入之前读 steps[-1]，否则读到的是质感步骤。
                 _vstat = steps[-1].get("status")
+                _queued = bool(steps[-1].get("queued"))
                 if _vstat == "ok":
                     _consec_fail = 0
                 else:
@@ -1490,37 +1548,21 @@ def generate_videos_for_board(board_file, frames_dir, script_file, cast_dir, cfg
                         })
                         _notify()
                         break
+                # 已提交异步：文件还在网关队列里，本轮不做质感；收口阶段等回调落盘后
+                # 由 `_settle_video_async` 统一补做（否则会报「未产出」的假 skip）。
+                if _queued:
+                    _pending_async.append((seg_id, out_video))
+                    continue
                 # ⑨后加：若 video_grade 开，则对单段再叠加电影质感（_GRADE 三层：eq + vignette + noise）
                 # 前置门：只有视频真正产出 mp4 才叠加质感。上游配额耗尽/队列满时 out_video
-                # 根本不存在，旧代码无条件跑 ffmpeg 降级阶梯 → 3 条 "No such file" 噪声；
-                # 更糟的是 _step(..., []) 传空命令给 run_checked，Windows 上 subprocess 空
-                # argv 直接抛 [WinError 87]，把「视频没生成」伪装成「质感报错」，误导排查。
+                # 根本不存在，旧代码无条件跑 ffmpeg 降级阶梯 → 3 条 "No such file" 噪声。
                 # 视频失败时只记一条 skip，交由熔断逻辑统一提示，绝不启动 ffmpeg。
-                if cfg.get("video_grade", True):
-                    if _vstat == "ok" and out_video.exists() and out_video.stat().st_size > 0:
-                        vid_path = out_video.resolve()
-                        _ffmpeg = _find_ffmpeg()
-                        if _ffmpeg:
-                            # 不用 _step(..., [])：空 argv 交给 run_checked → subprocess
-                            # 在 Windows 抛 [WinError 87]，凭空多一条 error step。这里手动
-                            # 插一条占位，成功标 ok；失败降级阶梯由 _grade_single_clip 自行
-                            # append warn，再把占位标 warn（不再有空命令异常）。
-                            _qname = f"⑨质感-{seg_id}"
-                            _qstep = {"name": _qname, "status": "running",
-                                      "started_at": time.strftime("%Y-%m-%d %H:%M:%S")}
-                            steps.append(_qstep)
-                            _notify()
-                            _qok = _grade_single_clip(_ffmpeg, vid_path, vid_path, steps, _qname, True)
-                            _qstep["status"] = "ok" if _qok else "warn"
-                            _qstep["finished_at"] = time.strftime("%Y-%m-%d %H:%M:%S")
-                            _notify()
-                        else:
-                            steps.append({"name": f"⑨质感-{seg_id}", "status": "warn",
-                                          "stderr": "未找到 ffmpeg，跳过单段重编码"})
-                    else:
-                        steps.append({"name": f"⑨质感-{seg_id}", "status": "skip",
-                                      "stderr": "视频未产出（上游失败/预算耗尽），跳过质感，待修好上游后续跑"})
-                        _notify()
+                _grade_one(seg_id, out_video, _vstat)
+        # ⑨ 异步收口：所有段都提交完后一次性等回调（不是每段等），
+        # 于是总耗时≈最慢一段，而不是「段数 × 超时」。
+        if _pending_async:
+            _settle_video_async(frames_dir, _pending_async, cfg, steps, _notify,
+                                job_id=job_id, grade_one=_grade_one)
         if _vff_mode != "off":
             steps.append({"name": "⑨首帧模式", "status": "ok",
                           "stdout": (f"video_first_frame={_vff_mode}：{_ff_used} 段使用首帧参考图，"
@@ -1533,6 +1575,110 @@ def generate_videos_for_board(board_file, frames_dir, script_file, cast_dir, cfg
     except Exception as e:
         steps.append({"name": "⑨视频生成", "status": "error", "stderr": str(e)[:300]})
         _notify()
+
+
+def _settle_video_async(frames_dir, pending, cfg, steps, _notify, job_id=None, grade_one=None):
+    """⑨ 视频异步收口：等网关回调把已提交的段写进 frames/<seg>.mp4。
+
+    pending: [(seg_id, out_path)]，返回 (done, left_seg_ids)。
+
+    为什么先提交完再统一等：每段一个子进程、提交只要几秒，真正的耗时在网关出片。
+    旧做法是逐段「请求 + 轮询」，一条连接要挂 5~10 分钟，撞上我方 240s 预算/看门狗
+    就被切断，网关却还在出 —— 成品永远送不回来（2026-11-26 现象）。
+    现在提交完立刻释放连接，等回调或 `img_cb.wait_pending` 的 poll_url 兜底。
+    """
+    try:
+        import img_cb
+    except Exception:
+        return 0, [s for s, _ in pending]
+    if not pending:
+        return 0, []
+    run_dir = Path(frames_dir).parent
+    try:
+        budget = int(cfg.get("video_async_budget") or 1800)
+    except (TypeError, ValueError):
+        budget = 1800
+
+    step = {"name": "⑨视频异步等待", "status": "running",
+            "started_at": time.strftime("%Y-%m-%d %H:%M:%S"),
+            "stdout": "已提交 %d 段，等网关回调落盘（预算 %ds）" % (len(pending), budget)}
+    steps.append(step)
+    try:
+        _notify()
+    except Exception:
+        pass
+
+    def _tick(done, total, left):
+        step["stdout"] = "视频异步：已完成 %d/%d，仍等 %d 段（%s）" % (
+            done, total, len(left), "、".join(sorted(left)[:12]))
+
+    def _stop():
+        # 只抛不返回 True：取消要立刻冒泡成 _PipelineCancelled，
+        # 而不是让 wait_pending 当成「正常结束」继续往下走。
+        if job_id:
+            _check_cancelled(job_id, "⑨视频异步等待")
+        return False
+
+    try:
+        done, left = img_cb.wait_pending(run_dir, budget, on_tick=_tick,
+                                         should_stop=_stop, kinds=("视频",))
+    except _PipelineCancelled:
+        step["status"] = "cancelled"
+        step["finished_at"] = time.strftime("%Y-%m-%d %H:%M:%S")
+        try:
+            _notify()
+        except Exception:
+            pass
+        raise
+    except Exception as e:
+        step["status"] = "warn"
+        step["stderr"] = ("等待回调异常：%s" % str(e)[:200])
+        step["finished_at"] = time.strftime("%Y-%m-%d %H:%M:%S")
+        try:
+            _notify()
+        except Exception:
+            pass
+        return 0, [s for s, _ in pending]
+
+    left_set = set(str(x) for x in (left or []))
+    arrived = 0
+    for seg_id, out in pending:
+        _st = None
+        for s in reversed(steps):
+            if s.get("name") == "⑨视频-%s" % seg_id:
+                _st = s
+                break
+        _p = Path(out)
+        if _p.exists() and _p.stat().st_size > 0:
+            arrived += 1
+            if _st is not None:
+                _st.pop("queued", None)
+                _st["status"] = "ok"
+                _st["stdout"] = ((_st.get("stdout") or "")
+                                 + "\n（已由网关回调落盘：%s）" % _p.name)[:2000]
+            if grade_one:
+                grade_one(seg_id, out, "ok")
+        else:
+            if _st is not None:
+                _st["status"] = "warn"
+                _st["stderr"] = ("预算耗尽仍未回调落盘；网关可能仍在出片，"
+                                 "稍后重跑本步（未落盘的段会重新提交）")[:2000]
+
+    if left_set:
+        step["status"] = "warn"
+        step["stderr"] = ("预算耗尽，仍有 %d 段未落盘：%s\n"
+                          "【怎么处理】网关任务仍在内存里时，重跑本步会再次提交；"
+                          "也可先看 8799 的 /admin/async-tasks 确认状态"
+                          % (len(left_set), "、".join(sorted(left_set)[:20])))
+    else:
+        step["status"] = "ok"
+        step["stdout"] = "视频异步全部落盘（%d 段，经网关回调）" % arrived
+    step["finished_at"] = time.strftime("%Y-%m-%d %H:%M:%S")
+    try:
+        _notify()
+    except Exception:
+        pass
+    return arrived, sorted(left_set)
 
 
 def _wait_keyframe_async(frames_dir, ep, budget_s, steps, _notify, job_id=None):

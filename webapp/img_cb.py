@@ -244,11 +244,32 @@ def env_for(run_dir):
         return {}
 
 
+def _download_media(url, timeout=30):
+    """按 URL 取媒体字节（网关 `/files/<name>` 或上游临时地址）。失败返回 None。"""
+    try:
+        import urllib.request
+        req = urllib.request.Request(str(url), headers={"Accept": "*/*"})
+        with urllib.request.urlopen(req, timeout=timeout) as r:
+            data = r.read()
+        return data or None
+    except Exception:
+        return None
+
+
 def _decode_cb_image(payload):
-    """从网关 GET /v1/tasks 的结果里取图片字节（与回调 body 同一套字段）。"""
+    """从网关结果里取媒体字节（回调 body / GET 任务 / /v1/tasks 三种来源共用）。
+
+    图片：`image_b64` / `images[].b64` / `saved[].local_path`。
+    视频（P11 §5.1）：`{"video": {b64|local_path|file|local_url|url}}`，
+    与 `GET /v1/videos/<id>` 的顶层 `local_path` / `local_url` 一并认。
+    `/v1/tasks/<task_id>` 把终态包在 `result` 里，先拆一层。
+    """
     import base64 as _b64
     if not isinstance(payload, dict):
         return None
+    # P11 §6：/v1/tasks/<task_id> 的形状是 {task_id, push:{...}, result:{...}}
+    if isinstance(payload.get("result"), dict):
+        payload = payload["result"]
     b = payload.get("image_b64")
     if not b:
         imgs = payload.get("images")
@@ -262,16 +283,35 @@ def _decode_cb_image(payload):
             return _b64.b64decode(raw)
         except Exception:
             return None
+    # 视频：回调里的 video 段优先，其次顶层（/v1/videos/<id> 的任务对象）
+    vid = payload.get("video") if isinstance(payload.get("video"), dict) else {}
+    vb = vid.get("b64")
+    if vb:
+        try:
+            return _b64.b64decode(str(vb).strip())
+        except Exception:
+            pass
+    paths = [vid.get("local_path"), vid.get("file"), payload.get("local_path")]
     for lst, key in ((payload.get("saved") or [], "local_path"),
                      (payload.get("images") or [], "local_path")):
         for it in lst:
             if isinstance(it, dict) and it.get(key):
-                try:
-                    p = Path(it[key])
-                    if p.is_file() and p.stat().st_size > 0:
-                        return p.read_bytes()
-                except Exception:
-                    continue
+                paths.append(it[key])
+    for c in paths:
+        try:
+            p = Path(str(c))
+            if p.is_file() and p.stat().st_size > 0:
+                return p.read_bytes()
+        except Exception:
+            continue
+    # 同机不同盘 / 网关清理了 local_path 时的正路：P11 回调给 local_url
+    # （http://127.0.0.1:8799/files/<name>）。`url` 是上游临时地址、会过期，放最后。
+    urls = [vid.get("local_url"), payload.get("local_url"), vid.get("url")]
+    for u in urls:
+        if u and str(u).startswith("http"):
+            data = _download_media(u, timeout=float(os.environ.get("SHUOHAO_IMG_POLL_TIMEOUT") or 20))
+            if data:
+                return data
     return None
 
 
@@ -291,27 +331,56 @@ def _write_atomic(dest, data):
         raise
 
 
-def poll_gateway_once(rec, run_dir):
-    """用记录里的 poll_url 向网关拉一次结果（回调丢失/我方重启时的兜底）。
-
-    契约 §2.5：`GET /v1/tasks/<id>` 保留 24h，返回同一份结果。拉到 succeeded 就
-    就地落盘并翻 done；failed 翻 failed。返回新的记录（或 None 表示没变化）。
-    """
-    poll = str(rec.get("poll_url") or "").strip()
-    base = str(rec.get("gw_base") or "").strip()
-    if not poll:
-        return None
-    url = poll if poll.startswith("http") else (base.rstrip("/") + poll)
-    if not url.startswith("http"):
-        return None
+def _fetch_json(url, timeout=None):
     try:
         import urllib.request
-        timeout = float(os.environ.get("SHUOHAO_IMG_POLL_TIMEOUT") or 20)
+        timeout = float(timeout or os.environ.get("SHUOHAO_IMG_POLL_TIMEOUT") or 20)
         req = urllib.request.Request(url, headers={"Accept": "application/json"})
         with urllib.request.urlopen(req, timeout=timeout) as resp:
-            payload = json.loads(resp.read().decode("utf-8", "replace"))
+            return json.loads(resp.read().decode("utf-8", "replace"))
     except Exception:
         return None
+
+
+def _poll_candidates(rec):
+    """兜底查询的候选 URL（按优先级）。
+
+    1. `poll_url` —— 原生任务视图 `GET /v1/videos/<网关内部 id>`，顶层就有
+       `status` / `local_path` 等字段，形态最稳。
+    2. `task_url` —— P11 的 `GET /v1/tasks/<我方 task_id>`，按**我方 id** 索引，
+       还带 `push.state`。价值在于：网关重启会把内存里的 `vt_xxx` 弄丢（原生视图
+       直接 404），但回调记录落盘 24h，这个视图仍能取到终态（P11 §6 / §7「404 用
+       /v1/tasks/{task_id} 兜底，别直接判失败」）。
+    """
+    base = str(rec.get("gw_base") or "").strip()
+    out = []
+    for key in ("poll_url", "task_url"):
+        v = str(rec.get(key) or "").strip()
+        if not v:
+            continue
+        u = v if v.startswith("http") else (base.rstrip("/") + v)
+        if u.startswith("http") and u not in out:
+            out.append(u)
+    return out
+
+
+def poll_gateway_once(rec, run_dir):
+    """拿记录里的 poll_url / task_url 向网关拉一次结果（回调丢失/我方重启时的兜底）。
+
+    两个视图都在 TTL 24h 内有效；拉到终态就地落盘并翻 done/failed。
+    返回新记录（或 None 表示没变化）。
+    """
+    payload = None
+    for url in _poll_candidates(rec):
+        got = _fetch_json(url)
+        if not isinstance(got, dict):
+            continue
+        # P11 §6：/v1/tasks/<task_id> 把终态包在 result 里
+        if isinstance(got.get("result"), dict):
+            got = got["result"]
+        if str(got.get("status") or "").strip():
+            payload = got
+            break
     if not isinstance(payload, dict):
         return None
     st = str(payload.get("status") or "").lower()

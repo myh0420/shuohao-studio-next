@@ -401,6 +401,70 @@ done
 - `minimax_h3`：设 `MINIMAX_API_KEY`
 - `comfyui_local`：无需 key，ComfyUI 需在界面预加载视频工作流（SVC/AnimateDiff/Wan2.1）
 
+#### 9-1 视频「同步 + 异步」投递（2026-11-26，对齐网关 P11）
+
+视频比图片更极端：一段 720P/10s 常要 5~15 分钟，同步连接撑不住那么久。旧行为是「网关里视频早就出好了（任务 `succeeded`、文件在网关磁盘），我方请求先超时断开 → 成品永远传不回来，board 记 warn，人以为失败」。
+
+网关侧契约见 **`EnhancedGatewaysPlus/docs/P11-VIDEO-SYNC-ASYNC.md`**。它有**三条取结果的通道**：同步（`max_sync_seconds`/`wait`）、回调（`sync_callback_url`）、轮询（`GET /v1/videos/{id}`），由 `delivery` 决定要不要现场等；**给了回调地址就一定推**。我们取「`delivery=async` + 回调 + 轮询兜底」三保险。
+
+| 环节 | 行为 |
+|---|---|
+| 提交 | `POST /v1/videos` 带 `task_id` / `sync_callback_url` / `sync_callback_token` / **`delivery: "async"`**；另带 `wait=1` 只为兼容不认 `delivery` 的老网关（P11 下 `async` 会忽略 `wait`） |
+| 网关同步就给成品 | 回包带 `local_url` / `local_path` / `url` → 当场下载落盘，与旧版一致 |
+| 网关回 202 | 抛 `AsyncSubmitted` → `provider_gen.py` 打印 `⏳ 视频已提交异步生成` 并 **`exit(3)`**；board 记 `queued: true`，**不跑质感、不触发熔断**，继续提交下一段 |
+| 段内拿不到 id | 走一次 `?wait=600` 同步长等（`timeout=600`），仍拿不到才抛错 |
+| 收口 | 全部段提交完后 board 调 `_settle_video_async()` → `img_cb.wait_pending(run_dir, video_async_budget, kinds=("视频",))`，**全部终态或预算耗尽**才往下走 |
+| 回调 | `POST /api/image-callback`（网关 P11 §5），写记录里的 `dest`（`<run>/frames/<seg>.mp4`），记录改 `done/failed` |
+| 回调没到 | 收口期每 20s 用 `poll_url`（`/v1/videos/<id>`）拉一次；**404 或空**则退回 `task_url`（`/v1/tasks/<我方 task_id>`，带 `push.state`，终态包在 `result` 里，24h 有效） |
+| 晚到 | 收口逐段查 mp4 是否落盘 → 回填 `⑨视频-<seg>` 状态、清 `queued`、补做质感评分 |
+
+**① 投递用 `delivery`，绝不能用 `mode`（视频）**：P11 §3.1 明确 `mode` 是**生成模式**（`text`/`keyframe`/`reference`），同步/异步走 `delivery`。而且网关 `normalize_video_params()` 只要看到显式 `mode` 就走「只设 mode、**不搬运 `image`**」的分支 —— `MediaGatewayVideoProvider` 为此刻意不传 `mode`，靠 `image` 在场自动推断 `keyframe`。若误传 `mode:"async"`：老网关会归成 `text` → **首帧被丢弃、图生视频静默退化成文生视频**（⑨ 用 QC 通过帧当首帧等于白做）。所以 `_async_payload_fields(for_video=True)` 只发 `delivery`、不发 `mode`；图片相反（图片没有自己的 `mode` 语义，仍走 `mode`）。
+
+**② POST 超时必须给足（默认 300s，P11 §2.4/§7）**：`delivery=async` 只表示**不等出片**，提交阶段仍要等上游接单 —— 队满时网关按 `queue_full_retry`（3×30s）原地重试，单次提交超时 `submit_timeout_sec=240s`。客户端提前断开**不会**取消网关侧提交，但我们拿不到 `id`、连异步记录都写不出来，结果只能空等回调。`SHUOHAO_VIDEO_POST_TIMEOUT` 可调；实际值还会被 `--max-wait` 预算夹住（⑨ 每段 240s）。
+
+> **实测（2026-11-26，上游队满）**：8799 的**提交阶段自身**耗了 **214s** 才返回失败（`upstream congested (budget exhausted)`），全程没出 202。也就是说旧的 `timeout=60` 必然先断开、连失败原因都拿不到；而 ⑨ 每段 240s 预算刚好够拿到这次失败并进入下一段。上游队列空闲时提交是**几百毫秒**级，300s 只是个上限。
+
+**③ `task_id` 是 24h 幂等键 —— 重试现在安全**：同一 `task_id` + 同一组参数在 24h 内重复提交，网关直接返回既有任务（`202` 重放或 `200` 终态），不重跑上游。所以：
+- 提交失败可以重试（我们 `tries=2`），不会像改造前那样造重复任务/僵尸任务；
+- **改了参数再重跑同一 run 的 ⑨** 会撞 `409 task_id_conflict`（`task_id = <run>@<segment>` 没变、prompt 变了）。`_http` 会自动给 id 加一次性后缀 `~rNNNNN` 重提，并**按新 id 重签 token**（`token = HMAC(key, task_id)`，不重签回调必 401）。契约原话是「换了输入就换 id」（§7）。
+
+**退出码 3 是约定，不是失败**：`provider_gen.py video` 只有在「已成功提交异步」时才退 3。board 的 `_step()` 把 `(0, 3)` 都算 ok 并打 `queued` 标；任何把 3 当失败的调用方都会误杀已提交的段。反过来，退 3 的段**不能**跑质感（还没有文件）、**不能**进合集。
+
+**回调体字段**（P11 §5.1，`inline_video` 默认 `false`，视频不内嵌 base64）：`video.local_path`（同机直读，优先）/ `video.local_url`（`http://127.0.0.1:8799/files/<name>`，同机不同盘时走这个）/ `video.file` / `video.url`（上游临时地址，会过期，最后才试）。回调端实现只有一份 —— `img_cb._decode_cb_image()`，`handlers_image_cb._icb_png_bytes()` 直接委托给它，避免两处漂移。
+
+**参数与配置**：
+
+| 名称 | 位置 | 默认 | 说明 |
+|---|---|---|---|
+| `--async-mode` | CLI | video 默认 **`async`**（image 默认 `auto`） | `sync` = 老行为（**不启用异步**、原地轮询到出片） |
+| `--callback-base` / `--callback-key` | CLI | 空 = 不启用 | board 自动用 `img_cb.cli_args_for(run_dir)` 填 |
+| `--async-dir` | CLI | `<run>/.img-async` | 记录目录，图片视频共用 |
+| `--max-sync-seconds` | CLI | 不传 | 传给网关做同步预算（`delivery=async` 下被忽略） |
+| `SHUOHAO_VIDEO_POST_TIMEOUT` | env | **300** | 提交 POST 超时；仍受 `--max-wait` 夹 |
+| `video_async_budget` | `cfg`/表单 | **1800**（秒） | 收口最长等待；到点未完成按「晚到」处理，不强杀 |
+
+**落盘位置**：`<run>/frames/<seg_id>.mp4`（如 `frames/E01-01.mp4`）。回调兜底也走这条路径，所以即使记录里没 dest 也不会乱写到 `scene-props/`。
+
+**一键回退**：`SHUOHAO_IMG_ASYNC=0` 关闭全部异步（图片+视频），退回纯同步、请求体一字不改。排障同步路径时用这个。
+
+```bash
+# 手动单段补视频（同一套异步参数）
+python scripts/provider_gen.py video --profile media-gateway \
+  --prompt-file prompt.txt --out "$WORK/frames/E01-01.mp4" --duration 10 \
+  --callback-base "http://127.0.0.1:8765/api/image-callback" \
+  --callback-key "<webapp/.jobs/img-callback.key>" \
+  --run-id "$(basename "$WORK")" --async-dir "$WORK/.img-async"
+# 退出码 3 → 已提交，别当失败；成品会由回调写入 frames/E01-01.mp4
+
+# 网关侧自检（P11）
+curl -s --noproxy '*' 127.0.0.1:8799/status              # key 池 / 队满统计
+curl -s --noproxy '*' 127.0.0.1:8799/v1/tasks/<task_id>   # 回调库视图（含 push.state）
+```
+
+**网关侧前提**：`EnhancedGatewaysPlus/video/video-config.json` 的 `async_callback.enabled` 必须为 `true`（2026-11-26 已改）。这个开关**不需要重启网关**：`_async_video_hook()` 在每次任务终态都 `AP.load_cfg(CFG)` **现读**磁盘配置（启动时只缓存 store/pusher，推送参数没改就无影响）。
+
+回归：`python scripts/selftest_video_async.py`（46 项：异步字段只喂本地网关、视频发 `delivery` 不发 `mode`、POST 超时默认 300s、409 自动换 id 且 token 重签、202→`AsyncSubmitted`、同步快路、关闭异步行为不变、回调三态解码、`result` 嵌套、`video.local_url` 下载、`task_url` 兜底、端点落盘/幂等/401、视频缺 dest 兜底路径）+ `python scripts/selftest_video_async_e2e.py`（18 项：stub 网关按 P11 202 形状回显 `task_id`/`task_url` + 主动回调 + 真实 CLI 子进程，断言退出码 3 / <20s 返回 / payload 带 `delivery=async` 且无 `mode` / 回调落盘 / 记录翻 done）。
+
 ### Step 10 — ⑩ 漂移检测（⑧关键帧之后、⑨视频之前）
 
 > **2026-11-09 起前移 + 闭环**：⑩ 只依赖 ⑧ 关键帧与 ⑥ 十视图身份圣经卡，
