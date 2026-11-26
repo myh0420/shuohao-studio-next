@@ -90,6 +90,17 @@ export const PANES = [
     needs: ['--outline', '--art', '--cast'],
   },
   {
+    id: 'staging',
+    skill: 'novel-staging',
+    flag: '--staging',
+    dir: 'staging',
+    label: '站位',
+    labelEn: 'Blocking',
+    hint: '场景走位与机位',
+    hintEn: 'Blocking & shots',
+    needs: [],
+  },
+  {
     id: 'storyboard',
     skill: 'novel-storyboard',
     flag: '--storyboard',

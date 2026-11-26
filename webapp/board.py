@@ -2072,6 +2072,8 @@ def _render_run_reports(output_path, steps=None, tag="⑧报告", env=None, job_
         pane_args += ["--art", str(art_json)]; pane_present = True
     if script_json.exists():
         pane_args += ["--script", str(script_json)]; pane_present = True
+    if staging_json.exists():
+        pane_args += ["--staging", str(staging_json)]; pane_present = True
     if board.exists():
         pane_args += ["--storyboard", str(board)]; pane_present = True
     if pane_present:

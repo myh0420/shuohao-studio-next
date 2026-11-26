@@ -22,7 +22,7 @@ function eq(a, b, msg) { assert.strictEqual(a, b, `${msg} — 期望 ${b}，实�
 
 /* ---------------- 面板定义 ---------------- */
 
-eq(PANES.length, 6, '六段流水线各一个面板（含漂移检测）');
+eq(PANES.length, 7, '七段流水线各一个面板（含漂移检测）');
 eq(PANES[0].id, 'outline', '大纲排第一——顺序照流程图');
 eq(PANES.at(-1).id, 'qc', '漂移检测排最后');
 ok(new Set(PANES.map((p) => p.id)).size === PANES.length, '面板 id 不重复');
