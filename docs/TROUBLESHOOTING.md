@@ -35,7 +35,7 @@
 **看门狗自己绝不能死**（它死了就没人判「线程没了」，任务永远挂 running）。
 排查：`py-spy dump --pid`（`pip install py-spy -i https://pypi.tuna.tsinghua.edu.cn/simple`）
 + 查 `%TEMP%/codebuddy-safe-delete-bulk/<sha256(sessionId)>/state.json` 的分桶计数。
-回归：`python scripts/selftest_safe_delete_guard.py`（15 项）。
+回归：`python tests/webapp/selftest_safe_delete_guard.py`（15 项）。
 
 ### 自测内联拷贝 = 假的失败（2026-11-17）
 **信号**：自测报「合并失败 / 行为不对」，但**手工在同一个模块里跑同样的输入却是对的**。
@@ -44,7 +44,7 @@
 ① 自测一律 `import` 生产实现，**不许拷贝**；② 在自测里加一条断言「被测函数来自生产模块」
 （`fn.__module__ == 'text_utils'`）兜住这种假象；③ 怀疑「生产对、自测错」时，
 先把两者跑在**同一份输入**上对比中间量。
-回归：`python scripts/selftest_rescue_broken_json.py`（27 项，直接测生产实现）。
+回归：`python tests/script/selftest_rescue_broken_json.py`（27 项，直接测生产实现）。
 
 ### 坏 JSON 抢救出来的场次要按 sceneId 合并（2026-11-17）
 **信号**：一集变成 **33 场**；validate 报「每场至少一个动作节拍——纯对白的场是广播剧」×N；
@@ -83,7 +83,7 @@
 正常场一个字不动（幂等）。**坑**：可视词表不能收裸「看」——
 「看不出波澜」里的「看」不是视觉动作，误收会派生假动作；只收明确搭配
 （盯着/凝视/看向/目光/后仰/皱眉…）。
-回归：`python scripts/selftest_script_alerts.py` [10] 组 5 项。
+回归：`python tests/script/selftest_script_alerts.py` [10] 组 5 项。
 
 ---
 
@@ -133,7 +133,7 @@
 2. **202 回包的 `id` 不是我们的 task_id**（网关内部的 `img_xxx`）→ 用它当 task_id 回调会路由不到本 run。必须用我方 `run_id@asset_id` 覆盖。
 3. **mixin 注入只复制 `_h_*`，helper 会 AttributeError** → 连接被切断（客户端只见 `RemoteDisconnected`）。`_icb_*` 也必须注入，且**不能用 `@staticmethod`**（`getattr` 取出来是裸函数，挂上去 self 顶掉第一个实参）。
 4. **网关没升级会 400** → 必须「摘字段同请求重试 + 本进程后续走纯同步」，否则这次改造直接把 ④b 弄挂。
-**验证**：`python scripts/selftest_img_async.py`（95 项：编解码/鉴权/幂等/1.6MB 时延/真实子进程三态/收口/真实 HTTP 往返/dest 直写/poll 兜底/⑥ direct 202+settle+收口分流）。
+**验证**：`python tests/image/selftest_img_async.py`（95 项：编解码/鉴权/幂等/1.6MB 时延/真实子进程三态/收口/真实 HTTP 往返/dest 直写/poll 兜底/⑥ direct 202+settle+收口分流）。
 **关闭开关**：`SHUOHAO_IMG_ASYNC=0`（走纯同步，payload 与旧版一字不差）。
 
 ### ⑥ direct 整卡也走异步：三个只属于 direct 的坑（2026-11-25）
@@ -153,7 +153,7 @@
 3. **`_ASYNC_ASSET` 不能用进程级 dict**。⑥⑧ 都用 `ThreadPoolExecutor`：A 格 `async_asset()` 后被 B 格覆盖，A 收到 202 时记录写成 B 的 dest，回调就会把 A 的图落到 B 文件上。改为 `provider_gen._ThreadLocalAsset`（dict 接口，登记→发请求→收 202→写记录全在同一 worker 线程）。
 4. **直连上游绝不搭载异步字段**。原判断只有 `"/images" in url`，直连 `apihub.agnes-ai.com` / `api.openai.com` / ark 也中招：上游忽略 `task_id/sync_callback_url`、永远不会回调 → 白写 submitted、收口空等满预算。改为 `async_allowed_for_url(url)`：只认 `config/models.json` 里 media-gateway 的 api_base + 本机回环端口；failover 切到直连 provider 时自然退回纯同步。⑧ 经 provider 统一走 `_http`、⑥ composite `call_api`、⑥ direct `_post_raw`、④b `_http` 四处共用。
 
-**验证**：`python scripts/selftest_img_async.py`（95 项，新增 K 并发不串格、L 直连上游组包、换桶 3 桶独立 id）。真机：8798 回 202 → 1.1s 落 submitted；回调 13.7s 到达 → 记录 `source=provider_gen` + dest 正确 → 1.8MB PNG 落 `scene-props/S01.png`；⑧ 修后 7.3s 返回、**只打 1 个 provider**，回调把 1.2MB 写进 `frames/E01-03-c1.png`。关闭开关仍是 `SHUOHAO_IMG_ASYNC=0`。
+**验证**：`python tests/image/selftest_img_async.py`（95 项，新增 K 并发不串格、L 直连上游组包、换桶 3 桶独立 id）。真机：8798 回 202 → 1.1s 落 submitted；回调 13.7s 到达 → 记录 `source=provider_gen` + dest 正确 → 1.8MB PNG 落 `scene-props/S01.png`；⑧ 修后 7.3s 返回、**只打 1 个 provider**，回调把 1.2MB 写进 `frames/E01-03-c1.png`。关闭开关仍是 `SHUOHAO_IMG_ASYNC=0`。
 
 ### 网关把请求静默改路由 = 200 但不是你点的模型（2026-11-24）
 **信号**：`outline-gen-fail-attempt*.txt` 三次**字节数完全相同**、内容停在 JSON 中间；或返回的是「小说续写」而不是大纲。调用日志里 agnes 超时 → unorouter 429 → pollinations 200。
@@ -187,14 +187,14 @@
 **根因**：路由表里 `('regex', ..., '_h_get_job_characters')` 会把 `m` 经 `ctx.m` 传给 handler，但该方法漏写
 `path, qs, data, body, content_type, m = ctx.path, ctx.qs, ctx.data, ctx.body, ctx.content_type, ctx.m`
 就直接用 `m.group(1)` → `NameError` → handler 抛异常、连接断开 → 前端只看到 `Failed to fetch`（不是 500、不是 JSON error，**没有 traceback**）。对照 `_h_get_job_keyframes/scenes/props` 都有这行，唯独 characters 漏了。
-**解法**：补上解包行。`py_compile` 抓不到这类错（变量名合法），用 `scripts/selftest_gallery_handlers.py` 做 AST 静态锁（所有 `_h_get_job_*` 用 `m` 前必须绑定）；别的 handler 照抄同一行。
+**解法**：补上解包行。`py_compile` 抓不到这类错（变量名合法），用 `tests/webapp/selftest_gallery_handlers.py` 做 AST 静态锁（所有 `_h_get_job_*` 用 `m` 前必须绑定）；别的 handler 照抄同一行。
 **生效**：后端 `.py` 改动需**重启 8765**（`webapp/start-webapp.bat`），重启不影响已完成资产。
 
 ### 画廊「重出」点了没反应、网关无记录 = 前端取不到 jid（2026-11-18）
 **信号**：角色画廊能打开、重出按钮也在，但点「重出」毫无反应；网关监控无调用记录，`/api/jobs` 里也没有「单项重出」job —— 说明 **POST 根本没发出**。
 **根因**：`regenAsset` 原先从 `kfGallery/sceneGallery/propGallery` 的 `dataset.jid` + 全局 `currentJobId` 取任务 id，**唯独漏了 `charGallery`**；而 `currentJobId` 只在「提交新任务」时赋值，`showJobDetail` 打开旧/别的任务详情时**不更新**它。于是打开旧任务详情 → 角色画廊 → 重出时 jid 全空 → 前端 `toast` 后直接 `return`，不发请求。
 **解法**：根治——`_regenButton` 渲染时把 `box.dataset.jid` 写进按钮 `data-jid`，`regenAsset` 优先读 `btn.dataset.jid`；`charGallery` 补进兜底链和 `refreshGalleries`（否则重出完成不刷新角色画廊）。**不要让重出依赖全局 currentJobId 或兄弟画廊节点**——按钮自带 jid 才是唯一可靠来源。前端改动 bump 构建号两处即重载，无需重启后端。
-**自测**：`node scripts/selftest_gallery_regen.mjs`（15 项，vm 实调按钮渲染 + 无 currentJobId 场景下的 POST）。
+**自测**：`node tests/webapp/selftest_gallery_regen.mjs`（15 项，vm 实调按钮渲染 + 无 currentJobId 场景下的 POST）。
 
 ### 步进节点一直显示 ✗，明明已经重跑成功 = 历史失败记录污染节点汇总（2026-11-24）
 **信号**：①大纲 有一次「沿用」形态不合格失败（任务记录只剩 1 步 `①大纲(沿用) fail`），之后「重跑本步」/「按新参数重生成」都成功、弹窗步骤列表全是绿勾，**顶部 12 节点里的「① 大纲」仍是红 ✕**；任务列表里那条旧记录也照样显示 `最新: ①大纲(沿用) ✗ 共 1 步`。
@@ -316,7 +316,7 @@ push 成功的**权威凭据是远端 ref 更新行**（`2e4546f..f537d95  main 
 ### 关键帧「重出」点了任务成功但图片不换、网关监控无调用 = 网关响应缓存命中（2026-11-18）
 **信号**：点关键帧「重出」，任务历史里显示 `重出关键帧 E06-03:1 status=ok`、stdout 有 `✓ ... 2s 939327 bytes`，但**网关监控无调用记录、图片像素不变**；进一步发现两个不同镜头的图 md5 完全相同（如 E06-03-c1 与 E06-07-c1 都是 `4c06dbb0...`），耗时恒 2-3 秒、字节数恒定。
 **根因**：三层叠加——①上游分镜里多个镜头的 `frame/shot/camera/characters` 逐字段相同（E06 有 9 组重复 prompt），②`build_prompt` 不含镜头区分信息 → 产出一字不差的 prompt，③本地图片网关（8798 enhanced-gateway）对 openai 请求按 `sha256(model+prompt+temperature+top_p+n+size+...)` 做响应缓存（`core/cache.py::make_key`），命中即 short-circuit 直接返回旧图、不转发上游。`agnes_keyframes.py --force` 原先只跳过「本地文件已存在」检查，**没有绕开网关缓存** → 重出永远命中同一条缓存。注意这与 157 行「前端取不到 jid」是**不同的坑**：那个是 POST 根本没发，这个是 POST 发了、任务也成功了，但网关层短路。
-**解法**：抓「temperature 进缓存 key、但网关组装上游 fwd 时不透传 temperature」（`image-gateway.py` fwd 只带 prompt/n/size/seed/img2img）这个差值——给重出请求加变化的 temperature 即可强制 miss，且不改 agnes 实际收到的出图语义。`agnes_keyframes.py --force` 时设环境量 `SHUOHAO_IMG_CACHE_SALT`（时间戳+uuid），`provider_gen.py::MediaGatewayImageProvider` 读它映射成 (0,1) 的 temperature 注入 payload；不设时零副作用（正常出图继续吃缓存省额度）。只改本项目两文件、子进程现读即生效，不碰网关、不重启。自测 `scripts/selftest_keyframe_regen_cache.py`。**遗留**：正常出图撞 prompt 的 9 组镜头仍会同图（数据层问题，需重跑⑦分镜或上游去重），本次只保证「重出」可靠换图。
+**解法**：抓「temperature 进缓存 key、但网关组装上游 fwd 时不透传 temperature」（`image-gateway.py` fwd 只带 prompt/n/size/seed/img2img）这个差值——给重出请求加变化的 temperature 即可强制 miss，且不改 agnes 实际收到的出图语义。`agnes_keyframes.py --force` 时设环境量 `SHUOHAO_IMG_CACHE_SALT`（时间戳+uuid），`provider_gen.py::MediaGatewayImageProvider` 读它映射成 (0,1) 的 temperature 注入 payload；不设时零副作用（正常出图继续吃缓存省额度）。只改本项目两文件、子进程现读即生效，不碰网关、不重启。自测 `tests/image/selftest_keyframe_regen_cache.py`。**遗留**：正常出图撞 prompt 的 9 组镜头仍会同图（数据层问题，需重跑⑦分镜或上游去重），本次只保证「重出」可靠换图。
 
 ### 「安装目录下有用户项目目录」更新警告
 **信号**：WorkBuddy 升级时提示安装目录下有用户项目目录。
@@ -338,7 +338,7 @@ push 成功的**权威凭据是远端 ref 更新行**（`2e4546f..f537d95  main 
 - `board.py::_video_prompt_kind(_video_profile_family(vid_profile))` 按 provider 族选提示词源：agnes/gateway 用 agnesPrompt（零扰动）、H3 用 h3Prompt、seedance/volc 用 seedance.md。
 - H3 字段**不臆造**：各家聚合网关契约互不兼容，`minimax_h3` 默认 `supports_ref_image=false`；确认了自家端点字段后在 `config/models.json` 的 `profile.video` 写 `"ref_field": "<实际字段>"` 启用。多图用 `--ref-images`，⑨ 在 H3+首帧模式下自动按段内 cut 顺序传全部关键帧。
 
-**验证**：`python scripts/selftest_video_protocol_family.py`（41 项：能力声明 / 族映射 / 告警分支 / Agnes 零扰动）；既有 95 项异步自测与 4 个回归脚本全绿。
+**验证**：`python tests/video/selftest_video_protocol_family.py`（41 项：能力声明 / 族映射 / 告警分支 / Agnes 零扰动）；既有 95 项异步自测与 4 个回归脚本全绿。
 
 **别踩**：`VideoProvider.capability()` 必须是**实例方法**——`ref_field` 是在实例级开启原本不支持的引擎，写成 `@classmethod` 时读不到覆盖，自测里专门锁了这一条。
 
@@ -350,7 +350,7 @@ push 成功的**权威凭据是远端 ref 更新行**（`2e4546f..f537d95  main 
 
 **修法**：
 - `blockingLayout()` 从走位句解析「角色 → [画面位置, 朝向]」，优先级 `blocking` > `frame` 首人 > `POS_CYCLE`；只认屏幕相对词（居左 / 正面 / 相向…），世界方位不臆造换算。合格人工点名仍保留。
-- agnes / seedance / h3 三套视频 prompt 与⑧关键帧提示词，从第 2 镜起统一追加【镜头连续性】：只约束人物**彼此的相对站位/朝向**不变，画面左右/前后/正侧随新机位重排。四处文案由 `selftest_video_staging_continuity.py` 锁定逐字一致。
+- agnes / seedance / h3 三套视频 prompt 与⑧关键帧提示词，从第 2 镜起统一追加【镜头连续性】：只约束人物**彼此的相对站位/朝向**不变，画面左右/前后/正侧随新机位重排。四处文案由 `tests/video/selftest_video_staging_continuity.py` 锁定逐字一致。
 
 **别踩**：不要把连贯约束塞进 `cut.rollCall`——点名段有门禁（`rollCallValid`）且契约是「换机位只改这一段」；追加文字会破坏幂等修复端。关键帧侧必须写在点名段之外的独立行。另：`blocking` 是段级、只描述**开场**站位，多 cut 段不要把它当成每一镜的绝对画面位置。
 
@@ -391,7 +391,7 @@ _sf = Path(board_file).resolve().parent.parent / "staging" / "staging.json"
 静默截掉后 3 张，提示词仍宣称有 8 张图 → 图文编号错位，模型会把「图6」当别人。
 所以 `agnes_keyframes` 必须先选图、再按选中的清单生成 notes，provider 只做最后一道防漏。
 
-**验证**：`scripts/selftest_ref_budget.py`（21 项：预算默认/环境变量/截尾保序/不超不改/
+**验证**：`tests/image/selftest_ref_budget.py`（21 项：预算默认/环境变量/截尾保序/不超不改/
 gpt-image 不误伤/三处兜底结构锁）；真实跑 E05-01-c1（7 角色+场景图）→ `refs=6`、55~74s
 出图成功，stderr 明确报「弟子乙、弟子丙 参考图未注入」。
 
@@ -454,10 +454,10 @@ gpt-image 不误伤/三处兜底结构锁）；真实跑 E05-01-c1（7 角色+�
 这个开关**不必重启网关** —— `_async_video_hook()` 每次终态都 `AP.load_cfg(CFG)` 现读，
 不是启动快照（启动时只缓存 store/pusher，且没改过推送参数就无影响）。
 
-**验证**：`scripts/selftest_video_async.py`（46 项：含 `delivery` 字段、POST 超时 300s、
+**验证**：`tests/video/selftest_video_async.py`（46 项：含 `delivery` 字段、POST 超时 300s、
 409 换 id + token 重签、`result` 嵌套、`video.local_url` 下载、`task_url` 兜底）+
-`scripts/selftest_video_async_e2e.py`（18 项：stub 按 P11 202 形状回显 `task_id`/`task_url` +
+`tests/video/selftest_video_async_e2e.py`（18 项：stub 按 P11 202 形状回显 `task_id`/`task_url` +
 主动回调 + 真实 CLI 子进程，断言退出码 3 / <20s 返回 / body 带 `delivery=async` 且无 `mode` /
-回调落盘 / 记录翻 done）+ `scripts/selftest_video_retry.py`（54 项：调度纯函数、多轮队列模拟、
+回调落盘 / 记录翻 done）+ `tests/video/selftest_video_retry.py`（54 项：调度纯函数、多轮队列模拟、
 失败段不丢、心跳/分片 sleep/取消响应、软上限与「到点停但不丢未试段」、AST 结构锁）。
 活服务真实回调已验证：200 + `frames/*.mp4` 落盘。

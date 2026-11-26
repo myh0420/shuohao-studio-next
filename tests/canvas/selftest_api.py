@@ -2,7 +2,7 @@
 # -*- coding: utf-8 -*-
 """画布只读服务 HTTP 自测：真实 run 列表 / run 数据 / 关键帧静态图 / 越权防护 / 只读性。
 
-用法：python apps/canvas/selftest_api.py
+用法：python tests/canvas/selftest_api.py
 不依赖第三方库；在随机端口起真实服务，用 urllib 打真实 HTTP（绕开系统代理）。
 """
 import sys
@@ -12,7 +12,11 @@ import urllib.request
 from http.server import ThreadingHTTPServer
 from pathlib import Path
 
-sys.path.insert(0, str(Path(__file__).resolve().parent))
+# 统一路径锚点：tests/_paths.py 按标志文件向根，测试挪到更深层级也不会断。
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+from _paths import ROOT  # noqa: E402
+
+sys.path.insert(0, str(ROOT / "apps" / "canvas"))   # 画布服务本体在 apps/canvas
 import server  # noqa: E402
 
 server.CanvasHandler.log_message = lambda *a, **k: None  # 静音访问日志

@@ -15,8 +15,10 @@ import ast
 import re
 from pathlib import Path
 
-HERE = Path(__file__).resolve().parent
-ROOT = HERE.parent
+import sys
+# 统一路径锚点：tests/_paths.py 按标志文件向根，测试挪到更深层级也不会断。
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+from _paths import ROOT, SCRIPTS as HERE, WEBAPP  # noqa: E402
 PIPELINE_PY = ROOT / "webapp" / "pipeline_steps.py"
 WIZARD_JS = ROOT / "webapp" / "static" / "wizard.js"
 

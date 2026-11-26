@@ -31,7 +31,9 @@ import urllib.request
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
-ROOT = Path(__file__).resolve().parent.parent
+# 统一路径锚点：tests/_paths.py 按标志文件向根，测试挪到更深层级也不会断。
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+from _paths import ROOT, SCRIPTS as HERE, WEBAPP  # noqa: E402
 WEBAPP = ROOT / "webapp"
 SCRIPTS = ROOT / "scripts"
 for p in (str(WEBAPP), str(SCRIPTS)):

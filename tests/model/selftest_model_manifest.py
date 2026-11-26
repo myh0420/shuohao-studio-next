@@ -20,8 +20,9 @@ import json
 import sys
 from pathlib import Path
 
-HERE = Path(__file__).resolve().parent
-ROOT = HERE.parent
+# 统一路径锚点：tests/_paths.py 按标志文件向根，测试挪到更深层级也不会断。
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+from _paths import ROOT, SCRIPTS as HERE, WEBAPP  # noqa: E402
 sys.path.insert(0, str(HERE))
 
 import model_manifest as MM  # noqa: E402

@@ -312,7 +312,7 @@ character-refs (角色资产)          novel-storyboard (分镜编排)        ch
 | `character-refs/scripts/selftest.mjs` | ✓ 234 项全部通过 |
 | `novel-storyboard/scripts/selftest.mjs` | ✓ 336 项全部通过 |
 | `character-qc/scripts/selftest.mjs` | ✓ 30 项全部通过 |
-| `apps/canvas/selftest.mjs` | ✓ 10 项全部通过 |
+| `tests/canvas/selftestmjs` | ✓ 10 项全部通过 |
 | 集成端到端（render + --char-refs） | ✓ 19/19 门中 char-refs 门通过，圣经卡 chips 正确渲染 |
 | Phase 4 故障转移接口 + 免 key 引擎 | ✓ `GET /api/models` 返回 `failover` 字段；`POST /api/models/failover` 写入并过滤非法 profile；`get_fallback_chain` 默认/关闭/显式顺序/非法项四种情况仿真通过；`comfyui_local` 主用 + fallback 隔离测试均过 key 池闸门（连本地 8188）；`py_compile` 通过 |
 | Phase 5 看门狗真终止 | ✓ 仿真 `run()` 三场景：正常 step→ok、设 `_cancel` 后新 step→cancelled（不启动子进程）、外部 `terminate` 卡住进程→`run()` 立即中断且后续 step 被拦截为 cancelled；正式 server 重启后任务 `680307e7` 保持 `error` 且 `fallback_enabled:False`（不续跑）；孤立 worker 进程树已 kill、8787 调用断开；`py_compile` 通过 |
@@ -455,6 +455,6 @@ bun x electrobun dev
 **修法（通用，零门限改动、零额度）**：
 - `webapp/board.py::_distribute_beats(B, n, beat_secs=None, dialogue_ceiling=10)` 加可选台词秒数。当且仅当原均分存在「某段台词累计 > ceiling」的超载段时，用 DP 在**固定 n 段**内重划分边界，最小化最大段台词负载（每段至少 1 拍、连号不漏不重叠）。无超载 / 没传 secs / 单句本身就超 ceiling（那是台词真长，交回 line-length 门）时一律维持原均分——最小侵入，实测 18 场只改了那 1 个超载场。
 - 调用点（board.py seed）：`beat_secs` 取每拍 `seconds`（line 拍），与门判据同源。
-- 新自测 `scripts/selftest_dialogue_fit.py`：兼容原均分、无超载不重排、超载消除、单句超 ceiling 放弃、n≥B 边界、真实 E06 数据回归（10.6→无超载、beat17 单独成镜、段数 20 不变）。
+- 新自测 `tests/script/selftest_dialogue_fit.py`：兼容原均分、无超载不重排、超载消除、单句超 ceiling 放弃、n≥B 边界、真实 E06 数据回归（10.6→无超载、beat17 单独成镜、段数 20 不变）。
 
 验证：dialogue_fit 自测全过；novel-storyboard selftest 454 项、站位报告自测全绿；`_assign_seconds` 对新分段复算 dialogue-fit / cut-length 零违规、总秒数 100 对齐；`py_compile`、`diff --check`、脱敏扫描 0 命中。**未改旧 run**（按要求不动历史产物）；board.py 改动需重启 8765 才生效，重跑⑦分镜即按新切分产出。

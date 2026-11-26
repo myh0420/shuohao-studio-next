@@ -14,7 +14,7 @@ import vm from 'node:vm';
 import { fileURLToPath } from 'node:url';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
-const STATIC = path.resolve(__dirname, '..', 'webapp', 'static');
+const STATIC = path.resolve(__dirname, '..', '..', 'webapp', 'static');
 
 // ── 最小 DOM 垫片 ────────────────────────────────────────────────
 const VOID_TAGS = new Set(['br', 'img', 'hr', 'input', 'meta', 'link']);

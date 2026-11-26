@@ -9,10 +9,11 @@ import ast
 import sys
 from pathlib import Path
 
-SERVER = Path(__file__).resolve().parents[1] / "webapp" / "server.py"
+# 统一路径锚点：tests/_paths.py 按标志文件向根，测试挪到更深层级也不会断。
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+from _paths import ROOT, SCRIPTS as HERE, WEBAPP  # noqa: E402
 # handler 已按 P7 拆到 handlers_*.py，只扫 server.py 会「全都不存在」而假红。
 # 扫整个 webapp 目录，既覆盖原位置也覆盖拆分后的位置。
-WEBAPP = SERVER.parent
 GALLERY = (
     "_h_get_job_keyframes",
     "_h_get_job_characters",

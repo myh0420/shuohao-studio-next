@@ -9,7 +9,9 @@ from __future__ import annotations
 import sys
 from pathlib import Path
 
-ROOT = Path(__file__).resolve().parent.parent
+# 统一路径锚点：tests/_paths.py 按标志文件向根，测试挪到更深层级也不会断。
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+from _paths import ROOT, SCRIPTS as HERE, WEBAPP  # noqa: E402
 sys.path.insert(0, str(ROOT / "webapp"))
 
 
@@ -46,14 +48,16 @@ def main():
             n_fail += 1
             print(f"✗ {label}\n  expect={want!r}\n  got   ={got!r}")
 
-    # A. 模板走位句不含名字 —— _build_blocking 本身已是干净模板
-    check("空名 → 无名字模板", _build_blocking([]), '空镜，无人物走位。')
+    # A. 模板走位句：board 段级 blocking **保留真名**（Seedance / roll-call 要用），
+    #    脱敏只发生在「进 h3Prompt 的那一份」（见 C/D）。早期断言曾要求模板直接出
+    #    「人物N」占位，与 D「段级保留真名」自相矛盾且与实现不符，已按现行设计改正。
+    check("空名 → 空镜模板", _build_blocking([]), '空镜，无人物走位。')
     b1 = _build_blocking(["平安"])
-    check("单名 → 无名字（含人物占位）", "人物" in b1 and "平安" not in b1, True)
+    check("单名 → 保留真名（board 段级用）", "平安" in b1, True)
     b2 = _build_blocking(["平安", "如意"])
-    check("双名 → 无名字（含人物占位）", "人物" in b2 and "平安" not in b2 and "如意" not in b2, True)
+    check("双名 → 保留真名 + 左右站位语义", "平安" in b2 and "如意" in b2 and "居左" in b2, True)
     b3 = _build_blocking(["a", "b", "c"])
-    check("三名 → 无名字（含人物占位）", "人物" in b3 and "a" not in b3, True)
+    check("三名 → 保留真名 + 三角站位语义", all(x in b3 for x in "abc") and "三角" in b3, True)
 
     # B. staging 走位句 — 角色名替换为 人物 N
     orig = '玄衡叟居左、平安居右，相向而立，间距约一臂。'

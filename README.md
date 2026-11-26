@@ -26,6 +26,7 @@ Web 概览页的「🧩 运行环境」卡片是同一份数据（`GET /api/syst
 | --- | --- |
 | **[USAGE.md](USAGE.md)** | 完整使用说明：12 步管线、多模型配置中心、Web 控制台全部功能（画廊/兜底守护/重试失败镜头/模型能力/Skill 编辑/六步向导/i18n/桌面版/运行环境预检/Docker）、**config.json 配置开关速查表**、故障排查 |
 | [INTEGRATION.md](INTEGRATION.md) | Phase 1-6 改动清单（历史设计决策 + 近期 bug 修复） |
+| **[tests/README.md](tests/README.md)** | 全部测试的集中地：按流水线步骤分类、一键 `python tests/run_all.py`、新增测试的写法约定 |
 | [docker/README.md](docker/README.md) | Docker 部署（可选。**本机未安装 Docker，纯定义文件**，仅在搬到服务器/NAS 时使用） |
 | [skills/*/SKILL.md](skills/) | 各技能内部文档（novel-outline / characters / art / script / staging / storyboard / character-refs / character-qc / shuohao-report / canvas） |
 | [apps/canvas/README.md](apps/canvas/README.md) | 无限画布（可视化编排）详细文档 |
@@ -48,4 +49,5 @@ Web 概览页的「🧩 运行环境」卡片是同一份数据（`GET /api/syst
 ## 硬性约定
 
 - 产物只写项目内 `output/`；密钥走环境变量或 `webapp/credentials.json`（加密），**不进镜像不进 git**
+- 测试统一放 `tests/<分类>/`（`python tests/run_all.py` 一键全跑）；技能包自带自测留在各技能 `scripts/` 内，由同一入口调用
 - 依赖解析可移植：`FFMPEG_BIN` 环境变量 → `vendor/ffmpeg/` → `ffmpeg-static` → 系统 PATH

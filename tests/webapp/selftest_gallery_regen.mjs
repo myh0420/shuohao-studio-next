@@ -15,7 +15,7 @@ import vm from 'node:vm';
 import { fileURLToPath } from 'node:url';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
-const GALLERY = path.resolve(__dirname, '..', 'webapp', 'static', 'gallery.js');
+const GALLERY = path.resolve(__dirname, '..', '..', 'webapp', 'static', 'gallery.js');
 const src = fs.readFileSync(GALLERY, 'utf8');
 
 let pass = 0, fail = 0;

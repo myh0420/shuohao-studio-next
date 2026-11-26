@@ -240,7 +240,7 @@ python scripts/provider_gen.py image --profile agnes --art "$WORK/art/art.json" 
 SHUOHAO_IMG_ASYNC=0 ...
 ```
 
-回归：`python scripts/selftest_img_async.py`（95 项：task_id/签名/穿越、回调落盘+幂等+1.6MB 时延、鉴权与失败、provider_gen 组包与 202、真实子进程三态（sync / async / strict-400 降级）、真实 HTTP 往返、dest 直写与越权拒绝、poll 兜底、收口等待、③ direct 的 202 与 `--settle`、换桶 3 桶独立 id、并发不串格、直连上游不搭载异步字段）。
+回归：`python tests/image/selftest_img_async.py`（95 项：task_id/签名/穿越、回调落盘+幂等+1.6MB 时延、鉴权与失败、provider_gen 组包与 202、真实子进程三态（sync / async / strict-400 降级）、真实 HTTP 往返、dest 直写与越权拒绝、poll 兜底、收口等待、③ direct 的 202 与 `--settle`、换桶 3 桶独立 id、并发不串格、直连上游不搭载异步字段）。
 
 ### Step 4 — 剧本
 
@@ -465,7 +465,7 @@ done
 - 冷却期间**持续刷心跳**（看门狗 45 分钟无进度会杀任务），步骤里有倒计时与待重试段名；点「停止」几秒内就能中断，不用睡满 20 分钟。
 - 适合 `video_queue_full` / 配额耗尽这类**暂时性**故障：旧策略「连败 5 段熔断、余下段跳过」会在 90 段里白丢 80+ 段，只能手动逐集补跑。
 - 上游真挂了（额度耗尽/key 全失效）时**默认 4 小时后自动停**，不是无限等；要更长就调大上限，要无限就设 0。
-- 回归：`python scripts/selftest_video_retry.py`（54 项：调度纯函数、多轮队列模拟、心跳/分片 sleep/取消、软上限配置与「到点停但不丢未试段」、结构锁）。
+- 回归：`python tests/video/selftest_video_retry.py`（54 项：调度纯函数、多轮队列模拟、心跳/分片 sleep/取消、软上限配置与「到点停但不丢未试段」、结构锁）。
 
 **落盘位置**：`<run>/frames/<seg_id>.mp4`（如 `frames/E01-01.mp4`）。回调兜底也走这条路径，所以即使记录里没 dest 也不会乱写到 `scene-props/`。
 
@@ -487,7 +487,7 @@ curl -s --noproxy '*' 127.0.0.1:8799/v1/tasks/<task_id>   # 回调库视图（�
 
 **网关侧前提**：`EnhancedGatewaysPlus/video/video-config.json` 的 `async_callback.enabled` 必须为 `true`（2026-11-26 已改）。这个开关**不需要重启网关**：`_async_video_hook()` 在每次任务终态都 `AP.load_cfg(CFG)` **现读**磁盘配置（启动时只缓存 store/pusher，推送参数没改就无影响）。
 
-回归：`python scripts/selftest_video_async.py`（46 项：异步字段只喂本地网关、视频发 `delivery` 不发 `mode`、POST 超时默认 300s、409 自动换 id 且 token 重签、202→`AsyncSubmitted`、同步快路、关闭异步行为不变、回调三态解码、`result` 嵌套、`video.local_url` 下载、`task_url` 兜底、端点落盘/幂等/401、视频缺 dest 兜底路径）+ `python scripts/selftest_video_async_e2e.py`（18 项：stub 网关按 P11 202 形状回显 `task_id`/`task_url` + 主动回调 + 真实 CLI 子进程，断言退出码 3 / <20s 返回 / payload 带 `delivery=async` 且无 `mode` / 回调落盘 / 记录翻 done）。
+回归：`python tests/video/selftest_video_async.py`（46 项：异步字段只喂本地网关、视频发 `delivery` 不发 `mode`、POST 超时默认 300s、409 自动换 id 且 token 重签、202→`AsyncSubmitted`、同步快路、关闭异步行为不变、回调三态解码、`result` 嵌套、`video.local_url` 下载、`task_url` 兜底、端点落盘/幂等/401、视频缺 dest 兜底路径）+ `python tests/video/selftest_video_async_e2e.py`（18 项：stub 网关按 P11 202 形状回显 `task_id`/`task_url` + 主动回调 + 真实 CLI 子进程，断言退出码 3 / <20s 返回 / payload 带 `delivery=async` 且无 `mode` / 回调落盘 / 记录翻 done）。
 
 ### Step 10 — ⑩ 漂移检测（⑧关键帧之后、⑨视频之前）
 
@@ -972,7 +972,7 @@ provider，鉴权头、参考图写入位置、响应字段都按声明走。真
 11 处鉴权头构造已统一到基类的 `_auth_headers()`，agnes 仍是 Bearer、fal 仍是 Key、
 媒体网关仍不发头。原 `ref_style` / `note` 字段一字未动，老代码照常读。
 
-回归：`python scripts/selftest_model_manifest.py`（73 项：13 profile 校验、鉴权三态、
+回归：`python tests/model/selftest_model_manifest.py`（73 项：13 profile 校验、鉴权三态、
 参考图截断/拒绝/字段位置、响应归一、工厂注入、配置写错回落、**第 14 模型零代码**、AST 结构锁）。
 
 > **⑩ 视觉模型的能力判定（2026-11-15 实测修订）**：⑩ 发的是「身份圣经卡 + 待检帧」双图 `image_url` vision chat，所以**模型必须真能看图**。早期 `supports_vision = has_llm` 把所有对话 profile 都标成「视觉」，是错的；现在 profile 的 `llm` 段用 `vision: true/false` 显式标注，配置页下拉以 **👁**（已标注）/ **?**（老配置未标注，兼容保留）区分，能力表新增「视觉⑩」列，`get_fallback_chain("vision")` 与 `profile_usable` 会剔除 `vision: false` 的纯文本模型，避免主模型失败时回落到「假视觉」。
@@ -1031,7 +1031,7 @@ provider，鉴权头、参考图写入位置、响应字段都按声明走。真
 
 **H3 参考图不臆造字段**：各聚合网关的 H3 参考图字段互不兼容（`image_urls`+`@Image1` / `refers[]` / `content[].role` / `first_frame_image` 都出现过），本项目直连 `api.minimaxi.com` 没有可确证契约。因此 `MinimaxVideoProvider` 默认声明 `supports_ref_image=false`，⑨ 在 `video_first_frame` 非 `off` 时写一条「⑨首帧参考图(不可用)」告警并**明确按纯文生视频生成**——不再像旧版那样静默吞掉图片。部署方确认了自家端点字段后，在 `config/models.json` 写 `"video": {..., "ref_field": "first_frame_image"}` 即可启用；命令行临时试字段可用 `provider_gen.py video --ref-field <字段名>`。多图对齐用 `--ref-images`（逗号分隔路径，按 h3Prompt 的 `<Picture k>` 顺序），⑨ 在 H3 + 首帧模式下自动传该段全部关键帧。
 
-**Agnes 链路零扰动**：`agnes` / `media-gateway` 的 `agnes-prompt.json` 文件名、内容来源、首帧字段全部保持原样。回归自测 `scripts/selftest_video_protocol_family.py`（41 项）覆盖能力声明、族映射、告警与零扰动分支。
+**Agnes 链路零扰动**：`agnes` / `media-gateway` 的 `agnes-prompt.json` 文件名、内容来源、首帧字段全部保持原样。回归自测 `tests/video/selftest_video_protocol_family.py`（41 项）覆盖能力声明、族映射、告警与零扰动分支。
 
 ##### 协议细节与 2026-11-09 实测结论
 
@@ -1116,6 +1116,7 @@ IP-Adapter 是「事前」锁身份：给扩散模型加一条独立的图像特
 ## 相关文件
 
 - `INTEGRATION.md` — Phase 1-3 改动清单
+- **`tests/`** — 全部测试的集中地（`tests/README.md`）：按流水线步骤分 `pipeline/ script/ stage/ image/ video/ finalize/ model/ webapp/ canvas/`，一键 `python tests/run_all.py`（也跑 skills 自带自测）；新增测试一律放这里，历史一次性脚本仍在 `output/_tests/`（不入库）
 - `skills/*/SKILL.md` — 各技能详细步骤
 - `examples/尘镜归墟/` — 仙侠短剧样板（已走完 outline→cast→board）
 - `apps/canvas/README.md` — 画布详细文档
@@ -1125,8 +1126,8 @@ IP-Adapter 是「事前」锁身份：给扩散模型加一条独立的图像特
   - 访问 http://127.0.0.1:8765
   - **单项资产重出（报告页/详情弹窗画廊）**：任务详情底部有 关键帧/场景/道具/**角色** 画廊，每张图挂「↻ 重出」按钮，只重出这一项、不碰其他。`POST /api/regen-asset`（`output_dir`/`kind`/`id`，可选 `prompt`/`description`/`cascade`/`view`），返回后台任务 id 可查进度
     - **角色改描述（2026-11-18）**：角色「重出」会先弹一个可编辑文本框（预填当前英文描述，按【身份】【面容】【发型】【上身】【下身与鞋】【鞋履细节】等分行）。改完保存 → `description` 随重出提交，后端 `webapp/char_desc.py` 把它**同时写回** `resolvedDescription`（composite 路线读）与 `layers`/`outfits`（direct 路线读）对应字段，两条生成路线都吃到；取消则用原描述直接重出。只认【】后的英文（出图吃英文），中文 `.text` 不动；`hash` 会失效清空（无代码消费）
-    - **修复（Failed to fetch）**：角色画廊加载曾因 `_h_get_job_characters` 漏解包 `ctx.m` 抛 NameError → `Failed to fetch`（`scripts/selftest_gallery_handlers.py` AST 锁）
-    - **修复（点了没反应）**：重出按钮原先取 jid 漏了 `charGallery`、又依赖打开旧任务详情时不会更新的 `currentJobId` → 请求根本没发。现按钮自带 `data-jid`，`regenAsset` 优先读它（`scripts/selftest_gallery_regen.mjs` 25 项）
+    - **修复（Failed to fetch）**：角色画廊加载曾因 `_h_get_job_characters` 漏解包 `ctx.m` 抛 NameError → `Failed to fetch`（`tests/webapp/selftest_gallery_handlers.py` AST 锁）
+    - **修复（点了没反应）**：重出按钮原先取 jid 漏了 `charGallery`、又依赖打开旧任务详情时不会更新的 `currentJobId` → 请求根本没发。现按钮自带 `data-jid`，`regenAsset` 优先读它（`tests/webapp/selftest_gallery_regen.mjs` 25 项）
   - **单集重跑视频（后台任务，2026-11-06 修复）**：任务详情（👁 详情）底部有各集「▶ 第N集」按钮，改完走位占位后只重切（⑦分镜）+ 重出该集（⑨视频）+ 重新合集（⑪），`POST /api/regen-episode`（入参 `output_dir`/`episode`/`parent_jid`），不碰其他集；重切依赖已配置的对话模型
     - **修复①（无反馈 → 后台任务）**：点击不再卡死无反应——改为后台线程执行，HTTP 立即返回任务 id，切镜/出视频/合集步骤实时写入「任务列表 / 详情」可随时查看进度
     - **修复②（每段10秒=1切 → 段内多切）**：`每段时长（秒）` 现在只作「段长」（≤15s），单切（cut）锁定 2–5 秒自动切成多镜（此前误把段长当单切长，导致「每段10秒=1切」且质量门报「每个分镜 2–5 秒——E01-01#1 10 秒」）
@@ -1233,7 +1234,7 @@ assert server.init_runtime(jobs_dir=<临时目录>) is True
 - 覆盖两条链：④b/③/⑧/⑨ 图片视频走 `provider_gen._http()` 唯一出口（按 url 分 kind），①②④⑦ 的 LLM 走 `llm._llm_chat()`（kind=llm）。多任务并发时 LLM 侧 run 目录取线程本地上下文（不写进程级 env，避免串 run），子进程侧用 env `SHUOHAO_USAGE_STATE`。
 - 零副作用：上游响应缺 usage 就不记（不臆造数字）；账本读写/路径异常一律静默吞，绝不影响出图或 LLM；未注入账本路径时 CLI 直跑行为逐字不变。
 - 抽取兼容 OpenAI `usage.prompt_tokens/completion_tokens/total_tokens`、agnes `input_tokens/output_tokens`、顶层 `total_tokens` 与 `meta.usage`；total 缺失时由输入+输出求和补齐；布尔/负数/垃圾串一律不认。
-- 自测：`python scripts/selftest_usage.py`（43 项，含并发不丢行、老库补列、两链接线 AST 锁）。手动查账本：`python scripts/usage_ledger.py --state <run>/.usage.jsonl --json`。
+- 自测：`python tests/model/selftest_usage.py`（43 项，含并发不丢行、老库补列、两链接线 AST 锁）。手动查账本：`python scripts/usage_ledger.py --state <run>/.usage.jsonl --json`。
 
 ### 模型能力一览（配置页）
 
@@ -1380,7 +1381,7 @@ webapp\start-desktop.bat      # 首次会自动 npm install electron（npmmirror
 >   - **⑧ 坏 JSON 抢救：整集不再退化成 4 拍骨架（2026-11-17 深夜）**：LLM 返回的 JSON **整体语法坏掉**（少一个逗号 / 字符串里有未转义引号 / 中间截断）时，`_repair_json` 的围栏、注释、尾逗号、全角、尾部补齐全都救不回 → 整集判「JSON 不可用」→ 退化成 4 拍骨架（估 10s，目标 90s，**欠 66.5 秒**），时长门必然红。实测《门没锁》第 8 集**连续 5 次**（主轮 3 + 抢救轮 2）都栽在这。
 >     - 解法①：`text_utils.rescue_scenes_from_broken_json()`——坏文本里往往**嵌着几个完整可解析的场次**（只差最外层一点东西），逐个定位 `{"sceneId"` 起点、按括号配对截出候选、单独解析，能救的救回来；`_gen_one` 在整体解析失败时走这条兜底，救回来的场次照常进剧本。**整份丢弃太浪费。**
 >     - 解法②：**裁剪端同一个病**——裁剪 JSON 解析失败时以前直接 `return False` → 整轮空转 → 报「没有可删的节拍」，超时长永远修不掉。现改为**不放弃**：走已有的确定性回退（本地自己按「离钩子最远、离末拍最远」倒序挑可删动作拍），并在返回值里注明「已改用本地确定性回退」。
->     - 回归：新增 `scripts/selftest_rescue_broken_json.py`（12 项）+ `selftest_script_alerts.py` 的 [7] 组（端到端：LLM 永远返回坏 JSON → 流水线产出 2 个场次而非 4 拍骨架）。
+>     - 回归：新增 `tests/script/selftest_rescue_broken_json.py`（12 项）+ `selftest_script_alerts.py` 的 [7] 组（端到端：LLM 永远返回坏 JSON → 流水线产出 2 个场次而非 4 拍骨架）。
 >   - **⑨ 抢救器的「同名场次合并」（2026-11-17 深夜续）**：抢救器上线后暴露新问题——坏 JSON 里同一场常被切成好几段（`{"sceneId":"S01",…}` 出现十几次），直接当独立场次会让**一集变成 33 场**（实测《门没锁》第 5 集），下游美术锚点、时长估时全乱；其中 9 个碎片场只有台词没有动作 → validate 报「每场至少一个动作节拍——纯对白的场是广播剧」×9。
 >     - 解法：`text_utils._merge_same_scene()`——**按 sceneId 合并**，flow 顺次拼接、场景级字段取第一个非空值、完全相同的 flow 只留一次（去重键必须含 flow **内容**，只看拍数会把内容不同的两段误判成重复而丢掉）。合并后第 5 集 = `S03 + S01` 两场，**与大纲指定的 `sceneIds: ['S03','S01']` 完全吻合**；第 9 集合并后 = `S06` 一场（大纲也只给一场）。
 >     - 去重键踩坑（改过一次）：用 `(sceneId, len(flow))` 会把「拍数相同、内容不同」的两段当重复丢掉；必须用 `(sceneId, flow 的 JSON 序列化)`。
@@ -1398,11 +1399,11 @@ webapp\start-desktop.bat      # 首次会自动 npm install electron（npmmirror
 >     - **集级字段补全**（`_clean_episode`）：LLM 返回的 JSON 可能**少了 `hook` / `cliff` / `beatsClaimed`**（实测《门没锁》第 3 集）→ validate 报「缺 beatsClaimed」+「开场钩子与结尾悬念都落在纸面」。现一律从**大纲**补齐——大纲是这集的唯一真相源（钩子/悬念本来就写在那里）；`hookBeat` 缺失兜底 `[1,1]`。坏 JSON 抢救出来的集同样受益（抢救时只带了 `scenes`）。
 >     - **台词拍漏填说话人**（`_fix_script_gates`）：模型偶尔写出 `{"speaker": null, "line": …}` → validate 报「有台词缺 speaker」+「null 不在本场人物里」。现确定性补：① 同场**上一句有说话人的台词拍**（且中间的动作描述里没出现别的角色名）→ 按它推定；② 本场只有一个角色 → 该角色；③ 都推不出 → 标画外音 `VO`（不猜具体是谁）。猜错的代价是 TTS 用错音色，所以宁可落到 VO 也不硬安给人。
 >     - **相邻完全重复的拍只留一个**（`_clean_episode`）：模型偶尔把同一拍连写两遍（实测第 3 集「屏幕特写：…」+「备注写的这几个字」连着出现两遍）→ 估时虚高、画面重复。现只删「与前一拍 JSON 序列化后完全一致」的，不改任何内容。
->     - 自测：`scripts/selftest_script_alerts.py` 新增 [8] 组（集级字段补全 + 重复拍去重）与 [9] 组（说话人三条推定路径）。
+>     - 自测：`tests/script/selftest_script_alerts.py` 新增 [8] 组（集级字段补全 + 重复拍去重）与 [9] 组（说话人三条推定路径）。
 >   - **⑥ 流水线单步异常不再静默杀死整条任务（2026-11-17）**：`webapp/pipeline.py` 的步骤循环加了 `try/except` 兜底——任一步抛异常，记一条带完整堆栈的 failed 步骤 + 继续往下跑，让用户能看见「哪一步失败、为什么」，而不是只看到「任务线程已退出但没有写入结果」。
 >   - **③/④ `refs-scenes` 光照对账门**：以前某场景首次美术填充失败（`image.prompt` 没写上）时，④b′ 复修补会二次重填该场景，把 ④ 补登的剧本光照 state **整体覆盖**掉 → ⑧ 报告重新报「光照没在美术设定里登记」。现 `_fill_art_scenes` 写 lighting 改为**按 state 去重合并、保留已有补登项**，④a 首次填充（无已有项）行为不变。
 >   - **① `refs` 引用完整门**：以前大纲 LLM 偶发「定义了场景却没排进任何一集」→ 报「场景 Sxx 从未被用到」、③ 还白出一张废场景图。现 `_generate_outline_agnes` 生成后**确定性移除零引用场景**（保底留 ≥1 个，不碰只出现 1 次的场景），并在 prompt 里要求「每个场景至少被一集引用、只以视频/照片出现的不列进 scenes」。**用户上传的大纲不走此逻辑，绝不替用户删创作内容。**
->   - **⑬ 纯对白场补动作拍（has-action 门的确定性修复端，2026-11-17 夜）**：抢救器从坏 JSON 抠场次时可能抠出「全是台词零动作」的场（实测《门没锁》第 8 集 S05 咖啡杯对话 5 句台词无动作）→ validate 报「纯对白场是广播剧」，而门只诊断、没有修复端。现 `ensure_scene_action()` 在**两处**调用——`_clean_episode`（生成时）+ `_fix_script_gates`（校验前兜底：fix-lines/裁剪/补拍/fix-gates 都可能中途删掉某场唯一的动作拍，只在生成时补一次不够）。**只在该场门会红时**（flow 非空且无任何动作拍）补一个最小动作拍——① 优先从该场台词已有的**可视 delivery**（盯着…/微微后仰…）派生（表演提示本就是画面信息，不算臆造）；② 无可视 delivery → 用本场第一个角色 + 通用画面「{角色}看着对方，继续说」兜底（任何对白场都成立，动作拍没有 TTS 音色问题，只是给美术一个画面锚点）。正常场一个字不动（幂等）。**注意**：可视 delivery 词表**不收裸「看」**——「看不出波澜」「看情况」里的「看」不是视觉动作，误收会派生出假动作；只收「盯着/凝视/看向/目光/后仰/皱眉…」这些明确搭配。回归：`scripts/selftest_script_alerts.py` [10] 组 5 项。
+>   - **⑬ 纯对白场补动作拍（has-action 门的确定性修复端，2026-11-17 夜）**：抢救器从坏 JSON 抠场次时可能抠出「全是台词零动作」的场（实测《门没锁》第 8 集 S05 咖啡杯对话 5 句台词无动作）→ validate 报「纯对白场是广播剧」，而门只诊断、没有修复端。现 `ensure_scene_action()` 在**两处**调用——`_clean_episode`（生成时）+ `_fix_script_gates`（校验前兜底：fix-lines/裁剪/补拍/fix-gates 都可能中途删掉某场唯一的动作拍，只在生成时补一次不够）。**只在该场门会红时**（flow 非空且无任何动作拍）补一个最小动作拍——① 优先从该场台词已有的**可视 delivery**（盯着…/微微后仰…）派生（表演提示本就是画面信息，不算臆造）；② 无可视 delivery → 用本场第一个角色 + 通用画面「{角色}看着对方，继续说」兜底（任何对白场都成立，动作拍没有 TTS 音色问题，只是给美术一个画面锚点）。正常场一个字不动（幂等）。**注意**：可视 delivery 词表**不收裸「看」**——「看不出波澜」「看情况」里的「看」不是视觉动作，误收会派生出假动作；只收「盯着/凝视/看向/目光/后仰/皱眉…」这些明确搭配。回归：`tests/script/selftest_script_alerts.py` [10] 组 5 项。
 >   - 生效：前两项是 `webapp/creative.py`，**需重启 8765**；④ `action-prose` 是 skill `.mjs` 子进程现读、立即生效。
 > - **填充期间顶栏不再误报「启动中…」**：④/②/③ 的 LLM 填充调用前会先把对应 step 标记为"运行中"，结束后翻 ok/warn，UI 顶栏会显示"正在执行：⑤剧本(LLM填充)"等。
 > - **重启桌面才能真正换代码**：关窗时新逻辑会清理复用来的 8765 进程，重开即拉全新 server.py（含上述修复）。
@@ -1542,7 +1543,7 @@ docker compose exec studio python scripts/runtime_deps.py check   # 进容器先
 - 容器里同时写标准 `comment` 键与 `AIGC` 自定义键，值相同、语义上是同一条标识；`AIGC` 自定义键依赖 `movflags +use_metadata_tags`，任何 MP4 解析器都能读到 `comment`。
 - 校验：`ffprobe -v error -show_entries format_tags -of json final/E01_final.mp4`。
 - 关闭：`config.json` 设 `skip_aigc_label: true`（或 CLI `--no-aigc-label`）；带标识的 ffmpeg 失败会自动去掉标识重试，**成片优先、零副作用**。
-- 注意：显式标识（画面角落「AI 生成」字）不在本功能范围；本项只做元数据隐式标识。自测 `python scripts/selftest_aigc.py`（真实出片 + ffprobe 读回，26 项）。
+- 注意：显式标识（画面角落「AI 生成」字）不在本功能范围；本项只做元数据隐式标识。自测 `python tests/finalize/selftest_aigc.py`（真实出片 + ffprobe 读回，26 项）。
 
 **并发（多线程）设置（配置页「⚙️ 并发设置 · 多线程数量」卡片 / config.json，2026-11-11）**
 
@@ -1782,7 +1783,7 @@ docker compose exec studio python scripts/runtime_deps.py check   # 进容器先
 - **三套视频 prompt 同步加连贯约束**：`convert-to-agnes.py`（agnesPrompt 源 markdown）、`novel-storyboard.mjs::seedancePrompt`、`board.py::_build_h3_zh` 都在同段**第 2 镜起**注入一行【镜头连续性】——只约束「人物彼此的相对方位、面向与空间位置不变」，画面左右/前后/正侧随新机位重排，不与「换机位只改点名段」冲突。四处常量逐字一致，由 `selftest_video_staging_continuity.py` 锁定。
 - **H3 首次读 blocking**：此前 `_build_h3_zh` 完全不消费 blocking，多图对齐只有切点秒数、没有站位文字约束；现在把段走位句并入 H3 提示词的【人物关系与构图逻辑】。
 - **⑧ 关键帧同样加独立连贯行**：写在【出场点名】段之外的独立一行，点名段逐字不变、门禁不受影响。
-- 回归：`python scripts/selftest_video_staging_continuity.py`（29 项）+ `node skills/novel-storyboard/scripts/selftest.mjs`（454 项）。旧 run 的已有点名与已生成 prompt 不追溯修改；重跑 ⑦/⑧ 才应用新文案。
+- 回归：`python tests/video/selftest_video_staging_continuity.py`（29 项）+ `node skills/novel-storyboard/scripts/selftest.mjs`（454 项）。旧 run 的已有点名与已生成 prompt 不追溯修改；重跑 ⑦/⑧ 才应用新文案。
 
 #### 抽卡预算与诊断信号
 

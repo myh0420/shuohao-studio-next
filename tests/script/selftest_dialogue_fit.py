@@ -11,7 +11,9 @@ dialogue_ceiling=10 → dialogue-fit 门失败，而该场 31 拍只用了 20 �
 import sys
 from pathlib import Path
 
-ROOT = Path(__file__).resolve().parents[1]
+# 统一路径锚点：tests/_paths.py 按标志文件向根，测试挪到更深层级也不会断。
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+from _paths import ROOT, SCRIPTS as HERE, WEBAPP  # noqa: E402
 sys.path.insert(0, str(ROOT / "webapp"))
 from board import _distribute_beats  # noqa: E402
 

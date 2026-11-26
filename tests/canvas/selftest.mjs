@@ -1,6 +1,7 @@
 // canvas-core 单测：纯逻辑（坐标变换 / 命中测试 / 图构建）
+// 被侧模块仍在 apps/canvas/src/，故用相对路径回指（测试已集中到 tests/）。
 import assert from 'node:assert';
-import { worldToScreen, screenToWorld, hitTestNode, buildGraphFromStoryboard } from './src/canvas-core.js';
+import { worldToScreen, screenToWorld, hitTestNode, buildGraphFromStoryboard } from '../../apps/canvas/src/canvas-core.js';
 
 let passed = 0;
 const ok = (c, m) => { assert.ok(c, m); passed++; };

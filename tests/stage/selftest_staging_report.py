@@ -12,7 +12,10 @@ import ast
 import re
 from pathlib import Path
 
-ROOT = Path(__file__).resolve().parents[1]
+import sys
+# 统一路径锚点：tests/_paths.py 按标志文件向根，测试挪到更深层级也不会断。
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+from _paths import ROOT, SCRIPTS as HERE, WEBAPP  # noqa: E402
 SERVER = ROOT / "webapp" / "server.py"
 PIPELINE = ROOT / "webapp" / "pipeline_steps.py"
 STAGING = ROOT / "skills" / "novel-staging" / "scripts" / "novel-staging.mjs"
