@@ -2019,6 +2019,7 @@ def _render_run_reports(output_path, steps=None, tag="⑧报告", env=None, job_
     outline_json = output_path / "outline" / "outline.json"
     cast_dir = output_path / "cast"
     frames = output_path / "frames"
+    episodes_json = frames / "episodes.json"
     jobs = []
     # 注意：各「独立报告」渲染器把 HTML 输出到 stdout，需要本函数写盘（write_stdout=True）；
     # 而 shuohao-report 的 report.mjs 自己把汇总 HTML 写到 --out 文件、stdout 仅打印进度日志，
@@ -2076,6 +2077,8 @@ def _render_run_reports(output_path, steps=None, tag="⑧报告", env=None, job_
         pane_args += ["--staging", str(staging_json)]; pane_present = True
     if board.exists():
         pane_args += ["--storyboard", str(board)]; pane_present = True
+    if episodes_json.exists():
+        pane_args += ["--video", str(episodes_json)]; pane_present = True
     if pane_present:
         jobs.append((pane_args, output_path / "report.html", False))
     env = env or os.environ.copy()

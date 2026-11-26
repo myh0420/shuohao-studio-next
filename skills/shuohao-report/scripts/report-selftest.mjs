@@ -22,9 +22,10 @@ function eq(a, b, msg) { assert.strictEqual(a, b, `${msg} — 期望 ${b}，实�
 
 /* ---------------- 面板定义 ---------------- */
 
-eq(PANES.length, 7, '七段流水线各一个面板（含漂移检测）');
+eq(PANES.length, 8, '八段流水线各一个面板（含漂移检测 + 合集视频）');
 eq(PANES[0].id, 'outline', '大纲排第一——顺序照流程图');
-eq(PANES.at(-1).id, 'qc', '漂移检测排最后');
+eq(PANES.at(-1).id, 'video', '合集视频排最后');
+ok(PANES.find((p) => p.id === 'video').isVideo, '视频面板标记 isVideo（走 buildVideoPane，不跑 render）');
 ok(new Set(PANES.map((p) => p.id)).size === PANES.length, '面板 id 不重复');
 ok(new Set(PANES.map((p) => p.flag)).size === PANES.length, '参数名不重复');
 ok(PANES.find((p) => p.id === 'storyboard').needs.includes('--script'), '分镜声明了它对剧本的硬依赖');

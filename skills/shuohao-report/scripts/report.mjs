@@ -123,6 +123,18 @@ export const PANES = [
     needs: [],
     isQC: true,
   },
+  {
+    id: 'video',
+    skill: 'episodes',
+    flag: '--video',
+    dir: 'frames',
+    label: '合集视频',
+    labelEn: 'Compilation',
+    hint: '分集合片与缺失片段',
+    hintEn: 'Episodes & missing clips',
+    needs: [],
+    isVideo: true,
+  },
 ];
 
 /* ------------------------------------------------------------------ */
@@ -661,12 +673,13 @@ const USAGE = `report.mjs —— 把 novel 系列各 skill 的报告合成一张
   --script <f>
   --storyboard <f>
   --qc <f>           漂移检测结果（character-qc scan 产出的 results.json），不跑 render
+  --video <f>        合集视频清单（⑪ 合集产出的 frames/episodes.json），出「合集视频」面板，不跑 render
   --out <f>          输出路径，默认 report.html
   --lang zh|en       外壳与各报告的界面语言，默认 zh
   --title <s>        左上角标题，默认取第一份 json 的 source
 
-  **给了哪几段就出哪几个面板**——只有角色就只有一个面板，五段齐全就是五个，
-  有 frames/qc-results.json 就自动多出「漂移检测」面板。
+  **给了哪几段就出哪几个面板**——只有角色就只有一个面板，六段齐全就是六个，
+  有 frames/qc-results.json 就自动多出「漂移检测」面板，有 frames/episodes.json 就多出「合集视频」面板。
   各 skill 的 render 一行不改，仍然可以单独出各自的报告。`;
 
 function flag(argv, name, fallback = null) {
@@ -681,6 +694,12 @@ function findJson(dir, skill) {
   if (skill === 'character-qc') {
     const qcFile = join(dir, 'qc-results.json');
     if (existsSync(qcFile)) return qcFile;
+    return null;
+  }
+  // 视频面板特判：找 episodes.json（⑪ 合集步骤产出的清单）
+  if (skill === 'episodes') {
+    const v = join(dir, 'episodes.json');
+    if (existsSync(v)) return v;
     return null;
   }
   const kind = skill.replace('novel-', '');
@@ -773,6 +792,70 @@ ${rows}
 </html>`;
 }
 
+/**
+ * 生成「合集视频」面板 HTML（直接读 ⑪ 合集步骤产出的 episodes.json）。
+ * 与漂移检测面板同一套路：不走 skill render，report.mjs 自己出 HTML。
+ *
+ * episodes.json 结构：{ episodes: [{ ep, video, segments, missing }] }
+ *   - video：相对 frames/ 的成片路径（如 episodes/E01.mp4），null = 该集没出片
+ *   - missing：被跳过的缺失片段 id 列表
+ * 视频文件相对路径由 rebaseAssets 按 fromDir(=frames) 重定位到输出目录。
+ */
+export function buildVideoPane(doc, paneMeta, lang) {
+  const t = lang === 'en' ? {
+    title: 'Compilation',
+    subtitle: 'One full mp4 per episode, missing clips skipped',
+    ep: (n) => `Episode ${n}`,
+    missing: (ids) => `${ids.length} clip(s) skipped`,
+    none: 'No clip video',
+    empty: 'No compilation clips yet',
+  } : {
+    title: '合集视频',
+    subtitle: '每集一条完整 mp4，缺失片段自动跳过',
+    ep: (n) => `第 ${n} 集`,
+    missing: (ids) => `跳过 ${ids.length} 个缺失片段`,
+    none: '无片段视频',
+    empty: '暂无成片视频',
+  };
+  const eps = Array.isArray(doc?.episodes) ? doc.episodes : [];
+
+  const items = eps.map((m) => {
+    const n = String(m.ep ?? '').padStart(2, '0');
+    const label = t.ep(m.ep);
+    if (!m.video) {
+      const note = m.missing?.length ? ` · ${t.missing(m.missing)}` : '';
+      return `<li><b>${label}</b>：<span class="miss">${esc(t.none)}</span><span class="meta">${note}</span></li>`;
+    }
+    const note = m.missing?.length ? ` · ${t.missing(m.missing)}` : '';
+    return `<li><b>${label}</b><span class="meta">${note}</span>
+      <video controls preload="metadata" src="${esc(m.video)}"></video></li>`;
+  }).join('');
+
+  const body = eps.length ? items : `<p class="empty">${esc(t.empty)}</p>`;
+
+  return `<!doctype html>
+<html lang="${lang}">
+<head>
+<meta charset="utf-8">
+<title>${esc(t.title)}</title>
+<style>
+body{font-family:system-ui,'Microsoft YaHei',sans-serif;margin:24px;background:#fafafa;color:#222}
+h2{font-size:16px;margin-bottom:16px}
+ul{list-style:none;padding:0}
+li{background:#fff;border:1px solid #e3e3e6;border-radius:10px;padding:14px;margin-bottom:16px}
+video{width:100%;max-width:880px;border-radius:8px;margin-top:10px;background:#000;display:block}
+.miss{color:#b00}.meta{color:#888;font-size:12px;margin-left:6px}.empty{color:#888}
+</style>
+</head>
+<body>
+<h2>${esc(t.title)} — ${esc(t.subtitle)}</h2>
+<ul>
+${body}
+</ul>
+</body>
+</html>`;
+}
+
 const DRIFT_DIMS = [
   { id: 'face_shape', zh: '脸型骨相' },
   { id: 'features', zh: '五官' },
@@ -816,6 +899,15 @@ function main(argv) {
         html = buildQCPane(results, p, lang);
       } catch (e) {
         console.error(`⚠️ QC 数据解析失败：${e.message}`);
+        continue;
+      }
+    } else if (p.isVideo) {
+      // 视频面板：直接读 ⑪ 合集步骤的 episodes.json 生成 <video> 列表
+      try {
+        const doc = JSON.parse(readFileSync(jsonPath, 'utf8'));
+        html = buildVideoPane(doc, p, lang);
+      } catch (e) {
+        console.error(`⚠️ 视频数据解析失败：${e.message}`);
         continue;
       }
     } else {

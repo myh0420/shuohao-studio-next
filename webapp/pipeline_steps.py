@@ -1715,6 +1715,10 @@ def _S14_concat(ctx):
         _check_cancelled(job_id or _current_job_id(), "⑪合集视频")
         if has_vid:
             concatenate_episode_videos(str(board_file), output_path / "frames", cfg, steps, _notify)
+            # 合集视频落地后补渲染汇总报告：report.html 的「合集视频」面板读 frames/episodes.json，
+            # 而它此时才刚生成（⑧报告 渲染时还没有它）；补渲染一次让视频面板带上数据。
+            _render_run_reports(output_path, steps, tag="⑧报告·补渲染（合集后）",
+                                env=ctx.env, job_id=job_id)
 
     else:
         _stage_skip("⑪合集", "concat")
