@@ -251,7 +251,7 @@ console.log('\n[1] patchDetailSteps —— 执行记录列表增量更新');
   const steps = [
     { name: '①大纲', status: 'ok', stderr: '' },
     { name: '②角色', status: 'running', stderr: '' },
-    { name: '③美术', status: 'skip', stderr: '本次运行 stage_plan 不含 art，该段产物未重做' },
+    { name: '④美术', status: 'skip', stderr: '本次运行 stage_plan 不含 art，该段产物未重做' },
   ];
   sandbox.patchDetailSteps(steps);
   eq(box.children.length, 3, '首屏渲染出 3 行');
@@ -268,7 +268,7 @@ console.log('\n[1] patchDetailSteps —— 执行记录列表增量更新');
   const steps2 = [
     { name: '①大纲', status: 'ok', stderr: '' },
     { name: '②角色', status: 'ok', stderr: '' },
-    { name: '③美术', status: 'skip', stderr: '本次运行 stage_plan 不含 art，该段产物未重做' },
+    { name: '④美术', status: 'skip', stderr: '本次运行 stage_plan 不含 art，该段产物未重做' },
   ];
   sandbox.patchDetailSteps(steps2);
   eq(box.children.length, 3, '行数不变');
@@ -277,7 +277,7 @@ console.log('\n[1] patchDetailSteps —— 执行记录列表增量更新');
   eq(box.children[1].querySelector('.sr-icon').textContent, '✓', '运行中的图标就地改成 ✓');
 
   // 第三轮：追加一步
-  const steps3 = steps2.concat([{ name: '④剧本', status: 'ok', stderr: '' }]);
+  const steps3 = steps2.concat([{ name: '⑤剧本', status: 'ok', stderr: '' }]);
   sandbox.patchDetailSteps(steps3);
   eq(box.children.length, 4, '新步骤追加到末尾');
   ok(box.children[0] === r0 && box.children[3] !== r1, '旧行仍是原节点，新行是新增节点');
@@ -287,11 +287,11 @@ console.log('\n[1] patchDetailSteps —— 执行记录列表增量更新');
   eq(box.children.length, 1, '步骤被清空重写后行数正确');
 
   // 第五轮：失败步骤补「重出」按钮（步骤名需命中 stepRegenTarget 的形态）
-  sandbox.patchDetailSteps([{ name: '⑥ten-view-陆沉', status: 'fail', stderr: 'HTTP 401' }]);
+  sandbox.patchDetailSteps([{ name: '③ten-view-陆沉', status: 'fail', stderr: 'HTTP 401' }]);
   const row = box.children[0];
   ok(!!row.querySelector('.sr-regen'), '失败步骤出现「重出」按钮');
   const rowRef = row;
-  sandbox.patchDetailSteps([{ name: '③美术', status: 'fail', stderr: 'HTTP 401' }]);
+  sandbox.patchDetailSteps([{ name: '④美术', status: 'fail', stderr: 'HTTP 401' }]);
   ok(box.children[0] === rowRef, '按钮已存在时不再重建行');
 }
 

@@ -124,20 +124,20 @@
 **信号**：配方字段丢失 / 镜头复用错图 / 连排判断错位 / 修复改到不该改的地方。
 **解法**：白名单重建会丢字段 → 显式透传 `recipe`；`creative[i % n_cr]` 循环复用 → 按 `cuts` 截断；连排门按 **segment 内**连续同 id 判；`fix-recipes` 只碰 `cut.recipe`/`cut.frame`；**卡片正文绝不进 prompt**。索引按 `kind: recipe` 筛、无 `kind` 放行。
 
-### ③b 九张图只落一张 = 同步超时早于网关出图（2026-11-25 起有异步兜底）
-**信号**：网关侧能看到生成了一堆图，run 的 `scene-props/` 只有 S02 一张；③b 步骤 `timeout`（1350s 左右），③c 归位只有 1 张；③b(缺图) 写「无提示词条目：（无，属出图失败）」。
-**根因**：网关单张 8~9 分钟，我方 `_http` 单请求 300s 先断（urllib read timeout），重试 4 次全撞同一张；③b 总预算 `max(600, N×150)` 又小于 N 张的实际耗时 → 子进程被看门狗 kill，只来得及写完当时那张。
-**解法（同步优先 + 异步兜底）**：③b 现在给 `provider_gen.py` 传 `--callback-base/--callback-key/--run-id/--async-dir`；网关回 202 时抛 `AsyncSubmitted`（**不算失败、不切下一个模型**），落 `.img-async/<task_id>.json` 后继续下一张；8765 的 `POST /api/image-callback` 校验 HMAC 后原子写 `scene-props/<asset_id>.png`；`③b异步出图等待` 步骤等全部终态才放行。三处实现必须一致：`webapp/img_cb.py`（task_id/密钥/记录）、`scripts/provider_gen.py`（组包+202）、`webapp/pipeline_steps.py`（收口）。
+### ④b 九张图只落一张 = 同步超时早于网关出图（2026-11-25 起有异步兜底）
+**信号**：网关侧能看到生成了一堆图，run 的 `scene-props/` 只有 S02 一张；④b 步骤 `timeout`（1350s 左右），④c 归位只有 1 张；④b(缺图) 写「无提示词条目：（无，属出图失败）」。
+**根因**：网关单张 8~9 分钟，我方 `_http` 单请求 300s 先断（urllib read timeout），重试 4 次全撞同一张；④b 总预算 `max(600, N×150)` 又小于 N 张的实际耗时 → 子进程被看门狗 kill，只来得及写完当时那张。
+**解法（同步优先 + 异步兜底）**：④b 现在给 `provider_gen.py` 传 `--callback-base/--callback-key/--run-id/--async-dir`；网关回 202 时抛 `AsyncSubmitted`（**不算失败、不切下一个模型**），落 `.img-async/<task_id>.json` 后继续下一张；8765 的 `POST /api/image-callback` 校验 HMAC 后原子写 `scene-props/<asset_id>.png`；`④b异步出图等待` 步骤等全部终态才放行。三处实现必须一致：`webapp/img_cb.py`（task_id/密钥/记录）、`scripts/provider_gen.py`（组包+202）、`webapp/pipeline_steps.py`（收口）。
 **最容易踩的四个点**：
 1. **`AsyncSubmitted` 会被 `_http` 自己的 `except Exception` 吃掉** → 被当成网络抖动重试 4 次后报「HTTP 重试耗尽」。必须在 `_http` 里 `except AsyncSubmitted: raise` 提前接管。
 2. **202 回包的 `id` 不是我们的 task_id**（网关内部的 `img_xxx`）→ 用它当 task_id 回调会路由不到本 run。必须用我方 `run_id@asset_id` 覆盖。
 3. **mixin 注入只复制 `_h_*`，helper 会 AttributeError** → 连接被切断（客户端只见 `RemoteDisconnected`）。`_icb_*` 也必须注入，且**不能用 `@staticmethod`**（`getattr` 取出来是裸函数，挂上去 self 顶掉第一个实参）。
-4. **网关没升级会 400** → 必须「摘字段同请求重试 + 本进程后续走纯同步」，否则这次改造直接把 ③b 弄挂。
+4. **网关没升级会 400** → 必须「摘字段同请求重试 + 本进程后续走纯同步」，否则这次改造直接把 ④b 弄挂。
 **验证**：`python scripts/selftest_img_async.py`（95 项：编解码/鉴权/幂等/1.6MB 时延/真实子进程三态/收口/真实 HTTP 往返/dest 直写/poll 兜底/⑥ direct 202+settle+收口分流）。
 **关闭开关**：`SHUOHAO_IMG_ASYNC=0`（走纯同步，payload 与旧版一字不差）。
 
 ### ⑥ direct 整卡也走异步：三个只属于 direct 的坑（2026-11-25）
-**信号**：`ten_view_mode=direct` 时 `ten-view.v1.png` 迟迟不出现；或出现后尺寸不是 1920×1080 被尺寸门拦；或 ⑥ 步骤明明没报错、`⑥十视图补跑后自检` 却报 error。
+**信号**：`ten_view_mode=direct` 时 `ten-view.v1.png` 迟迟不出现；或出现后尺寸不是 1920×1080 被尺寸门拦；或 ⑥ 步骤明明没报错、`③十视图补跑后自检` 却报 error。
 **为什么 direct 不能套用 composite 的收口**：composite 的成卡是**拼贴**出来的，晚到的格子必须重跑一次 `gen-studio` 才进拼贴；direct 是**整卡一张**，回调直接写的就是终态文件，而且 `studio_direct.py` **恒重出整卡**（没有「已有就 skip」语义）—— 重跑等于白烧 1~3 次请求，还会和回调抢写同一个 `dest`。
 **三个坑**：
 1. **202 后不能转下一个子模式**（图生图 202 → 再跑纯文本）。`run_direct` 必须 `except AsyncSubmitted` 提前接管，记记录 + 写 meta + 返回**退出码 3**；`character-refs.mjs` 见 3 只上报不报错、不回退 composite。
@@ -148,10 +148,10 @@
 ### 真机联调抓到的三个坑：记录漏写 / failover 吞 202 / 直连上游误带字段（2026-11-25）
 **信号**：网关任务 `succeeded` 且回调已到，但 run 里 `frames/E##/f##.png` 没有；`.img-async/<task_id>.json` 里 `source="callback-unregistered"`、`kind`/`dest` 为空；或者⑧一步连打 4 次请求、脚本卡住 170s 才超时。
 
-1. **⑧ 的 `gen_with_fallback` 会吞掉 `AsyncSubmitted`**。它是 `except Exception` 的 failover 链，`AsyncSubmitted` 是 Exception 子类 → 被当「这个 provider 挂了」，标 dead 后切下一个；4 个 provider 各发一次同 task 请求，网关回调 4 次，`dead` 集合还被污染（后续帧全降级）。**修法**：在 `except Exception` 前加 `except AsyncSubmitted: raise`。③b 的 `_gen_with_fallback` 本来就有这道前置，⑧ 漏了。
+1. **⑧ 的 `gen_with_fallback` 会吞掉 `AsyncSubmitted`**。它是 `except Exception` 的 failover 链，`AsyncSubmitted` 是 Exception 子类 → 被当「这个 provider 挂了」，标 dead 后切下一个；4 个 provider 各发一次同 task 请求，网关回调 4 次，`dead` 集合还被污染（后续帧全降级）。**修法**：在 `except Exception` 前加 `except AsyncSubmitted: raise`。④b 的 `_gen_with_fallback` 本来就有这道前置，⑧ 漏了。
 2. **catch 到 202 必须立刻 `_async_record_submitted(a)`**。回调端靠记录里的 `dest` 决定写哪：没记录就退化成 `scene-props/<asset_id>.png`（真机实测关键帧图落在场景目录）。⑥ `studio_tenview` 的锚图/分格、⑧ `run_one` 三处都补上；⑥ direct 早有 `_record_async`。
 3. **`_ASYNC_ASSET` 不能用进程级 dict**。⑥⑧ 都用 `ThreadPoolExecutor`：A 格 `async_asset()` 后被 B 格覆盖，A 收到 202 时记录写成 B 的 dest，回调就会把 A 的图落到 B 文件上。改为 `provider_gen._ThreadLocalAsset`（dict 接口，登记→发请求→收 202→写记录全在同一 worker 线程）。
-4. **直连上游绝不搭载异步字段**。原判断只有 `"/images" in url`，直连 `apihub.agnes-ai.com` / `api.openai.com` / ark 也中招：上游忽略 `task_id/sync_callback_url`、永远不会回调 → 白写 submitted、收口空等满预算。改为 `async_allowed_for_url(url)`：只认 `config/models.json` 里 media-gateway 的 api_base + 本机回环端口；failover 切到直连 provider 时自然退回纯同步。⑧ 经 provider 统一走 `_http`、⑥ composite `call_api`、⑥ direct `_post_raw`、③b `_http` 四处共用。
+4. **直连上游绝不搭载异步字段**。原判断只有 `"/images" in url`，直连 `apihub.agnes-ai.com` / `api.openai.com` / ark 也中招：上游忽略 `task_id/sync_callback_url`、永远不会回调 → 白写 submitted、收口空等满预算。改为 `async_allowed_for_url(url)`：只认 `config/models.json` 里 media-gateway 的 api_base + 本机回环端口；failover 切到直连 provider 时自然退回纯同步。⑧ 经 provider 统一走 `_http`、⑥ composite `call_api`、⑥ direct `_post_raw`、④b `_http` 四处共用。
 
 **验证**：`python scripts/selftest_img_async.py`（95 项，新增 K 并发不串格、L 直连上游组包、换桶 3 桶独立 id）。真机：8798 回 202 → 1.1s 落 submitted；回调 13.7s 到达 → 记录 `source=provider_gen` + dest 正确 → 1.8MB PNG 落 `scene-props/S01.png`；⑧ 修后 7.3s 返回、**只打 1 个 provider**，回调把 1.2MB 写进 `frames/E01-03-c1.png`。关闭开关仍是 `SHUOHAO_IMG_ASYNC=0`。
 
@@ -269,10 +269,10 @@ push 成功的**权威凭据是远端 ref 更新行**（`2e4546f..f537d95  main 
 
 ## 站位（staging）类
 
-### 站位报告打开是一张空表 / ⑤站位一点击就完成
-**信号**：点 ⑤站位单跑，瞬间完成；`staging.json` 里 `places` 全 `null`，站位报告里没有人可拖；网关监控无调用。
-**根因**：⑤站位本来就是**确定性步骤**——`novel-staging.mjs seed` 只从剧本搬骨架（哪场、谁出场），不调模型、不花额度，所以快且网关无记录。旧版 seed 只留空 `places`，没人拖放就一直是空表，只靠 `defaultBlockingFromCast()` 在分镜阶段现编一句走位词兜底，报告里没有可拖的默认位。
-**修复**：seed 之后串 `autofill <staging.json> --art <art.json>`——用 art.json 的 `anchors` 当物品（readFrom=prompt）给每人排一版确定性默认站位（方位/along 拉开/站姿/朝向），**只填空位、不覆盖手动摆位**，产物过 8 道质量门。新任务自动带默认位；旧 run 点 ▶ 单跑 ⑤站位一次即可补上（`_staging_has_manual_placements` 对空骨架返回 False，会重新 seed+autofill）。`force_restage` 可强制重建。
+### 站位报告打开是一张空表 / ⑥站位一点击就完成
+**信号**：点 ⑥站位单跑，瞬间完成；`staging.json` 里 `places` 全 `null`，站位报告里没有人可拖；网关监控无调用。
+**根因**：⑥站位本来就是**确定性步骤**——`novel-staging.mjs seed` 只从剧本搬骨架（哪场、谁出场），不调模型、不花额度，所以快且网关无记录。旧版 seed 只留空 `places`，没人拖放就一直是空表，只靠 `defaultBlockingFromCast()` 在分镜阶段现编一句走位词兜底，报告里没有可拖的默认位。
+**修复**：seed 之后串 `autofill <staging.json> --art <art.json>`——用 art.json 的 `anchors` 当物品（readFrom=prompt）给每人排一版确定性默认站位（方位/along 拉开/站姿/朝向），**只填空位、不覆盖手动摆位**，产物过 8 道质量门。新任务自动带默认位；旧 run 点 ▶ 单跑 ⑥站位一次即可补上（`_staging_has_manual_placements` 对空骨架返回 False，会重新 seed+autofill）。`force_restage` 可强制重建。
 **生效**：skill `.mjs` 子进程现读、下次新跑生效；流水线改动 `pipeline_steps.py` 需重启 8765。自测 `node skills/novel-staging/scripts/selftest.mjs`（114 项，含 autofill 15 项）。
 
 ---

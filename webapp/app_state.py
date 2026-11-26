@@ -51,7 +51,7 @@ _config_lock = threading.RLock()
 # ── 失败感知 key 账本（P1）────────────────────────────
 # 与 scripts/provider_gen.py 共用同一份纯标准库实现，避免两份冷却逻辑漂移。
 # webapp 是单进程长驻服务、LLM 调用时无 run 上下文，故用**进程内账本（不落盘）**；
-# 落盘账本只给 provider_gen 子进程链（⑧⑨③b，⑨ 每段一个子进程需跨进程记忆）。
+# 落盘账本只给 provider_gen 子进程链（⑧⑨④b，⑨ 每段一个子进程需跨进程记忆）。
 # import 失败一律退化为旧随机行为，绝不让记账拖垮主流程。
 try:
     import sys as _sys

@@ -72,7 +72,7 @@ node {baseDir}/scripts/novel-staging.mjs seed <script.json> --art <art.json> --o
 
 确定性搬运：地点（按第一次出现的顺序）、每一场的集号场号、在哪个地点、光照时段、出场人物，每个人一条空的站位。**这些事实不要让模型重新想一遍。** 只要其中几集就加 `--eps 1-3`。
 
-**流水线里的默认站位（autofill）**：webapp ⑤站位在 seed 之后会自动跑 `autofill <staging.json> --art <art.json>`，用 art.json 的场景锚点当物品（readFrom=prompt）、给每个出场人排一版确定性默认站位（物品方位、沿侧拉开、站姿、朝向），**不调模型、不花额度**。`places` 里已定的（手动摆过）跳过不覆盖。这样站位报告打开就有可拖、可调的起点，而不是空表。想换成按真实场景图认的位，走下面 Step 2/3；`force_restage` 可强制重建。
+**流水线里的默认站位（autofill）**：webapp ⑥站位在 seed 之后会自动跑 `autofill <staging.json> --art <art.json>`，用 art.json 的场景锚点当物品（readFrom=prompt）、给每个出场人排一版确定性默认站位（物品方位、沿侧拉开、站姿、朝向），**不调模型、不花额度**。`places` 里已定的（手动摆过）跳过不覆盖。这样站位报告打开就有可拖、可调的起点，而不是空表。想换成按真实场景图认的位，走下面 Step 2/3；`force_restage` 可强制重建。
 
 ### Step 2 — 认图（每个地点一次）
 
@@ -116,7 +116,7 @@ node {baseDir}/scripts/novel-staging.mjs render staging.json > staging-report.ht
 
 把导出的文件覆盖回 `staging.json`，**再跑一次 Step 4**。报告界面默认中文，`--lang en` 出英文界面（走位句改用认图时写的另一种语言名字）。图在别处就用 `--images <目录>` 指过去。
 
-**在 webapp 里**（报告经 `/api/output/.../staging/staging-report.html` 打开）：页眉多一个「保存到任务」按钮，点击直接把改过的站位写回当前 run 的 `staging.json` 并刷新报告，不用手动下载覆盖。webapp 在 ⑤站位 跑完时就地渲染这份报告（不必等 ⑧报告），任务详情和向导⑤都有「🗺 站位报告」入口。独立双击 `file://` 打开时按钮隐藏，行为与上面完全一致。
+**在 webapp 里**（报告经 `/api/output/.../staging/staging-report.html` 打开）：页眉多一个「保存到任务」按钮，点击直接把改过的站位写回当前 run 的 `staging.json` 并刷新报告，不用手动下载覆盖。webapp 在 ⑥站位 跑完时就地渲染这份报告（不必等 ⑧报告），任务详情和向导⑤都有「🗺 站位报告」入口。独立双击 `file://` 打开时按钮隐藏，行为与上面完全一致。
 
 用户也可以用一句话要求调整（「把胡二爷挪到船头」）：照 `staging-pass.md`「按一句话调整」改，只动说到的人，再校验。
 

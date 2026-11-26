@@ -197,7 +197,7 @@ function previewScript() {
 // 改了 index.html 后，已打开的页面不必手动 Ctrl+F5：轮询里定期比对 app-build.json，
 // 版本不一致且页面空闲时自动静默重载一次并恢复当前页签。这只在「代码升级」时发生，
 // 与进度更新无关 —— 进度永远是增量 patch，不刷新页面。
-const APP_BUILD = '20261126-1';
+const APP_BUILD = '20261126-4';
 let _lastBuildCheck = 0;
 async function checkAppBuild() {
   if (Date.now() - _lastBuildCheck < 30000) return;   // 30s 节流，不给轮询加负担
@@ -264,16 +264,16 @@ function pollJobsPage() {
 // ── 步骤名 → 单项重出目标（步骤列表告警旁的「重出」小按钮用）─────────────
 // 返回 {kind, id, label} 或 null（该步骤没有可单独重出的对象）。
 // 覆盖的步骤名形态（与流水线实际产出一致）：
-//   ⑥ten-view-<角色>            → 重出该角色十视图
-//   ⑥补跑-<角色>(ten-view·…)    → 同上
-//   ⑥十视图补跑后自检-<角色>     → 同上
-//   ③美术设定-<场景/道具名>      → 需在 art.json 里按名字反查 id；查不到就不给按钮
-//   ③b场景道具(缺图)             → 整批重出缺的那几张（取 stderr 里的「无提示词条目」）
+//   ③ten-view-<角色>            → 重出该角色十视图
+//   ③补跑-<角色>(ten-view·…)    → 同上
+//   ③十视图补跑后自检-<角色>     → 同上
+//   ④美术设定-<场景/道具名>      → 需在 art.json 里按名字反查 id；查不到就不给按钮
+//   ④b场景道具(缺图)             → 整批重出缺的那几张（取 stderr 里的「无提示词条目」）
 function stepRegenTarget(s) {
   if (!s || !s.name) return null;
   const n = String(s.name);
-  // ⑥补跑-<角色>(<view>)：view 形如 face-front / front-full / ten-view·studio|direct
-  let m = n.match(/^⑥补跑-(.+?)\((.+?)\)\s*$/);
+  // ③补跑-<角色>(<view>)：view 形如 face-front / front-full / ten-view·studio|direct
+  let m = n.match(/^③补跑-(.+?)\((.+?)\)\s*$/);
   if (m) {
     const role = m[1], view = m[2];
     if (/^ten-view/.test(view)) {
@@ -284,15 +284,15 @@ function stepRegenTarget(s) {
     }
     return null;
   }
-  m = n.match(/^⑥ten-view-(.+)$/);
+  m = n.match(/^③ten-view-(.+)$/);
   if (m) return { kind: 'character', id: m[1], label: '重出十视图「' + m[1] + '」' };
-  m = n.match(/^⑥十视图补跑后自检-(.+)$/);
+  m = n.match(/^③十视图补跑后自检-(.+)$/);
   if (m) return { kind: 'character', id: m[1], label: '重出十视图「' + m[1] + '」' };
-  m = n.match(/^③美术设定-(.+)$/);
+  m = n.match(/^④美术设定-(.+)$/);
   if (m && m[1] !== 'LLM填充') {
     return { kind: 'artitem', id: m[1], label: '重出「' + m[1] + '」' };
   }
-  if (/^③b场景道具\(缺图\)/.test(n)) {
+  if (/^④b场景道具\(缺图\)/.test(n)) {
     return { kind: 'missing', id: '', label: '重出缺图项' };
   }
   return null;
@@ -391,8 +391,8 @@ function jobsListSignature(jobs) {
 }
 // 六步向导 stage key → 中文短名（列表/详情里标明子任务这次只跑了哪一步）
 const STAGE_LABEL = {
-  project: '① 项目', script: '④ 剧本', assets: '②③⑥ 素材',
-  storyboard: '⑤⑦ 分镜', generate: '⑧⑨ 生成', assembly: '⑩⑪ 拼接'
+  project: '① 项目', script: '⑤ 剧本', assets: '②③④ 素材',
+  storyboard: '⑥⑦ 分镜', generate: '⑧⑨ 生成', assembly: '⑩⑪ 拼接'
 };
 function runKindLabel(j) {
   if (j.parent_id || j.run_kind === 'restart' || j.run_kind === 'stage')

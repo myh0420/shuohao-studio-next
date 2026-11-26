@@ -77,10 +77,10 @@
           <div style="display:flex;flex-direction:column;gap:6px;font-size:13px;color:var(--text1);">
             <div><b>① 大纲</b> · 解析/校验 outline.json（可上传或 AI 生成）</div>
             <div><b>② 角色</b> · 角色卡 + 十视图</div>
-            <div><b>③ 美术</b> · 场景/道具设定与出图</div>
-            <div><b>④ 剧本</b> · 按集填充对白/分镜词</div>
-            <div><b>⑤ 站位</b> · staging 走位（含自动兜底）</div>
-            <div><b>⑥ 圣经卡</b> · 世界观一致性卡</div>
+            <div><b>④ 美术</b> · 场景/道具设定与出图</div>
+            <div><b>⑤ 剧本</b> · 按集填充对白/分镜词</div>
+            <div><b>⑥ 站位</b> · staging 走位（含自动兜底）</div>
+            <div><b>③ 圣经卡</b> · 世界观一致性卡</div>
             <div><b>⑦ 分镜</b> · 切镜 board.json</div>
             <div><b>⑧ 关键帧 / 报告</b> · 逐 cut 出图 + 四份报告挂图渲染</div>
             <div><b>⑩ 漂移检测</b> · VLM 比对关键帧与十视图，未通过帧自动重出复检（可跳过）</div>
@@ -397,7 +397,7 @@
         </div>
 
         <div class="card">
-          <div class="card-title">🖼️ 十视图模式（⑥ 圣经卡）</div>
+          <div class="card-title">🖼️ 十视图模式（③ 圣经卡）</div>
           <div class="form-group">
             <label class="form-label">生成方式</label>
             <select class="form-select" id="cfgTenViewMode" onchange="toggleTenViewPriority()">
@@ -441,7 +441,7 @@
         <div class="card">
           <div class="card-title">⚙️ 并发设置（多线程数量）</div>
           <div class="form-group">
-            <label class="form-label">④剧本 / ⑦分镜 · LLM 并发</label>
+            <label class="form-label">⑤剧本 / ⑦分镜 · LLM 并发</label>
             <input type="number" class="form-input" id="cfgLlmConcurrency" value="3" min="1" max="6" step="1">
             <div class="form-hint">逐集调用大模型的并发路数（1=完全串行）。集与集之间无依赖；实际收益还受上游网关并发上限约束。默认 3，上限 6。</div>
           </div>
@@ -456,7 +456,7 @@
             <div class="form-hint">视觉模型并行比对「帧×角色」的组数（1=串行）。越大越快，也越吃视觉模型配额。默认 3。</div>
           </div>
           <div class="form-group">
-            <label class="form-label">⑥十视图 · 分格并发出图</label>
+            <label class="form-label">③十视图 · 分格并发出图</label>
             <input type="number" class="form-input" id="cfgTenviewConcurrency" value="3" min="1" max="8" step="1">
             <div class="form-hint">仅「生成方式 = 代码拼接」生效：分格（表情/左区/微距等）并行出图数，坏一格只重出一格。默认 3，上限 8；「直接生成」整卡串行不受此项影响。</div>
           </div>

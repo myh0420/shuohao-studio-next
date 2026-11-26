@@ -2,7 +2,7 @@
 name: shuohao-pipeline
 version: 2.0.1
 description: |
-  一键全自动短剧流水线：小说原文 → ①大纲 → ②角色 → ③美术 → ④剧本 → ⑤开场站位 → ⑥角色圣经卡 → ⑦分镜 → ⑧合并报告（文本链路，全程无需干预）。
+  一键全自动短剧流水线：小说原文 → ①大纲 → ②角色 → ④美术 → ⑤剧本 → ⑤开场站位 → ⑥角色圣经卡 → ⑦分镜 → ⑧合并报告（文本链路，全程无需干预）。
   用户只需给小说文件路径 + 集数/时长/题材/风格，中间无需任何干预。
   内部按顺序调用 novel-outline → novel-characters → novel-art → novel-script → novel-staging → character-refs → novel-storyboard → shuohao-report。
   出图/出片（场景道具图、分镜关键帧、视频生成）是 ⑧ 之后的独立可选环节，见文末「⑨ 出图（可选/独立）」。

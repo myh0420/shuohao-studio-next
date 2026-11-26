@@ -25,7 +25,7 @@ param(
     [string]$Look = "xianxia-cinematic",                  # 画风
     [string]$PromptLang = "zh",                          # 提示词语言
     [string]$Resolution = "720P",                         # 视频分辨率
-    [string]$ImageProfile = "agnes",                      # ③b 场景出图用的模型 profile（agnes/ark/openai…）
+    [string]$ImageProfile = "agnes",                      # ④b 场景出图用的模型 profile（agnes/ark/openai…）
     [int]$SegDuration = 10,                               # 每段时长（秒）
     [switch]$SkipCharacterRefs,                          # 跳过圣经卡生成（只出文本）
     [switch]$SkipSceneProps,                            # 跳过场景/道具出图（只出提示词）
@@ -118,100 +118,10 @@ if (-not (Test-Path $CastJSON)) {
 Write-Host "    ✓ cast.json 已生成" -ForegroundColor Green
 
 # ============================================================
-# 4. ③ novel-art
-# ============================================================
-Write-Host "[4] ③ novel-art 美术设定..." -ForegroundColor Yellow
-$ArtDir = Join-Path $Output "art"
-$ArtJSON = Join-Path $ArtDir "art.json"
-& node (Join-Path $SkillsDir "novel-art/scripts/novel-art.mjs") `
-    seed $OutlineJSON | Out-File (Join-Path $ArtDir "art-seed.json") -Encoding utf8
-& node (Join-Path $SkillsDir "novel-art/scripts/novel-art.mjs") `
-    write (Join-Path $ArtDir "art-seed.json") --out $ArtJSON --cast $CastJSON
-
-if (-not (Test-Path $ArtJSON)) {
-    Write-Host "    ✗ art 生成失败" -ForegroundColor Red
-    exit 1
-}
-Write-Host "    ✓ art.json 已生成" -ForegroundColor Green
-
-# ============================================================
-# 4b. ③b 场景/道具出图（可选，需要 AGNES_API_KEY）
-# ============================================================
-if (-not $SkipSceneProps) {
-    Write-Host "[4b] ③b 场景/道具出图（profile=$ImageProfile）..." -ForegroundColor Yellow
-    $ScenePropsDir = Join-Path $Output "scene-props"
-    New-Item -ItemType Directory -Force -Path $ScenePropsDir | Out-Null
-
-    if ($env:AGNES_API_KEY) {
-        # 与 webapp / .sh 统一走 provider_gen.py（多模型引擎）。
-        # 旧版用 agnes_sceneprops.py 只认 agnes，选了 ark/openai 的 profile 在这条链上等于没生效。
-        & python (Join-Path $ScriptsDir "provider_gen.py") image --profile $ImageProfile `
-            --art $ArtJSON --outdir $ScenePropsDir 2>&1 | ForEach-Object {
-                if ($_ -match "→|✓|✗|===") { Write-Host "    $_" -ForegroundColor Cyan }
-                else { Write-Host "    $_" -ForegroundColor Gray }
-            }
-
-        # ③c 场景图归位：provider_gen 写 scene-props/S0x.png，下游（关键帧/报告）找 frames/scenes/<场景名>.png
-        $ScenesDir = Join-Path $Output "frames/scenes"
-        New-Item -ItemType Directory -Force -Path $ScenesDir | Out-Null
-        $ArtData = Get-Content $ArtJSON -Raw -Encoding UTF8 | ConvertFrom-Json
-        $copied = 0
-        foreach ($sc in $ArtData.scenes) {
-            if (-not $sc.id) { continue }
-            $nm = if ($sc.name) { $sc.name } else { $sc.id }
-            $src = Join-Path $ScenePropsDir "$($sc.id).png"
-            if (-not (Test-Path $src)) { $src = Join-Path $ScenePropsDir "$nm.png" }
-            if (Test-Path $src) {
-                Copy-Item $src (Join-Path $ScenesDir "$nm.png") -Force
-                $copied++
-            }
-        }
-        Write-Host "    ✓ 场景/道具出图完成（$copied 张已同步到 frames/scenes/）" -ForegroundColor Green
-    } else {
-        Write-Host "    ⚠ AGNES_API_KEY 未设置，跳过场景/道具出图（只保留 art.json 中的提示词）" -ForegroundColor Yellow
-    }
-} else {
-    Write-Host "[4b] ③b 跳过（--SkipSceneProps）" -ForegroundColor Gray
-}
-
-# ============================================================
-# 5. ④ novel-script
-# ============================================================
-Write-Host "[5] ④ novel-script 剧本..." -ForegroundColor Yellow
-$ScriptDir = Join-Path $Output "script"
-$ScriptJSON = Join-Path $ScriptDir "script.json"
-& node (Join-Path $SkillsDir "novel-script/scripts/novel-script.mjs") `
-    seed $OutlineJSON --eps "1-$Episodes" --art $ArtJSON `
-    > (Join-Path $ScriptDir "script-seed.json")
-& node (Join-Path $SkillsDir "novel-script/scripts/novel-script.mjs") `
-    write (Join-Path $ScriptDir "script-seed.json") --out $ScriptJSON
-
-if (-not (Test-Path $ScriptJSON)) {
-    Write-Host "    ✗ script 生成失败" -ForegroundColor Red
-    exit 1
-}
-Write-Host "    ✓ script.json 已生成" -ForegroundColor Green
-
-# ============================================================
-# 6. ⑤ novel-staging
-# ============================================================
-Write-Host "[6] ⑤ novel-staging 开场站位..." -ForegroundColor Yellow
-$StagingDir = Join-Path $Output "staging"
-& node (Join-Path $SkillsDir "novel-staging/scripts/novel-staging.mjs") `
-    seed $ScriptJSON --art $ArtJSON `
-    > (Join-Path $StagingDir "staging.json")
-
-if (-not (Test-Path (Join-Path $StagingDir "staging.json"))) {
-    Write-Host "    ✗ staging 生成失败" -ForegroundColor Red
-    exit 1
-}
-Write-Host "    ✓ staging.json 已生成" -ForegroundColor Green
-
-# ============================================================
-# 7. ⑥ character-refs 十视图圣经卡生成
+# 4. ③ character-refs 十视图圣经卡生成
 # ============================================================
 if (-not $SkipCharacterRefs) {
-    Write-Host "[7] ⑥ character-refs 圣经卡生成..." -ForegroundColor Yellow
+    Write-Host "[4] ③ character-refs 圣经卡生成..." -ForegroundColor Yellow
 
     # 从 cast.json 读取角色清单
     $Characters = node -e "const c=require('$CastJSON'); console.log(c.characters.map(x=>x.id).join(' '))" 2>$null
@@ -233,10 +143,101 @@ if (-not $SkipCharacterRefs) {
     }
     Write-Host "    ✓ 圣经卡生成完成" -ForegroundColor Green
 } else {
-    Write-Host "[7] ⑥ 跳过（--SkipCharacterRefs）" -ForegroundColor Gray
+    Write-Host "[4] ③ 跳过（--SkipCharacterRefs）" -ForegroundColor Gray
 }
 
 # ============================================================
+
+# ============================================================
+# 5. ④ novel-art
+# ============================================================
+Write-Host "[5] ④ novel-art 美术设定..." -ForegroundColor Yellow
+$ArtDir = Join-Path $Output "art"
+$ArtJSON = Join-Path $ArtDir "art.json"
+& node (Join-Path $SkillsDir "novel-art/scripts/novel-art.mjs") `
+    seed $OutlineJSON | Out-File (Join-Path $ArtDir "art-seed.json") -Encoding utf8
+& node (Join-Path $SkillsDir "novel-art/scripts/novel-art.mjs") `
+    write (Join-Path $ArtDir "art-seed.json") --out $ArtJSON --cast $CastJSON
+
+if (-not (Test-Path $ArtJSON)) {
+    Write-Host "    ✗ art 生成失败" -ForegroundColor Red
+    exit 1
+}
+Write-Host "    ✓ art.json 已生成" -ForegroundColor Green
+
+# ============================================================
+# 4b. ④b 场景/道具出图（可选，需要 AGNES_API_KEY）
+# ============================================================
+if (-not $SkipSceneProps) {
+    Write-Host "[4b] ④b 场景/道具出图（profile=$ImageProfile）..." -ForegroundColor Yellow
+    $ScenePropsDir = Join-Path $Output "scene-props"
+    New-Item -ItemType Directory -Force -Path $ScenePropsDir | Out-Null
+
+    if ($env:AGNES_API_KEY) {
+        # 与 webapp / .sh 统一走 provider_gen.py（多模型引擎）。
+        # 旧版用 agnes_sceneprops.py 只认 agnes，选了 ark/openai 的 profile 在这条链上等于没生效。
+        & python (Join-Path $ScriptsDir "provider_gen.py") image --profile $ImageProfile `
+            --art $ArtJSON --outdir $ScenePropsDir 2>&1 | ForEach-Object {
+                if ($_ -match "→|✓|✗|===") { Write-Host "    $_" -ForegroundColor Cyan }
+                else { Write-Host "    $_" -ForegroundColor Gray }
+            }
+
+        # ④c 场景图归位：provider_gen 写 scene-props/S0x.png，下游（关键帧/报告）找 frames/scenes/<场景名>.png
+        $ScenesDir = Join-Path $Output "frames/scenes"
+        New-Item -ItemType Directory -Force -Path $ScenesDir | Out-Null
+        $ArtData = Get-Content $ArtJSON -Raw -Encoding UTF8 | ConvertFrom-Json
+        $copied = 0
+        foreach ($sc in $ArtData.scenes) {
+            if (-not $sc.id) { continue }
+            $nm = if ($sc.name) { $sc.name } else { $sc.id }
+            $src = Join-Path $ScenePropsDir "$($sc.id).png"
+            if (-not (Test-Path $src)) { $src = Join-Path $ScenePropsDir "$nm.png" }
+            if (Test-Path $src) {
+                Copy-Item $src (Join-Path $ScenesDir "$nm.png") -Force
+                $copied++
+            }
+        }
+        Write-Host "    ✓ 场景/道具出图完成（$copied 张已同步到 frames/scenes/）" -ForegroundColor Green
+    } else {
+        Write-Host "    ⚠ AGNES_API_KEY 未设置，跳过场景/道具出图（只保留 art.json 中的提示词）" -ForegroundColor Yellow
+    }
+} else {
+    Write-Host "[4b] ④b 跳过（--SkipSceneProps）" -ForegroundColor Gray
+}
+
+# ============================================================
+# 6. ⑤ novel-script
+# ============================================================
+Write-Host "[6] ⑤ novel-script 剧本..." -ForegroundColor Yellow
+$ScriptDir = Join-Path $Output "script"
+$ScriptJSON = Join-Path $ScriptDir "script.json"
+& node (Join-Path $SkillsDir "novel-script/scripts/novel-script.mjs") `
+    seed $OutlineJSON --eps "1-$Episodes" --art $ArtJSON `
+    > (Join-Path $ScriptDir "script-seed.json")
+& node (Join-Path $SkillsDir "novel-script/scripts/novel-script.mjs") `
+    write (Join-Path $ScriptDir "script-seed.json") --out $ScriptJSON
+
+if (-not (Test-Path $ScriptJSON)) {
+    Write-Host "    ✗ script 生成失败" -ForegroundColor Red
+    exit 1
+}
+Write-Host "    ✓ script.json 已生成" -ForegroundColor Green
+
+# ============================================================
+# 7. ⑥ novel-staging
+# ============================================================
+Write-Host "[7] ⑥ novel-staging 开场站位..." -ForegroundColor Yellow
+$StagingDir = Join-Path $Output "staging"
+& node (Join-Path $SkillsDir "novel-staging/scripts/novel-staging.mjs") `
+    seed $ScriptJSON --art $ArtJSON `
+    > (Join-Path $StagingDir "staging.json")
+
+if (-not (Test-Path (Join-Path $StagingDir "staging.json"))) {
+    Write-Host "    ✗ staging 生成失败" -ForegroundColor Red
+    exit 1
+}
+Write-Host "    ✓ staging.json 已生成" -ForegroundColor Green
+
 # 8. ⑦ novel-storyboard
 # ============================================================
 Write-Host "[8] ⑦ novel-storyboard 分镜编排..." -ForegroundColor Yellow
@@ -271,13 +272,13 @@ Write-Host "[9] ⑧ shuohao-report 合成报告..." -ForegroundColor Yellow
 Write-Host "    ✓ report.html 已生成" -ForegroundColor Green
 
 # ============================================================
-# 9. ⑩ 漂移检测 + 闭环（前移到 ⑨ 之前）
-#    QC 只依赖 ⑧ 关键帧 + ⑥ 十视图圣经卡，与 ⑨/⑪ 无关；
+# 10. ⑩ 漂移检测 + 闭环（前移到 ⑨ 之前）
+#    QC 只依赖 ⑧ 关键帧 + ③ 十视图圣经卡，与 ⑨/⑪ 无关；
 #    先体检再出视频，未通过帧按定妆图重出并只复检这些帧。
 # ============================================================
 $QCBlock = 0
 if (-not $SkipDriftQC) {
-    Write-Host "[9] ⑩ 漂移检测（先体检再出视频）..." -ForegroundColor Yellow
+    Write-Host "[10] ⑩ 漂移检测（先体检再出视频）..." -ForegroundColor Yellow
     $QCFrames = Join-Path $Output "frames"
     $QCCast = Join-Path $Output "cast"
     $QCProps = Join-Path $Output "scene-props"
@@ -291,14 +292,14 @@ if (-not $SkipDriftQC) {
         Write-Host "    ✖ ⑩ 判定未通过（block），将跳过 ⑨视频 / ⑪合集" -ForegroundColor Red
     }
 } else {
-    Write-Host "[9] ⑩ 跳过（--SkipDriftQC）" -ForegroundColor Gray
+    Write-Host "[10] ⑩ 跳过（--SkipDriftQC）" -ForegroundColor Gray
 }
 
 # ============================================================
-# 10. ⑨ 视频生成（Agnes AI）
+# 11. ⑨ 视频生成（Agnes AI）
 # ============================================================
 if ((-not $SkipVideoGeneration) -and ($QCBlock -ne 1)) {
-    Write-Host "[10] ⑨ 视频生成（Agnes AI）..." -ForegroundColor Yellow
+    Write-Host "[11] ⑨ 视频生成（Agnes AI）..." -ForegroundColor Yellow
 
     # Step A: 导出 Seedance 投产包
     $FramesDir = Join-Path $Output "frames"
@@ -377,7 +378,7 @@ if ((-not $SkipVideoGeneration) -and ($QCBlock -ne 1)) {
         Write-Host "    ⚠ 无成功片段，跳过合集视频" -ForegroundColor Yellow
     }
 } else {
-    Write-Host "[10] ⑨ 跳过（--SkipVideoGeneration）" -ForegroundColor Gray
+    Write-Host "[11] ⑨ 跳过（--SkipVideoGeneration）" -ForegroundColor Gray
 }
 
 # ⑩ 漂移检测已在上面的第 9 步执行（先于 ⑨ 视频，不再等成片做完才出报告）。

@@ -604,7 +604,7 @@ def _sanitize_en(x):
 def _strip_cjk_from_en(obj):
     """递归清除 intake 中所有 `en` 字段里残留的中日韩字符。
 
-    ⑥圣经卡 `character-refs.mjs new` 会校验英文穿搭字段不能含中文，否则不写 asset.json，
+    ③圣经卡 `character-refs.mjs new` 会校验英文穿搭字段不能含中文，否则不写 asset.json，
     导致后续 gen/十视图全步 ENOENT（实测平安/夺念死士/青阳宗众弟子因此没出图）。
     _repair_intake_costume 的 LLM/兜底改写仍可能漏网，这里做最后一道确定性兜底。
     """

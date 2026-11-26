@@ -65,7 +65,7 @@
   在 staging 报告里手工拖好摆位后，全量重跑不会覆盖（⑤ 检测到摆位即跳过），
   webapp 任务详情可按集重跑视频（`POST /api/regen-episode`）。
 - **staging 不进合成报告**——上游 2.x report 只合 5 个面板（大纲 / 角色 / 美术 / 剧本 / 分镜）。
-- **⑥ 圣经卡必须先于 ⑦ 出图，否则 storyboard 的 gate 19 会失败。**
+- **③ 圣经卡必须先于 ⑦ 出图，否则 storyboard 的 gate 19 会失败。**
 
 ## ⑥ 出十视图圣经卡
 

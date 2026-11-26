@@ -615,7 +615,7 @@ def _fix_cut(cut, scene_chars, banned, scene_ctx=None, recipe_allow=None):
         frame = (frame + f'（{zh}）') if frame else f'{zh}镜头'
     # 【场景锚】把 art.json 的场景名 + 视觉锚点钉进每一镜的 frame。
     # 不钉的话，同一座「演武台」在 10 个镜头里会长出 10 种样子——因为模型每镜都在即兴发挥，
-    # 而 ③b 出的场景图以前根本没被任何下游消费，等于美术白花钱。
+    # 而 ④b 出的场景图以前根本没被任何下游消费，等于美术白花钱。
     if scene_ctx:
         _sname = (scene_ctx.get('name') or '').strip()
         _anchor = (scene_ctx.get('anchor') or '').strip()
@@ -1363,7 +1363,7 @@ def generate_videos_for_board(board_file, frames_dir, script_file, cast_dir, cfg
     if cfg.get("skip_video_generation", False):
         return
 
-    # ⑨ 视频异步（与 ③b/⑧ 同一套 P10 回调）：启用后每段「提交即释放」，网关出完直接
+    # ⑨ 视频异步（与 ④b/⑧ 同一套 P10 回调）：启用后每段「提交即释放」，网关出完直接
     # POST 回调写 frames/<seg>.mp4；不再用一条连接死等 5~10 分钟被自己的预算/看门狗切断。
     # 取不到 key 或 SHUOHAO_IMG_ASYNC=0 时参数为空 → provider_gen 走原来那条轮询路，
     # payload 与行为逐字不变（本地 ComfyUI / 直连 agnes 等不支持回调的引擎会自然跳过）。
@@ -1480,7 +1480,7 @@ def generate_videos_for_board(board_file, frames_dir, script_file, cast_dir, cfg
 
     # ⑨ 首帧模式（⑩ 前移后才可能生效）：
     #   off/False      纯文生视频（默认，兼容旧行为）
-    #   scene/True     ③b 场景图作首帧（旧 video_first_frame=true）
+    #   scene/True     ④b 场景图作首帧（旧 video_first_frame=true）
     #   keyframe       ⑧ 关键帧作首帧；若 ⑩ 出过报告，只取 pass/warn 的帧
     #   qc_passed      严格模式：没有 QC 结果或该段帧未通过，就不给首帧（回退文生视频）
     _vff = cfg.get("video_first_frame")
@@ -1610,7 +1610,7 @@ def generate_videos_for_board(board_file, frames_dir, script_file, cast_dir, cfg
                 dur = min(max(int(seg.get("seconds", 10)), 4), 12)
                 out_video = frames_dir / f"{seg_id}.mp4"
                 # provider_gen 内部对每个片段随机挑一个 key
-                # 首帧参考图：scene=③b 场景图；keyframe/qc_passed=⑧ 关键帧（⑩ 通过后）。
+                # 首帧参考图：scene=④b 场景图；keyframe/qc_passed=⑧ 关键帧（⑩ 通过后）。
                 # 部分模型不支持 image 模式，provider_gen 内部会自动回落文生视频。
                 _ref_args = []
                 if _vff_mode != "off" and not _ref_ok:
@@ -1841,7 +1841,7 @@ def _settle_video_async(frames_dir, pending, cfg, steps, _notify, job_id=None, g
 def _wait_keyframe_async(frames_dir, ep, budget_s, steps, _notify, job_id=None):
     """⑧ 本集异步收口：等网关回调把 202 的帧写进 frames/E##/，返回 (完成数, 剩余 key)。
 
-    与 ③b 共用 img_cb.wait_pending（含 poll_url 兜底）。board 不能 import
+    与 ④b 共用 img_cb.wait_pending（含 poll_url 兜底）。board 不能 import
     pipeline_steps（反向依赖），所以这里只做薄封装：步骤记账 + 取消检查。
     """
     try:

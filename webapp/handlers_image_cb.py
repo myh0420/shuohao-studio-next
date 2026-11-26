@@ -10,7 +10,7 @@
   * 视频落盘         = output/<run_id>/frames/<seg_id>.mp4（记录里的 dest，原子写）
   * 异步记录         = output/<run_id>/.img-async/<task_id>.json
                        provider_gen 写 submitted → 本模块改成 done/failed
-  * ③b 出图 / ⑧ 关键帧 / ⑨ 视频的收口（等全部 done/failed 再放行下一步）
+  * ④b 出图 / ⑧ 关键帧 / ⑨ 视频的收口（等全部 done/failed 再放行下一步）
     在 pipeline_steps.py / board.py 里做；本模块只负责「收到就落盘并把记录改成终态」，
     不碰 jobs / steps，避免跨进程改步骤状态引发双写入方抢写。
 """
@@ -62,10 +62,10 @@ class ImageCallback_Mixin:
     def _icb_dest(self, run_dir, asset_id, rec):
         """决定这张图写哪个文件。
 
-        优先用 provider_gen 登记的单张目标路径（记录里的 `dest`）：⑥十视图单格、
+        优先用 provider_gen 登记的单张目标路径（记录里的 `dest`）：③十视图单格、
         ⑧关键帧这类**目标文件路径各不相同**的图，靠 asset_id 猜不出来。
         dest 必须落在本 run 目录内（防越权写任意路径）；没有 dest 时退回
-        `scene-props/<asset_id>.png`（③b 场景/道具的老口径，兼容旧记录）。
+        `scene-props/<asset_id>.png`（④b 场景/道具的老口径，兼容旧记录）。
         """
         raw = str((rec or {}).get("dest") or "").strip()
         if raw:

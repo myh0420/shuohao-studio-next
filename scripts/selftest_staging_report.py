@@ -95,7 +95,7 @@ def main():
     check("ORIGINAL 改为可变（保存后前移基准）", "let ORIGINAL" in staging)
 
     # ⑤ 前端三处入口
-    check("wizard⑤站位交付物含站位报告",
+    check("wizard⑥站位交付物含站位报告",
           "storyboard_pre" in wizard and "/staging/staging-report.html" in wizard)
     check("jobs 详情报告区含站位报告按钮",
           jobs.count("/staging/staging-report.html") >= 2)

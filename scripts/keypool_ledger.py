@@ -7,7 +7,7 @@
 → 换一张图/一段视频还是同一个坏 key」的白等成本，⑨ 视频尤其值钱。
 
 被两个进程共用同一份实现（避免两份逻辑漂移）：
-  * scripts/provider_gen.py —— ⑧关键帧 / ⑨视频 / ③b场景图子进程；落盘账本
+  * scripts/provider_gen.py —— ⑧关键帧 / ⑨视频 / ④b场景图子进程；落盘账本
     由 env SHUOHAO_KEYPOOL_STATE 指定，实现「⑨ 每段一个子进程」的跨进程记忆。
   * webapp/app_state.py::KeyPool —— ①②④⑦ LLM 调用的 key 池；webapp 单进程、
     调用时无 run 上下文，用进程内账本（不落盘）。

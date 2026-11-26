@@ -38,7 +38,7 @@ def _split_name_detail(text):
     """把自由文本告警拆成 (名, 详情)。
 
     流水线里的自由文本告警两种分隔符都有：
-      "⑥圣经卡-陆沉: LLM 生成 intake 失败"   （半角）
+      "③圣经卡-陆沉: LLM 生成 intake 失败"   （半角）
       "⑩QC阻断：…"                            （全角）
     """
     s = str(text or "").strip()
@@ -63,7 +63,7 @@ def collect_warnings(steps, extra=None):
     返回 [{"name", "status", "detail"}]，按首次出现顺序排列。
     同名步骤只留一条：状态取最严重的，detail 取更长（信息更多）的那份。
 
-    extra 是流水线的自由文本告警（ctx.warnings，形如 "⑥圣经卡-陆沉: …"）。
+    extra 是流水线的自由文本告警（ctx.warnings，形如 "③圣经卡-陆沉: …"）。
     其中一部分已经有配对的步骤条目（那部分以步骤为准，detail 更准），
     另一部分只存在于 warnings 里（如「LLM 生成 intake 失败」——它 continue 掉了，
     根本没有步骤条目），这些补进来，否则报告里会漏。

@@ -279,7 +279,7 @@ def test_subprocess(tmp, mode, expect_png):
 
 # ── F. 收口等待 ───────────────────────────────────────
 def test_wait(tmp):
-    print("[F] ③b 异步收口")
+    print("[F] ④b 异步收口")
     import pipeline_steps as ps
     run_dir = tmp / "run-wait"
     run_dir.mkdir(parents=True, exist_ok=True)

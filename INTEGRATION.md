@@ -121,13 +121,13 @@ character-refs (角色资产)          novel-storyboard (分镜编排)        ch
 
 ### Phase 6: ④ 质量门与运行态修复（webapp/server.py）+ 桌面启动健壮性（electron/main.js）
 
-**背景（2026-11-05，实战踩坑）**：跑「④ 剧本」单步时接连暴露三类问题——① ④剧本校验只查了时长，把角色引用/爽点认领/场景对账整块静默跳过；② ④（及②/③）LLM 填充期间 UI 顶栏一直显示「启动中…」，其实 LLM 在反复调用；③ 改了 server.py 重启桌面后修复不生效——根因是 electron 复用已有 8765 服务但不持有其句柄，关窗时杀不掉它，下次启动又复用旧代码；且 `startServer()` 用 PATH 上的 Python 3.14（从未验证可起 server.py）。
+**背景（2026-11-05，实战踩坑）**：跑「⑤ 剧本」单步时接连暴露三类问题——① ⑤剧本校验只查了时长，把角色引用/爽点认领/场景对账整块静默跳过；② ④（及②/③）LLM 填充期间 UI 顶栏一直显示「启动中…」，其实 LLM 在反复调用；③ 改了 server.py 重启桌面后修复不生效——根因是 electron 复用已有 8765 服务但不持有其句柄，关窗时杀不掉它，下次启动又复用旧代码；且 `startServer()` 用 PATH 上的 Python 3.14（从未验证可起 server.py）。
 
 **修复**
 
 | 文件 | 改动 |
 |------|------|
-| `webapp/server.py` | `_script_validate()` 增 `outline_file=None, art_file=None`，文件存在时追加 `--outline`/`--art`；④时长闭环调用与最终 `run("④剧本校验")` 均补传，使角色引用 / 爽点逐集认领 / 场景·光照·道具对账真正执行（`strict=False`，非 0 退出记 warn △、不判失败） |
+| `webapp/server.py` | `_script_validate()` 增 `outline_file=None, art_file=None`，文件存在时追加 `--outline`/`--art`；④时长闭环调用与最终 `run("⑤剧本校验")` 均补传，使角色引用 / 爽点逐集认领 / 场景·光照·道具对账真正执行（`strict=False`，非 0 退出记 warn △、不判失败） |
 | `webapp/server.py` | ④/②/③ LLM 填充**调用前**先 `steps.append({"status":"running", ...})` 并 `_notify()`，完成后翻 `ok`/`warn`——修复填充期间顶栏误报「启动中…」（顺带重构一处把时间闭环误塞进 `else` 失败分支 + 重复 `else:` 的语法/逻辑错） |
 | `webapp/electron/main.js` | 新增 `findListenerPid(port)`；复用分支 `reusedServerPid = await findListenerPid(PORT)` 记下被复用进程，`killServer()` 一并清理 `serverProc` 与 `reusedServerPid`（去重后逐一 `taskkill /T /F`）——关桌面真正释放 8765，重开拉全新代码 |
 | `webapp/electron/main.js` | `startServer()` 优先用已验证的 `<本地 Python 3.13 解释器（路径因机而异，运行时从环境变量/本地配置读取）>`（`fs.existsSync` 判定），否则退回 PATH 的 `python`/`python3`——避免 3.14 起不来导致 40s 超时 |
@@ -135,7 +135,7 @@ character-refs (角色资产)          novel-storyboard (分镜编排)        ch
 | `webapp/static/index.html` | 任务列表勾选状态独立保存到 `_selectedJobIds` Set、重绘时按任务 id 恢复；新增 `jobsListSignature()`，2s 轮询在列表数据未变化时跳过 `innerHTML` 重建——修复「点全选/单个复选框后秒变未选中、删除选中按钮随即被禁用」；再加 `_jobsInteractUntil` 交互保护（列表内 pointerdown/change 后 1.2s 冻结重绘，避免点击被 DOM 替换打断）与 `scrollTop` 保存/恢复；删除/清空成功后同步清理 Set |
 | `webapp/static/index.html` | 任务页布局：`switchPage('jobs')` 给 `.content` 加 `.jobs-mode`（flex 列 + `overflow:hidden`），`#page-jobs.active` 撑满剩余高度；`#jobsToolbar` 常驻（sticky 兜底 + 底色/分隔线），`#jobsList` 独占剩余高度 `overflow-y:auto` + 暗色细滚动条——操作行不随列表滚动，滚到任意行都能点全选/删除/清空/刷新 |
 | `webapp/static/index.html` | 常驻操作行补「🚀 新建任务」按钮（`switchPage('newjob')`）。考证会话记录：列表页工具栏最早（2026-10-22 20:49）只有「🔄 刷新」，10-24 加「全选/删除选中/清空」，**从未有过新建按钮**，并非被删除；原入口一直在左侧导航与概览页「快速开始」卡片。i18n 字典已含该文案，无需改动 |
-| 单集时长改秒（全链路） | `index.html` 控件 `id=duration`（分钟）→ `id=episodeSeconds`（秒，默认 120），新增 `default_episode_seconds` 为唯一真相源并保留 `default_duration`（分钟）兼容字段；`server.py` 新增 `_episode_seconds()` 统一解析优先级、①大纲 prompt/`params` 写秒+分钟双字段、上传 outline 时写回 `params`、④剧本 `_target` 直接取秒（修复旧代码读根级 `minutesPerEpisode` 恒回退的 BUG）、白名单/config 默认值同步；`novel-script.mjs` seed 优先读 `secondsPerEpisode`；`i18n.js`、任务详情、脚本预览命令同步；`run-full-pipeline.ps1/.sh` 新增 `-EpisodeSeconds`/`--episode-seconds`（秒），旧 `-Duration`/`--duration`（分钟）自动 ×60 兼容，ps1 末尾耗时变量改名 `$Elapsed` 避免覆盖参数 |
+| 单集时长改秒（全链路） | `index.html` 控件 `id=duration`（分钟）→ `id=episodeSeconds`（秒，默认 120），新增 `default_episode_seconds` 为唯一真相源并保留 `default_duration`（分钟）兼容字段；`server.py` 新增 `_episode_seconds()` 统一解析优先级、①大纲 prompt/`params` 写秒+分钟双字段、上传 outline 时写回 `params`、⑤剧本 `_target` 直接取秒（修复旧代码读根级 `minutesPerEpisode` 恒回退的 BUG）、白名单/config 默认值同步；`novel-script.mjs` seed 优先读 `secondsPerEpisode`；`i18n.js`、任务详情、脚本预览命令同步；`run-full-pipeline.ps1/.sh` 新增 `-EpisodeSeconds`/`--episode-seconds`（秒），旧 `-Duration`/`--duration`（分钟）自动 ×60 兼容，ps1 末尾耗时变量改名 `$Elapsed` 避免覆盖参数 |
 
 **2026-11-06 续修：任务列表 / 报告入口**
 
@@ -166,14 +166,14 @@ character-refs (角色资产)          novel-storyboard (分镜编排)        ch
 | `output/run-1793875924/storyboard/board.json` | 对 4 个历史同框 4 人 cut（E06-09#1 / E07-01#1 / E07-09#1 / E10-09#1）确定性补 `note`（备份 `board.json.bak-crowd-20261106105606`）；`storyboard-report.html` 与 `report.html` 用同命令重渲染同步 |
 | `README.md` / `USAGE.md` | 本表 + 单集重跑、切镜长度语义、同框拆解说明同步 |
 
-**2026-11-06 续修 4：④剧本校验 4 类违规 + dialogue-fit 通用化根因修复**
+**2026-11-06 续修 4：⑤剧本校验 4 类违规 + dialogue-fit 通用化根因修复**
 
-背景：用户点名的不是「盖掉当前一本小说的问题」，而是「未来任何小说导入都会复现」的根因——④剧本校验的 4 处违规（钩子具象前 3 拍 / 爽点逐集认领 / 角色引用对账 / 场景光照道具对账）以及分镜质量门「台词装不进分镜（dialogue-fit）」。过去只能手动调短台词或放宽阈值，治标不治本。本次改为**流水线确定性自愈 + 门限语义修正**，对一切小说通用。
+背景：用户点名的不是「盖掉当前一本小说的问题」，而是「未来任何小说导入都会复现」的根因——⑤剧本校验的 4 处违规（钩子具象前 3 拍 / 爽点逐集认领 / 角色引用对账 / 场景光照道具对账）以及分镜质量门「台词装不进分镜（dialogue-fit）」。过去只能手动调短台词或放宽阈值，治标不治本。本次改为**流水线确定性自愈 + 门限语义修正**，对一切小说通用。
 
 | 文件 | 改动 |
 |------|------|
 | `webapp/server.py` | `_assign_seconds(n,T,dlg,hi=5,dialogue_ceiling=10)` 重写：带台词的 cut 秒数上限从硬卡 `hi=5` 改为「装得下」——`d≤hi` 守 5 秒、`d>hi` 放宽到 `min(dialogue_ceiling=10, ceil(d+0.3))`，纯画面 cut 仍守 2–5 秒。这是 dialogue-fit 100% 失败的真正根因（旧逻辑把长台词 cut 硬压进 5 秒，台词字数算出来 7–10 秒装不下）。 |
-| `webapp/server.py` | `_fix_script_gates(script, outline_file, art_file)` 扩展为**跨文件对账自愈**（④剧本校验前自动跑）：**beats-claimed** 把 outline.beats 里该集要求的爽点 `type` 自动并入 `ep.beatsClaimed`；**refs-characters** scene.characters 只保留 outline 登记角色、未登记说话人改标 `VO`；**refs-scenes** 剧本用到的 `lighting` 状态补登进 `art.scenes[].lighting`（带英文 prompt）、未登记 `props` 从 scene 引用移除、`art.json` 改写落盘；**hook-open** 若 `pos>hookWindow` 把 `hookBeat` 拨回 `[1,1]`。返回修复说明列表供步进日志。两处调用点（~4726 / ~4761）传入 `outline_file`/`art_file`。 |
+| `webapp/server.py` | `_fix_script_gates(script, outline_file, art_file)` 扩展为**跨文件对账自愈**（⑤剧本校验前自动跑）：**beats-claimed** 把 outline.beats 里该集要求的爽点 `type` 自动并入 `ep.beatsClaimed`；**refs-characters** scene.characters 只保留 outline 登记角色、未登记说话人改标 `VO`；**refs-scenes** 剧本用到的 `lighting` 状态补登进 `art.scenes[].lighting`（带英文 prompt）、未登记 `props` 从 scene 引用移除、`art.json` 改写落盘；**hook-open** 若 `pos>hookWindow` 把 `hookBeat` 拨回 `[1,1]`。返回修复说明列表供步进日志。两处调用点（~4726 / ~4761）传入 `outline_file`/`art_file`。 |
 | `skills/novel-script/scripts/novel-script.mjs` | hook-open 文案纠错（162 / 234 行）：「全集第 N 拍」→「本集第 N 拍」，`hookBeat` 本就按**本集内**拍序算 `pos`，旧文案误导。 |
 | `skills/novel-storyboard/scripts/novel-storyboard.mjs` | cut-length 门豁免长台词 cut（626–628 行，`DIALOGUE_CEILING=10`）：cut 的 beats 区间含 `line` 时把该 cut 上限从 `maxCutSeconds=5` 放宽到 `min(10, max(5, ceil(dlg+0.3)))`，纯画面 cut 仍守 2–5 秒。与 `_assign_seconds` 的放宽语义对齐。 |
 
@@ -181,18 +181,18 @@ character-refs (角色资产)          novel-storyboard (分镜编排)        ch
 
 **2026-11-06 续修 5：道具生成链路补全 + 群演成员表（mob sheet，通用根因修复）**
 
-背景：用户提出三类**通用**问题（非单任务）：①道具不生成；②群演无十视图是否要生成道具；③群演「一个模子刻出来」一眼假。根因确认：① ③a 美术填充步 `_fill_art_scenes` 只遍历 `scenes`、不处理 `props[].image.prompt` → ③b 遇空 prompt 静默跳过 → 道具 0 张（与续修 4 无关）；② 群演本就是群体（mob），不需要十视图，需要的是「成员表」而非道具；③ 群演资产只有 1 张 `front-full`，`agnes_keyframes.py::pick_char_ref` 对群演每次都返回同一张 → 同场群演脸全同。
+背景：用户提出三类**通用**问题（非单任务）：①道具不生成；②群演无十视图是否要生成道具；③群演「一个模子刻出来」一眼假。根因确认：① ④a 美术填充步 `_fill_art_scenes` 只遍历 `scenes`、不处理 `props[].image.prompt` → ④b 遇空 prompt 静默跳过 → 道具 0 张（与续修 4 无关）；② 群演本就是群体（mob），不需要十视图，需要的是「成员表」而非道具；③ 群演资产只有 1 张 `front-full`，`agnes_keyframes.py::pick_char_ref` 对群演每次都返回同一张 → 同场群演脸全同。
 
 | 文件 | 改动 |
 |------|------|
-| `webapp/server.py` | `_fill_art_scenes` 增加 **props 填充循环**：逐件补 `summary/scale/anchors/states/image.prompt`（纯英文 + 尺度短语 + 白底禁手），③b 才能出图。 |
+| `webapp/server.py` | `_fill_art_scenes` 增加 **props 填充循环**：逐件补 `summary/scale/anchors/states/image.prompt`（纯英文 + 尺度短语 + 白底禁手），④b 才能出图。 |
 | `webapp/server.py` | `_generate_outline_agnes` 大纲提示词加 `props[]` 段（id/name/function/beatIds/firstEp）+ `episodes.propIds` 引用要求 → 未来小说大纲自带道具，`novel-art seed` 预填骨架。 |
 | `webapp/server.py` | `_fix_script_gates` refs-scenes：剧本引用未登记道具时**自动补登**进 `art.json`（同向光照对账），不再移除引用。 |
 | `webapp/server.py` | 新增 `_gen_mob_members(cast_dir, char_name, asset_path, mjs, agnes_pool, env, run_fn, cfg, steps, notify)`：群体角色⑥步不画十视图，改生成 N 个（`config.mob_members` 默认 6）面貌各异、同款服制的成员定妆图 `member-01..N.v1.png`，登记进 `asset.json` 的 `views`；重启续跑已齐则跳过；缺失成员补跑。 |
 | `skills/character-refs/scripts/agnes_keyframes.py` | `pick_char_ref(m, size, key=None)`：群演按镜头 `key` 哈希轮选不同 `member-*` 参考图（解决跨镜头同脸）；新增 `_is_mob(m)` 判定（有 `member-*` 视图或 `intake.group`）。 |
 | `skills/character-refs/scripts/agnes_keyframes.py` | 逐 cut 循环：检测 `has_mob`，向出图提示词注入「背景人群由多名面貌/年龄/身材各异的群众组成，切勿多人共用同一张脸」避免同脸；`pick_char_ref` 传入 `key`。 |
 
-验证：`py_compile` 两文件通过；本地逻辑单测（无 API）：① `pick_char_ref` 对 8 个不同镜头 key 返回 ≥2 种 member（变化生效）、非群演正确回退 `front-full`；② `_gen_mob_members` 用桩生成器注册 6 个 `member-*` 视图+png、重跑正确跳过。真实出图（⑥成员图 / ③b 道具图）复用既有 `gen` 路径，需联网 key，未在本轮实跑（用户已取消 8765 后台、E 盘近满）。
+验证：`py_compile` 两文件通过；本地逻辑单测（无 API）：① `pick_char_ref` 对 8 个不同镜头 key 返回 ≥2 种 member（变化生效）、非群演正确回退 `front-full`；② `_gen_mob_members` 用桩生成器注册 6 个 `member-*` 视图+png、重跑正确跳过。真实出图（⑥成员图 / ④b 道具图）复用既有 `gen` 路径，需联网 key，未在本轮实跑（用户已取消 8765 后台、E 盘近满）。
 
 **2026-11-06 续修 6：群演成员表缩成单张 contact sheet（通用，参考图额度优化）**
 
@@ -214,18 +214,18 @@ character-refs (角色资产)          novel-storyboard (分镜编排)        ch
 ④ `pick_char_ref` 对 8 个镜头 key 只返回 **1 个路径**、focal 覆盖 0/1/2/3 多种，非群演返回空 meta 且正确回退 `front-full`。
 真实出图（⑥成员图）仍复用既有 `gen` 路径、需联网 key，未在本轮实跑。
 
-**2026-11-06 续修 7：③b 出图三层全挂根因修复 + 诊断透传（通用）**
+**2026-11-06 续修 7：④b 出图三层全挂根因修复 + 诊断透传（通用）**
 
-背景：用户贴出 `✗ ③b场景道具` + `⊘ ③b场景道具(缺图) (跳过)` 日志。查 `run-1793967389` 的 `jobs.db` 拿到完整 stderr：`[1/3] MediaGatewayImageProvider → 429 所有图片上游均不可用`、`[2/3] AgnesImageProvider → 401`、`[3/3] (空模型名) ComfyUIImageProvider → 400`，`应出 10 张，实出 0 张`。三层全挂且告警把真实原因全埋了。
+背景：用户贴出 `✗ ④b场景道具` + `⊘ ④b场景道具(缺图) (跳过)` 日志。查 `run-1793967389` 的 `jobs.db` 拿到完整 stderr：`[1/3] MediaGatewayImageProvider → 429 所有图片上游均不可用`、`[2/3] AgnesImageProvider → 401`、`[3/3] (空模型名) ComfyUIImageProvider → 400`，`应出 10 张，实出 0 张`。三层全挂且告警把真实原因全埋了。
 
 | 文件 | 改动 |
 |------|------|
 | `scripts/provider_gen.py` | 新增 `_comfy_ckpt(api_base)`：运行时从 `/object_info/CheckpointLoaderSimple` 探测真实 checkpoint 并缓存（20s 超时 + 3 次退避重试，应对 SDXL 推理期间 `/object_info` 超时）。`ComfyUIImageProvider` / `ComfyUIVideoProvider` 不再写死 `your_image_model.safetensors` / `your_video_model.safetensors` 占位符（必然 400）。实测本机真实 ckpt = `sd_xl_base_1.0.safetensors`，用它 POST `/prompt` 立刻 200。 |
 | `scripts/provider_gen.py` | 修尺寸颠倒：图片 provider 原 `h, w = size.split("x")` 再 `height=h/width=w`，把 `1280x720` 出成 720×1280 竖版；改为 `w, h = ...` → `width=1280/height=720`。 |
 | `scripts/provider_gen.py` | `_gen_with_fallback` 全挂时抛**汇总错误**（列出每个模型失败原因）而非只 `raise last`，429/401/400 不再被最后一个 400 吞掉；空 `model_id` 显示 `<无model_id:类名>`；`main()` 失败出口按 401/429/400 输出可操作排查提示。 |
-| `scripts/provider_gen.py` | `gen_images_from_art` 由「全或无」改为**逐张容错**：单张失败继续出下一张、部分成功也回填 `image.sheet`、打印失败清单；连续 2 张全链失败判定整体不可用并提前止损（不空转 10×3 次）；全部失败才抛异常让 ③b 步骤 fail。 |
-| `webapp/server.py` | 新增 `_diagnose_img_failure(err_text)`（模块级，AST 已断言 `Handler` 类体完整）：把 401/429/400/ComfyUI 不可达/空提示词翻译成「该配哪个 key、该起哪个服务、可单步重跑 ③b」的提示。 |
-| `webapp/server.py` | ③b「缺图」告警透传子进程完整 stderr（截取 900 字）+ 拼接诊断提示，不再只写「出图接口失败或提示词为空」。 |
+| `scripts/provider_gen.py` | `gen_images_from_art` 由「全或无」改为**逐张容错**：单张失败继续出下一张、部分成功也回填 `image.sheet`、打印失败清单；连续 2 张全链失败判定整体不可用并提前止损（不空转 10×3 次）；全部失败才抛异常让 ④b 步骤 fail。 |
+| `webapp/server.py` | 新增 `_diagnose_img_failure(err_text)`（模块级，AST 已断言 `Handler` 类体完整）：把 401/429/400/ComfyUI 不可达/空提示词翻译成「该配哪个 key、该起哪个服务、可单步重跑 ④b」的提示。 |
+| `webapp/server.py` | ④b「缺图」告警透传子进程完整 stderr（截取 900 字）+ 拼接诊断提示，不再只写「出图接口失败或提示词为空」。 |
 
 环境侧结论（非代码 bug，需用户处理）：`config/models.json` 的 `credentials.agnes` 为空 / `webapp/credentials.json` 的 agnes key 返回 401；8788 网关 `/v1/models` 虽列出 40+ 模型（含 flux/cogview/:free），但实测换名请求仍全 429，错误信息显示实际可用上游池只剩一个已挂的 `local-comfyui::stable-diffusion-v1-5::anon` —— 模型名只是路由表，不代表有可用上游。四个服务端口（8788/8188/8787/8765）实测均在监听。该任务最终被用户取消（`status=cancelled`）。
 
@@ -302,7 +302,7 @@ character-refs (角色资产)          novel-storyboard (分镜编排)        ch
 
 | 文件 | 改动 |
 |------|------|
-| `USAGE.md` | 「桌面版（可选）」小节更新：复用进程现在关窗会一并清理、解释器锁 3.13.12、控制台带实例/角色标签；新增「④剧本校验现在跑全量质量门」注记 |
+| `USAGE.md` | 「桌面版（可选）」小节更新：复用进程现在关窗会一并清理、解释器锁 3.13.12、控制台带实例/角色标签；新增「⑤剧本校验现在跑全量质量门」注记 |
 | `README.md` | 文档索引中 INTEGRATION.md 标注从「Phase 1-3」改为「Phase 1-6」 |
 
 ## 验证结果
@@ -318,7 +318,7 @@ character-refs (角色资产)          novel-storyboard (分镜编排)        ch
 | Phase 5 看门狗真终止 | ✓ 仿真 `run()` 三场景：正常 step→ok、设 `_cancel` 后新 step→cancelled（不启动子进程）、外部 `terminate` 卡住进程→`run()` 立即中断且后续 step 被拦截为 cancelled；正式 server 重启后任务 `680307e7` 保持 `error` 且 `fallback_enabled:False`（不续跑）；孤立 worker 进程树已 kill、8787 调用断开；`py_compile` 通过 |
 | Phase 6 ④质量门/运行态 + 桌面启动健壮性 | ✓ `output/run-1793672304` 实测：旧命令只报 1 处（时长）+ 两行跳过警告，新命令无警告、报 3 处（时长 + 爽点逐集认领缺失 + 场景/光照/道具对账）；`server.py`/`main.js` 均 `py_compile`/`node --check` 通过；`main.js` `INSTANCE_TAG` 在 `logStep` 首调前定义（无 TDZ） |
 | 任务列表勾选 + 固定操作行（2026-11-05） | ✓ 抽取渲染/勾选函数用 DOM 桩实跑两轮共 28 项行为测试全部通过（全选/单个复选框 → 2s 轮询 → 强制重绘 → 滚动位置保持 → 交互保护窗口 → 取消全选）；7 项布局静态检查通过；整页内联 JS `new Function` 语法检查通过；线上 8765 页面已含 `jobsToolbar` / `jobs-mode` / `_jobsInteractUntil` / `prevScroll`，响应头 `Cache-Control: no-store, no-cache, must-revalidate` |
-| 单集时长改秒 · 全链路换算（2026-11-05） | ✓ `_episode_seconds()` 9 个优先级/兜底分支单测全过；真实调用 `_generate_outline_agnes`（LLM 打桩）确认 prompt 含「95 秒」且写出 `params.secondsPerEpisode=95`；`seedFromOutline` 非整分钟 95 秒 → `targetSeconds=95` 整数、老大纲 2 分钟 → 120 秒、`novel-script` 自带 154 项自测全通过；前端 DOM 桩 12 项（旧 id 清除 / 新字段贯通 / 预览命令 `-EpisodeSeconds 95` / 新旧任务详情展示）全过；`check_parity.py` 三端参数无漂移；`py_compile` / `node --check` / `bash -n` / PowerShell Parser 语法全过；AST 断言 ④剧本内 `_target = _episode_seconds(cfg, outline)` 且无残留 `_mpe * 60` |
+| 单集时长改秒 · 全链路换算（2026-11-05） | ✓ `_episode_seconds()` 9 个优先级/兜底分支单测全过；真实调用 `_generate_outline_agnes`（LLM 打桩）确认 prompt 含「95 秒」且写出 `params.secondsPerEpisode=95`；`seedFromOutline` 非整分钟 95 秒 → `targetSeconds=95` 整数、老大纲 2 分钟 → 120 秒、`novel-script` 自带 154 项自测全通过；前端 DOM 桩 12 项（旧 id 清除 / 新字段贯通 / 预览命令 `-EpisodeSeconds 95` / 新旧任务详情展示）全过；`check_parity.py` 三端参数无漂移；`py_compile` / `node --check` / `bash -n` / PowerShell Parser 语法全过；AST 断言 ⑤剧本内 `_target = _episode_seconds(cfg, outline)` 且无残留 `_mpe * 60` |
 
 ## 使用方法
 

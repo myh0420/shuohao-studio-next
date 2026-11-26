@@ -550,7 +550,7 @@ class Jobs_Mixin:
         path, qs, data, body, content_type, m = ctx.path, ctx.qs, ctx.data, ctx.body, ctx.content_type, ctx.m
         # ── 重启续跑 ──────────────────────────────────────────────────────────────
         # 对 error/cancelled 的任务，复用其 output_dir 与 config 重新跑；已完成阶段
-        # （⑥tenview/⑦分镜/⑤站位/①大纲 等）按 resume 跳过，从断点继续。
+        # （⑥tenview/⑦分镜/⑥站位/①大纲 等）按 resume 跳过，从断点继续。
         # 外部 API（如 Agnes 图队列 503 过载）导致中断后，可一键重启接着干。
         jid = m.group(1)
         with jobs_lock:
@@ -761,7 +761,7 @@ class Jobs_Mixin:
                     if img_fb:
                         args += ["--fallback-profiles", img_fb]
                     run_checked(jid, args, timeout=600, cwd=str(PROJECT_ROOT), env=env)
-                    # 场景图双写归位到 frames/scenes/（与 ③b 同规则：slug 清洗后的文件名）
+                    # 场景图双写归位到 frames/scenes/（与 ④b 同规则：slug 清洗后的文件名）
                     if kind == "scene":
                         _copy_scene_to_frames(art_file, props_dir, scenes_dir, target_id)
                     steps.append({"name": "重出%s %s" % (label, target_id), "status": "ok",

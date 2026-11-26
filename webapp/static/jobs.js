@@ -173,8 +173,8 @@ let _plogState = null;   // { log, jid, head, headNode, rows:[{text,cls}], nodes
 let _pindState = null;   // { ind, rows:[{cls,icon}] }
 
 const _PLOG_STAGES = [
-  ['①', '① 大纲'], ['②', '② 角色'], ['③', '③ 美术'], ['④', '④ 剧本'],
-  ['⑤', '⑤ 站位'], ['⑥', '⑥ 圣经卡'], ['⑦', '⑦ 分镜'], ['⑧', '⑧ 报告'],
+  ['①', '① 大纲'], ['②', '② 角色'], ['③', '④ 美术'], ['④', '⑤ 剧本'],
+  ['⑤', '⑥ 站位'], ['⑥', '③ 圣经卡'], ['⑦', '⑦ 分镜'], ['⑧', '⑧ 报告'],
   ['⑨', '⑨ 视频'], ['⑩', '⑩ 漂移检测'], ['⑪', '⑪ 合集视频'],
   ['⑫', '⑫ 成片']
 ];
@@ -222,7 +222,7 @@ function _plogRows(job) {
       return { text: `${tstr} ✗ ${s.name} ${err}`, cls: 'fail' };
     }
     // warn=跑了但有告警、不阻断（如 checkup 未过项）；绝不能落进下面的「跳过」兜底，
-    // 否则 ①大纲校验 / ④剧本校验 的真实告警会被伪装成「⊘ 跳过」。与 core.js
+    // 否则 ①大纲校验 / ⑤剧本校验 的真实告警会被伪装成「⊘ 跳过」。与 core.js
     // renderStepHtml 的 △ 口径一致；用 skip 类复用 .log .skip 的 warning 橙色（app.css 无 .warn 类）。
     if (s.status === 'warn') {
       const first = (s.stderr || s.stdout || '').trim().split('\n')[0].slice(0, 60);
@@ -1035,7 +1035,7 @@ async function showJobDetail(jid) {
             各步产物落同一 run 目录，可任意回退重跑。
           </div>
           <div style="font-size:11px;color:var(--text2);margin-bottom:10px;">
-            依赖顺序：①大纲 → ④剧本 → ②③⑥素材 → ⑤⑦分镜 → ⑧⑨生成 → ⑩⑪拼接。
+            依赖顺序：①大纲 → ②③④素材（角色→圣经卡→美术） → ⑤剧本 → ⑥⑦分镜 → ⑧⑨生成 → ⑩⑪拼接。
             后一步吃前一步的产物，前置缺失时该步会报错。● 完成 ◉ 运行中 ✕ 失败 ◐ 跳过 ○ 未跑（合并同一 run 目录下所有任务的步骤）。
           </div>
           <div id="wizBar" style="display:flex;gap:6px;flex-wrap:wrap;"></div>

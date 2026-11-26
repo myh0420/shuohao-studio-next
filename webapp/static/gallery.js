@@ -54,8 +54,8 @@ async function makeThumbs(jid, btn) {
 
 // ── 步骤列表告警旁的「重出」小按钮 ─────────────────────────────────────
 // kind: character | artitem | missing
-// artitem：③美术设定-<名字> → 需在 art.json 里按名字反查 id（场景/道具同名不同 id）
-// missing：③b场景道具(缺图) → 解析 stderr 里的「无提示词条目」列表，逐个重出
+// artitem：④美术设定-<名字> → 需在 art.json 里按名字反查 id（场景/道具同名不同 id）
+// missing：④b场景道具(缺图) → 解析 stderr 里的「无提示词条目」列表，逐个重出
 async function regenStepAsset(btn, kind, id, view) {
   const jid = (typeof currentJobId !== 'undefined' ? currentJobId : '')
     || (document.getElementById('detailStepsBox') || {}).dataset?.jid;
@@ -77,7 +77,7 @@ async function regenStepAsset(btn, kind, id, view) {
     if (!hit) { toast('art.json 里找不到「' + id + '」', 'error'); return; }
     targets = [{ kind: hit.kind, id: hit.id }];
   } else if (kind === 'missing') {
-    const st = (job.steps || []).find(x => String(x.name || '').startsWith('③b场景道具(缺图)'));
+    const st = (job.steps || []).find(x => String(x.name || '').startsWith('④b场景道具(缺图)'));
     const txt = (st && (st.stderr || '')) || '';
     const mm = txt.match(/【无提示词条目】([^\n]+)/);
     const ids = (mm ? mm[1] : '').split(/[、,，\s]+/).filter(Boolean);

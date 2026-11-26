@@ -196,15 +196,15 @@ class KeyPool:
 
 
 # ── 异步出图（202 + 网关回调）────────────────────────
-# 背景（2026-11-24）：③b 九张场景/道具图，网关一张 8~9 分钟，我方单请求 300s 先断、
+# 背景（2026-11-24）：④b 九张场景/道具图，网关一张 8~9 分钟，我方单请求 300s 先断、
 # 总预算 1350s 又被看门狗 kill → 「网关出了很多张，我方只落一张」。
-# 方案：同步优先 + 异步兜底。调用方（pipeline_steps ③b）传 --callback-base 时才启用，
+# 方案：同步优先 + 异步兜底。调用方（pipeline_steps ④b）传 --callback-base 时才启用，
 # **不传则 payload 与行为 100% 不变**（⑧关键帧 / 单张重出继续走老路，零风险）。
 _ASYNC_CFG = None      # {'callback_base','key','run_id','dir','mode','max_sync_seconds'}
 class _ThreadLocalAsset:
     """「当前这张图」的登记，按线程隔离（dict 风格接口，调用方无需改）。
 
-    ⑥十视图和⑧关键帧都用 ThreadPoolExecutor 并发：若用进程级 dict，
+    ③十视图和⑧关键帧都用 ThreadPoolExecutor 并发：若用进程级 dict，
     A 线程 async_asset(格1) 后 B 线程 async_asset(格2) 会把 A 的 dest 覆盖掉，
     A 收到 202 时记录就写成格2 的路径 —— 回调会把格1 的图落到格2 上。
     线程局部后，登记 → 发请求 → 收 202 → 写记录全在同一 worker 线程，天然隔离。
@@ -265,7 +265,7 @@ def async_asset(asset_id, kind="", dest=""):
     """标出「当前这张图」的身份与最终落盘路径（回调据此直写目标文件）。
 
     dest 必须是**绝对路径**且在 run 目录内：回调端只做「写这个文件」，
-    不再猜 scene-props/ —— 这样同一套回调能同时服务场景/道具、⑥十视图单格、⑧关键帧。
+    不再猜 scene-props/ —— 这样同一套回调能同时服务场景/道具、③十视图单格、⑧关键帧。
     """
     _ASYNC_ASSET.update({"id": str(asset_id or ""), "kind": str(kind or ""),
                          "dest": str(dest or "")})
@@ -492,7 +492,7 @@ def _http(method, url, payload=None, headers=None, timeout=300, tries=4):
     last = None
     # 异步契约：只在「启用了回调 + 图片端点」时给请求体补字段，其它路径零扰动。
     # 网关尚未升级到新契约时可能因多出的字段回 400 —— 下面 400 分支会自动摘字段重试，
-    # 保证「网关没升级 = 退回纯同步」，绝不会因为这次改造把 ③b 弄挂。
+    # 保证「网关没升级 = 退回纯同步」，绝不会因为这次改造把 ④b 弄挂。
     _payload_async = None
     if payload is not None and async_allowed_for_url(url):
         # 视频不发 mode：网关侧 mode 是上游模式（text/keyframe/reference），
@@ -562,7 +562,7 @@ def _http(method, url, payload=None, headers=None, timeout=300, tries=4):
                 raise QuotaExhausted(last)
             # 400 + 本次带了异步字段 → 极可能是网关还不认识这几个字段（契约未部署）。
             # 立刻摘字段原样重试一次，并全局关闭本次进程的异步（后续图直接走同步）：
-            # 宁可退回旧行为，也不能让 ③b 因为「网关没升级」整批失败。
+            # 宁可退回旧行为，也不能让 ④b 因为「网关没升级」整批失败。
             if e.code == 400 and _async_on:
                 _async_on = False
                 if _ASYNC_CFG is not None:
@@ -849,7 +849,7 @@ def _gw_ref_uri(ref):
     """把 ⑧ 的 refs_b64（裸 base64）规范成本地媒体网关接受的 dataURI。
 
     8798 入站契约是顶层 image / image_url，值可为 base64 字符串、URL 或本地绝对路径；
-    ⑥ 十视图一直传 ``data:image/png;base64,...``，这里与它对齐，避免上游把一长串
+    ③ 十视图一直传 ``data:image/png;base64,...``，这里与它对齐，避免上游把一长串
     裸 base64 误判成本地路径。已是 dataURI / URL / 本地路径的原样返回，方便以后混用。
     """
     s = str(ref or "").strip()
@@ -909,7 +909,7 @@ class MediaGatewayImageProvider(ImageProvider):
         full = prompt + ((" | Avoid: " + neg) if neg else "")
         # 不发 response_format：agnes-image 组 supports_response_format=false，
         # 网关组装上游 fwd 时会剥掉该字段；强制 b64_json 反而可能拿到空的 b64_json。
-        # ⑥ 十视图传的是 "url"，这里索性不传，让网关/上游按默认返回可用 url。
+        # ③ 十视图传的是 "url"，这里索性不传，让网关/上游按默认返回可用 url。
         payload = self._gateway_payload(full, neg, size)
         if refs_b64:
             payload["image"] = [_gw_ref_uri(r)
@@ -948,7 +948,7 @@ def is_reachable(base_url, timeout=3):
 # 才决定能出什么图。历史代码把 ckpt_name 写死成 your_image_model.safetensors /
 # your_video_model.safetensors 占位符，导致 /prompt 必然 400 —— 本机实测 ComfyUI
 # 真实加载的是 sd_xl_base_1.0.safetensors，换成它 POST 立刻 200。
-# 运行时探测真实列表并缓存（每次 ③b/⑨ 都是新进程，不会读到过期状态）。
+# 运行时探测真实列表并缓存（每次 ④b/⑨ 都是新进程，不会读到过期状态）。
 #
 # IP-Adapter 是「事前」锁身份：给扩散模型加一条独立图像特征通路，把参考人的
 # 身份向量注入每一步去噪；云端 API 的 image 参数只是语义参考，模型看一眼再重画。
@@ -1351,7 +1351,7 @@ class VideoProvider:
             self.supports_ref_image = True
             self.ref_mode = "single"
         # 首帧参考图（data URL）。None = 纯文生视频。
-        # 用途：把 ③b 出的场景图作为首帧，锁住同一场景在不同分镜里的空间与光比，
+        # 用途：把 ④b 出的场景图作为首帧，锁住同一场景在不同分镜里的空间与光比，
         # 否则「同一座演武台」在十段视频里会长出十种样子。
         self.ref_image = None
         # 本次是否因能力不足拒绝过参考图（CLI 汇总告警用）
@@ -1946,7 +1946,7 @@ def main():
     pv.add_argument("--max-wait", type=int, default=0,
                     help="单段视频总时限秒数（0=不限）：网关重试/429 退避/轮询/备用模型共享")
     pv.add_argument("--ref-image", default=None,
-                    help="首帧参考图路径（③b 场景图或 ⑧ 关键帧 PNG）；⑩ QC 通过的帧由 board.py 传入。模型不支持时自动回落文生视频")
+                    help="首帧参考图路径（④b 场景图或 ⑧ 关键帧 PNG）；⑩ QC 通过的帧由 board.py 传入。模型不支持时自动回落文生视频")
     pv.add_argument("--ref-images", default=None,
                     help="多图对齐参考（逗号分隔路径），用于 H3 h3Prompt 的 <Picture k> 对齐；需 profile.video.ref_field 已配置")
     pv.add_argument("--ref-field", default=None,
@@ -2097,7 +2097,7 @@ def main():
         所有模型共享 _DEADLINE：第一个模型若把预算吃满，后面就不再空转，
         直接抛出带预算信息的错误，让上层能区分「模型全挂」和「上游配额耗尽」。
         全部失败时抛「汇总错误」（列出每个模型的失败原因），而不是只抛最后一个 —
-        否则 ③b 日志只剩 HTTP 400，前面的 429 配额耗尽 / 401 凭据失效全被吞掉，
+        否则 ④b 日志只剩 HTTP 400，前面的 429 配额耗尽 / 401 凭据失效全被吞掉，
         用户根本不知道要去配哪个 key。
         """
         last = None
@@ -2188,7 +2188,7 @@ def main():
     except Exception as e:
         sys.stderr.write("生成失败: %s\n" % e)
         # 按错误类型给出可操作提示：以前只有一句 HTTP 400/429，用户不知道该配哪个 key、
-        # 还是该起哪个服务。这里把「该做什么」直接写进日志（③b 告警会透传这段）。
+        # 还是该起哪个服务。这里把「该做什么」直接写进日志（④b 告警会透传这段）。
         _msg = str(e)
         _hints = []
         if "401" in _msg or "Unauthorized" in _msg:

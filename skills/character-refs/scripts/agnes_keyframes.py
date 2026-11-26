@@ -1069,8 +1069,8 @@ def main():
         scene_name = scene_names.get(scene_id, scene_id or "")
         # 场景图查找：候选按「实际存在的文件」命中即停，不依赖单一命名空间。
         #   ① <sceneId>.png   —— 旧 CLI 链路按 sceneId 命名
-        #   ② <场景名>.png     —— ③c 归位按场景名存（webapp 主流水线实际落法）
-        #   ③ <场景名 slug>.png —— 场景名含斜杠/空格时被 ③c 的 slug() 清洗成 -
+        #   ② <场景名>.png     —— ④c 归位按场景名存（webapp 主流水线实际落法）
+        #   ③ <场景名 slug>.png —— 场景名含斜杠/空格时被 ④c 的 slug() 清洗成 -
         # 全部落空才留 None（下方缺参考图统计据 has_scene 判定是否该告警）。
         scene_img = None
         if scene_id:

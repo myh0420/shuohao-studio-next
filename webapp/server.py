@@ -36,7 +36,7 @@ from collections.abc import MutableMapping
 from http.server import HTTPServer, ThreadingHTTPServer, BaseHTTPRequestHandler
 # 模块级 import：`from urllib.parse import ...` 不会绑定 `urllib` 这个名字，
 # 而多处函数体里用 `urllib.error.HTTPError` 兜底，只在函数内 local import 时
-# 其它函数会 NameError（曾导致 ④剧本 trimming 直接崩）。这里统一绑定。
+# 其它函数会 NameError（曾导致 ⑤剧本 trimming 直接崩）。这里统一绑定。
 import urllib.request
 import urllib.error
 from urllib.parse import urlparse, parse_qs
@@ -100,7 +100,7 @@ from usage_ledger import summary as _usage_summary  # noqa: E402 (SCRIPTS_DIR �
 # 运行时依赖解析 / 预检（ffmpeg、node、Pillow 的可移植定位）。/api/system/deps 用它。
 import runtime_deps as _runtime_deps  # noqa: E402
 # 世界观设定锚（story bible）：题材/年代/服制/禁现代元素的**单一来源**。
-# 任何环节（②角色 / ⑥圣经卡 / ⑦分镜）需要"这是古代中国仙侠世界"这类约束时，一律从这里取。
+# 任何环节（②角色 / ③圣经卡 / ⑦分镜）需要"这是古代中国仙侠世界"这类约束时，一律从这里取。
 from story_bible import (  # noqa: E402
     build_bible, bible_block, lint_costume, apply_fixes, fallback_rewrite, generic_look,
 )
@@ -332,9 +332,9 @@ _PIPELINE_CFG_KEYS = [
     "tts_engine", "tts_voice", "skip_finalize_audio",
     # ⑩ QC 闭环：自动重出轮数 / 未通过时的门禁策略 / 误报容忍帧数
     "qc_regen_rounds", "qc_fail_action", "qc_block_max_fails",
-    # LLM 调用超时/重试/总预算；逐集并发路数（④剧本 / ⑦分镜切镜，1=串行）
+    # LLM 调用超时/重试/总预算；逐集并发路数（⑤剧本 / ⑦分镜切镜，1=串行）
     "llm_timeout", "llm_tries", "llm_total_budget", "llm_concurrency",
-    # 并发（多线程）旋钮：⑧关键帧出图 / ⑥十视图 composite 分格；配置页可设
+    # 并发（多线程）旋钮：⑧关键帧出图 / ③十视图 composite 分格；配置页可设
     "keyframe_concurrency", "tenview_concurrency",
     # ②角色档案分批合并：每 K 个角色一次 LLM 调用（减少请求数；1=旧逐角色串行，cap 8）
     "cast_persona_batch",
@@ -1317,7 +1317,7 @@ DEFAULT_CONFIG = {
     "episode_grade": True,
     # ⑨ 视频首帧模式。⑩ 已前移到 ⑧ 之后，QC 结果终于能被 ⑨ 消费：
     #   false/off        纯文生视频（旧行为）
-    #   true/scene       ③b 场景图作首帧
+    #   true/scene       ④b 场景图作首帧
     #   keyframe（默认） ⑧ 关键帧作首帧，⑩ 判定未通过的帧自动回退文生视频
     #   qc_passed        严格版：没有 ⑩ 结论就不给首帧
     # 部分模型不支持 image 模式，provider_gen 会自动回落文生视频并打印 warn。
@@ -1330,7 +1330,7 @@ DEFAULT_CONFIG = {
     # / face（只挂 face-front：脸/发型/发饰锁最死，但全身人的下装鞋履背面会失去参照）
     # / front（只挂 front-full：衣服最稳，发饰和脸容易各区不一致）。
     "ten_view_refs": "both",
-    # ⑥ 十视图生成模式（配置页「十视图模式」下拉）：
+    # ③ 十视图生成模式（配置页「十视图模式」下拉）：
     #   composite（默认） 分格生成 + 代码拼贴 + 锚图驱动（稳、可 --only 单格补跑，~18 次请求/角色）
     #   direct            直接生成自动档（整卡一次出图）：两子模式按 ten_view_direct_priority
     #                     排序依次尝试（默认图生图优先[带 face-front 锁身份，1923 合格/1312 换桶]
@@ -1370,13 +1370,13 @@ DEFAULT_CONFIG = {
     "llm_tries": 3,
     "llm_total_budget": 900,
     # ── 并发（多线程）旋钮：配置页「并发设置」卡片可设，全部保持历史默认零扰动 ──
-    # ④剧本 / ⑦分镜切镜的逐集 LLM 并发路数（1=完全串行，上限 6）。
+    # ⑤剧本 / ⑦分镜切镜的逐集 LLM 并发路数（1=完全串行，上限 6）。
     # 集与集之间无上下文依赖；实际收益还受上游网关并发上限约束。
     "llm_concurrency": 3,
     # ⑧关键帧并发出图（agnes_keyframes.py --concurrency，1=串行，上限 8）。
     # 同集各 cut 零依赖；可由环境变量 SHUOHAO_KEYFRAME_CONCURRENCY 覆盖（优先级更高）。
     "keyframe_concurrency": 4,
-    # ⑥十视图 composite 分格并发出图（studio_tenview.py --concurrency，1=串行，上限 8）。
+    # ③十视图 composite 分格并发出图（studio_tenview.py --concurrency，1=串行，上限 8）。
     # 只影响 composite；direct 整卡串行不受此项影响。旧版 pipeline 未透传=恒用脚本默认 3，
     # 现在从 config 读并透传，默认仍是 3 → 行为零扰动。
     "tenview_concurrency": 3,
@@ -1669,7 +1669,7 @@ def _make_thumb_dir(out_dir, subdir, made):
 
 
 def _copy_scene_to_frames(art_file, props_dir, scenes_dir, scene_id):
-    """场景图重出后归位到 frames/scenes/（与 ③b 同规则：文件名按 slug 清洗后的场景名）。"""
+    """场景图重出后归位到 frames/scenes/（与 ④b 同规则：文件名按 slug 清洗后的场景名）。"""
     import re as _re
     import shutil as _sh
     try:
@@ -2322,7 +2322,7 @@ def main():
     ap.add_argument('--host', default='127.0.0.1', help='绑定地址（默认 127.0.0.1）')
     args = ap.parse_args()
 
-    # 端口回写到环境变量：③b 的异步回调地址（http://127.0.0.1:<port>/api/image-callback）
+    # 端口回写到环境变量：④b 的异步回调地址（http://127.0.0.1:<port>/api/image-callback）
     # 由 pipeline_steps 拼出来，它拿不到 argparse 的结果，只能经环境变量共享。
     # 用 --port 改端口时回调才不至于打错地方。
     os.environ["SHUOHAO_WEBAPP_PORT"] = str(args.port)

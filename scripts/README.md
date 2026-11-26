@@ -5,7 +5,7 @@
 这两个脚本把从小说原文到视频成品的完整流程串联成一条命令：
 
 ```
-小说原文 → ①大纲 → ②角色 → ③美术 → ④剧本 → ⑤站位 → ⑥圣经卡 → ⑦分镜 → ⑧报告 → ⑨视频 → ⑩漂移检测
+小说原文 → ①大纲 → ②角色 → ④美术 → ⑤剧本 → ⑥站位 → ③圣经卡 → ⑦分镜 → ⑧报告 → ⑨视频 → ⑩漂移检测
 ```
 
 ## 文件说明
@@ -72,9 +72,9 @@ cd /path/to/shuohao-studio-next/scripts
 ├── characters/
 │   └── cast.json          # ② 角色设定
 ├── art/
-│   └── art.json           # ③ 美术设定
+│   └── art.json           # ④ 美术设定
 ├── script/
-│   └── script.json        # ④ 剧本
+│   └── script.json        # ⑤ 剧本
 ├── staging/
 │   └── staging.json       # ⑤ 开场站位
 ├── cast/
@@ -104,7 +104,7 @@ cd /path/to/shuohao-studio-next/scripts
 
 这些步骤只产文本/JSON，用当前会话的模型额度，零 API key 依赖。
 
-### ③b 场景/道具出图（可选）
+### ④b 场景/道具出图（可选）
 
 - 调用 `agnes_sceneprops.py` 批量生成 PNG
 - 需要 `AGNES_API_KEY` 环境变量
@@ -113,7 +113,7 @@ cd /path/to/shuohao-studio-next/scripts
 - 分镜报告可直接引用这些图
 - 跳过：加 `--skip-scene-props`
 
-### ⑥ 圣经卡生成（需要视觉 API）
+### ③ 圣经卡生成（需要视觉 API）
 
 - 调用 `character-refs` 的 `gen ten-view` 命令
 - 需要配置视觉 API（OpenAI / agnes / ComfyUI）

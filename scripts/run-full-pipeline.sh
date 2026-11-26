@@ -81,7 +81,7 @@ SKILLS_DIR="$BASE_DIR/skills"
 SCRIPTS_DIR="$BASE_DIR/scripts"
 START_TIME=$(date +%s)
 
-# ⑥ 圣经卡 / ③b 场景道具 / ⑨ 视频 / ⑩ 漂移检测 需要 AGNES_API_KEY。
+# ③ 圣经卡 / ④b 场景道具 / ⑨ 视频 / ⑩ 漂移检测 需要 AGNES_API_KEY。
 # 与 web 服务端一致：未配置（或占位符）时跳过这些 LLM/出图步骤。
 AGNES_KEY="${AGNES_API_KEY:-}"
 HAS_AGNES=false
@@ -152,68 +152,10 @@ node "$SKILLS_DIR/novel-characters/scripts/novel-characters.mjs" seed "$OUTLINE_
 echo "    ✓ cast.json 已生成 ($(wc -c < "$CAST_JSON") bytes)"
 
 # ============================================================
-# 4. ③ novel-art —— seed 直接打印 art.json 到 stdout
-# ============================================================
-echo "[4] ③ novel-art 美术设定..."
-ART_JSON="$OUTPUT/art/art.json"
-node "$SKILLS_DIR/novel-art/scripts/novel-art.mjs" seed "$OUTLINE_JSON" > "$ART_JSON"
-[[ -f "$ART_JSON" ]] || { echo "    ✗ art 生成失败"; exit 1; }
-echo "    ✓ art.json 已生成 ($(wc -c < "$ART_JSON") bytes)"
-
-# ③b 场景/道具出图（需图像 profile 的 key；.sh 侧与 webapp 同一脚本）
-if [[ "$SKIP_SCENE_PROPS" == false && -n "${AGNES_API_KEY:-}" ]]; then
-    echo "  ③b 场景/道具出图..."
-    set +e
-    python3 "$SCRIPTS_DIR/provider_gen.py" image --profile "$IMAGE_PROFILE" \
-        --art "$ART_JSON" --outdir "$OUTPUT/scene-props"
-    _SB_RC=$?
-    set -e
-    [[ $_SB_RC -ne 0 ]] && echo "    ⚠ 场景出图失败（exit $_SB_RC），继续"
-
-    # ③c 场景图归位：provider_gen 写 scene-props/S0x.png，下游（关键帧/报告）找 frames/scenes/<场景名>.png
-    python3 - "$ART_JSON" "$OUTPUT" <<'PYEOF_SCENE'
-import json, shutil, sys
-from pathlib import Path
-art, out = json.loads(Path(sys.argv[1]).read_text(encoding="utf-8")), Path(sys.argv[2])
-dst = out / "frames" / "scenes"; dst.mkdir(parents=True, exist_ok=True)
-n = 0
-for sc in art.get("scenes") or []:
-    sid, nm = str(sc.get("id") or ""), str(sc.get("name") or sc.get("id") or "")
-    if not sid or not nm:
-        continue
-    for cand in (out / "scene-props" / (sid + ".png"), out / "scene-props" / (nm + ".png")):
-        if cand.exists():
-            shutil.copyfile(cand, dst / (nm + ".png")); n += 1; break
-print("    同步 %d 张场景图到 frames/scenes/" % n)
-PYEOF_SCENE
-else
-    echo "  ③b 跳过（--skip-scene-props 或未配置图像 key）"
-fi
-
-# ============================================================
-# 5. ④ novel-script —— seed 直接打印 script.json（注意：seed 不接受 --art）
-# ============================================================
-echo "[5] ④ novel-script 剧本..."
-SCRIPT_JSON="$OUTPUT/script/script.json"
-node "$SKILLS_DIR/novel-script/scripts/novel-script.mjs" seed "$OUTLINE_JSON" --eps "1-$EPISODES" > "$SCRIPT_JSON"
-[[ -f "$SCRIPT_JSON" ]] || { echo "    ✗ script 生成失败"; exit 1; }
-echo "    ✓ script.json 已生成 ($(wc -c < "$SCRIPT_JSON") bytes)"
-
-# ============================================================
-# 6. ⑤ novel-staging —— seed 直接打印 staging.json
-# ============================================================
-echo "[6] ⑤ novel-staging 开场站位..."
-node "$SKILLS_DIR/novel-staging/scripts/novel-staging.mjs" \
-    seed "$SCRIPT_JSON" --art "$ART_JSON" --outline "$OUTLINE_JSON" \
-    > "$OUTPUT/staging/staging.json"
-[[ -f "$OUTPUT/staging/staging.json" ]] || { echo "    ✗ staging 生成失败"; exit 1; }
-echo "    ✓ staging.json 已生成"
-
-# ============================================================
-# 7. ⑥ character-refs 十视图圣经卡生成（可选，需 agnes key）
+# 4. ③ character-refs 十视图圣经卡生成（可选，需 agnes key）
 # ============================================================
 if [[ "$SKIP_CHARACTER_REFS" == false && "$HAS_AGNES" == true ]]; then
-    echo "[7] ⑥ character-refs 圣经卡生成（需 AGNES_API_KEY）..."
+    echo "[4] ③ character-refs 圣经卡生成（需 AGNES_API_KEY）..."
     CAST_OUT_DIR="$OUTPUT/cast"
 
     # ⑥ 是 LLM/出图步骤：允许失败但不中断整条流水线（与 web 服务端一致）
@@ -235,10 +177,69 @@ if [[ "$SKIP_CHARACTER_REFS" == false && "$HAS_AGNES" == true ]]; then
     set -e
     echo "    圣经卡生成完成（或部分跳过）"
 else
-    echo "[7] ⑥ 跳过（--skip-character-refs 或 未配置 AGNES_API_KEY）"
+    echo "[4] ③ 跳过（--skip-character-refs 或 未配置 AGNES_API_KEY）"
 fi
 
 # ============================================================
+
+# ============================================================
+# 5. ④ novel-art —— seed 直接打印 art.json 到 stdout
+# ============================================================
+echo "[5] ④ novel-art 美术设定..."
+ART_JSON="$OUTPUT/art/art.json"
+node "$SKILLS_DIR/novel-art/scripts/novel-art.mjs" seed "$OUTLINE_JSON" > "$ART_JSON"
+[[ -f "$ART_JSON" ]] || { echo "    ✗ art 生成失败"; exit 1; }
+echo "    ✓ art.json 已生成 ($(wc -c < "$ART_JSON") bytes)"
+
+# ④b 场景/道具出图（需图像 profile 的 key；.sh 侧与 webapp 同一脚本）
+if [[ "$SKIP_SCENE_PROPS" == false && -n "${AGNES_API_KEY:-}" ]]; then
+    echo "  ④b 场景/道具出图..."
+    set +e
+    python3 "$SCRIPTS_DIR/provider_gen.py" image --profile "$IMAGE_PROFILE" \
+        --art "$ART_JSON" --outdir "$OUTPUT/scene-props"
+    _SB_RC=$?
+    set -e
+    [[ $_SB_RC -ne 0 ]] && echo "    ⚠ 场景出图失败（exit $_SB_RC），继续"
+
+    # ④c 场景图归位：provider_gen 写 scene-props/S0x.png，下游（关键帧/报告）找 frames/scenes/<场景名>.png
+    python3 - "$ART_JSON" "$OUTPUT" <<'PYEOF_SCENE'
+import json, shutil, sys
+from pathlib import Path
+art, out = json.loads(Path(sys.argv[1]).read_text(encoding="utf-8")), Path(sys.argv[2])
+dst = out / "frames" / "scenes"; dst.mkdir(parents=True, exist_ok=True)
+n = 0
+for sc in art.get("scenes") or []:
+    sid, nm = str(sc.get("id") or ""), str(sc.get("name") or sc.get("id") or "")
+    if not sid or not nm:
+        continue
+    for cand in (out / "scene-props" / (sid + ".png"), out / "scene-props" / (nm + ".png")):
+        if cand.exists():
+            shutil.copyfile(cand, dst / (nm + ".png")); n += 1; break
+print("    同步 %d 张场景图到 frames/scenes/" % n)
+PYEOF_SCENE
+else
+    echo "  ④b 跳过（--skip-scene-props 或未配置图像 key）"
+fi
+
+# ============================================================
+# 6. ⑤ novel-script —— seed 直接打印 script.json（注意：seed 不接受 --art）
+# ============================================================
+echo "[6] ⑤ novel-script 剧本..."
+SCRIPT_JSON="$OUTPUT/script/script.json"
+node "$SKILLS_DIR/novel-script/scripts/novel-script.mjs" seed "$OUTLINE_JSON" --eps "1-$EPISODES" > "$SCRIPT_JSON"
+[[ -f "$SCRIPT_JSON" ]] || { echo "    ✗ script 生成失败"; exit 1; }
+echo "    ✓ script.json 已生成 ($(wc -c < "$SCRIPT_JSON") bytes)"
+
+# ============================================================
+# 7. ⑥ novel-staging —— seed 直接打印 staging.json
+# ============================================================
+echo "[7] ⑥ novel-staging 开场站位..."
+node "$SKILLS_DIR/novel-staging/scripts/novel-staging.mjs" \
+    seed "$SCRIPT_JSON" --art "$ART_JSON" --outline "$OUTLINE_JSON" \
+    > "$OUTPUT/staging/staging.json"
+[[ -f "$OUTPUT/staging/staging.json" ]] || { echo "    ✗ staging 生成失败"; exit 1; }
+echo "    ✓ staging.json 已生成"
+
 # 8. ⑦ novel-storyboard —— seed 直接打印 board.json
 #    （--char-refs 仅在已生成圣经卡时挂载，与 web 服务一致）
 # ============================================================
@@ -268,13 +269,13 @@ fi
 echo "    ✓ report.html 已生成 ($(wc -c < "$OUTPUT/report.html") bytes)"
 
 # ============================================================
-# 9. ⑩ 漂移检测 + 闭环（前移到 ⑨ 之前）
-#    QC 只依赖 ⑧ 关键帧 + ⑥ 十视图圣经卡，与 ⑨/⑪ 无关；
+# 10. ⑩ 漂移检测 + 闭环（前移到 ⑨ 之前）
+#    QC 只依赖 ⑧ 关键帧 + ③ 十视图圣经卡，与 ⑨/⑪ 无关；
 #    先体检再出视频，未通过帧按定妆图重出并只复检这些帧。
 # ============================================================
 QC_BLOCK=0
 if [[ "$SKIP_DRIFT_QC" == false && "$HAS_AGNES" == true ]]; then
-    echo "[9] ⑩ 漂移检测（先体检再出视频）..."
+    echo "[10] ⑩ 漂移检测（先体检再出视频）..."
     set +e
     python3 "$SCRIPTS_DIR/qc_loop_cli.py" \
         --frames "$OUTPUT/frames" --cast "$OUTPUT/cast" \
@@ -289,14 +290,14 @@ if [[ "$SKIP_DRIFT_QC" == false && "$HAS_AGNES" == true ]]; then
         echo "    ✖ ⑩ 判定未通过（block），将跳过 ⑨视频 / ⑪合集"
     fi
 else
-    echo "[9] ⑩ 跳过（--skip-drift-qc 或 未配置 AGNES_API_KEY）"
+    echo "[10] ⑩ 跳过（--skip-drift-qc 或 未配置 AGNES_API_KEY）"
 fi
 
 # ============================================================
-# 10. ⑨ 视频生成（真实出片，需 AGNES_API_KEY）
+# 11. ⑨ 视频生成（真实出片，需 AGNES_API_KEY）
 # ============================================================
 if [[ "$SKIP_VIDEO_GENERATION" == false && "$HAS_AGNES" == true && "$QC_BLOCK" != 1 ]]; then
-    echo "[10] ⑨ 视频生成（Agnes AI，resolution=$RESOLUTION）..."
+    echo "[11] ⑨ 视频生成（Agnes AI，resolution=$RESOLUTION）..."
     FRAMES_DIR="$OUTPUT/frames"
     mkdir -p "$FRAMES_DIR"
 
@@ -393,7 +394,7 @@ PYEOF
             --episode-grade "$EPISODE_GRADE" || echo "    ⚠ 合集视频跳过（无片段 mp4 或 ffmpeg 缺失）"
     fi
 else
-    echo "[10] ⑨ 跳过（--skip-video-generation 或 未配置 AGNES_API_KEY）"
+    echo "[11] ⑨ 跳过（--skip-video-generation 或 未配置 AGNES_API_KEY）"
 fi
 
 # ⑩ 漂移检测已在上面的第 9 步执行（先于 ⑨ 视频，不再等成片做完才出报告）。

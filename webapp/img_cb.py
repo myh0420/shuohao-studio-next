@@ -2,7 +2,7 @@
 # -*- coding: utf-8 -*-
 """图片异步生成的回调契约（零上层依赖，可被 server / pipeline_steps / 子进程共用）。
 
-存在理由（2026-11-24）：③b 场景/道具出图曾整批卡死——网关一张图 8~9 分钟，
+存在理由（2026-11-24）：④b 场景/道具出图曾整批卡死——网关一张图 8~9 分钟，
 我方单请求 300s 先断、总预算 1350s 又被看门狗 kill，结果「网关出了很多张、
 我方只落一张」。改成 **同步优先 + 异步兜底**：
 
@@ -192,7 +192,7 @@ def list_records(run_dir):
 
 # ── 调用方共用：CLI 参数 + 收口等待 ────────────────────
 def cli_args_for(run_dir, *, enabled=True):
-    """拼出三个出图脚本通用的异步 CLI 参数（③b provider_gen / ⑥ studio_tenview / ⑧ keyframes）。
+    """拼出三个出图脚本通用的异步 CLI 参数（④b provider_gen / ⑥ studio_tenview / ⑧ keyframes）。
 
     返回 (args, async_dir)。未启用或取不到 key 时返回 ([], None) —— 调用方拿到的就是
     「纯同步、payload 一字不改」的旧行为。SHUOHAO_IMG_ASYNC=0 可整机关闭。
@@ -416,7 +416,7 @@ def wait_pending(run_dir, budget_s, on_tick=None, should_stop=None,
                  poll_every=5, gw_poll_after=20, kinds=None, max_age_h=6.0, match=None):
     """阻塞到「本 run 指定类别的异步记录都是终态」或预算耗尽。
 
-    kinds：只等这些 kind 的记录（③b 传「场景/道具」，⑧ 传「关键帧」，⑥ 传「十视图」）。
+    kinds：只等这些 kind 的记录（④b 传「场景/道具」，⑧ 传「关键帧」，⑥ 传「十视图」）。
            不传 = 全等（兼容旧调用）。
     max_age_h：超过这个小时的 submitted 记录视为已放弃（网关重启会丢内存任务），
            直接标 failed，避免一条古老残留让每次等待都白等满预算。

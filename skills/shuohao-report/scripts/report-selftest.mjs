@@ -211,7 +211,7 @@ const DOC = `<!doctype html><html lang="zh"><head><meta charset="utf-8">
 
 {
   const alerts = [
-    { name: '③美术设定-周成审讯室', status: 'warn', detail: '未完全成功（warn），详见步骤输出' },
+    { name: '④美术设定-周成审讯室', status: 'warn', detail: '未完全成功（warn），详见步骤输出' },
     { name: '⑥ten-view-陆沉', status: 'error', detail: 'LLM 超时' },
     { name: '⑫成片', status: 'timeout', detail: '' },
     { name: '⑤剧本', status: 'fail', detail: '退出码 1' },
@@ -225,7 +225,7 @@ const DOC = `<!doctype html><html lang="zh"><head><meta charset="utf-8">
   ok(h.includes('>超时<'), 'timeout 显示中文标签');
   ok(h.includes('>失败<'), 'fail 显示中文标签');
   ok(h.includes('rp-al-s1') && h.includes('rp-al-s2') && h.includes('rp-al-s3'), '严重度分档都出现了');
-  ok(h.includes('③美术设定-周成审讯室'), '步骤名显示出来');
+  ok(h.includes('④美术设定-周成审讯室'), '步骤名显示出来');
   ok(h.includes('rp-al-d">未完全成功'), '详情显示出来');
   ok(h.includes('执行告警'), '面板有标题');
 }

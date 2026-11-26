@@ -77,7 +77,7 @@ def main():
         print("  ⚠ 缺 frames/E*/manifest.json，⑩ 跳过（请先跑 ⑧ 关键帧）", flush=True)
         return 0
     if not cast.exists() or not any(cast.glob("*/default/ten-view.v*.png")):
-        print("  ⚠ 缺十视图身份圣经卡，⑩ 跳过（请先跑 ⑥ 圣经卡）", flush=True)
+        print("  ⚠ 缺十视图身份圣经卡，⑩ 跳过（请先跑 ③ 圣经卡）", flush=True)
         return 0
 
     manifest = frames / "qc-manifest.json"

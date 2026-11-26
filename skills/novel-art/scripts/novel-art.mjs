@@ -529,9 +529,9 @@ export function fixGates(doc, castNames = null) {
         note(`${label}: image.sheet 补「${WHITE_BG_TEXT}」`);
       }
     } else {
-      // 场景 image.prompt 兜底（与道具分支 ⑧ 对等）：③a LLM 逐场景填充偶发返回
+      // 场景 image.prompt 兜底（与道具分支 ⑧ 对等）：④a LLM 逐场景填充偶发返回
       // 半截 JSON——summary/anchors/lighting 都在、唯独 image.prompt 缺失
-      // （run-f77009e1 的 S04 周成审讯室实测两次）→ ③b 遇空提示词静默跳过、
+      // （run-f77009e1 的 S04 周成审讯室实测两次）→ ④b 遇空提示词静默跳过、
       // 场景图永久缺失，⑧ 关键帧失去场景参考锚、同场景跨镜头不一致。
       // 确定性合成：已有英文 lighting[].prompt + 通用场景语汇，不靠 LLM；
       // 已有 prompt 恒等不动（幂等，第二次跑 changes 为空）。
@@ -1438,9 +1438,9 @@ function main(argv) {
     const imagesDir = imagesFlag ? resolve(imagesFlag) : join(outDir, 'images');
     // 场景图回落目录：images/ 没有时也认 <outDir>/../frames/scenes/（webapp/流水线实际产出位置）
     const scenesAltDir = join(outDir, '..', 'frames', 'scenes');
-    // 场景名含 / \ : 等字符时（如「青阳城上空/失衡虚空」），③c 归位按 slug 规则
+    // 场景名含 / \ : 等字符时（如「青阳城上空/失衡虚空」），④c 归位按 slug 规则
     // 写成 青阳城上空-失衡虚空.png；再兜底按 id 直接读 scene-props/S04.png，
-    // 这样即使这个 run 没跑过 ③c，重渲染报告也能把图补回来。
+    // 这样即使这个 run 没跑过 ④c，重渲染报告也能把图补回来。
     const altCandidates = (item) => [
       // 出图脚本把结果路径写在 image.sheetImage（相对 art.json 所在目录），优先认它
       ...(item.image?.sheetImage ? [resolve(outDir, item.image.sheetImage)] : []),

@@ -2,7 +2,7 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
 """创作域（P4 从 server.py 抽出，定义与原处逐字一致）：
-① 大纲 / ② 角色 intake / 群像合影 / ③ 美术场景 / ④ 剧本生成与修复。
+① 大纲 / ② 角色 intake / 群像合影 / ④ 美术场景 / ⑤ 剧本生成与修复。
 
 依赖方向：app_state + text_utils + llm + job_runtime + story_bible
           → 本模块 → server。本模块不 import server，可独立 import 单测。
@@ -465,7 +465,7 @@ def _generate_script_agnes(outline_file, script_file, cfg, spec, should_stop=Non
     except Exception as e:
         return False, f"读取 outline.json 失败: {e}"
 
-    # 骨架（④剧本 seed 已产出）：作为容器，保留 params / 集数 / 单集兜底
+    # 骨架（⑤剧本 seed 已产出）：作为容器，保留 params / 集数 / 单集兜底
     try:
         skeleton = json.loads(Path(script_file).read_text(encoding="utf-8"))
     except Exception:
@@ -934,7 +934,7 @@ def _generate_script_agnes(outline_file, script_file, cfg, spec, should_stop=Non
     # 用户点「停止」：批间已停止提交新集，这里统一抛取消。已发出的 HTTP 请求
     # 无法中断，最多多跑当前这一批，不会像旧版那样继续把剩余集全部生成完。
     if should_stop and should_stop():
-        raise _PipelineCancelled("用户取消（④剧本 LLM 填充中断）")
+        raise _PipelineCancelled("用户取消（⑤剧本 LLM 填充中断）")
 
     episodes_out = []
     failed = []
@@ -1590,7 +1590,7 @@ def _gen_mob_members(cast_dir, char_name, asset_path, mjs, agnes_pool, env, run_
     try:
         asset = json.loads(Path(asset_path).read_text(encoding="utf-8"))
     except Exception as e:
-        steps.append({"name": f"⑥mob-{char_name}", "status": "warn", "stderr": f"读 asset 失败: {e}"})
+        steps.append({"name": f"③mob-{char_name}", "status": "warn", "stderr": f"读 asset 失败: {e}"})
         notify()
         return
     # 续跑判定：sheet 存在、已登记视图、且人数与当前配置一致 → 跳过。
@@ -1602,13 +1602,13 @@ def _gen_mob_members(cast_dir, char_name, asset_path, mjs, agnes_pool, env, run_
         # 「文件存在 + 已登记」就 skip，否则坏表永远修不好。
         _valid = _mob_sheet_valid(sheet_path, _old_n or n)
         if _valid and _old_n in (0, n):  # 0 = 历史 sheet（未记人数），按当前配置信任
-            steps.append({"name": f"⑥mob-{char_name}", "status": "skip",
+            steps.append({"name": f"③mob-{char_name}", "status": "skip",
                           "stdout": f"群体成员表已合并为单张参考图（{n} 人），跳过"})
             notify()
             return
         try:
             _safe_unlink(sheet_path)
-            steps.append({"name": f"⑥mob-{char_name}", "status": "ok",
+            steps.append({"name": f"③mob-{char_name}", "status": "ok",
                           "stdout": ("旧成员表为空白灰格（未拿到成员图），作废并重拼"
                                      if not _valid else f"人数由 {_old_n} 改为 {n}，旧成员表作废并重拼")})
             notify()
@@ -1644,7 +1644,7 @@ def _gen_mob_members(cast_dir, char_name, asset_path, mjs, agnes_pool, env, run_
             Path(vpath).write_text(json.dumps(variant, ensure_ascii=False, indent=1), encoding="utf-8")
             if agnes_pool:
                 env["AGNES_API_KEY"] = agnes_pool.pick()
-            run_fn(f"⑥gen-{char_name}(member-{i:02d})",
+            run_fn(f"③gen-{char_name}(member-{i:02d})",
                    [NODE, mjs, "gen", str(vpath), "front-full"], strict=False, timeout=900)
             # gen 按资产已有版本递增写文件（v3/v4…），不能写死 v1。
             _vf = _mob_sheet_version_file(vpath)
@@ -1662,7 +1662,7 @@ def _gen_mob_members(cast_dir, char_name, asset_path, mjs, agnes_pool, env, run_
                 continue
             if agnes_pool:
                 env["AGNES_API_KEY"] = agnes_pool.pick()
-            run_fn(f"⑥补跑-{char_name}(member-{i:02d})",
+            run_fn(f"③补跑-{char_name}(member-{i:02d})",
                    [NODE, mjs, "gen", str(vpath), "front-full"], strict=False, timeout=900)
             _vf = _mob_sheet_version_file(vpath)
             src = (tmp_root / _vf) if _vf else None
@@ -1685,9 +1685,9 @@ def _gen_mob_members(cast_dir, char_name, asset_path, mjs, agnes_pool, env, run_
                 Path(asset_path).write_text(json.dumps(_a, ensure_ascii=False, indent=1), encoding="utf-8")
             except Exception as e:
                 sys.stderr.write(f"[mob-sheet] 清理坏表登记失败: {e}\n")
-            steps.append({"name": f"⑥mob-{char_name}", "status": "warn",
+            steps.append({"name": f"③mob-{char_name}", "status": "warn",
                           "stderr": f"0/{n} 张成员图落盘（gen 未产出或文件为空），已作废空白成员表；"
-                                    f"关键帧将回退 front-full。检查 ⑥gen-{char_name}(member-*) 的报错"})
+                                    f"关键帧将回退 front-full。检查 ③gen-{char_name}(member-*) 的报错"})
             notify()
             return
         sheet_ok = False
@@ -1711,7 +1711,7 @@ def _gen_mob_members(cast_dir, char_name, asset_path, mjs, agnes_pool, env, run_
                                       "prompt": "", "negativePrompt": "", "refs": [], "notes": [], "gates": []}],
                     }
             Path(asset_path).write_text(json.dumps(asset2, ensure_ascii=False, indent=1), encoding="utf-8")
-            steps.append({"name": f"⑥mob-{char_name}", "status": "warn" if made < n else "ok",
+            steps.append({"name": f"③mob-{char_name}", "status": "warn" if made < n else "ok",
                           "stdout": f"群体成员 {made}/{n} 人（PIL 不可用，退回登记 member-* 视图）"})
             notify()
             return
@@ -1736,7 +1736,7 @@ def _gen_mob_members(cast_dir, char_name, asset_path, mjs, agnes_pool, env, run_
         # 用 made 而非 n：缺图时 focal 不会落在空白格上。
         asset2.setdefault("mob", {})["sheetCount"] = made
         Path(asset_path).write_text(json.dumps(asset2, ensure_ascii=False, indent=1), encoding="utf-8")
-        steps.append({"name": f"⑥mob-{char_name}", "status": "ok" if made == n else "warn",
+        steps.append({"name": f"③mob-{char_name}", "status": "ok" if made == n else "warn",
                       "stdout": f"群体成员合并为单张参考图 mob-sheet（{made}/{n} 张各异面孔，仅占 1 张参考图额度）"})
         notify()
     finally:
@@ -2161,7 +2161,7 @@ def _apply_task_brief(cast, outline, parsed):
 
     字段映射（对齐 cast schema，见 references/schema.md）：
       样貌 + 穿着 + 随身物 → persona.appearance（外貌与常服；随身物是可画细节，十视图 ZONE B 也吃）
-      小动作               → persona.habits（schema 明确=习惯动作/随身小动作，⑥/⑦ 读它做角色区分）
+      小动作               → persona.habits（schema 明确=习惯动作/随身小动作，③/⑦ 读它做角色区分）
       声音                 → persona.temperament（气质，report 读）+ voice 中文六字段粗填
       精确年龄 / 性别       → persona.ageRange / gender（不再被 LLM 压成区间/猜错）
       人物简要一句         → persona.identity
@@ -2242,7 +2242,7 @@ def _fill_cast_persona(cast_file, outline_file, bible, cfg, spec, steps, notify=
     """②角色 的 LLM 填充步：把 cast.json 里空着的 persona 补全。
 
     为什么必须有这一步：② seed 只写 seedNote，persona.identity/appearance 全空；
-    下游 ⑥圣经卡（intake）和 ⑦分镜（角色 look）都从这里取外貌，取到空串就只能让模型
+    下游 ③圣经卡（intake）和 ⑦分镜（角色 look）都从这里取外貌，取到空串就只能让模型
     自由发挥——这是「死士首领被画成现代刺客」「分镜画面跑偏」的源头。
 
     请求数优化（2026-11-10）：从「每角色一次 LLM」改为「每 K 个角色一次批量 LLM」，
@@ -2464,7 +2464,7 @@ def _fill_cast_persona(cast_file, outline_file, bible, cfg, spec, steps, notify=
     else:
         filled = sum(1 for c, _o, _d, _n in pending if ok_map.get(id(c), False))
     # 二级自愈：即使 LLM 把 gender 写反，也按原文/大纲/evidence 的确定性线索纠正回来。
-    # 放在写回之前，保证 ⑥圣经卡读到的是正确性别。设定里已带精确性别的角色不会被推翻
+    # 放在写回之前，保证 ③圣经卡读到的是正确性别。设定里已带精确性别的角色不会被推翻
     # （_fix_cast_gender 只在有确定性反证时才改，用户设定本身就是最高优先级证据）。
     _fix_cast_gender(cast, outline, steps, notify)
     try:
@@ -2487,7 +2487,7 @@ def _fill_cast_persona(cast_file, outline_file, bible, cfg, spec, steps, notify=
 def _merge_lighting(incoming, existing):
     """把 LLM 新吐的 lighting 与已有 lighting 合并，按 state 去重、保留已有项。
 
-    为什么必须合并而非直接覆盖：④ 剧本的 `_fix_script_gates` 会把「剧本用到但美术
+    为什么必须合并而非直接覆盖：⑤ 剧本的 `_fix_script_gates` 会把「剧本用到但美术
     没登记」的中文光照 state 补登进 art.json；而 ④b′ 复修补的 refill 会再调一次
     `_fill_art_scenes`。若这里用 `sc['lighting'] = LLM 结果` 整体覆盖，补登的 state
     会被冲掉 → ⑧ 报告 `refs-scenes` 门重新变红（实战事故：run-8c1684cc 的 S01，
@@ -2495,7 +2495,7 @@ def _merge_lighting(incoming, existing):
 
     规则：
     - 以 `state` 为键去重；字符串项用其自身、对象项用其 `state`。
-    - incoming（LLM 新吐）在前、existing（已有/补登）在后，③a 首次填充时
+    - incoming（LLM 新吐）在前、existing（已有/补登）在后，④a 首次填充时
       existing 为空 → 结果与旧逻辑逐字节一致（零扰动）。
     - 键冲突时保留 incoming（LLM 本轮重新表述的优先），但绝丢掉 existing 独有的项。
     """
@@ -2521,7 +2521,7 @@ def _merge_lighting(incoming, existing):
 
 
 def _dump_fill_fail(art_file, item_id, attempt, content, why=""):
-    """③美术设定填充失败时把 LLM 原始响应落盘（art/fill-fail-<id>-attempt<N>.txt）。
+    """④美术设定填充失败时把 LLM 原始响应落盘（art/fill-fail-<id>-attempt<N>.txt）。
 
     与大纲的 outline-gen-fail-attemptN 同一动机：报错只写一句 warn，无法判断
     是截断、半截 JSON 还是缺字段（run-f77009e1 的 S04 两次返回「有 summary 无
@@ -2537,10 +2537,10 @@ def _dump_fill_fail(art_file, item_id, attempt, content, why=""):
 
 
 def _fill_art_scenes(art_file, outline_file, bible, cfg, spec, steps, notify=None, should_stop=None):
-    """③美术 的 LLM 填充步：把 art.json 里空着的场景 summary/lighting/image.prompt 补全。
+    """④美术 的 LLM 填充步：把 art.json 里空着的场景 summary/lighting/image.prompt 补全。
 
     为什么必须有：③ seed 只产出场景名（summary=""、image.prompt=""），
-    ③b 出图时遇到空提示词会**静默跳过**（只写 stderr，步骤仍显示 ok），
+    ④b 出图时遇到空提示词会**静默跳过**（只写 stderr，步骤仍显示 ok），
     实测一个 run 5 个场景 0 张图——分镜与关键帧手里没有任何场景参考，全靠模型自由发挥。
     """
     if not spec:
@@ -2558,7 +2558,7 @@ def _fill_art_scenes(art_file, outline_file, bible, cfg, spec, steps, notify=Non
     for sc in art.get("scenes") or []:
         # 用户点「停止」：每个场景一次 LLM 调用，循环之间响应取消
         if should_stop and should_stop():
-            raise _PipelineCancelled("用户取消（③美术设定 LLM 填充中断）")
+            raise _PipelineCancelled("用户取消（④美术设定 LLM 填充中断）")
         img = sc.setdefault("image", {})
         if (img.get("prompt") or "").strip():
             continue
@@ -2615,7 +2615,7 @@ def _fill_art_scenes(art_file, outline_file, bible, cfg, spec, steps, notify=Non
                                     or (isinstance(x, str) and x.strip())]
                             # refill（④b′）二次填充时，保留 ④ `_fix_script_gates` 补登的
                             # 剧本光照 state——否则整体覆盖会把它们冲掉，refs-scenes 门复挂。
-                            # ③a 首次填充时 sc[k] 为空，合并结果 == _new，零扰动。
+                            # ④a 首次填充时 sc[k] 为空，合并结果 == _new，零扰动。
                             sc[k] = _merge_lighting(_new, sc.get(k))
                         else:
                             sc[k] = [str(x) for x in v if str(x).strip()]
@@ -2635,7 +2635,7 @@ def _fill_art_scenes(art_file, outline_file, bible, cfg, spec, steps, notify=Non
             except Exception as e:
                 sys.stderr.write(f"[art-fill] {sc.get('id')} 第 {attempt+1} 次失败: {e}\n")
         if steps is not None:
-            _st = {"name": f"③美术设定-{sc.get('name') or sc.get('id')}",
+            _st = {"name": f"④美术设定-{sc.get('name') or sc.get('id')}",
                    "status": "ok" if ok else "warn",
                    "stdout": (sc.get("summary") or "")[:60]}
             if not ok and _hint:
@@ -2644,11 +2644,11 @@ def _fill_art_scenes(art_file, outline_file, bible, cfg, spec, steps, notify=Non
             if notify:
                 notify()
     # 道具同样需要填充：③ seed 只产出 props 骨架（id/name），image.prompt 由本步补全；
-    # 否则 ③b 出图遇到空提示词静默跳过 → 道具 0 张。与场景同逻辑，逐件补 prompt。
+    # 否则 ④b 出图遇到空提示词静默跳过 → 道具 0 张。与场景同逻辑，逐件补 prompt。
     filled_props = 0
     for pr in art.get("props") or []:
         if should_stop and should_stop():
-            raise _PipelineCancelled("用户取消（③美术设定 LLM 填充中断）")
+            raise _PipelineCancelled("用户取消（④美术设定 LLM 填充中断）")
         img = pr.setdefault("image", {})
         if (img.get("prompt") or "").strip():
             continue
@@ -2714,7 +2714,7 @@ def _fill_art_scenes(art_file, outline_file, bible, cfg, spec, steps, notify=Non
             except Exception as e:
                 sys.stderr.write(f"[art-fill] {pr.get('id')} 第 {attempt+1} 次失败: {e}\n")
         if steps is not None:
-            _st = {"name": f"③美术设定-{pr.get('name') or pr.get('id')}",
+            _st = {"name": f"④美术设定-{pr.get('name') or pr.get('id')}",
                    "status": "ok" if ok else "warn",
                    "stdout": (pr.get("summary") or "")[:40]}
             if not ok and _hint:
@@ -2893,7 +2893,7 @@ def _with_scene_index(script):
 
 
 def _trim_script_agnes(script_file, problems, cfg, spec):
-    """④剧本超时长时，让 LLM 挑出可以删掉的动作节拍（按节拍下标删，保留结尾悬念与钩子）。"""
+    """⑤剧本超时长时，让 LLM 挑出可以删掉的动作节拍（按节拍下标删，保留结尾悬念与钩子）。"""
     if not spec:
         return False, "未配置可用的对话模型（LLM）"
     try:
@@ -3631,7 +3631,7 @@ def _sync_scene_characters(script, outline_file=None, cast_file=None):
 def _fix_script_gates(script, outline_file=None, art_file=None):
     """把能通过规则判断、不需要再问 LLM 的质量门问题本地修掉（确定性跨文件对账）。
 
-    覆盖 ④剧本校验 的全部可自愈项：
+    覆盖 ⑤剧本校验 的全部可自愈项：
     - 说话人不在本场人物里 → 补齐（_sync_scene_characters）
     - 缺 hookBeat 认领 → 兜底 [1, 1]
     - 钩子开场偏晚（本集内拍序超出 hookWindow）→ 把 hookBeat 认领拨回本集早拍，满足冷开场节奏门
@@ -3790,7 +3790,7 @@ def _fix_script_gates(script, outline_file=None, art_file=None):
                     if not pid or pid in prop_ids:
                         continue
                     # 剧本引用了但美术设定没登记的道具：自动补登进 art.json（而非移除引用），
-                    # 让 ③ 美术填充步能拿到骨架、③b 出图能生成。与光照对账同逻辑（双向对齐）。
+                    # 让 ④ 美术填充步能拿到骨架、④b 出图能生成。与光照对账同逻辑（双向对齐）。
                     art.setdefault("props", []).append({
                         "id": pid, "name": pid, "summary": "",
                         "scale": "", "anchors": [], "states": [],
@@ -3836,7 +3836,7 @@ def _fix_script_gates(script, outline_file=None, art_file=None):
 
 
 def _extend_script_agnes(script_file, problems, cfg, spec):
-    """④剧本时长不够时，把实测欠的秒数喂回 LLM，让它在保留原节拍的前提下追加动作节拍。
+    """⑤剧本时长不够时，把实测欠的秒数喂回 LLM，让它在保留原节拍的前提下追加动作节拍。
 
     让模型按 (ep, sceneId, sceneIndex) 追加 flow 项，由本函数做本地合并——避免整份剧本重生成导致内容丢失。
     """

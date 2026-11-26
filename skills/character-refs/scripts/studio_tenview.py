@@ -149,7 +149,7 @@ def _pick_plain_key(profile):
 def _load_provider_gen():
     """复用项目 scripts/provider_gen.py 的 ComfyUI 公共层。
 
-    历史上 ⑥ 十视图和 ③b/⑧ 各写了一份 ComfyUI 工作流，provider_gen 修掉占位
+    历史上 ③ 十视图和 ④b/⑧ 各写了一份 ComfyUI 工作流，provider_gen 修掉占位
     checkpoint 时这份没同步，仍写着虚构的模型文件名。现在两边共用 checkpoint
     探测 / 工作流构造 / 上传 / 轮询，杜绝再次漂移。
     """
@@ -443,7 +443,7 @@ def call_api(prompt, ratio, retries=3, ref_path=None, ref_paths=None, size=None,
                 headers=headers, method='POST')
             with urllib.request.urlopen(req, timeout=180) as resp:
                 result = json.loads(resp.read().decode('utf-8'))
-            # 网关 202：统一走 provider_gen 的判据（与③b/⑧同源，含 gw_base 供 poll 兜底）。
+            # 网关 202：统一走 provider_gen 的判据（与④b/⑧同源，含 gw_base 供 poll 兜底）。
             # task_id 仍取我方登记的 <run_id>@<asset_id>，不用网关回包里的内部 id。
             _async_check(result, _gw_base_of(url))
             item = (result.get('data') or [{}])[0]

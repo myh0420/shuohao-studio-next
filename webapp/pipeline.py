@@ -117,7 +117,7 @@ class Runner:
             # 取消门禁（Step 边界）：用户点「停止」后主循环必须立刻中断。
             # 此前只有 ctx.run() 内部检查取消，且命中时只是「记一条 cancelled 后
             # return None」的软跳过，主循环仍会把剩余 Step 全部走一遍；Step 里的
-            # 内联代码（⓪编排自检 / ②b③a LLM 填充 / ③c场景图归位 / ⑥圣经卡 /
+            # 内联代码（⓪编排自检 / ②b④a LLM 填充 / ④c场景图归位 / ③圣经卡 /
             # ⑦分镜切镜）没有取消门禁，取消后照样执行，又因上游产物被跳过而报
             # Errno 2 / board.json 不存在，看起来像「取消了还在往下跑」。
             # 现在在 Step 边界统一检查：命中即补一条汇总并 break，_finish() 正常
@@ -209,16 +209,16 @@ def build_context(novel_text, output_dir, cfg, outline_data=None,
     env = os.environ.copy()
     # 门控日志落到本任务目录，多个任务同时跑时不再混进项目根的 .gates.jsonl。
     env["SHUOHAO_GATE_LOG_DIR"] = str(output_path)
-    # P1 失败感知 key 账本：落本任务目录，让 ③b/⑧/⑨ 各子进程（尤其 ⑨ 每段一个进程）
+    # P1 失败感知 key 账本：落本任务目录，让 ④b/⑧/⑨ 各子进程（尤其 ⑨ 每段一个进程）
     # 共享「哪个 key 坏了、冷却到几点」的记忆。只存 key 哈希、绝不落明文；文件随 run 走。
     env["SHUOHAO_KEYPOOL_STATE"] = str(output_path / ".keypool-state.json")
-    # P0-3 usage 记账：③b/⑧/⑨ 各子进程 + 本进程 LLM 调同一个 <run>/.usage.jsonl，
+    # P0-3 usage 记账：④b/⑧/⑨ 各子进程 + 本进程 LLM 调同一个 <run>/.usage.jsonl，
     # 让「每个 run 花了多少 token / 多少次调用」可查。append-only 跨进程安全；
     # 只记数字不记 key，缺 usage 或路径未注入时零行为。
     env["SHUOHAO_USAGE_STATE"] = str(output_path / ".usage.jsonl")
     # 出图异步兜底（P10 契约）：把回调地址/密钥/run_id 注入子进程环境。
     # ⑥ 的链路是 pipeline_steps → character-refs.mjs → studio_tenview.py，跨了 node，
-    # 只能靠 env 继承才能把配置带到真正发请求的那层；③b/⑧ 顺带共用同一份配置。
+    # 只能靠 env 继承才能把配置带到真正发请求的那层；④b/⑧ 顺带共用同一份配置。
     # 未启用/取不到 key 时返回 {}，这里 update 等于什么都没做（零副作用）。
     try:
         import img_cb as _icb_img
@@ -248,10 +248,10 @@ def build_context(novel_text, output_dir, cfg, outline_data=None,
     # 用的是 config/models.json 的 llm_profile，与图片/视频同一套 profile + 多 key 池机制。
     llm_spec = _llm_spec()
     has_agnes = bool(llm_spec)
-    # character-refs 等子脚本（⑥圣经卡/十视图）直连 apihub.agnes-ai.com，必须拿
+    # character-refs 等子脚本（③圣经卡/十视图）直连 apihub.agnes-ai.com，必须拿
     # 「agnes 官方 profile」的 key。绝不能用 llm_spec["pool"]：默认对话模型已切到本机
     # 8797 免 Key 网关（free-llm-gateway），其池里是占位串 "local"，注入后官方 API 会回
-    # HTTP 401 Invalid token —— 表现为 ⑥gen-* 全部失败、face-front 报「还没有锚点」、
+    # HTTP 401 Invalid token —— 表现为 ③gen-* 全部失败、face-front 报「还没有锚点」、
     # 十视图补跑空转十几分钟，而前端只看到被截断的「HTTP 40」，极难定位。
     agnes_pool = resolve_profile_keys("agnes")
     if not agnes_pool:
@@ -260,7 +260,7 @@ def build_context(novel_text, output_dir, cfg, outline_data=None,
     if bool(agnes_pool):
         env["AGNES_API_KEY"] = agnes_pool.pick()
 
-    # ── 图片/视频 profile 的多 key 池（用于 ③b / ⑨，按 config/models.json 的默认 profile 随机取 key）──
+    # ── 图片/视频 profile 的多 key 池（用于 ④b / ⑨，按 config/models.json 的默认 profile 随机取 key）──
     models_cfg = load_models()
     _defaults = models_cfg.get("defaults", {}) or {}
     img_profile = _defaults.get("image_profile", "agnes")
@@ -284,7 +284,7 @@ def build_context(novel_text, output_dir, cfg, outline_data=None,
         env["HTTPS_PROXY"] = _proxy
         env["HTTP_PROXY"] = _proxy
 
-    # provider_gen.py（③b场景道具 / ⑨视频）解密 credentials.json 依赖该环境变量，
+    # provider_gen.py（④b场景道具 / ⑨视频）解密 credentials.json 依赖该环境变量，
     # 必须显式注入子进程，否则它拿不到主密钥 → 解不出 key → 报「profile 无可用 key」。
     _mk = get_master_key()
     if _mk:
@@ -457,13 +457,13 @@ def build_context(novel_text, output_dir, cfg, outline_data=None,
         # 仅当用户未手动指定 look 时才自动推荐
         if cfg.get("default_look") == "xianxia-cinematic" and genre != "仙侠古风":
             look = recommended
-            steps.append({"name": f"⑥画风推荐({genre}→{look})", "status": "ok"})
+            steps.append({"name": f"③画风推荐({genre}→{look})", "status": "ok"})
             _notify()
     episodes_n = int(cfg.get("default_episodes", 5) or 5)
     seg_duration = int(cfg.get("default_duration_seconds", 10) or 10)
 
     # ── 向导阶段门（stage gating）────────────────────────────────────
-    # 六步向导：project(①)→script(④)→assets(②③⑥)→storyboard(⑤⑦)→generate(⑧⑨)→assembly(⑩⑪)。
+    # 六步向导：project(①)→script(④)→assets(②③④)→storyboard(⑥⑦)→generate(⑧⑨)→assembly(⑩⑪)。
     # stage_plan 未提供时所有门全开 = 原全量流水线（100% 向后兼容）。
     # 提供时只跑列表内阶段；各阶段产物落同一 output_dir，配合 resume 断点续跑/回退重跑。
     _WIZARD_ALIASES = WIZARD_ALIASES
@@ -483,7 +483,7 @@ def build_context(novel_text, output_dir, cfg, outline_data=None,
 
         六步向导阶段运行会强制 resume=True（沿用既有产物），但 resume 的
         「文件已存在就跳过」语义会把用户点名要重跑的阶段一并吃掉
-        （实测：点『⑤⑦ 分镜』→ ⑦分镜被『沿用』跳过，等于没重跑）。
+        （实测：点『⑥⑦ 分镜』→ ⑦分镜被『沿用』跳过，等于没重跑）。
         因此 resume 的三处跳过判断都要排除被点名的阶段：
           断点续跑（兜底重启 / 显式 resume）→ 照旧跳过；
           阶段重跑（stage_plan 点名）→ 强制重做该阶段产物。
@@ -496,7 +496,7 @@ def build_context(novel_text, output_dir, cfg, outline_data=None,
         _notify()
 
     # 门控所需产物路径统一定义（各区域内部有同名赋值，等价无害）：
-    # 后续区域（⑤⑦⑧⑨⑩⑪）引用这些变量，对应阶段被跳过时才不会 NameError。
+    # 后续区域（⑥⑦⑧⑨⑩⑪）引用这些变量，对应阶段被跳过时才不会 NameError。
     cast_file = output_path / "characters" / "cast.json"
     art_file = output_path / "art" / "art.json"
     script_file = output_path / "script" / "script.json"

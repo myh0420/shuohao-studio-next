@@ -4,7 +4,7 @@
 
 为什么单独成模块
 ----------------
-⑩ 的真实依赖只有「⑧ 关键帧 PNG」+「⑥ 十视图身份圣经卡」+「frames/E*/manifest.json」，
+⑩ 的真实依赖只有「⑧ 关键帧 PNG」+「③ 十视图身份圣经卡」+「frames/E*/manifest.json」，
 全部在 ⑧ 结束时齐备，与 ⑨ 视频、⑪ 合集、seedance-manifest.json 都无关。
 旧版把 ``seedance-manifest.json`` 的存在当开关（那是 ⑨ export 的产物），
 于是 QC 被硬绑在视频之后，且结果无人消费。

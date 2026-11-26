@@ -210,7 +210,7 @@ def _vision_specs(cfg=None):
 
 
 def _diagnose_img_failure(err_text):
-    """把 ③b 子进程的原始错误翻译成「该做什么」的可操作提示。
+    """把 ④b 子进程的原始错误翻译成「该做什么」的可操作提示。
 
     通用根因（不针对某本小说）：出图链是「本地网关 → 云端 agnes → 本地 ComfyUI」
     三层故障转移，任何一层挂了都表现为「0 张图」。以前告警只说「接口失败或提示词为空」，
@@ -232,10 +232,10 @@ def _diagnose_img_failure(err_text):
     if "comfyui 未启动" in low or "connection refused" in low or "无法读取 checkpoint" in t:
         hints.append("本地 ComfyUI 不可达：启动 8188 并在界面加载模型，可作为前两层全挂时的兜底")
     if "无提示词" in t or "跳过" in t and "prompt" in low:
-        hints.append("存在空提示词：重跑 ③美术设定补 image.prompt（大纲→③→③b 链路）")
+        hints.append("存在空提示词：重跑 ④美术设定补 image.prompt（大纲→③→④b 链路）")
     if not hints:
-        hints.append("检查 ③b 步骤的完整 stderr；若三层出图模型全挂，优先修 agnes key 与 8798 网关上游")
-    hints.append("修好后可用「单步重跑 ③b」补图，无需整本重跑（沿用同一 run 目录）")
+        hints.append("检查 ④b 步骤的完整 stderr；若三层出图模型全挂，优先修 agnes key 与 8798 网关上游")
+    hints.append("修好后可用「单步重跑 ④b」补图，无需整本重跑（沿用同一 run 目录）")
     return "；".join(hints)
 
 
