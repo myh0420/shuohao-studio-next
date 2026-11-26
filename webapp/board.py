@@ -40,7 +40,7 @@ from job_runtime import (
 )
 from story_bible import build_bible, generic_look
 from cast_anchor import looks_group as _looks_group_char
-from grade_concat import _find_ffmpeg, _grade_single_clip
+from grade_concat import _find_ffmpeg, _find_ffprobe, _grade_single_clip
 # 告警 sidecar：报告页顶部的「执行告警」面板读它（run_warnings 零依赖）
 from run_warnings import write_run_warnings
 
@@ -1464,6 +1464,25 @@ def generate_videos_for_board(board_file, frames_dir, script_file, cast_dir, cfg
                              % (vid_profile, _vid_family or "(未识别)", _prompt_kind))})
     _notify()
 
+    # P1-5 尾帧续接：建「段 → 同场景前一段」映射（只跨同 sceneIndex、同集），
+    # 以及「段 → 尾帧落点」frames/<seg>/tail-frame.png。只在开关开启时构建。
+    _tail_prev = {}
+    if _tail_frame_on:
+        _seg_by_scene = {}
+        _seg_scene = {}
+        for _ep in (json.loads(Path(board_file).read_text(encoding="utf-8")).get("episodes") or []):
+            _epn = _ep.get("ep")
+            for _sg in _ep.get("segments") or []:
+                _sid = _sg.get("id")
+                if not _sid:
+                    continue
+                _sc = (_epn, _sg.get("sceneIndex"))   # 同集 + 同场景才续接
+                _prev_id = _seg_by_scene.get(_sc)
+                if _prev_id:
+                    _tail_prev[_sid] = _prev_id
+                _seg_by_scene[_sc] = _sid
+                _seg_scene[_sid] = _sc
+
     # sceneIndex → 场景名：⑨ 可选把场景图作为首帧（config.video_first_frame）
     _scene_name_by_idx = {}
     try:
@@ -1495,6 +1514,10 @@ def generate_videos_for_board(board_file, frames_dir, script_file, cast_dir, cfg
         except Exception:
             _qc_state = {}
     _ff_used, _ff_skipped = 0, 0
+    # P1-5 尾帧续接：cfg.video_tail_frame（默认 False）→ 段 N+1 优先用同场景段 N 的
+    # 尾帧作首帧（比场景图/关键帧连贯）。默认关闭=与现有行为一字不差。
+    _tail_frame_on = bool(cfg.get("video_tail_frame"))
+    _tail_used = 0
 
     # only_eps 过滤：只重出指定集的 segment
     allowed = None
@@ -1613,31 +1636,43 @@ def generate_videos_for_board(board_file, frames_dir, script_file, cast_dir, cfg
                 # 首帧参考图：scene=④b 场景图；keyframe/qc_passed=⑧ 关键帧（⑩ 通过后）。
                 # 部分模型不支持 image 模式，provider_gen 内部会自动回落文生视频。
                 _ref_args = []
-                if _vff_mode != "off" and not _ref_ok:
-                    # 首帧模式开着但引擎不支持：明确记一条，不再假装生效。
-                    # provider_gen 也会在 set_ref_image 时打 [warn] 到步骤 stderr；
-                    # 这里再加一条汇总级步骤，报告顶部告警面板能直接看到。
-                    if not _ref_cap_warned:
-                        steps.append({"name": "⑨首帧参考图(不可用)", "status": "warn",
-                                      "stderr": _ref_why + "；本次按纯文生视频生成"})
-                        _ref_cap_warned = True
-                        _notify()
-                elif _vff_mode == "scene":
-                    _sname = _scene_name_by_idx.get(seg.get("sceneIndex"))
-                    if _sname:
-                        _scp = Path(frames_dir) / "scenes" / f"{_sname}.png"
-                        if _scp.exists():
-                            _ref_args = ["--ref-image", str(_scp)]
-                elif _vff_mode in ("keyframe", "qc_passed"):
-                    _strict = _vff_mode == "qc_passed" or bool(_qc_state)
-                    _kfp = pick_first_frame(frames_dir, seg_id,
-                                            _qc_state if _strict else None,
-                                            require_pass=_strict)
-                    if _kfp:
-                        _ref_args = ["--ref-image", _kfp]
-                        _ff_used += 1
-                    else:
-                        _ff_skipped += 1
+                # P1-5 尾帧续接：同场景上一段的末帧（若已落盘）优先作首帧，
+                # 比场景图/关键帧更连贯。仅当开关开、引擎支持参考图、尾帧确在才命中。
+                _tail_hit = ""
+                if _tail_frame_on and _ref_ok:
+                    _prev = _tail_prev.get(seg_id)
+                    if _prev:
+                        _tp = Path(frames_dir) / _prev / "tail-frame.png"
+                        if _tp.exists() and _tp.stat().st_size > 0:
+                            _tail_hit = str(_tp)
+                            _ref_args = ["--ref-image", str(_tp)]
+                            _tail_used += 1
+                if not _tail_hit:
+                    if _vff_mode != "off" and not _ref_ok:
+                        # 首帧模式开着但引擎不支持：明确记一条，不再假装生效。
+                        # provider_gen 也会在 set_ref_image 时打 [warn] 到步骤 stderr；
+                        # 这里再加一条汇总级步骤，报告顶部告警面板能直接看到。
+                        if not _ref_cap_warned:
+                            steps.append({"name": "⑨首帧参考图(不可用)", "status": "warn",
+                                          "stderr": _ref_why + "；本次按纯文生视频生成"})
+                            _ref_cap_warned = True
+                            _notify()
+                    elif _vff_mode == "scene":
+                        _sname = _scene_name_by_idx.get(seg.get("sceneIndex"))
+                        if _sname:
+                            _scp = Path(frames_dir) / "scenes" / f"{_sname}.png"
+                            if _scp.exists():
+                                _ref_args = ["--ref-image", str(_scp)]
+                    elif _vff_mode in ("keyframe", "qc_passed"):
+                        _strict = _vff_mode == "qc_passed" or bool(_qc_state)
+                        _kfp = pick_first_frame(frames_dir, seg_id,
+                                                _qc_state if _strict else None,
+                                                require_pass=_strict)
+                        if _kfp:
+                            _ref_args = ["--ref-image", _kfp]
+                            _ff_used += 1
+                        else:
+                            _ff_skipped += 1
                 # H3 的 h3Prompt 用 <Picture k> 对齐每段各 cut；按 cut 序号把该段
                 # 所有关键帧按序传入，让对齐指令有实际图片可指。仅在 ref_field
                 # 已配置（provider 真支持多图）时才传，否则上面已记「不可用」告警。
@@ -1706,6 +1741,10 @@ def generate_videos_for_board(board_file, frames_dir, script_file, cast_dir, cfg
                 # 根本不存在，旧代码无条件跑 ffmpeg 降级阶梯 → 3 条 "No such file" 噪声。
                 # 失败段已重排队，此处不再记 skip（20 分钟一轮会刷屏且误导）。
                 _grade_one(seg_id, out_video, _vstat)
+                # P1-5：段同步出片成功（含质感重编码后的最终 mp4）→ 抽末帧备给
+                # 同场景下一段作首帧。抽不出静默回落，不影响出片。
+                if _tail_frame_on and _vstat == "ok":
+                    _extract_tail_frame(frames_dir, seg_id, out_video)
         if _failed_segs:
             steps.append({
                 "name": "⑨视频·未完成段",
@@ -1719,11 +1758,17 @@ def generate_videos_for_board(board_file, frames_dir, script_file, cast_dir, cfg
         # 于是总耗时≈最慢一段，而不是「段数 × 超时」。
         if _pending_async:
             _settle_video_async(frames_dir, _pending_async, cfg, steps, _notify,
-                                job_id=job_id, grade_one=_grade_one)
+                                job_id=job_id, grade_one=_grade_one,
+                                tail_frame_on=_tail_frame_on)
         if _vff_mode != "off":
             steps.append({"name": "⑨首帧模式", "status": "ok",
                           "stdout": (f"video_first_frame={_vff_mode}：{_ff_used} 段使用首帧参考图，"
                                      f"{_ff_skipped} 段回退文生视频；⑩ 结论覆盖 {len(_qc_state)} 帧")})
+            _notify()
+        if _tail_frame_on:
+            steps.append({"name": "⑨尾帧续接", "status": "ok",
+                          "stdout": (f"video_tail_frame=on：{_tail_used} 段以同场景上段尾帧作首帧"
+                                     f"（比场景图/关键帧连贯）；其余段回落 {_vff_mode or '纯文'}")})
             _notify()
     except _PipelineCancelled:
         steps.append({"name": "⑨视频生成", "status": "cancelled", "stderr": "任务已取消"})
@@ -1734,7 +1779,56 @@ def generate_videos_for_board(board_file, frames_dir, script_file, cast_dir, cfg
         _notify()
 
 
-def _settle_video_async(frames_dir, pending, cfg, steps, _notify, job_id=None, grade_one=None):
+def _extract_tail_frame(frames_dir, seg_id, out_video):
+    """P1-5：从已产出的段视频抽末帧 → frames/<seg>/tail-frame.png。
+
+    稳健取法：ffprobe 拿时长 → 从（时长-0.1s）精确取 1 帧（≈末帧）；
+    拿不到时长/无 ffprobe 时退回 ffmpeg `-sseof -0.1`。失败/无 ffmpeg/空文件
+    静默回落返回 None，绝不阻断出片——尾帧只是下一段的「可选」首帧来源，
+    抽不出就回落到场景图/关键帧首帧逻辑。
+    """
+    try:
+        _p = Path(out_video)
+        if not (_p.exists() and _p.stat().st_size > 0):
+            return None
+        _ffmpeg = _find_ffmpeg()
+        if not _ffmpeg:
+            return None
+        _dst = Path(frames_dir) / seg_id / "tail-frame.png"
+        _dst.parent.mkdir(parents=True, exist_ok=True)
+        # 定位 ffprobe（grade_concat 现成的解析器，比手搓路径可靠）
+        _probe = _find_ffprobe()
+        _ss = None
+        if _probe:
+            try:
+                _dur = subprocess.run(
+                    [_probe, "-v", "error", "-show_entries", "format=duration",
+                     "-of", "default=nw=1:nk=1", str(_p)],
+                    capture_output=True, text=True, timeout=30)
+                if _dur.returncode == 0 and _dur.stdout.strip():
+                    _ss = max(0.0, float(_dur.stdout.strip()) - 0.1)
+            except Exception:
+                _ss = None
+        if _ss is not None:
+            # -ss 放 -i 之后=精确定位（解码到该时刻取 1 帧，短视频也快）
+            _r = subprocess.run(
+                [_ffmpeg, "-y", "-i", str(_p), "-ss", "%.3f" % _ss,
+                 "-frames:v", "1", str(_dst)],
+                capture_output=True, text=True, timeout=120)
+        else:
+            _r = subprocess.run(
+                [_ffmpeg, "-y", "-sseof", "-0.1", "-i", str(_p),
+                 "-frames:v", "1", str(_dst)],
+                capture_output=True, text=True, timeout=120)
+        if _r.returncode == 0 and _dst.exists() and _dst.stat().st_size > 0:
+            return str(_dst)
+    except Exception:
+        pass
+    return None
+
+
+def _settle_video_async(frames_dir, pending, cfg, steps, _notify, job_id=None, grade_one=None,
+                       tail_frame_on=False):
     """⑨ 视频异步收口：等网关回调把已提交的段写进 frames/<seg>.mp4。
 
     pending: [(seg_id, out_path)]，返回 (done, left_seg_ids)。
@@ -1815,6 +1909,9 @@ def _settle_video_async(frames_dir, pending, cfg, steps, _notify, job_id=None, g
                                  + "\n（已由网关回调落盘：%s）" % _p.name)[:2000]
             if grade_one:
                 grade_one(seg_id, out, "ok")
+            # P1-5：异步段落盘后补抽尾帧（下一段可能拿它当首帧）
+            if tail_frame_on:
+                _extract_tail_frame(frames_dir, seg_id, out)
         else:
             if _st is not None:
                 _st["status"] = "warn"

@@ -320,7 +320,7 @@ _PIPELINE_CFG_KEYS = [
     "default_genre", "default_look",
     "default_resolution", "default_duration_seconds", "skip_scene_props",
     "skip_video_generation", "skip_drift_qc", "force_restage", "video_grade",
-    "episode_grade", "video_first_frame", "character_full_turn_views",
+    "episode_grade", "video_first_frame", "video_tail_frame", "character_full_turn_views",
     "ten_view_refs", "ten_view_mode", "ten_view_direct_priority", "https_proxy",
     # ⑧关键帧的角色参考图来源：classic（默认，face-front/front-full）| tenview（十视图派生的单人参考图）
     "keyframe_ref_source",
@@ -1322,6 +1322,10 @@ DEFAULT_CONFIG = {
     #   qc_passed        严格版：没有 ⑩ 结论就不给首帧
     # 部分模型不支持 image 模式，provider_gen 会自动回落文生视频并打印 warn。
     "video_first_frame": "keyframe",
+    # 尾帧续接（P1-5）：开启后段 N 出片成功即抽末帧（frames/<seg>/tail-frame.png），
+    # 同场景下一段优先以它作 --ref-image 首帧（比场景图/关键帧更连贯）。
+    # 默认 False=完全旧行为；换场景/跨集不链，尾帧缺失自动回落现有首帧逻辑。
+    "video_tail_frame": False,
     # 角色卡「转身展示」那一排图（侧面 / 背面）：分镜与视频都不消费它们，
     # 十视图身份圣经卡只依赖 front-full + face-front。默认跳过省 2 次出图；
     # 需要时在 config.json 设 character_full_turn_views: true。
