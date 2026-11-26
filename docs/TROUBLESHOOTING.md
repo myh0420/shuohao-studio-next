@@ -442,6 +442,13 @@ gpt-image 不误伤/三处兜底结构锁）；真实跑 E05-01-c1（7 角色+�
    **404 再退 `GET /v1/tasks/<我方 task_id>`**（带 `push.state`，终态包在 `result` 里，24h 有效）。
    解码只有一份：`img_cb._decode_cb_image()`，handler 直接委托，别各写一遍。
 7. **`SHUOHAO_IMG_ASYNC=0`** 一键回退纯同步（图片+视频同时关），排障同步路径用。
+8. **连败 5 段不再熔断跳过**（2026-11-26 按用户要求改）：失败段重新入队，冷却 **20 分钟**
+   再来一轮，**直到所有段完成**。中途成功即清零连败计数；`exit 3`（已提交异步）也算上游恢复。
+   `cfg.video_fail_cooldown_sec` 可改间隔（默认 1200s，非法/≤0 回落默认）。
+   **冷却期必须刷心跳**：看门狗 45 分钟无进度会杀任务；分片 sleep 让「停止」几秒内生效。
+   **软上限**：`cfg.video_fail_max_rounds` 默认 12 轮（≈4 小时）；到点写 `⑨视频·重试上限`
+   告警后停止重排失败段，但**未尝试过的段仍各跑一次**，收尾写 `⑨视频·未完成段`。
+   `0` = 无限重试（上游真挂了就一直 `running`，需手动停）。上限告警只写一次。
 
 **网关侧前提**：`video/video-config.json` 的 `async_callback.enabled` 必须 `true`（当前已开）。
 这个开关**不必重启网关** —— `_async_video_hook()` 每次终态都 `AP.load_cfg(CFG)` 现读，
@@ -451,4 +458,6 @@ gpt-image 不误伤/三处兜底结构锁）；真实跑 E05-01-c1（7 角色+�
 409 换 id + token 重签、`result` 嵌套、`video.local_url` 下载、`task_url` 兜底）+
 `scripts/selftest_video_async_e2e.py`（18 项：stub 按 P11 202 形状回显 `task_id`/`task_url` +
 主动回调 + 真实 CLI 子进程，断言退出码 3 / <20s 返回 / body 带 `delivery=async` 且无 `mode` /
-回调落盘 / 记录翻 done）。活服务真实回调已验证：200 + `frames/*.mp4` 落盘。
+回调落盘 / 记录翻 done）+ `scripts/selftest_video_retry.py`（54 项：调度纯函数、多轮队列模拟、
+失败段不丢、心跳/分片 sleep/取消响应、软上限与「到点停但不丢未试段」、AST 结构锁）。
+活服务真实回调已验证：200 + `frames/*.mp4` 落盘。

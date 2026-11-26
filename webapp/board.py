@@ -36,6 +36,7 @@ if str(SCRIPTS_DIR) not in sys.path:
 
 from job_runtime import (
     _PipelineCancelled, _check_cancelled, _current_job_id, _job_cancelled, run_checked,
+    _beat_job,
 )
 from story_bible import build_bible, generic_look
 from cast_anchor import looks_group as _looks_group_char
@@ -1221,6 +1222,131 @@ def _generate_storyboard_agnes(script_file, outline_file, cast_file, art_file, b
         steps.append({"name": "⑦分镜(切镜)", "status": "warn", "stderr": "切镜失败：模型未产出 segments"})
     _notify()
 
+# ── ⑨ 视频失败调度（2026-11-26）────────────────────────────────────────────
+# 旧策略「连败 5 段即熔断、余下段跳过」在上游队满/配额耗尽时会把本次任务
+# 后面几十段全丢掉。改为：失败段重新入队，连败 5 段冷却 20 分钟再来一轮，
+# 直到队列清空（用户要求「延迟 20 分钟再重试直到所有完成」）。
+VIDEO_FAIL_STREAK = 5
+VIDEO_COOLDOWN_SEC = 20 * 60
+# 冷却轮数软上限：默认 12 轮 ≈ 4 小时。上游真挂了（额度耗尽/key 全失效）
+# 时无限重试只会让任务永远 running；到点后停止重试已失败段，但**队列里
+# 尚未尝试过的段仍各跑一次**，避免又变成「白丢后面 80 段」。
+VIDEO_FAIL_MAX_ROUNDS = 12
+
+
+def _video_max_rounds(cfg):
+    """最大冷却轮数：cfg.video_fail_max_rounds 可覆盖；0 = 不设上限（一直重试）；
+    非法/缺省回落 12。"""
+    raw = (cfg or {}).get("video_fail_max_rounds", None)
+    if raw is None or raw == "":
+        return VIDEO_FAIL_MAX_ROUNDS
+    try:
+        n = int(raw)
+        return n if n >= 0 else VIDEO_FAIL_MAX_ROUNDS
+    except (TypeError, ValueError):
+        return VIDEO_FAIL_MAX_ROUNDS
+
+
+def _video_cooldown_sec(cfg):
+    """冷却时长：cfg.video_fail_cooldown_sec 可覆盖；非法/<=0 回落 20 分钟。"""
+    try:
+        n = int((cfg or {}).get("video_fail_cooldown_sec") or 0)
+        if n > 0:
+            return n
+    except (TypeError, ValueError):
+        pass
+    return VIDEO_COOLDOWN_SEC
+
+
+def _video_retry_on_result(streak, threshold, ok):
+    """纯函数：一段视频结束后的调度决策 → (new_streak, requeue, cooldown)。
+
+    成功 → 连败清零、不再入队；失败 → 一定重新入队，连败到阈值时再清零并
+    触发一次冷却。抽成纯函数是为了让这条链能脱离 8765 独立单测。
+    """
+    if ok:
+        return 0, False, False
+    n = int(streak) + 1
+    if n >= int(threshold):
+        return 0, True, True
+    return n, True, False
+
+
+def _video_cooldown(seconds, job_id, steps, _notify, *, reason="", pending=(),
+                    round_no=1, tick=5, sleep_fn=None, beat_fn=None, cancel_fn=None):
+    """连败后的冷却等待：分片 sleep + 心跳 + 取消检查 + 倒计时进度。
+
+    看门狗 45min 无进度会杀任务，20 分钟冷却必须持续刷 last_update；
+    用户点「停止」也必须几秒内生效，不能睡满 20 分钟才响应。
+    sleep_fn / beat_fn / cancel_fn 仅供单测注入，生产走 time.sleep /
+    _beat_job / _check_cancelled。
+    """
+    seconds = max(0, int(seconds or 0))
+    tick = max(1, min(int(tick or 5), 30))
+    _sleep = sleep_fn or time.sleep
+    _beat = beat_fn or _beat_job
+    _cancel = cancel_fn or (lambda jid, where: _check_cancelled(jid, where))
+    _jid = job_id or _current_job_id()
+    _names = "、".join(str(x) for x in list(pending)[:12])
+    _suffix = ("：" + _names) if _names else ""
+    _t0 = time.time()
+    step = {
+        "name": "⑨视频·冷却等待(第%d轮)" % int(round_no),
+        "status": "running",
+        "started_at": time.strftime("%Y-%m-%d %H:%M:%S"),
+        "stdout": ("%s；%d 分钟后自动重试，共 %d 段待处理%s"
+                   % (reason, int(seconds / 60), len(pending), _suffix)),
+    }
+    steps.append(step)
+    try:
+        _notify()
+    except Exception:
+        pass
+    try:
+        _next_ui = 0.0
+        while True:
+            _left = seconds - (time.time() - _t0)
+            if _left <= 0:
+                break
+            _cancel(_jid, "⑨视频冷却等待")
+            try:
+                _beat(_jid)
+            except Exception:
+                pass
+            _sleep(min(float(tick), float(_left)))
+            if time.time() >= _next_ui:
+                step["stdout"] = ("冷却中 %.1f/%.1f 分钟；%d 段待重试%s（点「停止」可立即中断）"
+                                  % ((time.time() - _t0) / 60.0, seconds / 60.0,
+                                     len(pending), _suffix))
+                _next_ui = time.time() + 30
+                try:
+                    _notify()
+                except Exception:
+                    pass
+        _cancel(_jid, "⑨视频冷却等待")
+        step["status"] = "ok"
+        # 结束态也要留着原因/段名 —— 前端只显示最终 stdout，覆盖掉就成了
+        # 「冷却完了」却不知道刚才为什么失败、下一轮重试哪些段。
+        step["stdout"] = ("%s；冷却 %.0f 分钟结束，开始第 %d 轮重试（%d 段待处理）%s"
+                          % (reason, seconds / 60.0, int(round_no) + 1,
+                             len(pending), _suffix))
+    except _PipelineCancelled:
+        step["status"] = "cancelled"
+        step["stderr"] = "冷却期间收到停止信号"
+        step["finished_at"] = time.strftime("%Y-%m-%d %H:%M:%S")
+        try:
+            _notify()
+        except Exception:
+            pass
+        raise
+    step["finished_at"] = time.strftime("%Y-%m-%d %H:%M:%S")
+    try:
+        _notify()
+    except Exception:
+        pass
+    return True
+
+
 def generate_videos_for_board(board_file, frames_dir, script_file, cast_dir, cfg, vid_profile, env, steps, _notify, vid_fb="", only_eps=None, job_id=None):
     """⑨ 视频生成：把 board 的 segments 导出 seedance manifest，再逐段出视频。
     only_eps 非空时只重出指定集的视频（用于单集重跑），其余集不动。"""
@@ -1230,8 +1356,8 @@ def generate_videos_for_board(board_file, frames_dir, script_file, cast_dir, cfg
     VIDEO_SEG_TIMEOUT = 300
     VIDEO_MAX_WAIT = 240
     # 上游配额耗尽时「90 段串行逐段空等」曾白烧约 100 分钟、产出 0 个 mp4。
-    # 连续失败达到阈值就熔断，写一条明确告警，剩下的段留给修好上游后续跑。
-    VIDEO_FAIL_CIRCUIT = 5
+    # 2026-11-26 起不再熔断跳过：失败段重排队，连败 5 段冷却 20 分钟再重试，
+    # 直到队列清空。冷却时长可由 cfg.video_fail_cooldown_sec 覆盖，随时可点停止。
     frames_dir = Path(frames_dir)
     frames_dir.mkdir(parents=True, exist_ok=True)
     if cfg.get("skip_video_generation", False):
@@ -1265,7 +1391,7 @@ def generate_videos_for_board(board_file, frames_dir, script_file, cast_dir, cfg
             r = run_checked(job_id, args, timeout=timeout,
                             cwd=str(PROJECT_ROOT), env=env)
             # 退出码 3 = 「已提交异步」（provider_gen video 专用约定），不是失败：
-            # 既不能算成功（文件还没来，质感/合集不能跑），也不能触发连续失败熔断。
+            # 既不能算成功（文件还没来，质感/合集不能跑），也不能触发连续失败冷却。
             ok = r.returncode in (0, 3)
             steps[-1]["status"] = "ok" if ok else "warn"
             if r.returncode == 3:
@@ -1418,13 +1544,23 @@ def generate_videos_for_board(board_file, frames_dir, script_file, cast_dir, cfg
 
     try:
         manifest = json.loads(manifest_file.read_text(encoding="utf-8"))
+        # 失败段重新入队，连败 5 段冷却 20 分钟再来一轮，直到队列清空。
+        # 队满/配额耗尽是暂时性的，直接熔断会把本次任务后面几十段全丢掉。
+        from collections import deque as _deque
+        _queue = _deque(seg for seg in manifest
+                        if allowed is None or seg.get("segment") in allowed)
         _consec_fail = 0
-        for _seg_i, seg in enumerate(manifest):
+        _cool_round = 0
+        _cooldown_sec = _video_cooldown_sec(cfg)
+        _max_rounds = _video_max_rounds(cfg)
+        _give_up = False        # 到上限后：不再重排失败段，但剩余未试过的段照常跑
+        _limit_notified = False  # 上限告警只写一次，避免后续失败刷屏
+        _failed_segs = []       # 最终放弃的段（写进收尾告警）
+        while _queue:
+            seg = _queue.popleft()
             seg_id = seg.get("segment", "")
             # 每段的显式检查点：即使某一步的异常被吞掉，也不会继续往下一段烧钱
             _check_cancelled(job_id or _current_job_id(), f"⑨视频-{seg_id}")
-            if allowed is not None and seg_id not in allowed:
-                continue
             seedance_md = frames_dir / seg_id / "seedance.md"
             prompt_json = frames_dir / seg_id / ("%s-prompt.json" % _prompt_kind)
             prompt_text = ""
@@ -1519,35 +1655,47 @@ def generate_videos_for_board(board_file, frames_dir, script_file, cast_dir, cfg
                                           "--max-wait", str(VIDEO_MAX_WAIT),
                                           *_async_args,
                                           *_ref_args], timeout=VIDEO_SEG_TIMEOUT)
-                # 连续失败熔断：上游配额耗尽 / 队列满时逐段空等只会白烧数小时。
+                # 失败调度：段重新入队到队尾，连败到阈值就冷却一轮再来。
                 # 必须在 ⑨质感 step 插入之前读 steps[-1]，否则读到的是质感步骤。
                 _vstat = steps[-1].get("status")
                 _queued = bool(steps[-1].get("queued"))
-                if _vstat == "ok":
-                    _consec_fail = 0
-                else:
-                    _consec_fail += 1
-                    if _consec_fail >= VIDEO_FAIL_CIRCUIT:
-                        _verr = (steps[-1].get("stderr") or steps[-1].get("stdout") or "")[:220]
-                        # 余下段数按「本次实际会跑的范围」算，不能按整本 manifest 算：
-                        # 单集重跑 only_eps 锁死本集（如 E01 共 10 段），整本 110 段里余下
-                        # 105 段本就不属于本次任务，报「跳过余下 105 段」会被误读成
-                        # 「在跑全部/漏了 105 段」。allowed 为 None（全量跑）时才用整本口径。
-                        if allowed is None:
-                            _remaining = max(0, len(manifest) - _seg_i - 1)
-                        else:
-                            _remaining = sum(1 for _s in manifest[_seg_i + 1:]
-                                             if _s.get("segment") in allowed)
-                        steps.append({
-                            "name": "⑨视频·熔断",
-                            "status": "warn",
-                            "stderr": (f"连续 {_consec_fail} 段视频生成失败，最后一因：{_verr}。"
-                                       f"视频上游多半是配额耗尽 / 队列满，本次任务余下 "
-                                       f"{_remaining} 段已跳过，避免逐段空等。"
-                                       "修好上游后可用「单集重跑」续跑，或勾「跳过视频生成」先出关键帧。"),
-                        })
-                        _notify()
-                        break
+                _consec_fail, _requeue, _cool = _video_retry_on_result(
+                    _consec_fail, VIDEO_FAIL_STREAK, _vstat == "ok")
+                # 先判上限再决定要不要重排：到上限的那一段本身也要记为放弃，
+                # 不能先 append 再关闭重试（否则它会永远留在队列里转）。
+                _hit_limit = bool(_cool and _max_rounds and _cool_round >= _max_rounds)
+                if _hit_limit:
+                    _give_up = True
+                if _requeue and not _give_up:
+                    _queue.append(seg)      # 失败段留到下一轮，不跳过、不丢段
+                elif _requeue:
+                    _failed_segs.append(seg_id)
+                if _cool:
+                    _verr = (steps[-1].get("stderr") or steps[-1].get("stdout") or "")[:220]
+                    if _hit_limit:
+                        if not _limit_notified:
+                            steps.append({
+                                "name": "⑨视频·重试上限",
+                                "status": "warn",
+                                "stderr": ("已冷却重试 %d 轮（约 %.1f 小时）仍有段失败：%s。"
+                                           "按 cfg.video_fail_max_rounds=%d 停止重试；"
+                                           "放弃的段不再重排，队列剩余 %d 段仍会各尝试一次。"
+                                           "若上游需要更久，调大该值；设 0 则无限重试。"
+                                           % (_cool_round,
+                                              _cool_round * _cooldown_sec / 3600.0,
+                                              _verr, _max_rounds, len(_queue))),
+                            })
+                            _notify()
+                            _limit_notified = True
+                        continue
+                    _cool_round += 1
+                    _video_cooldown(
+                        _cooldown_sec, job_id, steps, _notify,
+                        reason=("连续 %d 段视频失败，最后一因：%s；上游多半是队列满/配额耗尽"
+                                % (VIDEO_FAIL_STREAK, _verr)),
+                        pending=[s.get("segment", "") for s in _queue],
+                        round_no=_cool_round)
+                    continue
                 # 已提交异步：文件还在网关队列里，本轮不做质感；收口阶段等回调落盘后
                 # 由 `_settle_video_async` 统一补做（否则会报「未产出」的假 skip）。
                 if _queued:
@@ -1556,8 +1704,17 @@ def generate_videos_for_board(board_file, frames_dir, script_file, cast_dir, cfg
                 # ⑨后加：若 video_grade 开，则对单段再叠加电影质感（_GRADE 三层：eq + vignette + noise）
                 # 前置门：只有视频真正产出 mp4 才叠加质感。上游配额耗尽/队列满时 out_video
                 # 根本不存在，旧代码无条件跑 ffmpeg 降级阶梯 → 3 条 "No such file" 噪声。
-                # 视频失败时只记一条 skip，交由熔断逻辑统一提示，绝不启动 ffmpeg。
+                # 失败段已重排队，此处不再记 skip（20 分钟一轮会刷屏且误导）。
                 _grade_one(seg_id, out_video, _vstat)
+        if _failed_segs:
+            steps.append({
+                "name": "⑨视频·未完成段",
+                "status": "warn",
+                "stderr": ("重试上限后仍有 %d 段未产出：%s。"
+                           "可用「单集重跑」补跑，或调大 cfg.video_fail_max_rounds 后重跑本步。"
+                           % (len(_failed_segs), "、".join(_failed_segs[:20]))),
+            })
+            _notify()
         # ⑨ 异步收口：所有段都提交完后一次性等回调（不是每段等），
         # 于是总耗时≈最慢一段，而不是「段数 × 超时」。
         if _pending_async:

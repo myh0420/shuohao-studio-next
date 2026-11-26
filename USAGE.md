@@ -411,7 +411,7 @@ done
 |---|---|
 | 提交 | `POST /v1/videos` 带 `task_id` / `sync_callback_url` / `sync_callback_token` / **`delivery: "async"`**；另带 `wait=1` 只为兼容不认 `delivery` 的老网关（P11 下 `async` 会忽略 `wait`） |
 | 网关同步就给成品 | 回包带 `local_url` / `local_path` / `url` → 当场下载落盘，与旧版一致 |
-| 网关回 202 | 抛 `AsyncSubmitted` → `provider_gen.py` 打印 `⏳ 视频已提交异步生成` 并 **`exit(3)`**；board 记 `queued: true`，**不跑质感、不触发熔断**，继续提交下一段 |
+| 网关回 202 | 抛 `AsyncSubmitted` → `provider_gen.py` 打印 `⏳ 视频已提交异步生成` 并 **`exit(3)`**；board 记 `queued: true`，**不跑质感、不算失败**，继续提交下一段 |
 | 段内拿不到 id | 走一次 `?wait=600` 同步长等（`timeout=600`），仍拿不到才抛错 |
 | 收口 | 全部段提交完后 board 调 `_settle_video_async()` → `img_cb.wait_pending(run_dir, video_async_budget, kinds=("视频",))`，**全部终态或预算耗尽**才往下走 |
 | 回调 | `POST /api/image-callback`（网关 P11 §5），写记录里的 `dest`（`<run>/frames/<seg>.mp4`），记录改 `done/failed` |
@@ -442,6 +442,17 @@ done
 | `--max-sync-seconds` | CLI | 不传 | 传给网关做同步预算（`delivery=async` 下被忽略） |
 | `SHUOHAO_VIDEO_POST_TIMEOUT` | env | **300** | 提交 POST 超时；仍受 `--max-wait` 夹 |
 | `video_async_budget` | `cfg`/表单 | **1800**（秒） | 收口最长等待；到点未完成按「晚到」处理，不强杀 |
+| `video_fail_cooldown_sec` | `cfg` | **1200**（秒 = 20 分钟） | 连败 5 段后的冷却时长；非法/≤0 回落默认 |
+| `video_fail_max_rounds` | `cfg` | **12**（轮 ≈ 4 小时） | 冷却重试软上限；`0` = 不设上限（一直重试）；非法/负数回落 12 |
+
+**失败不熔断，改为冷却重试（2026-11-26）**：⑨ 主循环用待处理队列，**失败的段重新排到队尾**，连败 5 段就插入一条 `⑨视频·冷却等待(第N轮)` 步骤，等 20 分钟后继续下一轮，**直到所有段都完成**；中途任意一段成功就把连败计数清零。网关回 202（`exit 3`）算「已提交」，也算上游恢复，会清零计数且不再重排。
+
+**软上限（2026-11-26 追加）**：默认最多冷却 **12 轮（约 4 小时）**。到上限后写一条 `⑨视频·重试上限` 告警，**不再重排已失败的段，但队列里尚未尝试过的段仍会各跑一次**——避免又变成「白丢后面 80 段」。循环结束再写一条 `⑨视频·未完成段` 列出放弃的段，可用「单集重跑」补，或调大 `video_fail_max_rounds` 后重跑本步。设 `0` 则回到无限重试（上游真挂了会一直 `running`，需手动点「停止」）。上限告警只写一次，不刷屏。
+
+- 冷却期间**持续刷心跳**（看门狗 45 分钟无进度会杀任务），步骤里有倒计时与待重试段名；点「停止」几秒内就能中断，不用睡满 20 分钟。
+- 适合 `video_queue_full` / 配额耗尽这类**暂时性**故障：旧策略「连败 5 段熔断、余下段跳过」会在 90 段里白丢 80+ 段，只能手动逐集补跑。
+- 上游真挂了（额度耗尽/key 全失效）时**默认 4 小时后自动停**，不是无限等；要更长就调大上限，要无限就设 0。
+- 回归：`python scripts/selftest_video_retry.py`（54 项：调度纯函数、多轮队列模拟、心跳/分片 sleep/取消、软上限配置与「到点停但不丢未试段」、结构锁）。
 
 **落盘位置**：`<run>/frames/<seg_id>.mp4`（如 `frames/E01-01.mp4`）。回调兜底也走这条路径，所以即使记录里没 dest 也不会乱写到 `scene-props/`。
 
@@ -1358,6 +1369,10 @@ webapp\start-desktop.bat      # 首次会自动 npm install electron（npmmirror
 >   ⑤ **无熔断**：前 20 段已全部失败，仍串行跑完 90 段，白烧约 100 分钟。
 >   修复：`video-gateway.py` 冷却标记 transient 并回 `503 upstream_cooling + retry_after_sec`；`scripts/provider_gen.py` 新增 `--max-wait` 总预算（429 `insufficient_quota` 立即切下一个模型、尊重服务端冷却时长、轮询与备用模型共享预算）；`webapp/server.py` ⑨ 每段传 `--max-wait 240`（300s 硬超时只作兜底）、连续 5 段失败即熔断并写明确告警、新增 `profile_usable()` 按「是否真能调用」过滤兜底链（兼容免 key 网关，不再靠 `"local"` 占位串侥幸判 True）。
 >   验证：`py_compile`×3 + AST 结构断言；provider_gen 6 项实测（配额耗尽 0.17s 快速失败 / 冷却 120s 超预算立即放弃 / 服务端 1s 冷却按 1s 重试 / 请求超时被预算压缩 / 轮询预算 / 不限预算）；server 桩测试 10 段只跑 5 段即熔断；故障转移链由 6 个收敛到 3 个真实可用（`media-gateway-video` / `agnes` / `comfyui_local`）。
+>
+>   **后续更正（2026-11-26）**：上面这条「连败 5 段即熔断、余下段跳过」已按用户要求改为
+>   **失败段重排队 + 冷却 20 分钟再重试，直到所有段完成**（实现移到 `webapp/board.py`，
+>   见 9-1 节）。上面的验证记录是当时的历史快照，不代表现行策略。
 >   **生效方式**：`video-gateway.py` 要重启 8789 网关（当前进程 18:56 启动，仍是旧代码）、`server.py` 要重启桌面/后端；`provider_gen.py` 是子进程每次加载，即时生效。
 >   **仍需你决策（本次未改配置/密钥）**：给 agnes 付费视频充值并启用 `agnes-video-2.5`；或启用智谱 / NovAI 组（历史 429 率 84% / 79%，需评估）；或先勾「跳过视频生成」只出关键帧，等上游恢复再用「单集重跑」补视频。
 
