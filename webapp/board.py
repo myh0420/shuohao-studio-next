@@ -197,6 +197,11 @@ def _build_h3_zh(seg, line_beats, names=None):
     head = align
     blocking = (seg.get("blocking") or "").strip()
     if blocking:
+        # 走位句（多来自 ⑥ staging）带真名，必须脱敏后再进 h3Prompt：
+        # h3Prompt 有 prompt-no-names 门，名字进去就整段被拦。
+        # board 段级的 blocking 字段仍保留真名（Seedance / roll-call 要用）。
+        if names:
+            blocking = _sanitize_blocking_for_h3(blocking, names)
         head += "\n\n【人物关系与构图逻辑】" + blocking
     return f"{head}\n\n整体视听描述：\n{desc}\n\n整体音景：{sound}\n\n非叙事配乐：{music}"
 
@@ -1495,24 +1500,21 @@ def generate_videos_for_board(board_file, frames_dir, script_file, cast_dir, cfg
                              % (vid_profile, _vid_family or "(未识别)", _prompt_kind))})
     _notify()
 
+    # P1-5 尾帧续接：cfg.video_tail_frame（默认 False）→ 段 N+1 优先用同场景段 N 的
+    # 尾帧作首帧（比场景图/关键帧连贯）。默认关闭=与现有行为一字不差。
+    # 注意：开关必须在「建映射」之前求值，否则映射块读到未定义名直接 NameError。
+    _tail_frame_on = bool(cfg.get("video_tail_frame"))
+    _tail_used = 0
+
     # P1-5 尾帧续接：建「段 → 同场景前一段」映射（只跨同 sceneIndex、同集），
     # 以及「段 → 尾帧落点」frames/<seg>/tail-frame.png。只在开关开启时构建。
     _tail_prev = {}
     if _tail_frame_on:
-        _seg_by_scene = {}
-        _seg_scene = {}
-        for _ep in (json.loads(Path(board_file).read_text(encoding="utf-8")).get("episodes") or []):
-            _epn = _ep.get("ep")
-            for _sg in _ep.get("segments") or []:
-                _sid = _sg.get("id")
-                if not _sid:
-                    continue
-                _sc = (_epn, _sg.get("sceneIndex"))   # 同集 + 同场景才续接
-                _prev_id = _seg_by_scene.get(_sc)
-                if _prev_id:
-                    _tail_prev[_sid] = _prev_id
-                _seg_by_scene[_sc] = _sid
-                _seg_scene[_sid] = _sc
+        try:
+            _tail_prev = _build_tail_prev(
+                json.loads(Path(board_file).read_text(encoding="utf-8")))
+        except Exception:
+            _tail_prev = {}
 
     # sceneIndex → 场景名：⑨ 可选把场景图作为首帧（config.video_first_frame）
     _scene_name_by_idx = {}
@@ -1545,10 +1547,6 @@ def generate_videos_for_board(board_file, frames_dir, script_file, cast_dir, cfg
         except Exception:
             _qc_state = {}
     _ff_used, _ff_skipped = 0, 0
-    # P1-5 尾帧续接：cfg.video_tail_frame（默认 False）→ 段 N+1 优先用同场景段 N 的
-    # 尾帧作首帧（比场景图/关键帧连贯）。默认关闭=与现有行为一字不差。
-    _tail_frame_on = bool(cfg.get("video_tail_frame"))
-    _tail_used = 0
 
     # only_eps 过滤：只重出指定集的 segment
     allowed = None
@@ -1815,6 +1813,38 @@ def generate_videos_for_board(board_file, frames_dir, script_file, cast_dir, cfg
     except Exception as e:
         steps.append({"name": "⑨视频生成", "status": "error", "stderr": str(e)[:300]})
         _notify()
+
+
+def _build_tail_prev(board_obj):
+    """P1-5：建「段 id → 同集同场景内的前一段 id」映射。
+
+    只有同集（ep）且同 sceneIndex 的相邻段才续接：跨场景（换景）或跨集
+    （时间/地点跳）串尾帧会穿帮，故不链。同一场景内按分镜顺序串成链：
+    E01-02→E01-01、E01-03→E01-02 ……
+
+    返回 {段id: 前一段id}；每场景首段不在映射里（没有前段）。
+    数据异常（board 结构不合法）返回 {}，调用方静默回落。
+    """
+    if not isinstance(board_obj, dict):
+        return {}
+    prev_of = {}
+    last_in_scene = {}
+    for ep in board_obj.get("episodes") or []:
+        if not isinstance(ep, dict):
+            continue
+        epn = ep.get("ep")
+        for sg in ep.get("segments") or []:
+            if not isinstance(sg, dict):
+                continue
+            sid = sg.get("id")
+            if not sid:
+                continue
+            key = (epn, sg.get("sceneIndex"))   # 同集 + 同场景才续接
+            prev_id = last_in_scene.get(key)
+            if prev_id:
+                prev_of[str(sid)] = str(prev_id)
+            last_in_scene[key] = sid
+    return prev_of
 
 
 def _inflight_drain(run_dir, limit, job_id=None, _notify=None, budget_s=1800, poll_every=5):
