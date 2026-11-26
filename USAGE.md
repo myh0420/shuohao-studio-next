@@ -921,6 +921,47 @@ python webapp/model-config.py test image
 python webapp/model-config.py test video
 ```
 
+#### 模型 Manifest 合同（2026-11-26）：协议差异写进配置，不再硬编码在 Python
+
+以前各家 API 的差异（agnes 参考图走 `extra_body.image` 且最多 6 张、fal.ai 用 `Key ` 而非
+`Bearer `、本地网关不发鉴权头、响应字段各家不同）只写在 config 的 `note` 注释和 Python
+分支里。现在每个 profile 多了 `manifest` 段，把这些**潜规则升级成机器可读的声明**：
+
+```jsonc
+"agnes": {
+  "manifest": {
+    "apiVersion": "shuohao/v1",
+    "auth": "bearer",                                  // bearer | key | none
+    "image": { "ref": { "style": "extra_body",
+                        "field": "extra_body.image", "max": 6,
+                        "onOverflow": "truncateTail" } },   // truncateTail | reject
+    "video": { "delivery": "poll",
+               "response": { "taskId": ["id"], "status": "status",
+                             "videos": ["video.url", "url"] } }
+  }
+}
+```
+
+| 字段 | 作用 | 缺省行为 |
+|---|---|---|
+| `auth` | `provider_gen` 生成鉴权头：`bearer`/`key`/`none` | `bearer`（与旧版逐字一致） |
+| `ref.style` / `ref.field` | 参考图写进请求体的位置（点分路径） | 顶层 `image` |
+| `ref.max` / `onOverflow` | 输入图上限与超限策略 | 名字含 agnes 时兜底 6 张，其余不限 |
+| `response.*` | 响应字段归一（点分路径，`[]` 取数组首个有效值） | `data[].b64_json` / `data[].url` 等 |
+| `delivery` | `sync`/`poll`/`callback`，文档与配置页展示用 | 不改调用路径 |
+
+**接第 14 个模型不用改代码**：只要新 profile 用已有的底层 `provider`（如 `openai` 兼容类），
+在配置里声明 auth / ref / response 三项即可——工厂层 `build_provider()` 会把 manifest 注入
+provider，鉴权头、参考图写入位置、响应字段都按声明走。真正需要改代码的情况只剩「新协议
+要写新 adapter 类」和「`build_provider` 的 mapping 要加一行」。
+
+**零行为变化**：manifest 缺席时 `scripts/model_manifest.py` 的所有函数退回旧硬编码行为；
+11 处鉴权头构造已统一到基类的 `_auth_headers()`，agnes 仍是 Bearer、fal 仍是 Key、
+媒体网关仍不发头。原 `ref_style` / `note` 字段一字未动，老代码照常读。
+
+回归：`python scripts/selftest_model_manifest.py`（73 项：13 profile 校验、鉴权三态、
+参考图截断/拒绝/字段位置、响应归一、工厂注入、配置写错回落、**第 14 模型零代码**、AST 结构锁）。
+
 > **⑩ 视觉模型的能力判定（2026-11-15 实测修订）**：⑩ 发的是「身份圣经卡 + 待检帧」双图 `image_url` vision chat，所以**模型必须真能看图**。早期 `supports_vision = has_llm` 把所有对话 profile 都标成「视觉」，是错的；现在 profile 的 `llm` 段用 `vision: true/false` 显式标注，配置页下拉以 **👁**（已标注）/ **?**（老配置未标注，兼容保留）区分，能力表新增「视觉⑩」列，`get_fallback_chain("vision")` 与 `profile_usable` 会剔除 `vision: false` 的纯文本模型，避免主模型失败时回落到「假视觉」。
 >
 > **但不要只看模型名**：本机 8797 增强网关的 `route_audit` 会把部分模型名改路由（`enhanced_route.reason=upstream_fallback` / `unknown_model`），实际服务的模型与请求里的名字可能完全不同。三轮实测（单图简答题 / 项目真实 `runQC` / 双图 JSON 严格对照）结论：当前默认 `free-llm-gateway`（`agnes-2.5-flash`）在 ⑩ 的真实契约下**稳定看图且未被改路由**，语义判定也最细，因此默认保持不变；`glm-4v-flash` 同样稳定，已作为可选专用 VLM 加进 `free-vision-gateway` profile。带 `:free` 后缀或被改路由的模型表现不稳定（时而读图、时而空正文），不建议作 ⑩ 主模型。

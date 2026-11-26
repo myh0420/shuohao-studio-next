@@ -4,6 +4,31 @@
   "profiles": {
     "agnes": {
       "label": "Agnes AI",
+      "manifest": {
+        "apiVersion": "shuohao/v1",
+        "auth": "bearer",
+        "image": {
+          "ref": {
+            "style": "extra_body",
+            "field": "extra_body.image",
+            "max": 6,
+            "onOverflow": "truncateTail"
+          }
+        },
+        "video": {
+          "delivery": "poll",
+          "response": {
+            "taskId": [
+              "id"
+            ],
+            "status": "status",
+            "videos": [
+              "video.url",
+              "url"
+            ]
+          }
+        }
+      },
       "api_base": "https://apihub.agnes-ai.com",
       "llm": {
         "model_id": "agnes-2.5-flash",
@@ -25,6 +50,16 @@
     },
     "openai": {
       "label": "OpenAI (GPT Image)",
+      "manifest": {
+        "apiVersion": "shuohao/v1",
+        "auth": "bearer",
+        "image": {
+          "ref": {
+            "style": "top_image",
+            "field": "image"
+          }
+        }
+      },
       "api_base": "https://api.openai.com/v1",
       "llm": {
         "model_id": "gpt-4o-mini",
@@ -42,6 +77,10 @@
     },
     "deepseek": {
       "label": "DeepSeek（对话）",
+      "manifest": {
+        "apiVersion": "shuohao/v1",
+        "auth": "bearer"
+      },
       "api_base": "https://api.deepseek.com",
       "llm": {
         "model_id": "deepseek-chat",
@@ -54,6 +93,24 @@
     },
     "seedance": {
       "label": "Seedance (fal.ai)",
+      "manifest": {
+        "apiVersion": "shuohao/v1",
+        "auth": "key",
+        "video": {
+          "delivery": "poll",
+          "response": {
+            "taskId": [
+              "request_id",
+              "task_id"
+            ],
+            "status": "status",
+            "videos": [
+              "video.url",
+              "url"
+            ]
+          }
+        }
+      },
       "api_base": "https://fal.run/fal",
       "image": null,
       "video": {
@@ -64,6 +121,30 @@
     },
     "ark": {
       "label": "火山方舟（豆包 Seedream / Seedance）",
+      "manifest": {
+        "apiVersion": "shuohao/v1",
+        "auth": "bearer",
+        "image": {
+          "ref": {
+            "style": "top_image",
+            "field": "image"
+          }
+        },
+        "video": {
+          "delivery": "poll",
+          "response": {
+            "taskId": [
+              "id",
+              "task_id"
+            ],
+            "status": "status",
+            "videos": [
+              "video.url",
+              "url"
+            ]
+          }
+        }
+      },
       "api_base": "https://ark.cn-beijing.volces.com/api/v3",
       "image": {
         "model_id": "doubao-seedream-4-5-251128",
@@ -81,6 +162,25 @@
     },
     "minimax_h3": {
       "label": "MiniMax H3",
+      "manifest": {
+        "apiVersion": "shuohao/v1",
+        "auth": "bearer",
+        "video": {
+          "delivery": "poll",
+          "response": {
+            "taskId": [
+              "task_id",
+              "id"
+            ],
+            "status": "status",
+            "videos": [
+              "video_url",
+              "video.url",
+              "url"
+            ]
+          }
+        }
+      },
       "api_base": "https://api.minimaxi.com",
       "image": null,
       "video": {
@@ -91,6 +191,18 @@
     },
     "comfyui_local": {
       "label": "ComfyUI (本地工作流引擎)",
+      "manifest": {
+        "apiVersion": "shuohao/v1",
+        "auth": "none",
+        "delivery": "sync",
+        "image": {
+          "ref": {
+            "style": "comfyui",
+            "field": "image",
+            "max": null
+          }
+        }
+      },
       "api_base": "http://127.0.0.1:8188",
       "image": {
         "endpoint": "/prompt",
@@ -130,6 +242,10 @@
     },
     "free-llm-gateway": {
       "label": "Free LLM 轮询网关（本机 8797）",
+      "manifest": {
+        "apiVersion": "shuohao/v1",
+        "auth": "none"
+      },
       "tag": "本地·免Key",
       "api_base": "http://127.0.0.1:8797",
       "provider": "openai",
@@ -144,6 +260,25 @@
     },
     "media-gateway-image": {
       "label": "媒体网关·图片（本机 8798）",
+      "manifest": {
+        "apiVersion": "shuohao/v1",
+        "auth": "none",
+        "image": {
+          "ref": {
+            "style": "top_image",
+            "field": "image"
+          },
+          "response": {
+            "bytes": [
+              "data[].b64_json",
+              "data[].url",
+              "saved[].local_url",
+              "url",
+              "saved[].local_path"
+            ]
+          }
+        }
+      },
       "tag": "本地·免Key",
       "api_base": "http://127.0.0.1:8798",
       "provider": "media-gateway",
@@ -159,6 +294,29 @@
     },
     "media-gateway-video": {
       "label": "媒体网关·视频（本机 8799）",
+      "manifest": {
+        "apiVersion": "shuohao/v1",
+        "auth": "none",
+        "video": {
+          "delivery": "callback",
+          "response": {
+            "taskId": [
+              "task_id",
+              "id"
+            ],
+            "status": "status",
+            "videos": [
+              "video.local_url",
+              "video.local_path",
+              "video.url",
+              "local_url",
+              "file",
+              "url"
+            ],
+            "usage": "usage"
+          }
+        }
+      },
       "tag": "本地·免Key",
       "api_base": "http://127.0.0.1:8799",
       "provider": "media-gateway",
@@ -173,6 +331,11 @@
     },
     "tts-edge": {
       "label": "edge-tts（本地·免费免 Key）",
+      "manifest": {
+        "apiVersion": "shuohao/v1",
+        "auth": "none",
+        "delivery": "sync"
+      },
       "tag": "本地·免Key",
       "api_base": "",
       "provider": "tts",
@@ -189,6 +352,11 @@
     },
     "tts-gateway": {
       "label": "TTS 网关（本机 8796）",
+      "manifest": {
+        "apiVersion": "shuohao/v1",
+        "auth": "none",
+        "delivery": "sync"
+      },
       "tag": "本地·免Key",
       "api_base": "http://127.0.0.1:8796",
       "provider": "tts",
@@ -205,6 +373,10 @@
     },
     "free-vision-gateway": {
       "label": "视觉模型·网关（本机 8797）",
+      "manifest": {
+        "apiVersion": "shuohao/v1",
+        "auth": "none"
+      },
       "tag": "本地·免Key",
       "api_base": "http://127.0.0.1:8797",
       "provider": "openai",

@@ -53,6 +53,8 @@ CREDENTIALS_FILE = PROJECT_ROOT / "webapp" / "credentials.json"
 # （直接手动跑本脚本、或单 key / 免 key 场景，行为与旧版逐字一致）。
 from keypool_ledger import (FailureLedger, classify_http, key_from_headers,
                             is_placeholder)
+from model_manifest import (auth_header as _mf_auth_header, manifest_for as _mf_manifest_for,
+                            cap_refs as _mf_cap_refs, put_refs as _mf_put_refs)
 _LEDGER = FailureLedger(os.environ.get("SHUOHAO_KEYPOOL_STATE") or None)
 
 # ── 密文(key 存储) ───────────────────────────────────
@@ -715,11 +717,24 @@ class ImageProvider:
     # 「是否支持参考图」由子类是否覆写 generate_with_refs 决定，不另设标记免得漂移。
     wants_id_ref = False
 
-    def __init__(self, api_base, model_id, endpoint, pool):
+    def __init__(self, api_base, model_id, endpoint, pool, manifest=None):
         self.api_base = api_base.rstrip("/")
         self.model_id = model_id
         self.endpoint = endpoint
         self.pool = pool
+        # 声明式合同（config/models.json profiles.*.manifest）。
+        # 未注入时 _auth_headers 退回历史硬编码行为，逐字等价，老调用方零改动。
+        self.manifest = manifest or {}
+
+    def _auth_headers(self, key):
+        """按 manifest.auth 生成鉴权头。无 manifest = bearer（旧行为）。
+
+        媒体网关（8798/8799）声明 auth=none → 不带 Authorization（与旧版逐字一致）；
+        fal.ai 声明 auth=key → `Key <key>`；其余 bearer → `Bearer <key>`。
+        """
+        h = {"Content-Type": "application/json"}
+        h.update(_mf_auth_header(self.manifest, key))
+        return h
 
     def generate(self, prompt, neg, size):
         key = self.pool.pick()
@@ -745,7 +760,7 @@ class AgnesImageProvider(ImageProvider):
         # 不要强制 response_format=b64_json：agnes 图片接口在该模型上强制内联会返回
         # 空的 b64_json（同时也不给 url）。不传该字段时 agnes 会返回可用的 url，下面走 url 分支下载。
         payload = {"model": self.model_id, "prompt": full, "size": size, "n": 1}
-        headers = {"Authorization": "Bearer " + key, "Content-Type": "application/json"}
+        headers = self._auth_headers(key)
         resp = _http("POST", url, payload, headers, timeout=180)
         return _extract_image_bytes(resp, headers)
 
@@ -758,7 +773,7 @@ class AgnesImageProvider(ImageProvider):
         if refs_b64:
             payload["extra_body"] = {"image": _cap_refs_for_model(refs_b64, self.model_id)}
         key = self.pool.pick()
-        headers = {"Authorization": "Bearer " + key, "Content-Type": "application/json"}
+        headers = self._auth_headers(key)
         resp = _http("POST", url, payload, headers, timeout=180)
         return _extract_image_bytes(resp, headers)
 
@@ -768,7 +783,7 @@ class OpenAIImageProvider(ImageProvider):
         url = self.api_base + "/" + self.endpoint.lstrip("/")
         full = prompt + ((" | Avoid: " + neg) if neg else "")
         payload = {"model": self.model_id, "prompt": full, "size": size, "n": 1, "response_format": "b64_json"}
-        headers = {"Authorization": "Bearer " + key, "Content-Type": "application/json"}
+        headers = self._auth_headers(key)
         resp = _http("POST", url, payload, headers, timeout=180)
         return _extract_image_bytes(resp, headers)
 
@@ -780,7 +795,7 @@ class OpenAIImageProvider(ImageProvider):
         if refs_b64:
             payload["image"] = refs_b64
         key = self.pool.pick()
-        headers = {"Authorization": "Bearer " + key, "Content-Type": "application/json"}
+        headers = self._auth_headers(key)
         resp = _http("POST", url, payload, headers, timeout=180)
         return _extract_image_bytes(resp, headers)
 
@@ -794,7 +809,7 @@ class ArkImageProvider(ImageProvider):
         if sz not in ("2K", "4K") and not sz.startswith("2048") and not sz.startswith("1024"):
             sz = "2K"
         payload = {"model": self.model_id, "prompt": full, "n": 1, "size": sz, "response_format": "url"}
-        headers = {"Authorization": "Bearer " + key, "Content-Type": "application/json"}
+        headers = self._auth_headers(key)
         resp = _http("POST", url, payload, headers, timeout=180)
         return _extract_image_bytes(resp, headers)
 
@@ -809,7 +824,7 @@ class ArkImageProvider(ImageProvider):
         if refs_b64:
             payload["image"] = refs_b64
         key = self.pool.pick()
-        headers = {"Authorization": "Bearer " + key, "Content-Type": "application/json"}
+        headers = self._auth_headers(key)
         resp = _http("POST", url, payload, headers, timeout=180)
         return _extract_image_bytes(resp, headers)
 
@@ -1304,11 +1319,12 @@ class VideoProvider:
     ref_image_field = None
     ref_mode = "none"
 
-    def __init__(self, api_base, model_id, endpoint, pool, opts=None):
+    def __init__(self, api_base, model_id, endpoint, pool, opts=None, manifest=None):
         self.api_base = api_base.rstrip("/")
         self.model_id = model_id
         self.endpoint = endpoint
         self.pool = pool
+        self.manifest = manifest or {}
         # profile.video.ref_field 可覆盖默认参考图字段名（H3 各聚合网关字段名不一，
         # 留配置项让实际部署按上游契约填，不臆造）。未配置时退回类默认值。
         _opts = opts or {}
@@ -1326,6 +1342,12 @@ class VideoProvider:
         self.ref_rejected_reason = None
         # H3 多图对齐数据（CLI --ref-images 填入），单图链路不用
         self.ref_images_data = None
+
+    def _auth_headers(self, key):
+        """与 ImageProvider 同契约：manifest.auth 决定 bearer/key/none。"""
+        h = {"Content-Type": "application/json"}
+        h.update(_mf_auth_header(self.manifest, key))
+        return h
 
     def capability(self):
         """给 ⑨ / 报告用的能力快照，避免调用方硬编码引擎名。
@@ -1396,7 +1418,7 @@ class AgnesVideoProvider(VideoProvider):
             # 静默回落成文生视频 —— ⑨ 用 QC 通过帧作首帧等于没生效。
             payload["mode"] = "reference"
             payload["image"] = self.ref_image
-        headers = {"Authorization": "Bearer " + key, "Content-Type": "application/json"}
+        headers = self._auth_headers(key)
         resp = _http("POST", url, payload, headers, timeout=300)
         vid = (resp.get("video_id") or resp.get("id") or (resp.get("data") or [{}])[0].get("id"))
         direct = (resp.get("url") or (resp.get("data") or [{}])[0].get("url"))
@@ -1432,7 +1454,7 @@ class SeedanceVideoProvider(VideoProvider):
         payload = {"prompt": prompt, "duration": max(4, min(12, duration)), "resolution": resolution}
         if getattr(self, "ref_image", None):
             payload[self.ref_field or "image_url"] = self.ref_image
-        headers = {"Authorization": "Key " + key, "Content-Type": "application/json"}
+        headers = self._auth_headers(key)
         resp = _http("POST", url, payload, headers, timeout=300)
         # fal：可能直接给 video.url，或给 status_url 轮询
         if isinstance(resp, dict):
@@ -1482,7 +1504,7 @@ class MinimaxVideoProvider(VideoProvider):
                 payload[self.ref_field] = _multi
             elif getattr(self, "ref_image", None):
                 payload[self.ref_field] = [self.ref_image]
-        headers = {"Authorization": "Bearer " + key, "Content-Type": "application/json"}
+        headers = self._auth_headers(key)
         resp = _http("POST", url, payload, headers, timeout=300)
         task_id = (resp.get("task_id") or resp.get("id") or (resp.get("data") or {}).get("task_id"))
         if not task_id:
@@ -1529,7 +1551,7 @@ class MediaGatewayVideoProvider(VideoProvider):
             # 才走 elif 自动推断 reference 并把 image 一并写进上游 payload；
             # 显式传 mode 会走另一分支、反而把 image 丢掉。
             payload["image"] = self.ref_image
-        headers = {"Authorization": "Bearer " + key, "Content-Type": "application/json"}
+        headers = self._auth_headers(key)
         # 【提交必须快】异步模式下最怕「网关替我们等」：上游队满时 8799 会按
         # queue_full_retry 每 30s 重试一次（默认 4 次 = 2 分钟+），我方 60s 超时后
         # 再重试还会**再造一个重复任务**（实测留下 status=processing 的僵尸任务）。
@@ -1658,7 +1680,7 @@ class ArkVideoProvider(VideoProvider):
             "duration": str(max(4, min(12, duration))),
             "resolution": resolution or "720P",
         }
-        headers = {"Authorization": "Bearer " + key, "Content-Type": "application/json"}
+        headers = self._auth_headers(key)
         resp = _http("POST", create_url, payload, headers, timeout=300)
         task = (resp.get("task") or resp)
         task_id = task.get("task_id") or task.get("id") or resp.get("task_id") or resp.get("id")
@@ -1690,6 +1712,7 @@ def build_provider(profile_name, model_type, models_cfg, pool, explicit=None):
         ep = explicit["endpoint"]
         mid = explicit["model_id"]
         prov = explicit.get("provider", profile_name)
+        _manifest = {}   # CLI 显式传参：无 profile 可查，逐字等价老行为
     else:
         profiles = models_cfg.get("profiles", {})
         if profile_name not in profiles:
@@ -1707,6 +1730,9 @@ def build_provider(profile_name, model_type, models_cfg, pool, explicit=None):
         # 新增加的 profile 可能以任意名字命名，用 profile 内自带的 provider 字段
         # 决定底层 engine（agnes/openai/ark/minimax_h3/seedance/comfyui_local）。
         prov = p.get("provider", profile_name)
+        # 声明式合同：把 manifest 编译进 provider。explicit 分支（CLI 显式传参）
+        # 没有 profile 可查，manifest 保持空 → 逐字等价老行为。
+        _manifest = _mf_manifest_for(models_cfg, profile_name, model_type)
     if model_type == "image":
         mapping = {
             "agnes": AgnesImageProvider,
@@ -1717,7 +1743,7 @@ def build_provider(profile_name, model_type, models_cfg, pool, explicit=None):
             "media-gateway": MediaGatewayImageProvider,
         }
         cls = mapping.get(prov, AgnesImageProvider)
-        return cls(base, mid, ep, pool)
+        return cls(base, mid, ep, pool, manifest=_manifest)
     else:
         mapping = {
             "agnes": AgnesVideoProvider,
@@ -1729,7 +1755,11 @@ def build_provider(profile_name, model_type, models_cfg, pool, explicit=None):
             "comfyui_local": ComfyUIVideoProvider,
         }
         cls = mapping.get(prov, AgnesVideoProvider)
-        return cls(base, mid, ep, pool, opts=vopts)
+        try:
+            return cls(base, mid, ep, pool, opts=vopts, manifest=_manifest)
+        except TypeError:
+            # 自定义/外挂 provider 子类若还没接 manifest 参数，退回旧签名，保持可用
+            return cls(base, mid, ep, pool, opts=vopts)
 
 
 def load_pool_for_profile(profile):
