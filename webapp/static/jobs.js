@@ -558,6 +558,33 @@ function refreshDetail(job) {
   }
 }
 
+// P0-3 usage 记账面板：展示本 run 累计的 token / 调用次数（终态写入 job.usage）。
+// 没有 usage（老任务 / 上游未返回 token / 仍在运行）时整块不渲染，零视觉噪音。
+function usageBlock(job) {
+  const u = job && job.usage;
+  if (!u || typeof u !== 'object' || (!u.calls && !u.total_tokens)) return '';
+  const fmt = n => Number(n || 0).toLocaleString('zh-CN');
+  const kindLabel = { llm: '文本/LLM', image: '图片', video: '视频' };
+  const rows = Object.keys(u.by_kind || {}).map(k => {
+    const v = u.by_kind[k] || {};
+    return `<div style="display:flex;justify-content:space-between;gap:12px;">
+      <span>${esc(kindLabel[k] || k)}</span>
+      <span style="color:var(--text1);">${fmt(v.calls)} 次 · ${fmt(v.total_tokens)} tok</span></div>`;
+  }).join('');
+  const models = Object.keys(u.by_model || {});
+  const modelLine = models.length
+    ? `<div style="margin-top:6px;color:var(--text2);font-size:11px;">模型：${models.map(esc).join('、')}</div>`
+    : '';
+  return `<div style="margin-bottom:16px;padding:10px 12px;background:var(--surface2);border:1px solid var(--border);border-radius:6px;font-size:12px;line-height:1.8;">
+    <div style="color:var(--text1);font-weight:600;margin-bottom:4px;">💰 本次用量 <span style="color:var(--text2);font-weight:400;font-size:11px;">（${fmt(u.calls)} 次调用 · 共 ${fmt(u.total_tokens)} tokens）</span></div>
+    ${rows}
+    <div style="display:flex;justify-content:space-between;gap:12px;border-top:1px solid var(--border);margin-top:4px;padding-top:4px;">
+      <span style="color:var(--text2)">输入 / 输出</span>
+      <span style="color:var(--text1);">${fmt(u.prompt_tokens)} / ${fmt(u.completion_tokens)} tok</span></div>
+    ${modelLine}
+  </div>`;
+}
+
 // 详情弹窗里的「主任务 / 子任务」层级说明。
 // 两条任务详情看起来一模一样，是因为报告/合集是产出目录级共享文件；
 // 这里显式画出父子关系，并说明共享语义，避免被误认为重复脏数据。
@@ -967,6 +994,7 @@ async function showJobDetail(jid) {
           <div><span style="color:var(--text2)">产出目录：</span>${job.output || '—'}</div>
         </div>
         <div id="detailQcSlot"></div>
+        ${usageBlock(job)}
         <div id="detailTreeBox">${jobTreeBlock(job)}</div>
         ${job.config ? jobConfigBlock(job.config) : ''}
         ${job.errors && job.errors.length ? `<div style="margin-bottom:16px;padding:10px;background:rgba(255,118,117,.1);border-radius:6px;font-size:13px;color:var(--danger);"><b>错误（致命，任务已失败）：</b>${job.errors.join('<br>')}</div>` : ''}

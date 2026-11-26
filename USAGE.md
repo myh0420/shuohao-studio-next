@@ -1213,6 +1213,15 @@ assert server.init_runtime(jobs_dir=<临时目录>) is True
 - **重试失败镜头**：`⑧关键帧` 生成时每镜头的成败都记进任务库（`agnes_keyframes.py --jobdb`，含错误与重试次数）；任务结束后点「✂ 重试失败镜头」只重跑 tasks 表里 failed 的镜头，按集分组、每集一次调用（`--cut` 多值），不浪费已成功的帧。
 - 出图引擎自动降级：`agnes_keyframes.py --fallback-profiles`（默认 `agnes`，带多 key 池自动轮询）——主 profile 失败时自动切备用，无需人工干预。
 
+### 💰 用量记账（usage，任务详情，2026-11-26）
+
+- 每个 run 的 token / 调用次数可见：**任务详情顶部「💰 本次用量」面板**，总量（调用次数、总 token、输入/输出拆分）+ 按类型（文本/LLM、图片、视频）+ 按模型聚合。老任务、上游未返回 usage、仍在运行时整块不渲染（零视觉噪音）。
+- 落盘：`<run>/.usage.jsonl`（append-only 每行一条 JSON，多进程/多线程并发只追加不覆盖），任务进入终态（done/error/cancelled）时汇总写进 `jobs.usage_json` 随任务入库，详情接口原样透传 `job.usage`。
+- 覆盖两条链：③b/⑥/⑧/⑨ 图片视频走 `provider_gen._http()` 唯一出口（按 url 分 kind），①②④⑦ 的 LLM 走 `llm._llm_chat()`（kind=llm）。多任务并发时 LLM 侧 run 目录取线程本地上下文（不写进程级 env，避免串 run），子进程侧用 env `SHUOHAO_USAGE_STATE`。
+- 零副作用：上游响应缺 usage 就不记（不臆造数字）；账本读写/路径异常一律静默吞，绝不影响出图或 LLM；未注入账本路径时 CLI 直跑行为逐字不变。
+- 抽取兼容 OpenAI `usage.prompt_tokens/completion_tokens/total_tokens`、agnes `input_tokens/output_tokens`、顶层 `total_tokens` 与 `meta.usage`；total 缺失时由输入+输出求和补齐；布尔/负数/垃圾串一律不认。
+- 自测：`python scripts/selftest_usage.py`（43 项，含并发不丢行、老库补列、两链接线 AST 锁）。手动查账本：`python scripts/usage_ledger.py --state <run>/.usage.jsonl --json`。
+
 ### 模型能力一览（配置页）
 
 「📋 模型能力一览」卡片列出全部 profile 的能力与密钥状态；「⚡ 全部探测」只测网关连通（GET api_base、3 秒超时、不发生成请求），★ 标当前默认。数据源 `POST /api/models/probe`。

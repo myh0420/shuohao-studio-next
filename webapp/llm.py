@@ -10,11 +10,25 @@ import os
 import sys
 import time
 
-from app_state import KeyPool, PLACEHOLDER_KEYS
+from app_state import KeyPool, PLACEHOLDER_KEYS, PROJECT_ROOT
 from creds import (
     load_models, resolve_profile_keys, get_fallback_chain, _proxy_alive,
 )
 from text_utils import _extract_llm_content
+from job_runtime import _current_run_dir
+
+# ── usage 记账（P0-3）───────────────────────────────
+    # 与 provider_gen 共用 usage_ledger；run 目录从线程本地上下文取（不写进程级 env，
+    # 避免多任务并发串 run），落同一个 <run>/.usage.jsonl（kind=llm）。
+    # import 失败一律 no-op，绝不让记账拖垮 LLM 主流程。
+try:
+    import sys as _sys
+    _SCRIPTS_FOR_USAGE = str(PROJECT_ROOT / "scripts")
+    if _SCRIPTS_FOR_USAGE not in _sys.path:
+        _sys.path.insert(0, _SCRIPTS_FOR_USAGE)
+    from usage_ledger import note_usage as _note_usage
+except Exception:                       # pragma: no cover - 极端环境兜底
+    _note_usage = None
 
 
 def effective_proxy(cfg):
@@ -363,6 +377,17 @@ def _llm_chat(prompt, cfg, spec, max_tokens=8192, temperature=0.7, tries=3):
                     # hasattr 防御：外部塞进来的旧 spec 可能用无 note_* 的 pool。
                     if hasattr(sp["pool"], "note_success"):
                         sp["pool"].note_success(api_key)
+                    # P0-3 usage 记账：解析响应里的 token 数落账本，失败静默。
+                    if _note_usage is not None:
+                        try:
+                            _rd = _current_run_dir()
+                            if _rd:
+                                _ustate = os.path.join(_rd, ".usage.jsonl")
+                                _uresp = json.loads(body)
+                                _note_usage(_uresp, model=str(sp.get("model_id") or ""),
+                                            kind="llm", state_path=_ustate)
+                        except Exception:
+                            pass
                     return _extract_llm_content(body)
                 except urllib.error.HTTPError as e:
                     # P1：按状态记账（401/403/quota 立即冷却），不改重试/deadline 逻辑

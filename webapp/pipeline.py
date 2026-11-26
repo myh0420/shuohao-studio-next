@@ -35,7 +35,7 @@ from creds import (
 from llm import _llm_spec, effective_proxy
 import job_runtime as _jr
 from job_runtime import (
-    _PipelineCancelled, _set_current_job, run_checked,
+    _PipelineCancelled, _set_current_job, _set_current_run_dir, run_checked,
 )
 # 告警 sidecar：报告页顶部的「执行告警」面板读它（run_warnings 零依赖，不拖重依赖）
 from run_warnings import write_run_warnings
@@ -183,8 +183,10 @@ def build_context(novel_text, output_dir, cfg, outline_data=None,
     # 绑定本 worker 线程的 job_id：老函数（validate/seed/报告/重试镜头等）没显式传
     # job_id 时，run_checked 会从这里取，取消信号才能覆盖全部子进程。
     _set_current_job(job_id)
-
     output_path = Path(output_dir).resolve()
+    # P0-3：绑定本线程 run 目录，供 webapp 进程内的 LLM 调用定位 usage 账本
+    # （子进程用 env SHUOHAO_USAGE_STATE，两条链共用同一个 <run>/.usage.jsonl）。
+    _set_current_run_dir(str(output_path))
     output_path.mkdir(parents=True, exist_ok=True)
     for sub in ("outline", "characters", "art", "script", "staging"):
         (output_path / sub).mkdir(parents=True, exist_ok=True)
@@ -210,6 +212,10 @@ def build_context(novel_text, output_dir, cfg, outline_data=None,
     # P1 失败感知 key 账本：落本任务目录，让 ③b/⑧/⑨ 各子进程（尤其 ⑨ 每段一个进程）
     # 共享「哪个 key 坏了、冷却到几点」的记忆。只存 key 哈希、绝不落明文；文件随 run 走。
     env["SHUOHAO_KEYPOOL_STATE"] = str(output_path / ".keypool-state.json")
+    # P0-3 usage 记账：③b/⑧/⑨ 各子进程 + 本进程 LLM 调同一个 <run>/.usage.jsonl，
+    # 让「每个 run 花了多少 token / 多少次调用」可查。append-only 跨进程安全；
+    # 只记数字不记 key，缺 usage 或路径未注入时零行为。
+    env["SHUOHAO_USAGE_STATE"] = str(output_path / ".usage.jsonl")
     # 出图异步兜底（P10 契约）：把回调地址/密钥/run_id 注入子进程环境。
     # ⑥ 的链路是 pipeline_steps → character-refs.mjs → studio_tenview.py，跨了 node，
     # 只能靠 env 继承才能把配置带到真正发请求的那层；③b/⑧ 顺带共用同一份配置。

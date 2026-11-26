@@ -57,6 +57,14 @@ from model_manifest import (auth_header as _mf_auth_header, manifest_for as _mf_
                             cap_refs as _mf_cap_refs, put_refs as _mf_put_refs)
 _LEDGER = FailureLedger(os.environ.get("SHUOHAO_KEYPOOL_STATE") or None)
 
+# ── usage 记账（P0-3）───────────────────────────────
+# 落盘路径由 webapp 经 env SHUOHAO_USAGE_STATE 注入（=<run>/.usage.jsonl）。
+# 未注入（CLI 直跑）或记账失败一律 no-op，绝不影响出图/视频。
+try:
+    from usage_ledger import note_usage as _note_usage
+except Exception:                      # pragma: no cover - 极端环境兜底
+    _note_usage = None
+
 # ── 密文(key 存储) ───────────────────────────────────
 PLACEHOLDER_KEYS = {"", "test", "sk-test123", "fal-test"}
 MASTER_KEY_ENV = "SHUOHAO_MASTER_KEY"
@@ -519,6 +527,14 @@ def _http(method, url, payload=None, headers=None, timeout=300, tries=4):
                     return {"_raw": raw}
                 if async_allowed_for_url(url):
                     _async_check(parsed, _gw_base_of(url))   # 202/queued → 抛 AsyncSubmitted
+                # P0-3 usage 记账：成功响应抽 token 数落账本。缺 usage/记账失败全静默。
+                if _note_usage is not None and isinstance(parsed, dict):
+                    try:
+                        _kind = "video" if "/videos" in str(url) else "image"
+                        _model = str((payload or {}).get("model") or "") if isinstance(payload, dict) else ""
+                        _note_usage(parsed, model=_model, kind=_kind)
+                    except Exception:
+                        pass
                 return parsed
         except AsyncSubmitted:
             # 202 是在 `with urlopen` 的 try 块里抛出来的，若不在这里先接管，

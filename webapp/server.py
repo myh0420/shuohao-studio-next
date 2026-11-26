@@ -95,6 +95,8 @@ from grade_concat import (  # noqa: E402  (import 依赖 SCRIPTS_DIR 已就位)
 # ⑩ QC 判定与重出清单构造（纯函数、无网络/子进程）；「重试失败镜头」在
 # tasks 表无生成失败记录时，用它把「QC 未通过」的帧补进重出清单。
 from qc_loop import parse_qc_results, plan_regen  # noqa: E402
+# P0-3 usage 记账：任务收尾时从 <run>/.usage.jsonl 汇总落 job["usage"] 入 SQLite。
+from usage_ledger import summary as _usage_summary  # noqa: E402 (SCRIPTS_DIR 已在 path)
 # 运行时依赖解析 / 预检（ffmpeg、node、Pillow 的可移植定位）。/api/system/deps 用它。
 import runtime_deps as _runtime_deps  # noqa: E402
 # 世界观设定锚（story bible）：题材/年代/服制/禁现代元素的**单一来源**。
@@ -403,6 +405,27 @@ def _mirror_job_json(jid, job):
         return False
 
 
+def _maybe_attach_usage(job):
+    """任务进入终态时，从 <run>/.usage.jsonl 汇总 token/调用次数挂到 job['usage']。
+
+    P0-3：账本由 provider_gen 子进程与 webapp 内的 LLM 调用边跑边追加；这里在
+    收尾（含 error/cancelled）时汇总一次，让「每个 run 花了多少」随任务入 SQLite。
+    全程零副作用：读失败/无账本 → usage 保持空，绝不影响保存。
+    """
+    if str(job.get("status") or "") not in ("done", "error", "cancelled"):
+        return
+    od = job.get("output_dir") or ""
+    if not od:
+        return
+    try:
+        import os as _os
+        s = _usage_summary(_os.path.join(str(od), ".usage.jsonl"))
+        if isinstance(s, dict) and (s.get("calls") or s.get("total_tokens")):
+            job["usage"] = s
+    except Exception:
+        pass
+
+
 def _save_job(jid, job):
     """双保险写库：SQLite 优先；任一成功即不丢。
 
@@ -410,6 +433,7 @@ def _save_job(jid, job):
     此时会告警。不再静默吞掉写库异常。
     """
     job.setdefault("id", jid)
+    _maybe_attach_usage(job)
     db_ok = False
     try:
         db_ok = JOBDB.upsert_job(_persist_safe(job))

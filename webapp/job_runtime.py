@@ -179,6 +179,19 @@ def _current_job_id():
     return getattr(_TLS, "job_id", None)
 
 
+def _set_current_run_dir(run_dir):
+    """绑定当前 worker 线程的 run 目录（P0-3 usage 记账用）。
+
+    与 job_id 同一个 thread-local：多任务并发时各线程各存各的账本路径，
+    不写进程级 env（那会让后启动的任务覆盖前一个、把 token 记错 run）。
+    """
+    _TLS.run_dir = run_dir
+
+
+def _current_run_dir():
+    return getattr(_TLS, "run_dir", "") or ""
+
+
 def _job_cancelled(job_id):
     """读内存里的取消标记。job_id 为空/未知时一律视为未取消，兼容 CLI 与单集重跑。"""
     if not job_id:

@@ -50,7 +50,8 @@ CREATE TABLE IF NOT EXISTS jobs (
     run_kind         TEXT,          -- main=主任务 / stage=六步向导分步 / restart=续跑重跑
     stage_plan       TEXT,          -- 分步任务本次跑的阶段（JSON 数组）
     mode             TEXT,          -- auto=一键成片 / step=步进手动（两种运行模式并存）
-    archived         INTEGER DEFAULT 0  -- 1=历史镜像软归档，列表默认不显示但数据保留
+    archived         INTEGER DEFAULT 0,  -- 1=历史镜像软归档，列表默认不显示但数据保留
+    usage_json       TEXT           -- P0-3 usage 汇总（token/调用次数，JSON；缺则 {}
 );
 
 CREATE TABLE IF NOT EXISTS meta (
@@ -158,7 +159,8 @@ class JobDB:
             _cols = {r[1] for r in self._conn.execute("PRAGMA table_info(jobs)").fetchall()}
             for _col, _ddl in (("parent_id", "TEXT"), ("run_kind", "TEXT"),
                                ("stage_plan", "TEXT"), ("mode", "TEXT"),
-                               ("archived", "INTEGER DEFAULT 0")):
+                               ("archived", "INTEGER DEFAULT 0"),
+                               ("usage_json", "TEXT")):
                 if _col not in _cols:
                     try:
                         self._conn.execute("ALTER TABLE jobs ADD COLUMN %s %s" % (_col, _ddl))
@@ -242,14 +244,15 @@ class JobDB:
             "stage_plan": json.dumps(job.get("stage_plan") or [], ensure_ascii=False),
             "mode": job.get("mode") or "auto",
             "archived": int(job.get("archived", 0) or 0),
+            "usage_json": json.dumps(job.get("usage") or {}, ensure_ascii=False),
         }
         sql = (
             "INSERT INTO jobs(id,status,output_rel,output_dir,config_json,started_at,"
             "finished_at,last_update,fallback_enabled,fallback_restarts,errors_json,"
-            "warnings_json,steps_json,novel_text,parent_id,run_kind,stage_plan,mode,archived) VALUES("
+            "warnings_json,steps_json,novel_text,parent_id,run_kind,stage_plan,mode,archived,usage_json) VALUES("
             ":id,:status,:output_rel,:output_dir,:config_json,:started_at,:finished_at,"
             ":last_update,:fallback_enabled,:fallback_restarts,:errors_json,"
-            ":warnings_json,:steps_json,:novel_text,:parent_id,:run_kind,:stage_plan,:mode,:archived) "
+            ":warnings_json,:steps_json,:novel_text,:parent_id,:run_kind,:stage_plan,:mode,:archived,:usage_json) "
             "ON CONFLICT(id) DO UPDATE SET "
             "status=excluded.status,output_rel=excluded.output_rel,output_dir=excluded.output_dir,"
             "config_json=excluded.config_json,started_at=excluded.started_at,finished_at=excluded.finished_at,"
@@ -258,7 +261,7 @@ class JobDB:
             "warnings_json=excluded.warnings_json,steps_json=excluded.steps_json,"
             "novel_text=excluded.novel_text,parent_id=excluded.parent_id,"
             "run_kind=excluded.run_kind,stage_plan=excluded.stage_plan,"
-            "mode=excluded.mode,archived=excluded.archived"
+            "mode=excluded.mode,archived=excluded.archived,usage_json=excluded.usage_json"
         )
         return self._exec(sql, data)
 
@@ -291,6 +294,7 @@ class JobDB:
             "stage_plan": _j("stage_plan", []),
             "mode": row.get("mode") or "auto",
             "archived": int(row.get("archived") or 0),
+            "usage": _j("usage_json", {}),
         }
 
     def get_job(self, jid):
