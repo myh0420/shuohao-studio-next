@@ -36,4 +36,43 @@ ok(g.edges.every((e) => e.from && e.to), '边有 from/to');
 eq(g.edges[0].from, 'E01-01', '首条边起点');
 eq(g.edges[1].to, 'E02-01', '末条边终点');
 
+// 真实 board.json 适配：无 sceneName / seconds，角色是 C04 ID，帧在 server 侧单独给
+const realBoard = {
+  source: '平安如意渡仙途',
+  episodes: [{
+    ep: 'E01',
+    segments: [
+      { id: 'E01-01', sceneIndex: 1, cuts: [
+        { seconds: 5, characters: ['C04', 'C07'] },
+        { seconds: 5, characters: ['C04'] },
+      ] },
+      { id: 'E01-02', sceneIndex: 2, cuts: [{ seconds: 10, characters: ['C01'] }] },
+    ],
+  }],
+};
+const castMap = { C01: '平安', C04: '执法长老', C07: '如意' };
+const frames = [
+  { segment: 'E01-01', cut: 2, url: '/output/run-x/E01-01-c2_thumb.webp', thumb: true },
+  { segment: 'E01-01', cut: 1, url: '/output/run-x/E01-01-c1_thumb.webp', thumb: true },
+  { segment: 'E01-02', cut: 1, url: '/output/run-x/E01-02-c1_thumb.webp', thumb: true },
+];
+const rg = buildGraphFromStoryboard(realBoard, ['平安', '执法长老', '如意'], { castMap, frames });
+const realSegs = rg.nodes.filter((n) => n.type === 'segment');
+eq(realSegs.length, 2, '真实 board 出 2 个 segment 节点');
+eq(realSegs[0].sub, '2 镜 · 10s', '真实数据时长从 cuts 求和');
+ok(realSegs[0].title.includes('S01'), '真实数据按 sceneIndex 推场景名');
+eq(realSegs[0].chars.join('、'), '执法长老、如意', 'C-ID 映射为角色名且跨镜去重');
+eq(realSegs[0].frame, '/output/run-x/E01-01-c1_thumb.webp', '每 segment 优先 cut=1 代表帧');
+eq(realSegs[1].ep, 'E01', '节点继承集数 ep');
+eq(rg.nodes.filter((n) => n.type === 'cast').length, 3, '真实 cast 铺 3 个贴纸节点');
+eq(rg.edges.length, 1, '真实数据按镜头顺序连边');
+
+// 老 sample-data 格式不能被新适配破坏
+const sampleG = buildGraphFromStoryboard(
+  { episodes: [{ segments: [{ id: 'X', sceneName: '渡口', seconds: 8, characters: ['沈砚'], cuts: [{}, {}] }] }] }, ['沈砚']);
+eq(sampleG.nodes[0].sub, '2 镜 · 8s', 'sample 自带 seconds 优先，不被 cuts 覆盖');
+eq(sampleG.nodes[0].title, 'X · 渡口', 'sample 自带 sceneName 优先');
+eq(sampleG.nodes[0].chars.join('、'), '沈砚', 'sample 角色名不经过 castMap 也原样保留');
+ok(!sampleG.nodes[0].frame, '无帧数据时节点 frame 为空（不渲染缩略图）');
+
 console.log(`\n✓ ${passed} 项 canvas-core 单测全部通过`);

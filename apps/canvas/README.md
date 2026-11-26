@@ -8,10 +8,11 @@ shuohao-studio-next 的 Phase 3 产物：把 `novel-storyboard` 的分镜、`cha
 
 ```
 src/canvas-core.js   框架无关画布引擎（坐标变换 / 命中测试 / 图构建 / 渲染 / 交互）
-src/sample-data.js   《尘镜归墟》演示数据（cast + storyboard）
-src/main.js          浏览器版接线（左侧 cast/scene 栏 + 右侧检视器 + 工具栏）
-index.html          免构建浏览器入口（直接双击 / 静态服务器打开）
-electrobun/         Electrobun 桌面壳（React 19 窗口，复用同一份 canvas-core）
+src/sample-data.js   《尘镜归墟》演示数据（服务不可用时的回退）
+src/main.js          浏览器版接线（数据源下拉 + cast/scene 栏 + 检视器 + 工具栏）
+server.py            只读数据服务：/api/runs + 同源静态关键帧（不碰 8765）
+index.html           免构建浏览器入口
+electrobun/          Electrobun 桌面壳（React 19 窗口，复用同一份 canvas-core）
 ```
 
 画布引擎写成**框架无关 ES 模块**：浏览器用 `main.js` 直接挂，Electrobun 用 `app/window.tsx`
@@ -22,11 +23,27 @@ electrobun/         Electrobun 桌面壳（React 19 窗口，复用同一份 can
 ### 浏览器版（本机即可验证，无需 Bun）
 ```bash
 cd apps/canvas
-python -m http.server 8080      # 或任意静态服务器
-# 打开 http://localhost:8080/
+python server.py --port 8080
+# 打开 http://127.0.0.1:8080/
 ```
-操作：滚轮缩放（对准光标）、拖空白平移、拖卡片移动、双击加便签。
-左侧点角色 / 场景可聚焦；工具栏可放大 / 缩小 / 复位 / 导出导入 JSON（localStorage 自动存）。
+页面顶部「数据源」下拉自动列出 `output/run-*` 真实 run（按修改时间倒序）。选中即加载该 run
+的 `storyboard/board.json` + `characters/cast.json`，每个 segment 一个节点、按镜头顺序连边、
+节点右上贴该段第一张关键帧缩略图；角色 ID（C04 等）按 cast.json 映射成名字。
+左侧点角色 / 场景可聚焦，检视器可打开该段关键帧；工具栏可缩放 / 复位 / 导出导入 JSON
+（localStorage **按 run 隔离**自动存，切 run 不会串位）。
+
+直接用 `python -m http.server` 或 `file://` 打开时没有 API，会自动回退 `sample-data.js` 演示数据
+（顶部数据源下拉隐藏），老用法仍可用。
+
+### 只读 API（画布服务内，不碰 8765）
+| 端点 | 返回 |
+|---|---|
+| `GET /api/runs` | `[{id,label,episodes,segments,frames,mtime,...}]`，按修改时间倒序 |
+| `GET /api/runs/<id>` | `{runId,source,board,cast,frames:[{segment,cut,thumb,url}]}` |
+| `GET /output/<run>/frames/...` | 同源关键帧静态图（缩略图优先，直接给 `<img>` 用） |
+| `POST *` | 405 —— 本服务**只读**，不写回 storyboard、不改 run |
+
+服务只暴露画布目录与 `output/`，带 `../` 穿越防护；即使误操作也改不了 8765 的流水线数据。
 
 ### 桌面版（Electrobun，需 Bun 环境构建分发）
 ```bash
@@ -39,11 +56,13 @@ bun x electrobun build           # 产出可分发包（Windows 用 WebView2，�
 
 ## 自检
 ```bash
-cd apps/canvas && node selftest.mjs     # 纯逻辑单测（坐标变换 / 命中 / 图构建）
+cd apps/canvas && node selftest.mjs       # 22 项纯逻辑（坐标 / 命中 / 图构建 / 真实 board 适配）
+cd apps/canvas && python selftest_api.py  # 22 项 HTTP（run 列表 / 数据 / 静态帧 / 越权 / 只读）
 ```
 
 ## 接下来可接
-- 从 `novel-storyboard` 真实导出的 `manifest.json` 自动灌图（现已用 sample-data 演示）
+- ~~从真实 run 灌图~~ ✅ 已完成（只读 API + 真实 board/cast/frames）
 - 节点双击打开该 segment 的分镜表 / 圣经卡对照
-- 拖拽连边手动改镜头顺序，反向写回 storyboard JSON
+- 拖拽连边手动改镜头顺序，反向写回 storyboard JSON（需另加写端点，当前服务刻意只读）
 - character-qc 的漂移结论在节点上挂红/黄/绿角标
+- 接 usage 记账后，在检视器显示该段成本

@@ -22,9 +22,39 @@ export function hitTestNode(pt, node) {
          pt.y >= node.y && pt.y <= node.y + node.h;
 }
 
-// 把 storyboard JSON 转成画布图：每个 segment 一个节点，segment 之间按场景顺序连边
-// 也把 cast 角色作为贴纸节点铺在左侧。返回 { nodes, edges }
-export function buildGraphFromStoryboard(board, castNames = []) {
+// 把 storyboard JSON 转成画布图：每个 segment 一个节点，segment 之间按镜头顺序连边，
+// 角色作为贴纸节点铺在左侧。返回 { nodes, edges }。
+//
+// 同时兼容两种数据源：
+//   ① sample-data.js 演示格式：segment 自带 sceneName / seconds / characters（名字）
+//   ② 真实 board.json（novel-storyboard 产出）：segment 只有 id / sceneIndex / cuts，
+//      时长藏在 cuts[].seconds，角色是 C04 这类 ID，场景名要按 sceneIndex 推。
+// opts: { castMap: {C04:'执法长老'}, frames: [{segment,cut,url,thumb}] }
+const SEG_PALETTE = ['#3a6ea5', '#a5527a', '#2e9e4f', '#8a6d3b', '#6f42c1', '#c05a3a'];
+
+function _normChars(seg, castMap) {
+  let chars = Array.isArray(seg.characters) ? seg.characters.slice() : [];
+  if (!chars.length) {
+    const seen = new Set();
+    for (const c of seg.cuts || []) {
+      for (const x of (c && c.characters) || []) seen.add(x);
+    }
+    chars = Array.from(seen);
+  }
+  return castMap ? chars.map((x) => castMap[x] || x) : chars;
+}
+
+export function buildGraphFromStoryboard(board, castNames = [], opts = {}) {
+  const castMap = opts.castMap || null;
+  const frames = opts.frames || [];
+  // 每个 segment 挑一张代表帧：优先 cut=1，其次第一张（thumb 已在服务端优先）
+  const frameBySeg = {};
+  for (const f of frames) {
+    if (!f || !f.segment || !f.url) continue;
+    const cur = frameBySeg[f.segment];
+    if (!cur || (f.cut === 1 && cur.cut !== 1)) frameBySeg[f.segment] = f;
+  }
+
   const nodes = [];
   const edges = [];
   let prev = null;
@@ -34,13 +64,22 @@ export function buildGraphFromStoryboard(board, castNames = []) {
   for (const ep of board.episodes || []) {
     for (const seg of ep.segments || []) {
       const id = seg.id;
+      const cuts = seg.cuts || [];
+      const secs = Number(seg.seconds) || cuts.reduce((s, c) => s + (Number(c && c.seconds) || 0), 0);
+      const sceneName = seg.sceneName ||
+        (seg.sceneIndex != null ? `场景 S${String(seg.sceneIndex).padStart(2, '0')}` : '');
+      const chars = _normChars(seg, castMap);
+      const frame = frameBySeg[id] ? frameBySeg[id].url : '';
       nodes.push({
         id, type: 'segment', x: col * COL_W, y: row * ROW_H,
         w: 280, h: 180,
-        title: `${id} · ${seg.sceneName || ''}`,
-        sub: `${seg.cuts?.length || 0} 镜 · ${seg.seconds || '?'}s`,
-        chars: seg.characters || [],
-        color: seg.characters?.includes('沈砚') ? '#3a6ea5' : seg.characters?.includes('苏泠') ? '#a5527a' : '#555',
+        title: `${id} · ${sceneName}`,
+        sub: `${cuts.length} 镜 · ${secs || '?'}s`,
+        chars,
+        frame,
+        color: SEG_PALETTE[(Number(seg.sceneIndex) || (col + row + 1)) % SEG_PALETTE.length],
+        sceneIndex: seg.sceneIndex != null ? Number(seg.sceneIndex) : null,
+        ep: ep.ep || '',
       });
       if (prev) edges.push({ from: prev, to: id });
       prev = id;
@@ -67,10 +106,25 @@ export class CanvasApp {
     this.selected = null;
     this.drag = null; // { mode:'pan'|'node', ... }
     this.onSelect = onSelect || (() => {});
+    this._imgs = new Map(); // 关键帧缩略图缓存（同源 /output/... URL）
     this._bind();
   }
 
   setGraph({ nodes, edges }) { this.nodes = nodes; this.edges = edges; this.draw(); }
+
+  // 图片异步加载：加载完重绘一次即可；失败静默留空（不阻塞画布）
+  _img(url) {
+    if (!url) return null;
+    let im = this._imgs.get(url);
+    if (!im) {
+      im = new Image();
+      im.onload = () => this.draw();
+      im.onerror = () => {};
+      im.src = url;
+      this._imgs.set(url, im);
+    }
+    return im.complete && im.naturalWidth > 0 ? im : null;
+  }
 
   _bind() {
     const c = this.canvas;
@@ -166,11 +220,24 @@ export class CanvasApp {
       ctx.lineWidth = n.id === this.selected ? 3 : 1.5;
       this._roundRect(p.x, p.y, w, h, 8); ctx.fill(); ctx.stroke();
       ctx.fillStyle = n.color || '#555'; this._roundRect(p.x, p.y, w, 22 * this.cam.zoom, 8); ctx.fill();
+      // 有关键帧时在节点右上贴缩略图；文字裁到缩略图左侧，避免叠字
+      const img = n.frame ? this._img(n.frame) : null;
+      ctx.save();
+      if (img) {
+        ctx.beginPath();
+        ctx.rect(p.x, p.y, w - 92 * this.cam.zoom, h);
+        ctx.clip();
+      }
       ctx.fillStyle = '#fff'; ctx.font = `${Math.max(10, 13 * this.cam.zoom)}px system-ui`; ctx.textBaseline = 'middle';
       ctx.fillText(n.title || '', p.x + 8, p.y + 11 * this.cam.zoom);
       ctx.fillStyle = '#333'; ctx.font = `${Math.max(9, 11 * this.cam.zoom)}px system-ui`;
       ctx.fillText(n.sub || '', p.x + 8, p.y + 40 * this.cam.zoom);
       if (n.chars?.length) ctx.fillText('角色：' + n.chars.join('、'), p.x + 8, p.y + 58 * this.cam.zoom);
+      ctx.restore();
+      if (img) {
+        try { ctx.drawImage(img, p.x + w - 84 * this.cam.zoom, p.y + 26 * this.cam.zoom,
+                            78 * this.cam.zoom, 50 * this.cam.zoom); } catch {}
+      }
     }
   }
 
