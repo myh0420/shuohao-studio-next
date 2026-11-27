@@ -1419,21 +1419,25 @@ class VideoProvider:
 
 class AgnesVideoProvider(VideoProvider):
     supports_ref_image = True
-    ref_image_field = "image"
+    # Agnes 官方契约（agnes-video-2.5(-flash) §模式专用参数）：单图/首尾帧 = keyframe，
+    # 首帧字段 first_frame（string，dataURI 或 URL 均可，网关实测 base64 首帧 200 出片）；
+    # reference 是多图参考（images 数组），不是单张首帧。旧版写成 mode=reference + image
+    # 会被上游归一成 keyframe，再撞「keyframe mode cannot set aspect_ratio」400。
+    ref_image_field = "first_frame"
     ref_mode = "single"
 
     def _generate_with_key(self, key, prompt, duration, resolution, aspect):
         url = self.api_base + "/v1/videos"
         payload = {"model": self.model_id, "prompt": prompt, "mode": "text",
-                   "seconds": str(max(4, min(12, duration))), "size": resolution, "aspect_ratio": aspect}
+                   "seconds": str(max(4, min(12, duration))), "size": resolution}
         if getattr(self, "ref_image", None):
-            # Agnes 上游契约（与 8799 网关 normalize_video_params 的推断一致）：
-            # 图生视频 mode="reference"（不是 "image"），image 是 **string**
-            # （dataURI / URL / 本地路径），不是数组。旧版 mode="image" +
-            # image=[...] 会被上游拒绝，再被 VideoProvider.generate() 的兜底
-            # 静默回落成文生视频 —— ⑨ 用 QC 通过帧作首帧等于没生效。
-            payload["mode"] = "reference"
-            payload["image"] = self.ref_image
+            # 首帧模式：输出画幅跟随输入图，**禁止传 aspect_ratio**（上游硬校验 400）。
+            # 字段名允许 profile.video.ref_field 覆盖；默认 first_frame。
+            payload["mode"] = "keyframe"
+            payload[getattr(self, "ref_field", None) or "first_frame"] = self.ref_image
+        else:
+            # 纯文生视频才由 aspect_ratio 决定画幅。
+            payload["aspect_ratio"] = aspect
         headers = self._auth_headers(key)
         resp = _http("POST", url, payload, headers, timeout=300)
         vid = (resp.get("video_id") or resp.get("id") or (resp.get("data") or [{}])[0].get("id"))

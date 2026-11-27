@@ -51,7 +51,7 @@ def cap(cls, opts=None):
 
 
 check(cap(pg.AgnesVideoProvider)["supports_ref_image"] is True, "agnes 支持首帧")
-check(cap(pg.AgnesVideoProvider)["ref_image_field"] == "image", "agnes 字段 image")
+check(cap(pg.AgnesVideoProvider)["ref_image_field"] == "first_frame", "agnes 首帧字段 first_frame（官方 keyframe 契约）")
 check(cap(pg.MediaGatewayVideoProvider)["supports_ref_image"] is True, "8799 网关支持首帧")
 check(cap(pg.ArkVideoProvider)["supports_ref_image"] is True, "方舟支持首帧")
 check(cap(pg.ArkVideoProvider)["ref_image_field"] == "image_url", "方舟字段 image_url")
@@ -128,6 +128,50 @@ check("supports_ref_image = False" in _psrc, "provider 基类默认不支持参�
 check("ref_rejected_reason" in _psrc, "拒绝原因可追溯")
 check("payload[self.ref_field] = [self.ref_image]" in _psrc
       or "payload[self.ref_field] = _multi" in _psrc, "ref_field 实际写入 payload")
+
+# ── F. Agnes 直连首帧 payload 形态（2026-11-27 上游 400 回归锁） ──
+# 上游实测：单图被归为 keyframe 模式，传 aspect_ratio 必回 400
+# 「keyframe mode cannot set aspect_ratio; output follows the input image」。
+def _agnes_payload(with_ref, opts=None):
+    prov = pg.AgnesVideoProvider("http://x", "agnes-video-2.5-flash", "/tmp", Pool(), opts=opts)
+    if with_ref:
+        prov.ref_image = "data:image/png;base64,AAAA"
+    captured = {}
+    orig_http, orig_dl = pg._http, pg._download
+
+    def fake_http(method, url, payload=None, headers=None, timeout=None, tries=None):
+        if method == "POST":
+            captured["payload"] = dict(payload or {})
+            return {"video_id": "vid-test"}
+        return {"video_url": "https://example.invalid/v.mp4"}
+
+    def fake_dl(url, headers=None):
+        return b"mp4"
+
+    pg._http, pg._download = fake_http, fake_dl
+    try:
+        prov._generate_with_key("k", "prompt", 6, "720P", "16:9")
+    finally:
+        pg._http, pg._download = orig_http, orig_dl
+    return captured["payload"]
+
+
+_pl_text = _agnes_payload(False)
+check(_pl_text["mode"] == "text" and _pl_text.get("aspect_ratio") == "16:9",
+      "agnes 文生视频保留 aspect_ratio")
+check("first_frame" not in _pl_text, "agnes 文生视频不带 first_frame")
+
+_pl_ref = _agnes_payload(True)
+check(_pl_ref["mode"] == "keyframe", "agnes 首帧走 keyframe 模式（不是 reference）")
+check("aspect_ratio" not in _pl_ref, "agnes keyframe 不带 aspect_ratio（上游 400 硬校验）")
+check(str(_pl_ref.get("first_frame") or "").startswith("data:image/"),
+      "agnes 首帧写 first_frame（dataURI，网关实测 200 出片）")
+check("image" not in _pl_ref and "images" not in _pl_ref, "agnes keyframe 不混单图/多图别名")
+
+_pl_override = _agnes_payload(True, {"ref_field": "image"})
+check("image" in _pl_override and "first_frame" not in _pl_override,
+      "profile.video.ref_field 覆盖首帧字段名")
+check("aspect_ratio" not in _pl_override, "ref_field 覆盖时仍不带 aspect_ratio")
 
 print("\n视频协议族自测：%d 通过 / %d 失败" % (PASS, FAIL))
 sys.exit(1 if FAIL else 0)

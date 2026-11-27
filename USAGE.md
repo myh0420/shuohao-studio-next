@@ -678,6 +678,8 @@ LLM 每次跑给同一个人起的名可能不同（死士统领 / 死士首领 
    `"scene"` / `true` = 用 ④b 场景图；`"qc_passed"` = 严格模式，没有 ⑩ 结论就不给首帧；
    `false` / `"off"` = 纯文生视频。部分模型不支持 image 模式，`provider_gen` 会自动回落文生视频并打印 warn，不会让整段作废。
 
+> **直连 Agnes 的首帧契约（2026-11-27 修）**：`AgnesVideoProvider` 单图走 `mode=keyframe` + `first_frame`（dataURI / URL 均可），**不再传 `aspect_ratio`** —— 上游硬校验「keyframe mode cannot set aspect_ratio，输出跟随输入图」，旧版 `mode=reference` + `image` + `aspect_ratio` 必回 HTTP 400。纯文生视频仍是 `mode=text` + `aspect_ratio`，行为不变；`profile.video.ref_field` 可覆盖首帧字段名。8799 网关链路不受影响（其归一化与 `request_overrides` 自己处理这些字段）。
+
 #### 13.5 任务不再永久卡在「运行中」（看门狗）
 
 - 服务重启时，磁盘上遗留的 `status=running`（上次进程被强杀）会被自动标成失败并写明原因；
