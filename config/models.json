@@ -249,16 +249,16 @@
       "tag": "本地·免Key",
       "api_base": "http://127.0.0.1:8797",
       "provider": "openai",
-      "llm": {
-        "model_id": "agnes-2.5-flash",
-        "endpoint": "/v1/chat/completions",
-        "env_key": null,
-        "vision": true
-      },
-      "image": null,
-      "video": null
+    "llm": {
+      "model_id": "auto",
+      "endpoint": "/v1/chat/completions",
+      "env_key": null,
+      "vision": true
     },
-    "media-gateway-image": {
+    "image": null,
+    "video": null
+  },
+  "media-gateway-image": {
       "label": "媒体网关·图片（本机 8798）",
       "manifest": {
         "apiVersion": "shuohao/v1",

@@ -288,6 +288,77 @@ def _warn_reroute(sp, headers):
         pass
 
 
+def _p15_should_retry(http_status, http_body, finish_reason):
+    """P15 智能兜底的触发判定（纯函数，无副作用）。
+
+    只对两类「P14 一次出失败」的信号返回 True，其余一律 False：
+      1. HTTP 413 + error.code == output_budget_deadlock
+         —— 网关能力路由发现所有候选模型 out_max 都装不下 need；
+      2. finish_reason == length —— 上游按预算截断，正文是半截 JSON。
+    注意：正常 200 + finish_reason=stop 时不触发；网络错/401/429/500 也不触发
+    （那些是故障转移链的职责，不是长输出能救的）。
+    """
+    if http_status == 413:
+        try:
+            _e = (json.loads(http_body or "{}") or {}).get("error") or {}
+            if str(_e.get("code") or "") == "output_budget_deadlock":
+                return True
+        except Exception:
+            pass
+    # 截断只认成功响应；错误响应带 length 没有意义（那是故障转移链的职责）
+    if http_status == 200:
+        return str(finish_reason or "").strip().lower() == "length"
+    return False
+
+
+def _p15_finish_reason(body_text):
+    """从 chat completions 响应体里取 finish_reason；解析失败返回空串。"""
+    try:
+        data = json.loads(body_text or "{}") or {}
+        return str(((data.get("choices") or [{}])[0] or {}).get("finish_reason") or "")
+    except Exception:
+        return ""
+
+
+def _p15_retry_headers(cfg, prompt_hint=True):
+    """构造 P15 兜底重投的契约头：开启标记 + 可选轮数/时限。"""
+    _t = cfg if isinstance(cfg, dict) else {}
+    hdrs = {"X-EG-Long-Output": "1"}
+    for _hk, _ck in (("X-EG-Long-Max-Rounds", "llm_long_max_rounds"),
+                     ("X-EG-Long-Max-Seconds", "llm_long_max_seconds")):
+        if _t.get(_ck) is not None:
+            hdrs[_hk] = str(_t[_ck])
+    return hdrs
+
+
+def _p15_retry_once(url, payload, cfg, base_hdrs, timeout, spec):
+    """P15 兜底：带契约头原样重投一次。成功返回正文，任何失败返回 None。
+
+    调用方拿到 None 时沿用原来的失败/截断结果，不让兜底把错误放大或吞掉。
+    """
+    import urllib.request
+    hdrs = dict(base_hdrs or {})
+    hdrs.update(_p15_retry_headers(cfg))
+    hdrs["X-EG-NoCache"] = "1"       # 中间截断绝不入缓存
+    req = urllib.request.Request(url, data=payload, headers=hdrs, method="POST")
+    try:
+        proxy = effective_proxy(cfg)
+        if proxy:
+            opener = urllib.request.build_opener(
+                urllib.request.ProxyHandler({"http": proxy, "https": proxy}))
+            with opener.open(req, timeout=timeout) as resp:
+                _warn_reroute(spec, getattr(resp, "headers", None))
+                body = resp.read().decode("utf-8")
+        else:
+            with urllib.request.urlopen(req, timeout=timeout) as resp:
+                _warn_reroute(spec, getattr(resp, "headers", None))
+                body = resp.read().decode("utf-8")
+        return _extract_llm_content(body)
+    except Exception as e:
+        sys.stderr.write("[llm:P15] 兜底重投失败：%s\n" % str(e)[:160])
+        return None
+
+
 def _llm_chat(prompt, cfg, spec, max_tokens=8192, temperature=0.7, tries=3):
     """统一的 LLM 对话调用：大纲 / 剧本 / 角色设定 / 补拍裁剪全部走这里。
 
@@ -300,6 +371,18 @@ def _llm_chat(prompt, cfg, spec, max_tokens=8192, temperature=0.7, tries=3):
       llm_total_budget   整条故障转移链的总预算秒数（默认 900）。
                          预算耗尽即放弃剩余模型并报错，避免「N 个模型 × 3 次 × 180s」
                          把一个步骤拖成几十分钟的假死（实测上游超时会触发这条）。
+
+    P15 智能兜底（网关 8797 专用，默认关闭）：
+      默认路径是 P14 能力路由「一次出」——正常请求不带任何 P15 头，行为逐字不变。
+      仅当一次出失败且满足以下任一条件时，才带 X-EG-Long-Output:1 重投一次：
+        · HTTP 413 output_budget_deadlock（所有候选模型 out_max 都装不下）
+        · 响应 finish_reason == length（输出被预算截断成半截 JSON）
+      重投只做一次、不进故障转移链、失败沿用原错误；非 8797 上游忽略这些头。
+
+      llm_long_output        true = 允许上述兜底（默认 false = 完全不触发）
+      llm_long_timeout       兜底重投的单次超时（默认 600s，多轮拼接慢）
+      llm_long_max_rounds    可选，透传网关最多续写轮数
+      llm_long_max_seconds   可选，透传网关总时限
     """
     import urllib.request
     import urllib.error
@@ -313,6 +396,13 @@ def _llm_chat(prompt, cfg, spec, max_tokens=8192, temperature=0.7, tries=3):
         tries = max(1, min(10, int(_t.get("llm_tries") or tries)))
     except Exception:
         tries = tries or 3
+    # P15 智能兜底：开关只表示「允许在失败时重投一次」，不改变正常请求的超时/预算。
+    # 这样 P14 一次出的路径与不开时逐字一致；只有真正触发兜底的那次才用长超时。
+    _long_on = _t.get("llm_long_output") is True
+    try:
+        _long_timeout = max(timeout, int(_t.get("llm_long_timeout") or 600))
+    except Exception:
+        _long_timeout = max(timeout, 600)
     try:
         total_budget = max(timeout, int(_t.get("llm_total_budget") or 900))
     except Exception:
@@ -358,6 +448,7 @@ def _llm_chat(prompt, cfg, spec, max_tokens=8192, temperature=0.7, tries=3):
                 # 本地 8797 识别 X-EG-NoCache 后跳过读/写缓存；其它上游忽略该头。
                 if attempt > 0:
                     _hdrs["X-EG-NoCache"] = "1"
+                # P14 一次出：正常请求不带任何 P15 头。P15 契约头只在失败兜底重投时附加。
                 req = urllib.request.Request(
                     _url, data=_payload, headers=_hdrs, method="POST",
                 )
@@ -388,6 +479,15 @@ def _llm_chat(prompt, cfg, spec, max_tokens=8192, temperature=0.7, tries=3):
                                             kind="llm", state_path=_ustate)
                         except Exception:
                             pass
+                    # P15 智能兜底：P14 一次出成功但被预算截断（半截 JSON）时，重投一次。
+                    if _long_on and _p15_should_retry(200, body, _p15_finish_reason(body)):
+                        sys.stderr.write("[llm:%s] 输出被截断(length)，启用 P15 兜底重投一次\n"
+                                         % sp.get("name"))
+                        _fb = _p15_retry_once(_url, _payload, cfg, _hdrs, _long_timeout, sp)
+                        if _fb is not None:
+                            return _fb
+                        sys.stderr.write("[llm:%s] P15 兜底未成功，沿用本次截断结果\n"
+                                         % sp.get("name"))
                     return _extract_llm_content(body)
                 except urllib.error.HTTPError as e:
                     # P1：按状态记账（401/403/quota 立即冷却），不改重试/deadline 逻辑
@@ -401,6 +501,14 @@ def _llm_chat(prompt, cfg, spec, max_tokens=8192, temperature=0.7, tries=3):
                         pass
                     if hasattr(sp["pool"], "note_fail"):
                         sp["pool"].note_fail(api_key, e.code, _etype, _retry)
+                    # P15 智能兜底：仅 413 output_budget_deadlock（P14 无人能一次承接）时重投一次。
+                    # 其它 HTTP 错误（401/429/500…）是故障转移链的职责，不在这里兜。
+                    if _long_on and _p15_should_retry(e.code, _eb_full, ""):
+                        sys.stderr.write("[llm:%s] P14 输出预算死局(413)，启用 P15 兜底重投一次\n"
+                                         % sp.get("name"))
+                        _fb = _p15_retry_once(_url, _payload, cfg, _hdrs, _long_timeout, sp)
+                        if _fb is not None:
+                            return _fb
                     last_err = "HTTP %s: %s" % (e.code, _eb_full[:200])
                 except Exception as e:
                     # P1：网络层异常也记账，走连败阈值

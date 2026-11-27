@@ -1095,6 +1095,15 @@ IP-Adapter 是「事前」锁身份：给扩散模型加一条独立的图像特
   - **已显式排序**：按你拖出来的顺序调用，**不做 key 校验**——因此 `comfyui_local` 这类「真·无 key」引擎也能被排进链（运行时由 `provider_gen.py` 直接调本地/内网服务，详见下文 `scripts/README.md`）；
   - `failover.enabled=false` 时只走默认 profile，不做转移。
 - LLM 链另有总预算上限 `llm_total_budget`（默认 900s）：所有模型都超时则提前停止并报「已尝试 N 个模型」，防假死。
+
+**长输出：P14 一次出优先，P15 只在失败时兜底**（2026-11-27，网关 8797）：
+- **P14 能力路由**是默认路径——`config/models.json` 里 `free-llm-gateway.llm.model_id = "auto"`：调用方只声明 `max_tokens`，网关从候选池挑一个 `out_max` 装得下的模型**一次出**（如 16192 → nemotron-65536，实测 43s 出完整 JSON）。点名模型装不下时网关自动降到能承接的模型，不硬发截断。
+- **P15 长输出续写**是兜底，默认关闭（`llm_long_output` 不配或 `false`）。设为 `true` 后，正常请求**仍不带 P15 头、仍走 P14**；仅当出现以下两种「一次出失败」才带 `X-EG-Long-Output:1` **重投一次**：
+  1. HTTP `413 output_budget_deadlock`（所有候选模型 `out_max` 都装不下 `need`）；
+  2. 响应 `finish_reason == length`（输出被预算截断成半截 JSON，即此前「①大纲缺 episodes」的形态）。
+- 重投只做一次、不进故障转移链、失败沿用原结果；`llm_long_timeout`（默认 600s）只作用于兜底那次，不改正常请求的 180s 超时。
+- 非 8797 上游会忽略该头，行为不变。配置键值与 P14/P15 契约见网关 `EnhancedGatewaysPlus/docs/P14-CAPABILITY-ROUTE.md` 与 `P15-LONG-OUTPUT-CONTINUATION.md`。
+- 回归入口：`python tests/model/selftest_p15_fallback.py`。
 - **⑩ 漂移检测走同一套链**：`vision_order` 的默认项来自「模型选择」里的 `vision_profile`。
   profile 里没有独立的 `vision` 能力段（vision chat 复用 `llm` 段），所以
   `get_fallback_chain("vision")` 与 `POST /api/models/failover` 都按 `llm` 能力筛选，
