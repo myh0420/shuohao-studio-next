@@ -200,7 +200,7 @@ function previewScript() {
 // 改了 index.html 后，已打开的页面不必手动 Ctrl+F5：轮询里定期比对 app-build.json，
 // 版本不一致且页面空闲时自动静默重载一次并恢复当前页签。这只在「代码升级」时发生，
 // 与进度更新无关 —— 进度永远是增量 patch，不刷新页面。
-const APP_BUILD = '20261126-7';
+const APP_BUILD = '20261127-1';
 let _lastBuildCheck = 0;
 async function checkAppBuild() {
   if (Date.now() - _lastBuildCheck < 30000) return;   // 30s 节流，不给轮询加负担
@@ -301,6 +301,28 @@ function stepRegenTarget(s) {
   return null;
 }
 
+// 步骤详情摘要：warn/error 步骤的 stderr 前几行常是启动提示（「异步兜底已启用」
+// /「生成预算 240s」/「使用模型[1/3]」/「尝试 Key」/「POST ...」），真正的错误
+// 藏在后面。前端曾取第一行当摘要，把无害提示显示在步骤行上，真实 HTTP 503 被吞。
+// 统一口径：失败/告警步骤优先挑带错误特征的行；找不到再回落首行（不改变普通步骤行为）。
+// jobs.js:_plogRows 也调这个函数，避免两处展示口径分叉。
+const STEP_ERROR_HINT_RE = /\[(?:warn|fallback|error|fail|fatal)\]|HTTP\s+[45]\d{2}|\b(?:Error|Exception|Traceback|failed|failure|invalid_request|upstream_queue_full|queue_full|timeout)\b|失败|错误|异常|超时/i;
+function stepDetailLine(s, limit) {
+  const max = Number(limit) > 0 ? Number(limit) : 60;
+  const full = String((s && (s.stderr || s.stdout)) || '').trim();
+  if (!full) return '';
+  const lines = full.split('\n');
+  const st = s && s.status;
+  const bad = st === 'warn' || st === 'error' || st === 'fail' || st === 'timeout';
+  if (bad) {
+    for (const ln of lines) {
+      const t = ln.trim();
+      if (STEP_ERROR_HINT_RE.test(t)) return t.slice(0, max);
+    }
+  }
+  return lines[0].trim().slice(0, max);
+}
+
 // 步骤行的结构化模型：首屏渲染与「增量 patch」共用同一份口径。
 // 以前增量更新靠「整行 HTML 字符串比较 + outerHTML 替换」，一变就销毁并重建节点，
 // 节点上的 hover title / 动画状态全丢 → 列表看起来在一闪一闪。
@@ -310,8 +332,8 @@ function stepRowModel(s) {
   const icon = s.status === 'ok' ? '✓' : s.status === 'running' ? '⟳'
     : (s.status === 'warn' || s.status === 'timeout') ? '△'
     : s.status === 'skip' ? '⊘' : s.status === 'cancelled' ? '⏹' : '✗';
-  const full = (s.stderr || '').trim();
-  const err = full.split('\n')[0].slice(0, 60);
+  const full = (s.stderr || s.stdout || '').trim();
+  const err = stepDetailLine(s, 60);
   // 完整错误挂 title：以前只看得到 60 字残句（如「HTTP 40」），真实 401 响应体被吞掉。
   const tip = full.slice(0, 1500);
   // 告警/失败步骤旁挂「重出」小按钮（用户点一下就能单独重跑出问题的那个资产）

@@ -218,14 +218,15 @@ function _plogRows(job) {
       return { text: `${tstr} ${s.name} 运行中...${tail}`, cls: '' };
     }
     if (s.status === 'fail' || s.status === 'timeout' || s.status === 'error') {
-      const err = (s.stderr || '').split('\n')[0].slice(0, 80);
+      // 摘要取真正的错误行（跳过「异步兜底已启用」等启动提示），与 core.js 同口径。
+      const err = stepDetailLine(s, 80);
       return { text: `${tstr} ✗ ${s.name} ${err}`, cls: 'fail' };
     }
     // warn=跑了但有告警、不阻断（如 checkup 未过项）；绝不能落进下面的「跳过」兜底，
     // 否则 ①大纲校验 / ⑤剧本校验 的真实告警会被伪装成「⊘ 跳过」。与 core.js
     // renderStepHtml 的 △ 口径一致；用 skip 类复用 .log .skip 的 warning 橙色（app.css 无 .warn 类）。
     if (s.status === 'warn') {
-      const first = (s.stderr || s.stdout || '').trim().split('\n')[0].slice(0, 60);
+      const first = stepDetailLine(s, 60);
       return { text: `${tstr} △ ${s.name} (有告警，不阻断)${first ? ' · ' + first : ''}`, cls: 'skip' };
     }
     if (s.status === 'cancelled') return { text: `${tstr} ⏹ ${s.name} (已取消)`, cls: 'skip' };

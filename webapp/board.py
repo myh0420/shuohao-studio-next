@@ -1352,6 +1352,18 @@ def _video_cooldown(seconds, job_id, steps, _notify, *, reason="", pending=(),
     return True
 
 
+def _merge_step_stdout(step, result_stdout, limit=2000):
+    """把本次 stdout 并入 step，保留 rc=3 分支已写入的「已提交异步」说明。
+
+    2026-11-27 实锤：原写法 `steps[-1]["stdout"] = steps[-1]["stdout"] or ...`
+    在 rc!=3（正常出片 rc=0、或失败 rc=1）时，新建的 step 字典里根本没有
+    `stdout` 键 → KeyError('stdout') → 被外层 except 吞成 status=error，步骤详情
+    字面显示 `'stdout'`，⑨ 导出与全部同步视频段被误判失败（视频其实已出片）。
+    用 .get() 读，键不存在时回落本次 stdout，两种退出码都不再抛。
+    """
+    return (step.get("stdout") or (result_stdout or "")[:limit])[:limit]
+
+
 def generate_videos_for_board(board_file, frames_dir, script_file, cast_dir, cfg, vid_profile, env, steps, _notify, vid_fb="", only_eps=None, job_id=None):
     """⑨ 视频生成：把 board 的 segments 导出 seedance manifest，再逐段出视频。
     only_eps 非空时只重出指定集的视频（用于单集重跑），其余集不动。"""
@@ -1435,7 +1447,7 @@ def generate_videos_for_board(board_file, frames_dir, script_file, cast_dir, cfg
                 steps[-1]["stdout"] = ((r.stdout or "")
                                        + "\n（退出码 3：已提交异步，等网关回调落盘）")[:2000]
             steps[-1]["finished_at"] = time.strftime("%Y-%m-%d %H:%M:%S")
-            steps[-1]["stdout"] = steps[-1]["stdout"] or (r.stdout or "")[:2000]
+            steps[-1]["stdout"] = _merge_step_stdout(steps[-1], r.stdout)
             steps[-1]["stderr"] = (r.stderr or "")[:2000]
             if out_file and r.stdout:
                 Path(out_file).parent.mkdir(parents=True, exist_ok=True)
