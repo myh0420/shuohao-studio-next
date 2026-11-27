@@ -62,12 +62,17 @@ try:
     check(code == 200, "GET /api/runs → 200", str(code))
     runs = __import__("json").loads(raw.decode("utf-8")) if code == 200 else []
     check(isinstance(runs, list) and len(runs) > 0, "列出至少一个真实 run", str(len(runs)))
-    if runs:
-        r0 = runs[0]
+    # 只挑「完整」的 run：列表按 mtime 排，最新那个可能是刚失败的任务
+    # （大纲没出 → 0 segments / 0 frames）。盲取 runs[0] 会让本测试被任何失败 run
+    # 卡红，与被测的画布服务无关。挑第一个有 segments+frames 的做 run 级断言。
+    complete = [r for r in runs
+                if (r.get("segments") or 0) > 0 and (r.get("frames") or 0) > 0]
+    if complete:
+        r0 = complete[0]
         check(all(k in r0 for k in ("id", "segments", "frames", "mtime")), "run 摘要字段齐全")
         check(r0.get("id", "").startswith("run-"), "run id 形如 run-*", r0.get("id", ""))
     else:
-        FAIL.append("无真实 run，后续 run 级断言无法执行")
+        FAIL.append("无完整真实 run（segments+frames>0），后续 run 级断言无法执行")
         r0 = {}
 
     # [2] 单个 run 数据
