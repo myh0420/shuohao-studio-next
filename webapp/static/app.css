@@ -265,6 +265,8 @@ a { color: var(--accent2); text-decoration: none; }
 .job-status.error { background: rgba(255,118,117,.2); color: var(--danger); }
 .job-info { flex: 1; }
 .job-title { font-weight: 600; margin-bottom: 4px; }
+.job-novel { color:var(--accent2);margin-right:8px; }
+.job-id { color:var(--text2);font-weight:400;font-size:12px; }
 .job-meta { font-size: 11px; color: var(--text2); }
 /* 主任务 / 子任务分组 */
 .job-badge { display:inline-block;padding:1px 7px;border-radius:10px;font-size:10px;line-height:1.7;border:1px solid var(--border);margin-right:6px;vertical-align:middle;font-weight:600; }

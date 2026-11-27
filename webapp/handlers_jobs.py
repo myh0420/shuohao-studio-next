@@ -27,6 +27,7 @@ from server import (
     _is_within,
     _job_output_flags,
     _job_tree_meta,
+    novel_title_from_output,
     _job_worker_alive,
     _load_html_page,
     _log_pipeline_error,
@@ -416,6 +417,8 @@ class Jobs_Mixin:
         # 阻塞所有 worker 的进度落库，还会拖慢 Electron 的健康检查。
         for item in result:
             item.update(_job_output_flags(item.get("output", "")))
+            # 小说名供任务列表区分任务（outline.json 的 source；带缓存，不重复读盘）
+            item["novel_title"] = novel_title_from_output(item.get("output", ""))
         result.sort(key=lambda x: x["started_at"], reverse=True)
         self._send_json(result)
         return

@@ -200,7 +200,7 @@ function previewScript() {
 // 改了 index.html 后，已打开的页面不必手动 Ctrl+F5：轮询里定期比对 app-build.json，
 // 版本不一致且页面空闲时自动静默重载一次并恢复当前页签。这只在「代码升级」时发生，
 // 与进度更新无关 —— 进度永远是增量 patch，不刷新页面。
-const APP_BUILD = '20261127-1';
+const APP_BUILD = '20261127-2';
 let _lastBuildCheck = 0;
 async function checkAppBuild() {
   if (Date.now() - _lastBuildCheck < 30000) return;   // 30s 节流，不给轮询加负担
@@ -411,7 +411,7 @@ function jobsListSignature(jobs) {
     return [j.id, j.status, j.started_at, j.output || '', j.fallback_enabled ? 1 : 0,
             j.report_ready ? 1 : 0, j.episodes_ready ? 1 : 0,
             j.parent_id || '', j.run_kind || '', (j.stage_plan || []).join(','),
-            j.child_count || 0].join('|');
+            j.child_count || 0, j.novel_title || ''].join('|');
   }).join('\n');
 }
 // 六步向导 stage key → 中文短名（列表/详情里标明子任务这次只跑了哪一步）
@@ -503,7 +503,7 @@ function jobCardHtml(j, isChild, childCount, collapsed, opts = {}) {
       ${checkbox}
       <div class="job-status ${j.status}">${j.status === 'running' ? '⟳' : j.status === 'done' ? '✓' : '✗'}</div>
       <div class="job-info">
-        <div class="job-title">${badge}${j.id}</div>
+        <div class="job-title">${badge}${j.novel_title ? `<span class="job-novel" title="小说名（取自大纲 source）">📖 ${esc(j.novel_title)}</span>` : ''}<span class="job-id">${j.id}</span></div>
         <div class="job-meta">${j.started_at} · ${j.status === 'done' ? '完成' : j.status === 'running' ? '运行中...' : j.status === 'cancelled' ? '已取消' : '失败'}</div>
         ${outName ? `<div class="job-meta" style="margin-top:3px;">📁 ${esc(outName)}${isChild ? ' · <span title="报告/合集是产出目录级共享文件，主任务与所有子任务打开的是同一份">与主任务共用同一目录</span>' : (childCount ? ` · <span title="含分步/续跑子任务">含 ${childCount} 个子任务</span>` : '')}</div>` : ''}
         ${_jobProgressLine(j)}

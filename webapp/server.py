@@ -701,6 +701,45 @@ def _log_pipeline_error(jid, output_dir, text):
             pass
 
 
+# 小说名缓存：outline 一旦生成就不再变，但 /api/jobs 每 2s 轮询一次，
+# 每次读 outline.json 会让任务多 / 磁盘慢时白读盘。按 (mtime_ns, size) 失效。
+_NOVEL_TITLE_CACHE = {}
+
+
+def novel_title_from_output(rel, limit=40):
+    """从 <run>/outline/outline.json 的 source 取小说名，给任务列表区分任务用。
+
+    任务卡片以前只显示 job id + run 目录名（run-<时间戳>-<随机串>），
+    多个任务挤在一起根本分不清哪条是哪本小说。大纲 JSON 里的 source 字段
+    就是 LLM 从原文推断的书名（如「平安如意渡仙途」），直接复用，不再另存。
+
+    纯函数式：只读磁盘、返回 str，不抛异常、不改 outline。
+    outline 还没生成（任务刚起步）或 source 为空时返回空串，前端不显示。
+    """
+    if not rel:
+        return ""
+    try:
+        base = (PROJECT_ROOT / rel).resolve()
+        if not _is_within(base, PROJECT_ROOT):
+            return ""
+        p = base / "outline" / "outline.json"
+        if not p.is_file():
+            return ""
+        st = p.stat()
+        stamp = (st.st_mtime_ns, st.st_size)
+        hit = _NOVEL_TITLE_CACHE.get(str(p))
+        if hit and hit[0] == stamp:
+            return hit[1]
+        data = json.loads(p.read_text(encoding="utf-8"))
+        title = str(data.get("source") or "").strip()
+        if len(title) > limit:
+            title = title[:limit]
+        _NOVEL_TITLE_CACHE[str(p)] = (stamp, title)
+        return title
+    except Exception:
+        return ""
+
+
 def _job_output_flags(rel):
     """任务产出目录里「报告/分镜报告/合集页」是否真的存在。
 
