@@ -859,7 +859,12 @@ def _generate_script_agnes(outline_file, script_file, cfg, spec, should_stop=Non
         except Exception:
             pass
 
-    def _gen_one(ep_no, rounds=3, min_beats=None, max_tokens=8192, extra_note=""):
+    # 逐集单集 max_tokens=4096（不是 8192 全覆盖）：单集节拍有 _max_beats 天花板、产出有上限，
+    # 实测 LLM 填充成功的完整单集最大 2133 token（中位 ~1050，90s 目标时长）。8192 是
+    # 「一次出整本」时代的遗留值，逐集化后纯浪费，还被网关 P14/P6 当 need 去筛模型——
+    # out_max<8192 的一批可用免费模型会被预筛直接跳过（need 8192 > out_max X，不发请求）。
+    # 降到 4096 让 out_max=4096 的免费模型也进候选池。单集时长配到 150s+ 时再调回 8192。
+    def _gen_one(ep_no, rounds=3, min_beats=None, max_tokens=4096, extra_note=""):
         """单集 worker：只碰局部变量，不写文件 / 不改 steps / 不调通知。
 
         rounds/min_beats：第 2 轮起放宽节拍下限（rounds>1 时用 min_beats），
@@ -975,7 +980,10 @@ def _generate_script_agnes(outline_file, script_file, cfg, spec, should_stop=Non
     # 主轮每集已试 3 次；仍失败的集再给一轮机会，同时改三件事：
     #   ① 放宽节拍下限（模型有时只是这一集写得偏短，结构完整但拍数不够，
     #      用同一个严格下限连判 3 次截断 → 整集退化成 4 拍骨架）；
-    #   ② max_tokens 翻倍（8192 → 16384）：正文被 max_tokens 截断时内容不完整；
+    #   ② max_tokens 加大（主轮 4096 → 8192）：抢救专治主轮没出完整 JSON 的集；
+    #      单集实际产出有 _max_beats 天花板（实测最大 ~2133 token），4096 常规够用，
+    #      抢救给到 8192 已绰绰有余，不再用 16384 这类全覆盖值——那会反过来把网关
+    #      候选池里 out_max<16384 的可用模型整批筛掉（P14/P6 预筛）。
     #   ③ 追加「只输出 JSON」的硬约束：模型有时先写一段说明再写 JSON，
     #      或只输出 reasoning 文本 → 前面都判「JSON 不可用」。
     _still_bad = [e for e in ep_numbers if not (_results.get(e) or (None, ""))[0]]
@@ -986,7 +994,7 @@ def _generate_script_agnes(outline_file, script_file, cfg, spec, should_stop=Non
         _rescue = parallel_map(_still_bad,
                                lambda n: _gen_one(n, rounds=2,
                                                    min_beats=max(4, int(_min_beats * 0.6)),
-                                                   max_tokens=16384, extra_note=_rescue_note),
+                                                   max_tokens=8192, extra_note=_rescue_note),
                                _conc, should_stop=should_stop)
         for ep_no, r in zip(_still_bad, _rescue):
             if r and r[0]:
@@ -1410,7 +1418,9 @@ def _gen_intake_agnes(ch, char_name, look, cfg, spec, bible=None):
     last_err = "未知错误"
     for attempt in range(3):
         try:
-            content = _llm_chat(prompt, cfg, spec, max_tokens=8192)
+            # 单角色服装 intake：一个角色的 wardrobe/身份 JSON，实际 ~0.5k token，
+            # 8192 是逐本全覆盖遗留值，降到 4096 让 out_max 小的免费模型也能承接。
+            content = _llm_chat(prompt, cfg, spec, max_tokens=4096)
             intake = _repair_json(content)
             if intake is not None:
                 return _normalize_intake(intake)
@@ -3002,7 +3012,9 @@ def _trim_script_agnes(script_file, problems, cfg, spec):
 6. 优先删同义反复的环境描写、重复的位置移动这一类没有信息增量的动作；带情绪反应（抬头/眼神/眼眶/皱眉）与关键道具动作的拍尽量留"""
 
     try:
-        content = _call_agnes_text(prompt, cfg, spec)
+        # 删拍 trim：只回「改动过的拍」（diff），实际 ~几百 token，不必用默认 16384 满档——
+        # 满档会把网关候选池里 out_max<16384 的可用免费模型整批筛掉（P14/P6 预筛），降到 8192。
+        content = _call_agnes_text(prompt, cfg, spec, max_tokens=8192)
     except urllib.error.HTTPError as e:
         return False, f"HTTP {e.code}: {e.read().decode('utf-8', errors='replace')[:300]}"
     except Exception as e:
@@ -3316,7 +3328,9 @@ def _slim_script_agnes(script_file, problems, cfg, spec):
 9. 只返回**改动过**的拍，没改的不必列"""
 
     try:
-        content = _call_agnes_text(prompt, cfg, spec)
+        # 台词精修 slim：只回「改动过的台词」（diff），实际 ~几百 token，不必用默认 16384 满档——
+        # 满档会把网关候选池里 out_max<16384 的可用免费模型整批筛掉（P14/P6 预筛），降到 8192。
+        content = _call_agnes_text(prompt, cfg, spec, max_tokens=8192)
     except urllib.error.HTTPError as e:
         return False, f"HTTP {e.code}: {e.read().decode('utf-8', errors='replace')[:300]}"
     except Exception as e:

@@ -142,7 +142,7 @@ orig_trim = creative._call_agnes_text
 seen = {}
 
 
-def fake_trim_capture(prompt, cfg, spec):
+def fake_trim_capture(prompt, cfg, spec, **kw):
     seen["prompt"] = prompt
     return json.dumps({"remove": []}, ensure_ascii=False)
 
@@ -164,7 +164,7 @@ p = write_script(doc, "protect.json")
 n_before = len(read_script(p)["episodes"][0]["scenes"][0]["flow"])
 
 
-def fake_trim_protected(prompt, cfg, spec):
+def fake_trim_protected(prompt, cfg, spec, **kw):
     # 只给下标 0（首拍=钩子具象）与最后一拍（悬念收尾）——全是保护位
     return json.dumps({"remove": [{"ep": 1, "sceneIndex": 1, "sceneId": "S01",
                                     "beatIndex": [0, 39]}]}, ensure_ascii=False)
@@ -198,7 +198,7 @@ p = write_script(doc, "noset.json")
 n_before = len(read_script(p)["episodes"][0]["scenes"][0]["flow"])
 
 
-def fake_trim_no_ep(prompt, cfg, spec):
+def fake_trim_no_ep(prompt, cfg, spec, **kw):
     return json.dumps({"remove": [{"ep": 99, "sceneIndex": 1, "sceneId": "S01",
                                     "beatIndex": [5]}]}, ensure_ascii=False)
 
@@ -217,7 +217,7 @@ ok(n_after < n_before, f"确实删了拍（{n_before} → {n_after}）")
 print("\n[6] 裁剪护栏不被破坏")
 
 
-def fake_trim_overshoot(prompt, cfg, spec):
+def fake_trim_overshoot(prompt, cfg, spec, **kw):
     return json.dumps({"remove": [{"ep": 1, "sceneIndex": 1, "sceneId": "S01",
                                     "beatIndex": list(range(2, 40))}]}, ensure_ascii=False)
 

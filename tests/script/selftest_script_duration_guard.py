@@ -145,7 +145,7 @@ p = write_script(doc)
 captured = {}
 
 
-def fake_trim(prompt, cfg, spec):
+def fake_trim(prompt, cfg, spec, **kw):
     captured["prompt"] = prompt
     # 模型"照单全收"：把该集所有可删的动作拍全删掉
     doc2 = json.loads(p.read_text(encoding="utf-8"))
@@ -186,7 +186,7 @@ n_before = len(doc["episodes"][0]["scenes"][0]["flow"])
 captured = {}
 
 
-def fake_trim(prompt, cfg, spec):
+def fake_trim(prompt, cfg, spec, **kw):
     captured["prompt"] = prompt
     # 模型"照单全收"：把该集所有可删的动作拍全删掉
     doc2 = json.loads(p.read_text(encoding="utf-8"))
@@ -343,7 +343,7 @@ p = write_script(doc)
 n_before = len(doc["episodes"][0]["scenes"][0]["flow"])
 
 
-def fake_trim_small(prompt, cfg, spec):
+def fake_trim_small(prompt, cfg, spec, **kw):
     return json.dumps({"remove": [{"ep": 1, "sceneIndex": 1, "sceneId": "S01", "beatIndex": [5, 6, 7]}]},
                       ensure_ascii=False)
 
