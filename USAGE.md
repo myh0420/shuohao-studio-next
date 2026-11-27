@@ -457,6 +457,19 @@ done
 | `video_async_budget` | `cfg`/表单 | **1800**（秒） | 收口最长等待；到点未完成按「晚到」处理，不强杀 |
 | `video_fail_cooldown_sec` | `cfg` | **1200**（秒 = 20 分钟） | 连败 5 段后的冷却时长；非法/≤0 回落默认 |
 | `video_fail_max_rounds` | `cfg` | **12**（轮 ≈ 4 小时） | 冷却重试软上限；`0` = 不设上限（一直重试）；非法/负数回落 12 |
+| `video_submit_mode` | `cfg`/表单 | **`auto`** | ⑨ 提交模式：`auto`=配了 8799 回调走异步、没配走同步串行；`sync`=强制同步串行（尾帧续接生效）；`async`=强制异步。仅网关回调链路生效，直连上游恒同步 |
+| `video_tail_frame` | `cfg`/表单 | **false**（关） | ⑨ 尾帧续接：段 N 出片抽末帧 → 同集同 `sceneIndex` 的段 N+1 优先作首帧；换景/跨集不链、抽不出自动回落。异步提交下本轮不生效 |
+| `video_max_inflight` | `cfg`/表单 | **0**（不限） | 仅 `video_submit_mode=async` 生效：最多 N 段在途，落盘 1 段补提 1 段；`0`=全提完再统一收口 |
+
+**④ 提交节奏三开关：同步/异步、尾帧续接、在途窗口（2026-11-26 落地）**：三项都在「新建任务 → 🎞️ 电影质感」卡里，默认值与旧行为一字不差。
+
+| 开关 | 取值与行为 | 边界 |
+|---|---|---|
+| `video_submit_mode` | `auto`（默认）= 配了 8799 回调就异步提交、没配就同步串行；`sync` = 即使配了回调也不附加回调参数，一段出完再提下一段；`async` = 强制异步，没拿到回调 key 会写告警并回落同步 | **只影响网关回调链路**；直连上游（agnes / ComfyUI 等）恒同步串行，此值不改变行为。`auto` 与改造前一致 |
+| `video_tail_frame` | 关（默认）= 完全旧行为。开 = 段 N 同步出片（含质感重编码后的最终 mp4）就用 ffprobe 拿时长、取 `时长−0.1s` 那一帧存 `frames/<seg>/tail-frame.png`（无 ffprobe 退 `-sseof -0.1`）；段 N+1 提交时若同集、同 `sceneIndex` 且上段尾帧已落盘，就用 `--ref-image` 覆盖 `video_first_frame` 的场景图/关键帧 | 换场景 / 跨集不链；引擎不支持参考图（`_ref_ok=false`）跳过；抽不出 / 文件缺失 / 无 ffmpeg 静默回落，不阻断出片。**异步提交下本轮不生效**（下一段提交时上段还没出片），异步收口落盘后会补抽尾帧供下一轮使用；要本轮连贯请配 `sync` |
+| `video_max_inflight` | `0`（默认）= 一次性提交全部段、最后统一 `wait_pending` 收口。设 N>0：仅异步提交（退 3）路径生效，已提交未落盘（img_cb「视频」kind 的 status 非 done/failed）达到 N 就每 5s 刷心跳等名额，落盘 1 段补提 1 段 | 等待预算 1800s，耗尽则照常继续提交（退化为全量提交，**不丢段、不死等**）；同步 / 直连忽略。网关真实并行度仍由 `rate_limit.max_concurrency` 闸门决定，设得比它大不会更快，只起「提交节奏保护」作用 |
+
+命中时步骤列表会写 `⑨视频提交模式`，开关开启时写 `⑨尾帧续接`（含命中段数），可据此核对是否真的生效。回归：`python tests/run_all.py --only video`（含 `tests/video/selftest_video_p1.py` 64 项：尾帧抽取、在途窗口、配置链路、映射健壮性）。改的是 `webapp/*.py`，**需重启 8765 生效**；前端控件已随构建号 `20261126-7` 带出。
 
 **失败不熔断，改为冷却重试（2026-11-26）**：⑨ 主循环用待处理队列，**失败的段重新排到队尾**，连败 5 段就插入一条 `⑨视频·冷却等待(第N轮)` 步骤，等 20 分钟后继续下一轮，**直到所有段都完成**；中途任意一段成功就把连败计数清零。网关回 202（`exit 3`）算「已提交」，也算上游恢复，会清零计数且不再重排。
 
@@ -1522,6 +1535,9 @@ docker compose exec studio python scripts/runtime_deps.py check   # 进容器先
 | `force_restage`                                         | false                           | ⑥站位已有人工摆位时仍强制重建（默认保留编辑）                                          |
 | `video_grade` / `episode_grade`                         | true / true                     | ⑨单段 / ⑪成片 是否叠加电影质感重编码（每段 +10~20s）                                |
 | `video_first_frame`                                     | keyframe                        | ⑨ 首帧模式：`off` / `scene` / `keyframe`（⑧关键帧，⑩ 通过才用）/ `qc_passed`（严格）      |
+| `video_submit_mode`                                     | auto                            | ⑨ 提交模式：`auto`（配网关→异步 / 没配→同步串行）/ `sync`（强制串行，尾帧续接生效）/ `async`（强制异步）。仅网关回调链路，直连恒同步 |
+| `video_tail_frame`                                      | false                           | ⑨ 尾帧续接：同集同场景上段末帧作本段首帧（异步提交下本轮不生效）；抽不出自动回落                          |
+| `video_max_inflight`                                    | 0                               | ⑨ 异步最大在途段数：`0`=不限；`N>0` 时限流提交（落盘 1 段补提 1 段），预算耗尽退化为全量提交           |
 | `qc_regen_rounds`                                       | 1                               | ⑩ 未通过帧自动重出并复检的轮数（0=只出报告，上限 3）                                |
 | `qc_fail_action`                                        | report                          | ⑩ 复检仍不过：`report` 只记录 / `block` 阻断 ⑨视频与 ⑪合集                         |
 | `qc_block_max_fails`                                    | 0                               | `block` 模式下容忍的未通过帧数（防 VLM 误报）                                      |
