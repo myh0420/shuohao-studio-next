@@ -69,20 +69,27 @@ const WIZ_STAGES = [
 ];
 
 // 步进模式：细粒度节点（每个节点一个可单独审阅/重跑的闸门，对应后端 stage_plan 细粒度 key）
+// ★ match 必须匹配「磁盘上真实写入的步骤名前缀」，不是节点 label 的编号。
+// 步骤编号曾整体重排（圣经卡 ⑥→③ 前移，其后各阶段顺延），PIPELINE 的 Step label
+// 改了，但部分 step name 仍是旧前缀（如圣经卡内部的 ⑥锚点串/⑥服化道/⑥群体/
+// ⑥出图引擎自检）。旧 match 按 label 编号写，整段错位：圣经卡跑完 ③* 步骤却被
+// art(/^③/) 当成「④美术已完成」，用户看到实心圆点但美术内容根本没生成。
+// 自测 selftest_step_progress.mjs 锁住每类真实步骤名的归属，防止再错位。
 const STEP_NODES = [
-  { key: 'project',        label: '① 大纲',   match: s => /^①/.test(s.name) },
+  { key: 'project',        label: '① 大纲',   match: s => /^(①|⓪)/.test(s.name) },
   { key: 'characters',     label: '② 角色',   match: s => /^②/.test(s.name) },
-  // ⑥ 与后端 PIPELINE 同步前移到 ② 之后：真实依赖只有 cast.json + bible，不读美术/剧本产物。
-  { key: 'assets_chars',   label: '③ 圣经卡', match: s => /^⑥/.test(s.name) },
-  { key: 'art',            label: '④ 美术',   match: s => /^③/.test(s.name) },
-  { key: 'script',         label: '⑤ 剧本',   match: s => /^④/.test(s.name) },
-  { key: 'storyboard_pre', label: '⑥ 站位',   match: s => /^⑤/.test(s.name) },
+  // 圣经卡阶段：新前缀 ③*（圣经卡/gen/ten-view/设定/十视图补跑后自检/角色生成已取消）
+  // + 旧前缀残留 ⑥锚点串/⑥服化道校验/⑥群体/⑥出图引擎自检；⑥站位属站位节点，不含在此。
+  { key: 'assets_chars',   label: '③ 圣经卡', match: s => /^(③|⑥(锚点串|服化道|群体|出图引擎))/.test(s.name) },
+  { key: 'art',            label: '④ 美术',   match: s => /^④/.test(s.name) },
+  { key: 'script',         label: '⑤ 剧本',   match: s => /^⑤/.test(s.name) },
+  { key: 'storyboard_pre', label: '⑥ 站位',   match: s => /^⑥站位/.test(s.name) },
   { key: 'storyboard',     label: '⑦ 分镜',   match: s => /^⑦/.test(s.name) },
   { key: 'keyframes',      label: '⑨ 关键帧', match: s => /^(⑧关键帧|⑨关键帧)/.test(s.name) },
   { key: 'qc',             label: '⑩ 漂移',   match: s => /^⑩/.test(s.name) },
-  { key: 'videos',         label: '⑨ 视频',   match: s => /^⑨/.test(s.name) },
+  { key: 'videos',         label: '⑨ 视频',   match: s => /^⑨视频/.test(s.name) },
   { key: 'concat',         label: '⑪ 合集',   match: s => /^⑪/.test(s.name) },
-  { key: 'finalize',       label: '⑫ 成片',   match: s => /⑫/.test(s.name) },
+  { key: 'finalize',       label: '⑫ 成片',   match: s => /^⑫/.test(s.name) },
 ];
 let _stepMode = false;
 
@@ -135,6 +142,18 @@ function renderStepStepper(job) {
         <button class="btn btn-secondary btn-sm" style="font-size:11px;padding:2px 8px;"
                 onclick="runWizardStage('${job.id}','${st.key}',this)">▶</button>
       </div>`).join('');
+    // 详情弹窗步进区：在 12 节点上方放「当前进度 + 继续下一步」入口。
+    // 以前这里只有一句静态提示、没有按钮，用户看不出进行到哪步、也找不到下一步入口。
+    let nextBox = document.getElementById('wizNextBox');
+    if (!nextBox) {
+      nextBox = document.createElement('div');
+      nextBox.id = 'wizNextBox';
+      nextBox.style.cssText = 'margin:0 0 10px;padding:8px 10px;border:1px solid var(--border);border-radius:8px;background:var(--surface2);';
+      nextBox.innerHTML = '<span style="font-size:12px;color:var(--text2);">正在汇总本 run 各步骤进度…</span>';
+      bar.parentNode.insertBefore(nextBox, bar);
+    }
+    // 若进度框已存在（重开详情），先重置占位，随后由 _wizRefreshStepDots 填真值。
+    else nextBox.innerHTML = '<span style="font-size:12px;color:var(--text2);">正在汇总本 run 各步骤进度…</span>';
   }
   const msg = document.getElementById('wizMsg');
   if (msg) msg.textContent = '步进模式：每步跑完会停下来，确认成果后点「继续下一步」（或任意节点 ▶ 单跑）。';
@@ -266,6 +285,9 @@ async function _wizRefreshStepDots() {
     const el2 = document.getElementById('runDot-' + st.key);
     if (el2) el2.innerHTML = html;
   });
+  // 圆点状态刷新后同步刷新「当前进度 + 继续下一步」，避免两者口径分叉。
+  const nextBox = document.getElementById('wizNextBox');
+  if (nextBox) nextBox.innerHTML = stepNextBoxHtml(stepProgressOf(merged), _wizCtx.jid);
 }
 
 function nextStep(currentKey) {
@@ -329,6 +351,53 @@ function _wizStatusOf(steps, stage) {
     return st;
   }
   return firstSkip || (ordered.length ? _wizGroupStatus(ordered[0].steps) : 'pending');
+}
+
+// 从合并后的 run 步骤算出「当前进度」：跑到哪步、下一步该跑哪步。
+// 抽成纯函数供 selftest_step_progress.mjs 直测，避免只做源码字符串断言漏运行时错。
+// activeIdx = 第一个未完成（pending/fail/running）的节点；它前面的节点都已完成。
+function stepProgressOf(merged) {
+  const statuses = STEP_NODES.map(st => _wizStatusOf(merged, st));
+  let activeIdx = -1;
+  for (let i = 0; i < statuses.length; i++) {
+    if (statuses[i] === 'pending' || statuses[i] === 'fail' || statuses[i] === 'running') { activeIdx = i; break; }
+  }
+  const doneCount = statuses.filter(s => s === 'done' || s === 'skip').length;
+  return {
+    statuses, doneCount, activeIdx,
+    activeKey: activeIdx >= 0 ? STEP_NODES[activeIdx].key : null,
+    activeLabel: activeIdx >= 0 ? STEP_NODES[activeIdx].label : null,
+    activeStatus: activeIdx >= 0 ? statuses[activeIdx] : 'done',
+    prevKey: activeIdx > 0 ? STEP_NODES[activeIdx - 1].key : null,
+    prevLabel: activeIdx > 0 ? STEP_NODES[activeIdx - 1].label : null,
+    allDone: activeIdx < 0,
+  };
+}
+
+// 详情弹窗步进区的「当前进度 + 继续下一步」入口。返回 HTML，供渲染与自测共用。
+// jid 必须传：详情弹窗里 _wizCtx.jid 是主任务 id，nextStep 用它启动下一阶段任务。
+function stepNextBoxHtml(progress, jid) {
+  if (!progress) return '';
+  if (progress.allDone) {
+    return '<div style="font-size:12px;color:var(--ok,#3d8b4f);">🎉 全部 12 步已完成</div>';
+  }
+  const j = String(jid || '').replace(/'/g, "\\'");
+  const act = progress.activeLabel || '';
+  const prev = progress.prevLabel || '（起点）';
+  if (progress.activeStatus === 'fail') {
+    return `<div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;font-size:12px;">
+      <span>⚠️ 已完成到 <b>${esc(prev)}</b> · 当前 <b style="color:var(--danger,#ff7675);">${esc(act)}</b> 失败，需重跑</span>
+      <button class="btn btn-warning btn-sm" onclick="runWizardStage('${j}','${progress.activeKey}',this)">🔄 重跑本步</button>
+    </div>`;
+  }
+  if (progress.activeStatus === 'running') {
+    return `<div style="font-size:12px;color:var(--primary,#4a7dff);">◉ 已完成到 <b>${esc(prev)}</b> · <b>${esc(act)}</b> 运行中，等本步结束再继续</div>`;
+  }
+  return `<div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;font-size:12px;">
+    <span>已完成 <b>${progress.doneCount}/12</b> 步：<b>${esc(prev)}</b> · 下一步 <b style="color:var(--accent2);">${esc(act)}</b></span>
+    <button class="btn btn-primary btn-sm" onclick="nextStep('${progress.prevKey || ''}')">✅ 继续下一步 ▶</button>
+    <button class="btn btn-secondary btn-sm" onclick="runWizardStage('${j}','${progress.activeKey}',this)">▶ 只跑 ${esc(act)}</button>
+  </div>`;
 }
 
 function _wizDotHtml(status) {
