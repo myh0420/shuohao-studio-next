@@ -362,6 +362,7 @@ def _generate_outline_agnes(novel_text, cfg, outline_file, spec=None):
 - characters 的 tier 只能是 lead/support/functional 三档，lead ≤5人，support ≤10人
 - episodes 数组长度必须等于 {episodes_n}
 - 每集必须有 hook 和 suspense
+- **episodes 的 synopsis / hook / suspense 必须是叙述体：只描述画面里发生的动作和结果，人物说的话一律转成间接转述（如「平安开口喝止」，不要写「平安说『够了』」）。这三栏里禁止出现「」『』""中文引号——引号对白是剧本台词，写进梗概属越界，①大纲校验 G11 门会拦下。**
 - beats 的 episode 字段必须在 1-{episodes_n} 范围内
 - 所有 id 必须唯一且符合格式（C01/S01/B01/P01 等）
 - **scenes 里定义的每个场景，必须至少被一集的 sceneIds 引用一次；不要列出没有任何一集会用到的场景。** 场景若只以视频/照片/回忆等非实拍方式出现，就不要把它列进 scenes（那不是需要出图的实景）

@@ -75,6 +75,18 @@ ok("_outline_token_budget(episodes_n)" in fn, "调用处引用纯函数")
 call = fn[fn.index("content = _llm_chat"):fn.index("outline = _repair_json")]
 ok("max_tokens=8192" not in call, "该调用段不再写死 max_tokens=8192")
 
+print("\n[4] prompt 约束：梗概叙述体、禁引号对白（G11 门生成端锁，2026-11-27）")
+# run-1795765467-3177050e：E01 synopsis 写了「平安仅说『够了』」，①大纲校验 G11
+# 报「第 1 集出现引号」。根因是 prompt 没有叙述体约束。这组断言锁住约束措辞，
+# 防止以后改 prompt 时被删回去。
+fn2 = fn  # [2] 已截取的 _generate_outline_agnes 函数体
+ok("叙述体" in fn2, "prompt 明确要求 synopsis/hook/suspense 用叙述体")
+ok("间接转述" in fn2, "prompt 给出台词→转述的改写方向")
+ok("G11" in fn2 and "①大纲校验" in fn2, "prompt 点明越界会被 G11 门拦")
+# 约束必须落在「要求：」段（对 LLM 生效），而不只是注释里
+req = fn2[fn2.index("要求："):] if "要求：" in fn2 else ""
+ok("叙述体" in req and "引号" in req, "叙述体/禁引号约束在要求段（LLM 可见）")
+
 print("\n" + "=" * 64)
 if FAILED:
     print("大纲 token 预算自测：%d 通过 / %d 失败" % (PASS, len(FAILED)))
