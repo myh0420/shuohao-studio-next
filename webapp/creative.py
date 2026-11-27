@@ -282,6 +282,26 @@ def _outline_gen_shape_error(outline, expected_n):
     return None
 
 
+def _outline_token_budget(episodes_n):
+    """大纲生成的输出 token 预算：按集数放大，封顶 16384。
+
+    5 集及以下固定 8192（与旧行为逐字一致，零副作用）；每多一集 +1600，
+    10 集 = 16192，够把 adaptation + characters + scenes + beats + props
+    + 10 集 episodes 一次写完。封顶 16384 与 `_call_agnes_text` 默认一致，
+    避免上游 maxOutputTokens 上限拒绝。
+
+    实战（run-1795759960-e4fe72ca，10 集）：旧版写死 8192，三次 attempt
+    分别断在 adaptation.keep / beats 中段，episodes 排在 JSON 末位从没轮到，
+    形态校验稳定报「缺 episodes 数组」。抽成纯函数便于直测。
+    """
+    try:
+        n = int(episodes_n or 0)
+    except (TypeError, ValueError):
+        n = 0
+    n = max(0, n)
+    return min(16384, max(8192, 8192 + (n - 5) * 1600))
+
+
 def _generate_outline_agnes(novel_text, cfg, outline_file, spec=None):
     """用 LLM（模型配置里的「对话模型」）从小说原文生成 outline.json。"""
     episodes_n = int(cfg.get("default_episodes", 5) or 5)
@@ -314,6 +334,9 @@ def _generate_outline_agnes(novel_text, cfg, outline_file, spec=None):
     "adaptMode": "抽核",
     "preferences": []
   }},
+  "episodes": [
+    {{"ep": 1, "synopsis": "本集梗概", "hook": "钩子", "suspense": "悬念", "sceneIds": ["S01"], "characterIds": ["C01"], "propIds": ["P01"], "crowdPlan": "人群安排", "warnings": []}}
+  ],
   "adaptation": {{
     "core": "一句话核心剧情",
     "keep": [{{"what": "保留的内容", "why": "原因"}}],
@@ -332,9 +355,6 @@ def _generate_outline_agnes(novel_text, cfg, outline_file, spec=None):
   ],
   "props": [
     {{"id": "P01", "name": "道具名", "function": "这件道具承载的剧情功能（必填，一句话）", "beatIds": ["B01"], "firstEp": 1}}
-  ],
-  "episodes": [
-    {{"ep": 1, "synopsis": "本集梗概", "hook": "钩子", "suspense": "悬念", "sceneIds": ["S01"], "characterIds": ["C01"], "propIds": ["P01"], "crowdPlan": "人群安排", "warnings": []}}
   ]
 }}
 
@@ -358,7 +378,9 @@ def _generate_outline_agnes(novel_text, cfg, outline_file, spec=None):
     # 重试：LLM 偶尔会返回截断或格式异常的响应，重试通常能拿到完整 JSON
     for attempt in range(3):
         try:
-            content = _llm_chat(prompt, cfg, spec, max_tokens=8192)
+            # 10 集大纲固定 8192 必断在 beats（episodes 在 JSON 末位，轮不到）→ 按集数放大。
+            content = _llm_chat(prompt, cfg, spec,
+                                max_tokens=_outline_token_budget(episodes_n))
             if not isinstance(content, str):
                 content = str(content or "")
             outline = _repair_json(content)
