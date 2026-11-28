@@ -2765,6 +2765,65 @@ def _dump_fill_fail(art_file, item_id, attempt, content, why=""):
         return ""
 
 
+# ── ④美术填充：题材分流的风格约束 + 占位资产识别 ──────────────────────────
+# 2026-11-28 run-1795759960-e4fe72ca：都市悬疑的 S03 街边咖啡馆 / S05 嘉誉会客会议室
+# 美术填充两次都失败（art/fill-fail-S03/S05-attempt*.txt 里模型直接写「要求自相矛盾：
+# 都市现实题材却禁止现代建筑、必须用飞檐斗拱」），④a′ fix-gates 于是塞进
+# 「Anchor 1/2/3」占位锚点 + 通用英文提示词；⑥站位按 anchors 认图只认出 3 件，
+# items-read 门（4–20 件）必挂。两处都要治：提示词按题材分流，占位资产可重试。
+_ART_SUMMARY_PLACEHOLDER = "（自动补登，待美术细化）"
+_ART_PLACEHOLDER_ANCHOR_RE = re.compile(r"^Anchor\s*\d+$", re.I)
+# novel-art.mjs fix-gates 的通用英文兜底提示词（不是模型写的场景设定）
+_ART_FALLBACK_PROMPT_RE = re.compile(
+    r"Chinese period drama environment design, architecture, interior set dressing "
+    r"and materials consistent across views")
+_PERIOD_GENRE_RE = re.compile(r"仙侠|古装|古风|武侠|修真|玄幻|古代|古言")
+
+
+def _is_period_art(bible):
+    """是否古装/仙侠题材。bible 自带 is_ancient_cn；老数据没有就从题材名兜底。"""
+    if not isinstance(bible, dict):
+        return False
+    if "is_ancient_cn" in bible:
+        return bool(bible.get("is_ancient_cn"))
+    text = " ".join(str(bible.get(k) or "") for k in ("genre", "era", "noun_hint"))
+    return bool(_PERIOD_GENRE_RE.search(text))
+
+
+def _art_scene_is_placeholder(sc):
+    """美术 fix-gates 塞的占位/半截资产：summary 占位、Anchor 1/2/3、通用兜底提示词。
+
+    第三种形态是 LLM 先写出 summary/anchors 但 prompt 被 max_tokens 截断（S05 实测），
+    只靠前两种会把它当「已填好」，下一轮 refill 直接跳过，永久留下通用提示词。
+    """
+    if not isinstance(sc, dict):
+        return False
+    if str(sc.get("summary") or "").strip() == _ART_SUMMARY_PLACEHOLDER:
+        return True
+    if _ART_FALLBACK_PROMPT_RE.search(str((sc.get("image") or {}).get("prompt") or "")):
+        return True
+    anchors = sc.get("anchors") or []
+    if not isinstance(anchors, list) or not anchors:
+        return False
+    names = []
+    for a in anchors:
+        names.append(str((a.get("name") if isinstance(a, dict) else a) or "").strip())
+    return all(_ART_PLACEHOLDER_ANCHOR_RE.match(n) for n in names)
+
+
+def _art_style_rules(bible):
+    """返回 (negativePrompt 模板, 硬性风格要求)。古装沿用旧口径，都市现实反着来。"""
+    if _is_period_art(bible):
+        return ("modern buildings, power lines, cars, glass curtain wall, plastic, neon sign, "
+                "air conditioner, signage, text, watermark, people, human, human figure, crowd, character",
+                "- prompt 绝不能出现现代/西式建筑元素（玻璃幕墙、电线杆、空调外机、路灯、汽车、\n"
+                "  霓虹灯、塑料、现代家具）；建筑形制用中式古建语汇（飞檐、斗拱、青瓦、木构、石阶、丹陛、回廊）")
+    return ("text, watermark, logo, signage, people, human, human figure, crowd, person, character",
+            "- prompt 必须是当代现实语汇：按场景写现代室内陈设、办公家具、城市街景、玻璃隔断等；\n"
+            "  绝不能写飞檐、斗拱、青瓦、丹陛、回廊等古建语汇（那是仙侠题材专用，与本题材冲突）；\n"
+            "  negativePrompt 里不要禁 modern buildings / power lines / cars 等现代元素")
+
+
 def _fill_art_scenes(art_file, outline_file, bible, cfg, spec, steps, notify=None, should_stop=None):
     """④美术 的 LLM 填充步：把 art.json 里空着的场景 summary/lighting/image.prompt 补全。
 
@@ -2789,12 +2848,16 @@ def _fill_art_scenes(art_file, outline_file, bible, cfg, spec, steps, notify=Non
         if should_stop and should_stop():
             raise _PipelineCancelled("用户取消（④美术设定 LLM 填充中断）")
         img = sc.setdefault("image", {})
-        if (img.get("prompt") or "").strip():
+        # 占位资产也要重填：fix-gates 会在 LLM 失败后塞「Anchor 1/2/3」+通用英文提示词，
+        # 旧判断只看 prompt 非空 → ④a′ refill 把它们当已填好跳过，占位永久留在 art.json，
+        # ⑥站位按 anchors 认图只认出 3 件、items-read 门必挂。
+        if (img.get("prompt") or "").strip() and not _art_scene_is_placeholder(sc):
             continue
         _eps = (sc.get("usage") or {}).get("episodes") or []
         _beats = (sc.get("usage") or {}).get("beats") or []
         _ctx = "；".join(f"第{e}集：{(eps_meta.get(e) or {}).get('synopsis', '')[:40]}"
                         for e in _eps[:4] if eps_meta.get(e))
+        _neg_style, _hard_style = _art_style_rules(bible)
         prompt = f"""你是短剧美术指导。请为下面这个场景写美术设定，用于 AI 出图，作为全剧背景基准。
 
 场景：{sc.get('name')}（{sc.get('id')}）
@@ -2806,11 +2869,11 @@ def _fill_art_scenes(art_file, outline_file, bible, cfg, spec, steps, notify=Non
 输出严格 JSON（不要 Markdown 围栏、不要解释）：
 {{
   "summary": "一句话场景描述，中文，40 字内",
-  "anchors": ["画面里必须固定出现的元素，3-5 条，中文"],
+  "anchors": ["画面里必须固定出现的元素，4-5 条，中文"],
   "lighting": [{{"state": "光位/时段，中文短标签", "prompt": "纯英文：光位、色温、氛围、阴影，不得含中日韩字符"}}],
   "image": {{
     "prompt": "纯英文出图提示词：建筑形制、材质、陈设、光线、氛围、景别；必须符合上面的世界观设定锚",
-    "negativePrompt": "英文反向词：modern buildings, power lines, cars, glass curtain wall, plastic, neon sign, air conditioner, signage, text, watermark, people, human, human figure, crowd, character",
+    "negativePrompt": "英文反向词：{_neg_style}",
     "sheet": "纯英文设定图版面指令：16:9 主视角大图 + 右侧/底部 L 形细节边框；必须含 THE SPACE MUST BE IDENTICAL ACROSS ALL PANELS 与 Absolutely no people anywhere"
   }}
 }}
@@ -2818,14 +2881,16 @@ def _fill_art_scenes(art_file, outline_file, bible, cfg, spec, steps, notify=Non
 硬性要求：
 - prompt / negativePrompt / sheet / lighting[].prompt 必须是**纯英文，零中日韩字符**（中文只准出现在 summary / anchors / lighting[].state）
 - negativePrompt 必须含 people / human / crowd 等禁人词，否则参考图里会出现人，下游关键帧会把人当成固定锚点
-- prompt 绝不能出现现代/西式建筑元素（玻璃幕墙、电线杆、空调外机、路灯、汽车、
-  霓虹灯、塑料、现代家具）；建筑形制用中式古建语汇（飞檐、斗拱、青瓦、木构、石阶、丹陛、回廊）
+{_hard_style}
+- anchors 必须是 4-5 条（站位认图门要 4-20 件，3 件会被判没认出来）
 - 风格要与「{bible.get('genre')}」一致；只输出 JSON"""
         ok = False
         _hint = ""
         for attempt in range(2):
             try:
-                content = _llm_chat(prompt, cfg, spec, max_tokens=1200)
+                # 1200 实测会把 S05 的英文 prompt+sheet 截在半句（fill-fail-S05-attempt2），
+                # JSON 解析失败 → 一步退化成通用兜底。2400 按实际产出收紧，不是一味求大。
+                content = _llm_chat(prompt, cfg, spec, max_tokens=2400)
                 data = _repair_json(content)
                 if not isinstance(data, dict):
                     _hint = _dump_fill_fail(art_file, sc.get('id'), attempt + 1, content, "JSON 无法解析") or _hint
@@ -2879,9 +2944,12 @@ def _fill_art_scenes(art_file, outline_file, bible, cfg, spec, steps, notify=Non
         if should_stop and should_stop():
             raise _PipelineCancelled("用户取消（④美术设定 LLM 填充中断）")
         img = pr.setdefault("image", {})
-        if (img.get("prompt") or "").strip():
+        if (img.get("prompt") or "").strip() and not _art_scene_is_placeholder(pr):
             continue
         _pr_eps = (pr.get("usage") or {}).get("episodes") or []
+        # 现代道具（U 盘/手机/录音笔）本来就是现代材质；旧版一律禁 modern material，
+        # 与都市题材冲突（实测同一批道具多次填不出来）。
+        _pr_neg_extra = "modern material" if _is_period_art(bible) else "blurry, low resolution"
         _pr_ctx = "；".join(f"第{e}集：{(eps_meta.get(e) or {}).get('synopsis', '')[:40]}"
                            for e in _pr_eps[:4] if eps_meta.get(e))
         prompt = f"""你是短剧美术指导。请为下面这件叙事道具写美术设定，用于 AI 出图（道具参考图：纯白背景、无人物、无手持它的手）。
@@ -2901,7 +2969,7 @@ def _fill_art_scenes(art_file, outline_file, bible, cfg, spec, steps, notify=Non
   "states": [{{"state": "常态", "prompt": "纯英文出图提示词：材质、形制、尺寸、色泽、光泽，必须含 handheld scale（空格写法）、pure white background、无人无手"}}],
   "image": {{
     "prompt": "纯英文出图提示词：材质、形制、尺寸、色泽、光泽；必须含与 scale 对应的尺度短语（handheld scale / tabletop scale / furniture scale），**空格写法，不要连字符**；pure white background、无人、无手",
-    "negativePrompt": "英文反向词：person, human, hand, fingers, people, text, watermark, colored background, modern material",
+    "negativePrompt": "英文反向词：person, human, hand, fingers, people, text, watermark, colored background, {_pr_neg_extra}",
     "sheet": "纯英文设定图版面指令：16:9 主视角 + L 形细节边框；必须含 pure white background、对应的尺度短语（空格写法）、no people、no hands"
   }}
 }}
