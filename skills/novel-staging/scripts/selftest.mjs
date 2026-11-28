@@ -388,6 +388,35 @@ const ROUND = { name: '红木圆桌', alt: 'round table', plan: [0.3, 0.3, 0.7, 
   // [7] 没有 art 时不认图、不排位（安全退化）
   const r4 = autofillDefaults(seedDoc, { scenes: [] });
   ok(r4.filled === 0 && r4.recognized === 0, 'autofill 无 art 锚点时安全退化、不产出非法站位');
+
+  // [8] 美术填充失败时 fix-gates 塞的「Anchor 1/2/3」占位物品：重认图 + 摆位引用跟着走
+  //     （2026-11-28 run-1795759960-e4fe72ca 的 S03/S05 实测，items-read 门因此挂）
+  const ph = JSON.parse(JSON.stringify(seedDoc));
+  ph.locations[0].items = ['Anchor 1', 'Anchor 2', 'Anchor 3'].map((n, i) => ({
+    name: n, plan: [0.05 + i * 0.23, 0.05, 0.23 + i * 0.23, 0.18], on: i % 3 !== 0, round: false,
+  }));
+  const oldItems = ph.locations[0].items;
+  ph.scenes[0].places.forEach((p, i) => {
+    p.present = true; p.item = oldItems[i].name; p.side = oldItems[i].on ? 'on' : 'west';
+    p.along = 0.1; p.posture = 'stand'; p.facing = 'north';
+  });
+  const r5 = autofillDefaults(ph, art);
+  ok(r5.recognized === 1, '占位物品被视为「没认图」，重新从 art 锚点认');
+  eq(r5.doc.locations[0].items.map((i) => i.name), ['木栈桥', '系缆石桩', '旧木船', '芦苇丛'],
+    '占位物品被真锚点顶替，件数回到 4');
+  eq(r5.doc.scenes[0].places.map((p) => p.item), ['木栈桥', '系缆石桩', '旧木船'],
+    '摆位里的 Anchor 引用按原下标改指真物品（不是被清空）');
+  ok(validateStaging(r5.doc, { art }).length === 0, '占位修复后 8 门全绿');
+  const r6 = autofillDefaults(r5.doc, art);
+  ok(r6.recognized === 0 && r6.filled === 0, '占位修复后再次 autofill 幂等');
+
+  // [9] 同一地点被多场复用：只有第一场触发重建，但每一场的 Anchor 引用都要改指
+  const ph2 = JSON.parse(JSON.stringify(ph));
+  ph2.scenes.push(JSON.parse(JSON.stringify(ph2.scenes[0])));
+  const r7 = autofillDefaults(ph2, art);
+  eq(r7.recognized, 1, '同地点多场只重建一次认图结果');
+  ok(r7.doc.scenes.every((s) => s.places.every((p) => !String(p.item).startsWith('Anchor'))),
+    '所有复用该地点的场次，摆位引用都跟着改指真物品');
 }
 
 console.log(`✓ ${passed} 项自测全部通过`);

@@ -434,20 +434,30 @@ export function seedFromScript(script, { art = null, outline = null, eps = null 
  */
 const AUTO_MIN_APART = 0.12; // 与质量门 MIN_APART 一致
 
-/** 地点还没认图时用 art anchors 造 items；已有 items 则原样保留。 */
+/** fix-gates 在美术填充失败时塞的占位锚点/占位物品（不是真的认图结果）。 */
+const PLACEHOLDER_ITEM_RE = /^Anchor\s*\d+$/i;
+const isPlaceholderItems = (items) => Array.isArray(items) && items.length > 0
+  && items.every((i) => PLACEHOLDER_ITEM_RE.test(String(i?.name ?? '').trim()));
+
+/** 地点还没认图（或只有占位物品）时用 art anchors 造 items；已有真实 items 则原样保留。 */
 function autofillItems(loc, art) {
   const items = Array.isArray(loc?.items) ? loc.items : [];
-  if (items.length) return { items, changed: false };
+  const isPlaceholder = isPlaceholderItems(items);
+  if (items.length && !isPlaceholder) return { items, changed: false, remap: null };
   const sc = (art?.scenes ?? []).find((s) => s.id === loc?.sceneId);
   const anchors = (sc?.anchors ?? []).map((a) => (typeof a === 'string' ? a : a?.name)).filter(Boolean);
-  if (!anchors.length) return { items: [], changed: false };
+  if (!anchors.length) return { items, changed: false, remap: null };
   // plan 框确定性铺开：每件在 4×5 网格里占一格，右>左、下>上，满足 isBox。
   const built = anchors.map((name, i) => {
     const col = i % 4, row = Math.floor(i / 4) % 5;
     const x = 0.05 + col * 0.23, y = 0.05 + row * 0.18;
     return { name, plan: [x, y, x + 0.18, y + 0.13], on: i % 3 !== 0, round: false };
   });
-  return { items: built, changed: true };
+  // 占位物品被真锚点顶替后，按原下标把摆位里的 item 引用改过去（否则 place-valid 全挂）。
+  const remap = isPlaceholder
+    ? new Map(items.map((it, i) => [String(it?.name ?? '').trim(), built[i]?.name]).filter(([a, b]) => a && b))
+    : null;
+  return { items: built, changed: isPlaceholder || !items.length, remap };
 }
 
 /** 给一个 location 文案：默认朝向——面朝物品所在方位；on 朝房间中心。 */
@@ -462,6 +472,9 @@ export function autofillDefaults(doc, art) {
   const out = JSON.parse(JSON.stringify(doc ?? {}));
   const locations = Array.isArray(out.locations) ? out.locations : [];
   const byId = new Map(locations.map((l) => [l.sceneId, l]));
+  // 同一地点会被多场复用：占位物品只在第一场重建，但每一场的摆位都引用旧名字，
+  // 重映射要按 sceneId 记住，后面几场才能一起改指真物品。
+  const remaps = new Map();
   let recognized = 0, filled = 0;
 
   const sideCounts = new Map(); // `${sceneIdx}:${item}:${side}` -> 已用于 along 的人数
@@ -470,6 +483,14 @@ export function autofillDefaults(doc, art) {
     if (!loc) continue;
     const rec = autofillItems(loc, art);
     if (rec.changed) { loc.items = rec.items; loc.readFrom = loc.readFrom || 'prompt'; recognized++; }
+    if (rec.remap?.size) remaps.set(s.sceneId, rec.remap);
+    const remap = remaps.get(s.sceneId);
+    if (remap?.size) {
+      for (const p of s.places ?? []) {
+        const to = remap.get(String(p?.item ?? '').trim());
+        if (to) p.item = to;
+      }
+    }
     const items = rec.items;
     if (!items.length) continue;
     const used = new Map(); // item -> 已分到的人数（用于轮换 side/along）
