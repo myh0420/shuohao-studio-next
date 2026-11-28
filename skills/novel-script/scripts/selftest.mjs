@@ -235,6 +235,56 @@ eq(gateReport(FIXTURE).length, 12, '十二道门');
   doc.episodes[0].scenes[0].flow.push({ action: '岸上挑灯的更夫提灯从堤上走过。' });
   ok(gate(doc, 'flow-cast').ok, '没有 outline／cast 时本门跳过');
 }
+// flow-cast — 媒体语境里的名字不算串味（手机／屏幕／通话／视频／录音／回放时间码）
+{
+  // 真实事故：整本 6 处报警全是「人只出现在手机屏幕/视频/录音里」，不是真串味
+  const cases = [
+    ['他一把按住手机，屏幕亮着“陆行远”两个字，白光打在脸上。', '屏幕亮着名字'],
+    ['电话接通，陆行远的声音从听筒传出，背景有些嘈杂。', '通话里的声音'],
+    ['老周点开苏晓发来的视频，画面里陆行远抬起左手。', '视频画面里'],
+    ['录音里陆行远的声音发颤。', '录音'],
+    ['时间码跳到19:41，陆行远的身影从侧门内走出来。', '回放的时间码'],
+  ];
+  for (const [action, label] of cases) {
+    const doc = clone(FIXTURE);
+    doc.episodes[0].scenes[0].flow.push({ action });
+    ok(gate(doc, 'flow-cast', CTX).ok, `媒体语境不误报：${label}`);
+  }
+}
+// flow-cast — 媒体白名单只放「在载体里」，物理在场／离得远照样拦
+{
+  const doc = clone(FIXTURE);
+  doc.episodes[0].scenes[0].flow.push({ action: '陆行远站在堤上，手里的灯笼晃了晃。' });
+  ok(!gate(doc, 'flow-cast', CTX).ok, '纯物理在场的外来名照样拦');
+
+  const far = clone(FIXTURE);
+  far.episodes[0].scenes[0].flow.push({ action: '他把手机塞回口袋，转身看见陆行远正蹲在船头擦刀，刀身上全是水。' });
+  ok(!gate(far, 'flow-cast', CTX).ok, '媒体词离命中点超过 6 字不放行');
+
+  const lens = clone(FIXTURE);
+  lens.episodes[0].scenes[0].flow.push({ action: '镜头拉远，陆行远站在空荡荡的堤口。' });
+  ok(!gate(lens, 'flow-cast', CTX).ok, '「镜头」不算媒体载体（那是画框里在场的人）');
+
+  const ownPhone = clone(FIXTURE);
+  ownPhone.episodes[0].scenes[0].flow.push({ action: '陆行远的手机在桌上震动，屏幕亮起来。' });
+  ok(!gate(ownPhone, 'flow-cast', CTX).ok, '「某人的手机」是物件在现场，不算媒体豁免');
+}
+// flow-cast — 粘连优先于媒体豁免（两个名字焊在一起一律算问题）
+{
+  const doc = clone(FIXTURE);
+  doc.episodes[0].scenes[0].flow.push({ action: '手机里陆行远岸上挑灯的更夫挤在同一个画面。' });
+  ok(!gate(doc, 'flow-cast', CTX).ok, '粘连时不被媒体语境放过');
+}
+// fix-flow-cast — 媒体语境的一拍不许动（否则会把手机里的名字改成在场的人）
+{
+  const doc = clone(FIXTURE);
+  doc.episodes[0].scenes[0].flow.push({ action: '他一把按住手机，屏幕亮着“陆行远”两个字。' });
+  const before = doc.episodes[0].scenes[0].flow.at(-1).action;
+  const { fixed, unresolved } = fixFlowCast(doc, CTX);
+  ok(fixed.length === 0, '媒体语境不算串味，不给修复动作');
+  ok(!unresolved.some((u) => u.includes('陆行远')), '也不上报未修');
+  eq(doc.episodes[0].scenes[0].flow.at(-1).action, before, '文本原样保留');
+}
 // fix-flow-cast — 粘连可确定性修掉，判不出该是谁的如实上报
 {
   const doc = clone(FIXTURE);
@@ -246,6 +296,32 @@ eq(gateReport(FIXTURE).length, 12, '十二道门');
   const gluedBeat = doc.episodes[0].scenes[0].flow.find((b) => String(b.action ?? '').includes('大步走下石阶'));
   ok(!String(gluedBeat.action).includes('更夫'), '外来名已从那一拍消失');
   ok(unresolved.some((u) => u.includes('更夫')), '判不出该是谁的交回 LLM');
+}
+// fix-flow-cast — 本集角色漏登记进本场：补登记而非乱改字（真实事故 EP6 S01 赵凯）
+// 大纲 EP1 的 characterIds 含 C02（陆行远），但 scene#0 的 cast 只有 C01/C03/C04；
+// 动作里写出陆行远（物理在场、非粘连）→ 正确修法是把他补进本场 characters，一个字不改。
+{
+  const doc = clone(FIXTURE);
+  doc.episodes[0].scenes[0].flow.push({ action: '走廊尽头陆行远迎面走来，两人擦肩而过。' });
+  const before = doc.episodes[0].scenes[0].flow.at(-1).action;
+  const castBefore = doc.episodes[0].scenes[0].characters.slice();
+  const { fixed, unresolved } = fixFlowCast(doc, CTX);
+  ok(fixed.length === 1 && fixed[0].edits.includes('补登记') && fixed[0].edits.includes('C02'),
+    '走「补登记 C02」这条新路径，不碰动作文本');
+  ok(doc.episodes[0].scenes[0].flow.at(-1).action === before, '动作一字未改（没把陆行远替换成陆行远之外的本场名）');
+  ok(doc.episodes[0].scenes[0].characters.includes('C02'), 'C02 已补进本场人物');
+  eq(doc.episodes[0].scenes[0].characters.length, castBefore.length + 1, '只补进这一个漏登记的角色');
+  ok(gate(doc, 'flow-cast', CTX).ok, '补登记后本门转绿');
+  ok(unresolved.length === 0, '本集角色不误报未修');
+}
+// fix-flow-cast — 补登记只认「本集 characterIds 里的角色」，别集角色照样交回 LLM
+// 大纲 EP1 characterIds 不含 C05（更夫），把更夫写进 EP1 某场 → 不该补登记。
+{
+  const doc = clone(FIXTURE);
+  doc.episodes[0].scenes[0].flow.push({ action: '岸上挑灯的更夫提灯走下石阶。' });
+  const { fixed, unresolved } = fixFlowCast(doc, CTX);
+  ok(!doc.episodes[0].scenes[0].characters.includes('C05'), '别集角色 C05 没有被补进本场');
+  ok(unresolved.some((u) => u.includes('更夫')), '别集角色照旧交回 LLM 定夺');
 }
 // hook-cliff
 {

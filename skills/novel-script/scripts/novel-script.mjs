@@ -678,6 +678,26 @@ const charNameIndex = (ctx) => {
   return idx;
 };
 
+/**
+ * 本集登记过的角色 id 集合（来自 outline.episodes[].characterIds）。
+ * 用途：区分「本集角色只是漏登记进这场」vs「真·别的集角色串味进来」。
+ * 只有能**确认**某 id 属于本集时才放行「补登记」；拿不到本集名单就返回空集，
+ * 走原来的替换/交回 LLM 路径，绝不瞎补。
+ */
+const episodeCharSet = (ctx, epNo) => {
+  const eps = ctx?.outline?.episodes ?? [];
+  const out = new Set();
+  for (const e of eps) {
+    if (e && (Number(e.ep) === epNo || Number(e.episode) === epNo)) {
+      for (const id of e.characterIds ?? []) {
+        if (typeof id === 'string' && id.trim()) out.add(id.trim());
+      }
+      break;
+    }
+  }
+  return out;
+};
+
 /* ------------------------------------------------------------------ */
 /* flow-cast — 动作文本里的角色名必须属于本场人物                        */
 /* ------------------------------------------------------------------ */
@@ -702,6 +722,47 @@ const NAME_FALSE_FRIENDS = [
 
 /** 主语句位：拍首，或紧跟在标点/空白之后。 */
 const SUBJECT_BREAK = /[，。；：、！？…—\s「」『』（）()《》〈〉"'“”‘’]/;
+
+/**
+ * 媒体语境词：名字出现在手机/视频/录音等媒体载体里（屏幕亮着「赵凯」、
+ * 视频通话里的陈敬山、录音里林玥的声音）——人没物理在场，只是出现在
+ * 影像/文字/声音里，不算角色串味。命中点前后 6 字符窗口内出现这些词即豁免。
+ * 窗口取 6 字：实测「屏幕亮着"赵凯"两个字」的「屏幕」离命中点 5 字、「视频里」3 字、
+ * 「手机」1~2 字，6 字够宽而不至于把同拍不相干的词误算进来。
+ * 注意：这是**放行**方向（漏词顶多把真串味放过，不会把媒体里的名字误拦），
+ * 与 NAME_FALSE_FRIENDS 同为白名单。
+ * 刻意不收「镜头」：它后面跟的名字往往就是画框里**物理在场**的人
+ * （「镜头拉远，赵凯站在门口」），收进来会把真串味全放掉。
+ * 「画面」只按 ±6 窗口放行（「画面里陈敬山」「画面放大到陈敬山」都是素材/回放），
+ * 不做整拍豁免，避免「画面切黑，某人在场」被整拍放过。
+ */
+const MEDIA_CONTEXT_WORDS = [
+  '手机', '屏幕', '来电', '通话', '视频', '录音', '语音', '听筒', '免提',
+  '画面', '照片', '截图', '短信', '微信', '邮件', '影像', '闪回',
+  '监控', '录像', '回放', '直播', '电话',
+];
+
+/**
+ * 整拍级媒体标记：出现即说明这一整拍是素材/回放画面（时间码只在放录像时出现），
+ * 名字离它多远都算在画面里。只收「时间码」这种自身就蕴含播放语义的词——
+ * 「视频」「监控」不收（「陆沉点开视频，赵凯的手机在桌上震动」里赵凯是真在场）。
+ */
+const MEDIA_WHOLE_BEAT_WORDS = ['时间码'];
+
+/**
+ * 名字后面直接跟「的+设备」= 这台设备就在现场（「赵凯的手机在桌上震动」），
+ * 说的是物件不是媒体里的人，不享受媒体豁免。用来挡「手机」这类词被滥用。
+ */
+const MEDIA_DEVICE_POSSESS = /^的(手机|电话|号码|微信|邮箱|短信|语音|录像|录音|照片|视频|朋友圈)/;
+
+const inMediaContext = (text, start, name) => {
+  if (MEDIA_DEVICE_POSSESS.test(text.slice(start + name.length))) return false;
+  if (MEDIA_WHOLE_BEAT_WORDS.some((w) => text.includes(w))) return true;
+  const from = Math.max(0, start - 6);
+  const to = Math.min(text.length, start + name.length + 6);
+  const win = text.slice(from, to);
+  return MEDIA_CONTEXT_WORDS.some((w) => win.includes(w));
+};
 
 /**
  * 在 action 文本里扫出登记角色名（最长匹配优先，避免「执法长老」被切成「长老」）。
@@ -747,6 +808,8 @@ const isForeignName = (text, m, cast, matches, idx) => {
   const nextGlued = idx < matches.length - 1 && matches[idx + 1].start === m.end;
   if (prevGlued || nextGlued) return true;                 // 两个名字焊在一起，一律算问题
   if (insideFalseFriend(text, m.start, m.name)) return false;
+  // 媒体载体里的名字：人没物理在场，只是出现在屏幕/通话/录音/照片里，不算串味
+  if (inMediaContext(text, m.start, m.name)) return false;
   if (m.name.length >= 3) return true;                     // 三字以上基本不可能是普通词
   return m.start === 0 || SUBJECT_BREAK.test(text[m.start - 1] ?? '');  // 两字名只认主语句位
 };
@@ -1171,6 +1234,60 @@ export function fixFlowCast(doc, ctx = {}) {
     for (const sc of ep?.scenes ?? []) {
       const cast = new Set(sc?.characters ?? []);
       if (cast.size === 0) continue;
+
+      // ── 第一步：把「本集角色但漏登记进这场」的外来名补进本场 characters（零改字）──
+      // 根因（实测 EP6 S01 赵凯）：大纲这一集 characterIds 里有 C04、crowdPlan 也写明
+      // 「赵凯在走廊点头带过」，剧本照此把赵凯写进了动作，却漏把他登记进本场。
+      // 这种外来名**不该替换/删除**（改成「陆沉迎面走来」是自指怪句），正确修法是补登记。
+      // 只补能**确认**属于本集的 id（在本集 characterIds 里）；别集角色不进，留给替换/交 LLM。
+      const epChars = episodeCharSet(ctx, ep.ep);
+      if (epChars.size > 0) {
+        const sceneFlows = sc.flow ?? [];
+        const missing = new Set();
+        for (const beat of sceneFlows) {
+          if (typeof beat?.action !== 'string') continue;
+          const text = beat.action;
+          const hits = scanNames(text, nameIdx);
+          for (let hi = 0; hi < hits.length; hi++) {
+            const m = hits[hi];
+            if (!m.id) continue;
+            if (!isForeignName(text, m, cast, hits, hi)) continue;
+            // 粘连的名字（前后零间隔又焊着另一个名字）走不了「补登记」——那是
+            // 两个角色被写成一个人的问题，交给逐拍的 drop/replace 处理，这里跳过。
+            const prevGlued = hi > 0 && hits[hi - 1].end === m.start;
+            const nextGlued = hi < hits.length - 1 && hits[hi + 1].start === m.end;
+            if (prevGlued || nextGlued) continue;
+            if (epChars.has(m.id)) missing.add(m.id);
+          }
+        }
+        const toRegister = [...missing];
+        if (toRegister.length > 0 && Array.isArray(sc.characters)) {
+          const repBefore = gateReport(doc, ctx);
+          const flowBefore = (repBefore.find((g) => g.id === 'flow-cast')?.detail ?? '')
+            .split('；').filter((s) => s.trim()).length;
+          const othersBefore = repBefore.filter((g) => g.id !== 'flow-cast')
+            .map((g) => `${g.id}:${g.ok}`).join('|');
+          const orig = sc.characters.slice();
+          for (const id of toRegister) sc.characters.push(id);
+          const repAfter = gateReport(doc, ctx);
+          const flowAfter = (repAfter.find((g) => g.id === 'flow-cast')?.detail ?? '')
+            .split('；').filter((s) => s.trim()).length;
+          const othersAfter = repAfter.filter((g) => g.id !== 'flow-cast')
+            .map((g) => `${g.id}:${g.ok}`).join('|');
+          // 补登记只会让 flow-cast 违规变少、绝不引入新违规；别门不变才保留，否则回滚
+          if (othersAfter === othersBefore && flowAfter <= flowBefore) {
+            // beatIndex=null：补登记是「整场」层面的改动，不指向某一拍（别写成第 0 拍）
+            fixed.push({ ep: ep.ep, sceneId: sc.sceneId, beatIndex: null,
+                         edits: toRegister.map((id) => `补登记本场人物 ${id}`).join('、'),
+                         after: `本场人物 → ${sc.characters.join('/')}` });
+            // 让后续逐拍替换逻辑也把这些角色当「本场人物」
+            for (const id of toRegister) cast.add(id);
+          } else {
+            sc.characters = orig;   // 补登记让别门退化或本门没变少 → 回滚，交回 LLM
+          }
+        }
+      }
+
       for (const [bi, beat] of (sc?.flow ?? []).entries()) {
         if (typeof beat?.action !== 'string') continue;
         const plan = planBeat(beat.action, cast);
@@ -2132,7 +2249,7 @@ function main(argv) {
     const { fixed, unresolved } = fixFlowCast(doc, loadCtx(rest, path));
     const bits = [];
     if (fixed.length) {
-      bits.push(`修正 ${fixed.length} 拍角色串味：${fixed.map((f) => `第${f.ep}集${f.sceneId}第${f.beatIndex}拍 ${f.edits}`).join('、')}`);
+      bits.push(`修正 ${fixed.length} 处角色串味：${fixed.map((f) => `第${f.ep}集${f.sceneId}${f.beatIndex ? `第${f.beatIndex}拍` : '整场'} ${f.edits}`).join('、')}`);
     }
     if (unresolved.length) bits.push(`未自动修复：${unresolved.join('；')}`);
     const write = rest.includes('--write');
