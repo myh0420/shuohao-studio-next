@@ -368,6 +368,7 @@ def _generate_outline_agnes(novel_text, cfg, outline_file, spec=None):
 - **scenes 里定义的每个场景，必须至少被一集的 sceneIds 引用一次；不要列出没有任何一集会用到的场景。** 场景若只以视频/照片/回忆等非实拍方式出现，就不要把它列进 scenes（那不是需要出图的实景）
 - **scenes 的 primary 表示「跨集反复使用的主场景」，只出现 1 次的一次性场景必须填 primary=false 并给 reusePlan（复用哪个现有环境改时段/天气得出）；主场景总数上限随集数走，以 validate 报的数为准。** 别把一次性场景也标成 primary=true，那会让主场景数超标、并使该场景被当成独立环境资产出图
 - **characterIds ≥ 3 的集必须写 crowdPlan（同框拆解方案：机位怎么分、谁用背影/过肩带过），不能空着。** 校验按人数判是代理指标；若这一集三人实际不同框（分处不同场次），把事实写成方案即可（如「三人分处两场，无同框，分场拍」），不要空、也不要为凑人数编剧情
+- **crowdPlan 里写到的每个地点，必须同时出现在这一集的 sceneIds 里（每处地点用各自的 sceneId）；一集里写了几处地点，sceneIds 就至少列几个。** 写戏时「在某处被带走」「在走廊交接」这类分场，如果那个地点没进 sceneIds，剧本就只能把它硬塞进别的场景，人物会被画到不属于他的置景里（实测事故：在大纲里该在「嘉誉办公室」被带走的角色，被写进了「档案科」那一场）。若某地点还没在 scenes 里定义，先补一条 scene 定义再引用。
 - props 列出本剧关键叙事道具（≤8 件），每件含 id(P01)、name、function（戏剧功能，必填）、beatIds（关联节拍）、firstEp（首现集）；episodes 里的 propIds 必须引用这里定义的 id
 - episodes 每集的 warnings 必须按该集梗概/钩子/悬念里实际写到的生成难点填写：雨或雨夜标「雨戏」，人群/围观/众人/满堂/集市标「人群」，手部/指尖/十指标「手部特写」，吻/拥抱/牵手/扭打标「肢体接触」；没有就给空数组。宁可多报不可漏报，漏报会让质量门不通过
 - 严格输出 JSON，不要任何前缀后缀
@@ -468,6 +469,173 @@ def ensure_scene_action(flow):
         visual = f"{who}看着对方，继续说" if who else "众人相对而立，继续交谈"
     flow.insert(0, {"action": visual})
     return flow
+
+
+# ── 剧本节拍卫生：去重 / 拆场 ────────────────────────────────────────────
+# 这两件事都是「模型不听话但可确定性收拾」的典型：提示词写了不许复述、单场别堆
+# 20 拍以上，模型照样整段抄。放在代码里做，零 LLM、零副作用。
+
+# 短台词不参与去重：同一场里「……」「嗯。」重复出现是沉默/应答的节奏，去掉会改戏。
+_BEAT_DEDUP_MIN_LINE = 8
+
+
+def _beat_key(beat, min_line_chars=_BEAT_DEDUP_MIN_LINE):
+    """一拍的去重指纹；返回 None = 这一拍不参与去重。
+
+    动作拍按原文认，台词拍按「说话人 + 台词」认且只认 ≥8 字的（短应答允许重复）。
+    delivery 不参与指纹：同一句台词换一条表演提示仍算复述（画面/台词都重复了）。
+    """
+    if not isinstance(beat, dict):
+        return None
+    act = beat.get("action")
+    if isinstance(act, str) and act.strip():
+        return ("a", act.strip())
+    line = beat.get("line")
+    if isinstance(line, str) and len(line.strip()) >= max(1, int(min_line_chars)):
+        return ("l", str(beat.get("speaker") or ""), line.strip())
+    return None
+
+
+def dedupe_scene_flow(flow, min_line_chars=_BEAT_DEDUP_MIN_LINE):
+    """把同一场里**完全重复**的拍只留第一处（相邻与隔几拍都算），返回新列表。
+
+    为什么：模型写长戏时会「复述」——同一条动作、同一句台词过几拍再抄一遍。
+    实测《门没锁》EP2 第 1 场 10 拍里 2 拍是前文原文复制；EP10 一整场 32 拍里
+    8 拍是复制。留着只会让估时虚高、画面重复。
+    刻意不动的：短台词（< 8 字，如「……」「嗯。」）允许重复；台词相同但说话人
+    不同不算重复（那是两个人各说一遍，可能是有意的）。
+    """
+    if not isinstance(flow, list) or not flow:
+        return flow
+    seen = set()
+    out = []
+    for b in flow:
+        k = _beat_key(b, min_line_chars)
+        if k is not None:
+            if k in seen:
+                continue
+            seen.add(k)
+        out.append(b)
+    return out
+
+
+def merge_new_beats(existing, incoming, min_line_chars=_BEAT_DEDUP_MIN_LINE):
+    """补拍合并前的过滤：丢掉与已有节拍重复、以及本批自己重复的拍。
+
+    返回 (kept, dropped)。补拍端是「复述式注水」的重灾区——模型为了让时长够，
+    会把原剧本的动作原文抄回来再加一句一个词的台词（实测「陆沉快步走到档案架前…
+    / 位置。」「…/ 盒。」）。这种拍必须丢掉：它不推进剧情，却把估时算够了。
+    """
+    seen = set()
+    for b in (existing or []):
+        k = _beat_key(b, min_line_chars)
+        if k is not None:
+            seen.add(k)
+    kept = []
+    dropped = 0
+    for b in (incoming or []):
+        k = _beat_key(b, min_line_chars)
+        if k is not None:
+            if k in seen:
+                dropped += 1
+                continue
+            seen.add(k)
+        kept.append(b)
+    return kept, dropped
+
+
+def _is_action_beat(beat):
+    return (isinstance(beat, dict) and isinstance(beat.get("action"), str)
+            and bool(beat["action"].strip()) and not beat.get("line"))
+
+
+def split_oversize_scenes(episode, max_beats=20):
+    """把单场拍数超过上限的场次就地拆成多个**同 sceneId** 的连续场次（原地改）。
+
+    为什么要拆：提示词已写「单场堆 20 拍以上不算合格」，模型仍会一口气写 30+ 拍
+    （实测 EP10 一场 32 拍，把大纲里的四处地点压进同一个置景）。一场 30 多拍在
+    分镜阶段就是 30 多个镜头挂同一个场景锚点，节奏与出图都糊。
+    只切 flow，场次字段（sceneId / lighting / characters / props）原样复制——
+    sceneId 不变，美术锚点、场景图、分镜对场景的引用全不受影响，等于把一场按
+    机位拆成几段。切点尽量落在动作拍上（每段开头是画面动作），每段保证有动作拍。
+    返回拆出来的场次数（0 = 没有场次需要拆）。
+    """
+    if not isinstance(episode, dict):
+        return 0
+    scenes = episode.get("scenes")
+    if not isinstance(scenes, list) or not scenes:
+        return 0
+    try:
+        cap = max(1, int(max_beats))
+    except (TypeError, ValueError):
+        cap = 20
+    out = []
+    splits = 0
+    for sc in scenes:
+        flow = sc.get("flow") if isinstance(sc, dict) else None
+        if not isinstance(flow, list) or len(flow) <= cap:
+            out.append(sc)
+            continue
+        n_parts = (len(flow) + cap - 1) // cap
+        action_starts = [i for i, b in enumerate(flow) if i > 0 and _is_action_beat(b)]
+        cuts = []
+        for k in range(1, n_parts):
+            target = (k * len(flow)) // n_parts
+            if action_starts:
+                cut = min(action_starts, key=lambda i: (abs(i - target), i))
+            else:
+                cut = target
+            if 0 < cut < len(flow):
+                cuts.append(cut)
+        cuts = sorted(set(cuts))
+        if not cuts:
+            out.append(sc)
+            continue
+        parts, start = [], 0
+        for c in cuts + [len(flow)]:
+            parts.append(flow[start:c])
+            start = c
+        # 每段都得有动作拍（否则 has-action 门会红）；纯台词的尾段并回上一段。
+        merged = []
+        for p in parts:
+            if merged and not any(_is_action_beat(b) for b in p):
+                merged[-1].extend(p)
+            else:
+                merged.append(list(p))
+        # 头段纯台词（切点全落在第一个动作拍之前）也一样处理：并进下一段，保住顺序。
+        while len(merged) > 1 and not any(_is_action_beat(b) for b in merged[0]):
+            merged[1] = merged[0] + merged[1]
+            merged.pop(0)
+        if len(merged) <= 1:
+            out.append(sc)
+            continue
+        for p in merged:
+            seg = dict(sc)
+            seg["flow"] = p
+            out.append(seg)
+        splits += len(merged) - 1
+    if splits:
+        episode["scenes"] = out
+    return splits
+
+
+def remap_hook_beat(episode, beat):
+    """拆场后把 hookBeat 认领跟着那一拍对象走到新位置（按身份找，不按序号猜）。
+
+    拆场会重排场号/拍号，认领必须跟着节拍本体走；找不到（那一拍被别的修复端删了）
+    就原样保留，交给 `_fix_script_gates` 的兜底逻辑改回 [1, 1]。
+    """
+    if beat is None or not isinstance(episode, dict):
+        return (episode or {}).get("hookBeat")
+    for si, sc in enumerate(episode.get("scenes") or []):
+        fl = sc.get("flow") if isinstance(sc, dict) else None
+        if not isinstance(fl, list):
+            continue
+        for bi, b in enumerate(fl):
+            if b is beat:
+                episode["hookBeat"] = [si + 1, bi + 1]
+                return episode["hookBeat"]
+    return episode.get("hookBeat")
 
 
 def _generate_script_agnes(outline_file, script_file, cfg, spec, should_stop=None):
@@ -635,9 +803,14 @@ def _generate_script_agnes(outline_file, script_file, cfg, spec, should_stop=Non
     过不了时长门）。动作拍总数上限 {_max_beats} 拍；台词总字数上限 =（{_hi} − 动作拍数 × 2.5）× 4.5。
 3c. 本集至少 3 个 scene（同一场景内的连续戏可拆成 2-3 个机位场次），**每场至少 1 个动作拍**；
     拆出的多场全部写同一个 sceneId，不要用 A/B/C 之类后缀去区分场次。
-    单场一次性堆 20 拍以上不算合格。全集节拍（动作 + 台词）合计不少于 {_min_beats} 拍。
+    单场一次性堆 20 拍以上不算合格（超过 20 拍的场会被系统拆开，你的分场意图就丢了）。
+    全集节拍（动作 + 台词）合计不少于 {_min_beats} 拍。
+    **一场只写一个地点、一个时间**：换地点（办公室→走廊→会议室）或时间跳跃，必须另起一场。
+    把两处地点的戏塞进同一个 scene 的 flow，等于让同一张场景图去画两个地方——人物会
+    跑到不属于他的场地里（实测事故：本集该在「嘉誉办公室」被带走的角色，被写进「档案科」的场次）。
 3d. 若大纲只给了 1 个 sceneId，就重复用这个 sceneId 写满预算（拆成多个连续场次，全部用同一个 sceneId，严禁加 A/B/C 后缀），
-    不要因为"只有一个场景"就只写十几拍。
+    不要因为"只有一个场景"就只写十几拍。但**若本集梗概/crowdPlan 出现了大纲没给 sceneId 的地点，
+    那个地点不要写**——宁可只写给出的场景，也不要硬塞进别的场景里。
 3e. 输出前自检（必须按口径算一遍）：动作拍数 × 2.5 + 台词总字数 ÷ 4.5 = 本集秒数。
     若 > {_hi}，先压台词（爽点、钩子、悬念不许删），再砍动作拍；若 < {_lo}，补动作拍。
     必须落在 {_lo}~{_hi} 之间，同时全集节拍（动作 + 台词）不少于 {_min_beats} 拍。
@@ -681,6 +854,22 @@ def _generate_script_agnes(outline_file, script_file, cfg, spec, should_stop=Non
         scenes = [s for s in (ep_obj.get("scenes") or []) if isinstance(s, dict) and s.get("sceneId")]
         if not scenes:
             return None
+        # 动 flow 之前先把 hookBeat 认领的那一拍对象记下来：整场去重会让后面的拍
+        # 前移，按序号认领会认到别人身上；按对象认领才不会错位（模型也可能把
+        # hookBeat 写成 ["S03", 2]，这里一并解析）。
+        _raw_hb = ep_obj.get("hookBeat")
+        _raw_hb_beat = None
+        if isinstance(_raw_hb, list) and len(_raw_hb) == 2:
+            try:
+                if isinstance(_raw_hb[0], str):
+                    _hi = next((i for i, sc in enumerate(scenes)
+                                if str(sc.get("sceneId") or "").strip() == _raw_hb[0].strip()), None)
+                else:
+                    _hi = int(_raw_hb[0]) - 1
+                if _hi is not None and 0 <= _hi < len(scenes):
+                    _raw_hb_beat = (scenes[_hi].get("flow") or [])[int(_raw_hb[1]) - 1]
+            except Exception:
+                _raw_hb_beat = None
         clean_scenes = []
         for s in scenes:
             s = dict(s)
@@ -735,19 +924,12 @@ def _generate_script_agnes(outline_file, script_file, cfg, spec, should_stop=Non
                                          "delivery": _d.get("delivery")})
             if not flow:
                 continue
-            # ── 相邻完全重复的拍只留一个（2026-11-17 夜）──────────────
-            # 模型偶尔把同一拍连写两遍（实测《门没锁》第 3 集：
-            # 「屏幕特写：转账金额…」+「备注写的这几个字」连着出现两遍）。
-            # 完全相同的相邻拍留着只会让估时虚高、画面重复。
-            # 只删「与前一拍完全一致」的（JSON 序列化后相同），不改任何内容。
-            _dedup = []
-            for f in flow:
-                if _dedup:
-                    _prev = _dedup[-1]
-                    if (json.dumps(_prev, ensure_ascii=False, sort_keys=True)
-                            == json.dumps(f, ensure_ascii=False, sort_keys=True)):
-                        continue
-                _dedup.append(f)
+            # ── 完全重复的拍只留一个（2026-11-17 相邻去重 → 2026-11-28 扩到整场）──
+            # 模型偶尔把同一拍连写两遍（实测《门没锁》第 3 集：「屏幕特写：转账金额…」
+            # +「备注写的这几个字」连着出现两遍）；也会隔几拍再抄一遍（EP2/EP10 实测）。
+            # 完全相同的动作拍/长台词留着只会让估时虚高、画面重复。
+            # 只删指纹相同的（动作原文 / 说话人+≥8 字台词），不改任何内容。
+            _dedup = dedupe_scene_flow(flow)
             if len(_dedup) != len(flow):
                 flow = _dedup
             # 纯对白场补动作拍（has-action 门修复端，见 ensure_scene_action）
@@ -795,6 +977,20 @@ def _generate_script_agnes(outline_file, script_file, cfg, spec, should_stop=Non
         if not (isinstance(ep_obj.get("hookBeat"), list) and len(ep_obj["hookBeat"]) == 2
                 and all(isinstance(x, int) and x >= 1 for x in ep_obj["hookBeat"])):
             ep_obj["hookBeat"] = [1, 1]
+        # 整场去重可能删掉认领点前面的拍 → 按对象把认领拨回正确位置（找不到就不动）
+        remap_hook_beat(ep_obj, _raw_hb_beat)
+        # ── 拆场：单场超 20 拍 → 拆成多个同 sceneId 的连续场（2026-11-28）──
+        # 提示词要求过「单场堆 20 拍以上不算合格」，模型仍会一场写 30+ 拍（EP10 实测
+        # 32 拍）。放在 hookBeat 归一化之后做：拆完场号会变，认领必须跟着节拍走，
+        # 所以先记下 hookBeat 指向的那一拍对象，拆完再按对象反查新位置。
+        _hb_beat = None
+        try:
+            _hs, _hb_i = int(ep_obj["hookBeat"][0]) - 1, int(ep_obj["hookBeat"][1]) - 1
+            _hb_beat = ep_obj["scenes"][_hs]["flow"][_hb_i]
+        except Exception:
+            _hb_beat = None
+        if split_oversize_scenes(ep_obj) and _hb_beat is not None:
+            remap_hook_beat(ep_obj, _hb_beat)
         return ep_obj
 
     def _fallback_episode(eo, ep_no):
@@ -3602,6 +3798,14 @@ def _sync_scene_characters(script, outline_file=None, cast_file=None):
     角色名（如「玄衡叟居高临下」），这类名字没进 scene.characters 会触发
     flow-cast 门（动作文里的角色名必须属于本场人物）。用 outline/cast 的
     name→id 映射扫 action/line/delivery，把漏掉的 ID 补进场记，源头根治。
+
+    ⚠️ 名字扫描**只在显式传 outline_file/cast_file 时启用**，生产链路一律不传
+    （2026-11-28 实测）：它是裸子串匹配，没有句位判定、没有媒体语境豁免，还会扫
+    line/delivery（台词里提到的人不代表在场）。在 run-1795759960-e4fe72ca 上跑会
+    多补 13 个不在场角色（「报出林玥公寓地址」「你们问周成」「沈玉的口述笔录」…），
+    生图就会把这些人画进本不该出现的镜头。flow-cast 的权威判定与修复端是
+    `skills/novel-script/scripts/novel-script.mjs` 的 flow-cast / fix-flow-cast
+    （句位 + 媒体语境 + 粘连 + 本集 characterIds 四重判定），不要在这里双写。
     返回补齐的数量。"""
     # 构建 name→id 映射（outline 优先、cast 兜底）
     name_to_id = {}
@@ -3678,6 +3882,12 @@ def _fix_script_gates(script, outline_file=None, art_file=None):
     - 场景/光照/道具对账美术 → 剧本用到的光照状态补登进美术设定；未登记道具从场景引用移除
     返回修复说明列表。"""
     msgs = []
+    # 只做「说话人 → 本场人物」同步，**不传 outline_file**（2026-11-28 实测结论）：
+    # 传了会启用 _sync_scene_characters 里的名字子串扫描，而它没有句位/媒体语境判定，
+    # 会在 run-1795759960-e4fe72ca 上多补 13 个「只在台词里被提到、人不在场」的角色
+    # （林玥/苏晓/周成/沈玉…），把不存在的角色塞进本场人物 → 生图会把不在场的人画进镜头。
+    # 「本集角色漏登记进本场」这件事交给 skills/novel-script 的 fix-flow-cast（⑤剧本
+    # 步骤里已单独调用一次，含句位判定 + 媒体语境豁免 + 粘连判定），单一实现不双写。
     n = _sync_scene_characters(script)
     if n:
         msgs.append(f"补齐 {n} 处「说话人不在本场人物里」")
@@ -3685,6 +3895,23 @@ def _fix_script_gates(script, outline_file=None, art_file=None):
     n = _split_mixed_beats(script)
     if n:
         msgs.append(f"拆开 {n} 处「动作与台词同拍」")
+    # 单场超 20 拍 → 拆成多个同 sceneId 的连续场次（2026-11-28）。纯结构归一：
+    # 总拍数不变、估时零变化，所以放在任何阶段跑都安全；放在补动作拍之前，让新拆出
+    # 的每一段也能被 ensure_scene_action 照顾到。
+    _sp = 0
+    for _ep in (script.get("episodes") or []):
+        try:
+            _hs, _hbi = int(_ep["hookBeat"][0]) - 1, int(_ep["hookBeat"][1]) - 1
+            _hb_before = _ep["scenes"][_hs]["flow"][_hbi]
+        except Exception:
+            _hb_before = None
+        _n_split = split_oversize_scenes(_ep)
+        if _n_split:
+            _sp += _n_split
+            if _hb_before is not None:
+                remap_hook_beat(_ep, _hb_before)
+    if _sp:
+        msgs.append(f"把单场堆拍过多的 {_sp} 场拆成多机位场次")
     # 注意：「把人物对白用冒号夹进 action」这类**整集结构错误**不在这里修——
     # 说话人归属是语义问题，本地确定性拆分会安错人（见 _episode_structure_problem）。
     # 根治放在生成阶段：④ 每集生成后做结构体检，不合格直接带纠偏提示词重生成。
@@ -3972,6 +4199,7 @@ def _extend_script_agnes(script_file, problems, cfg, spec):
     # 本地合并：按 ep + sceneId 追加 flow，找不到场景就挂到该集最后一个场景
     eps = script.get("episodes") or []
     added = 0
+    dropped = 0          # 被判定为「复述已有节拍」而丢弃的补拍数（写进步骤日志便于追溯）
     # 补拍前记下每集各场的 flow 长度：合并后若某集补过头（est > 上限）要整集回滚。
     snap_len = {}
     # 每集已追加的拍数：模型给的拍数不受提示词上限约束（实测欠 2.7 秒被补 10 拍），
@@ -4012,6 +4240,14 @@ def _extend_script_agnes(script_file, problems, cfg, spec):
             tgt_scene["flow"] = []
         if ep_no not in snap_len:
             snap_len[ep_no] = {}
+        # 补拍端最爱「复述式注水」：把原剧本的动作原文抄回来，再配一句一个词的台词
+        # （EP2/EP10 实测「陆沉快步走到档案架前…／位置。」）。这种拍不推进剧情，
+        # 却把估时算够了 → 合并前按指纹丢掉与已有节拍重复的、以及本批自己重复的。
+        kept, dup_dropped = merge_new_beats(tgt_scene["flow"], flow)
+        dropped += dup_dropped
+        if not kept:
+            continue
+        flow = kept
         tgt_scene["flow"].extend(flow)
         # 只记长度即可回滚：extend 只在末尾追加，截断到原长度就是原样。
         snap_len[ep_no][id(tgt_scene)] = len(tgt_scene["flow"]) - len(flow)
@@ -4044,6 +4280,7 @@ def _extend_script_agnes(script_file, problems, cfg, spec):
     _sync_scene_characters(script)
 
     Path(script_file).write_text(json.dumps(script, ensure_ascii=False, indent=2), encoding="utf-8")
+    _dup_note = f"（丢弃 {dropped} 拍复述已有内容）" if dropped else ""
     if rolled_back:
-        return True, f"追加 {added} 个节拍；{'；'.join(rolled_back)}"
-    return True, f"追加 {added} 个节拍"
+        return True, f"追加 {added} 个节拍{_dup_note}；{'；'.join(rolled_back)}"
+    return True, f"追加 {added} 个节拍{_dup_note}"

@@ -251,8 +251,10 @@ captured2 = {}
 
 def fake_extend(prompt, cfg, spec, **kw):
     captured2["prompt"] = prompt
+    # 拍内容必须各不相同：完全相同的拍会被 merge_new_beats 判成「复述」丢掉
     return json.dumps({"add": [{"ep": 1, "sceneIndex": 1, "sceneId": "S01",
-                                "flow": [{"action": "补拍的动作节拍"}] * 3}]}, ensure_ascii=False)
+                                "flow": [{"action": f"补拍的动作节拍{i}"} for i in range(3)]}]},
+                      ensure_ascii=False)
 
 
 orig_ext = creative._llm_chat
@@ -279,8 +281,10 @@ cap_expected = 14  # short=29.5 → round(29.5/2.5)+2=14；上限带 floor((138-
 
 def fake_extend_over(prompt, cfg, spec, **kw):
     # 模型失控：欠 29.5 秒却补 75 拍 → est 从 72.5 涨到 260s
+    # 75 拍各不相同（完全相同的会被 merge_new_beats 当复述丢掉，测不到截断逻辑）
     return json.dumps({"add": [{"ep": 1, "sceneIndex": 1, "sceneId": "S01",
-                                "flow": [{"action": "补拍的动作节拍"}] * 75}]}, ensure_ascii=False)
+                                "flow": [{"action": f"失控补拍的动作节拍{i}"} for i in range(75)]}]},
+                      ensure_ascii=False)
 
 
 creative._llm_chat = fake_extend_over
@@ -305,8 +309,10 @@ n_before = len(doc["episodes"][0]["scenes"][0]["flow"])
 
 
 def fake_extend_lines(prompt, cfg, spec, **kw):
+    # 14 拍长台词，但每句内容不同（相同的会被判成复述丢弃，测不到回滚）
     return json.dumps({"add": [{"ep": 1, "sceneIndex": 1, "sceneId": "S01",
-                                "flow": [{"speaker": "C01", "line": "字" * 35}] * 14}]},
+                                "flow": [{"speaker": "C01", "line": f"第{i:02d}句" + "字" * 31}
+                                         for i in range(14)]}]},
                       ensure_ascii=False)
 
 
