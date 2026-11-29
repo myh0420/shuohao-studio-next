@@ -24,7 +24,7 @@
  */
 
 import { execFileSync } from 'node:child_process';
-import { existsSync, readFileSync, readdirSync, writeFileSync } from 'node:fs';
+import { existsSync, readFileSync, readdirSync, statSync, writeFileSync } from 'node:fs';
 import { basename, dirname, join, relative, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
@@ -286,7 +286,8 @@ export function rebaseAssets(text, fromDir, outDir) {
     return rel || p;
   };
   return text
-    .replace(/\b(src|data-img|data-src|data-full|poster)="([^"]*)"/g, (m, attr, val) => `${attr}="${fix(val)}"`)
+    // href 也要重算：QC 面板的缩略图点开看原图走 <a href>，不重算就跳到错目录。
+    .replace(/(?<![-\w])(src|data-img|data-src|data-full|poster|href)="([^"]*)"/g, (m, attr, val) => `${attr}="${fix(val)}"`)
     // 内联样式与样式表里的 `url(...)`。角色报告的缩略图就走这条
     // （`style="background-image:url('images/…')"`），只查属性会漏掉它，
     // 表现是缩略图 404 但大图正常——很不好排查，所以两条路都覆盖。
@@ -690,10 +691,12 @@ function flag(argv, name, fallback = null) {
 /** 在一个目录里找唯一一份看着像该段产出的 json（排掉报告与清单类文件）。 */
 function findJson(dir, skill) {
   if (!existsSync(dir)) return null;
-  // QC 面板特判：找 qc-results.json
+  // QC 面板特判：找 qc-results.json。PANES 里 dir='frames'，但流水线实际把
+  // qc-results.json 写在 run 根 —— 两处都认，否则 --from 自动发现永远漏掉 QC 面板。
   if (skill === 'character-qc') {
-    const qcFile = join(dir, 'qc-results.json');
-    if (existsSync(qcFile)) return qcFile;
+    for (const f of [join(dir, 'qc-results.json'), join(dirname(dir), 'qc-results.json')]) {
+      if (existsSync(f)) return f;
+    }
     return null;
   }
   // 视频面板特判：找 episodes.json（⑪ 合集步骤产出的清单）
@@ -711,10 +714,68 @@ function findJson(dir, skill) {
 }
 
 /**
+ * 从 run 目录扫出 QC 比对图：待检帧（frames/E01/xxx.png）与角色基准卡
+ * （cast/<角色>/default/ten-view.v*.png，asset.json 的 name 才是真角色名）。
+ * 抽成可注入 io 的纯函数，自测用内存 fs 就能验路径解析，不依赖真实 run。
+ */
+export function scanQCAssets(io, runDir) {
+  const { existsSync: ex, readdirSync: rd, readFileSync: rf, statSync: st } = io;
+  const frames = new Map();   // 文件名 → 相对 run 根的路径
+  const bibles = new Map();   // 角色名 → 相对 run 根的路径
+  const framesDir = join(runDir, 'frames');
+  const castDir = join(runDir, 'cast');
+  const walk = (d, depth) => {
+    if (depth > 3 || !ex(d)) return;
+    for (const e of rd(d, { withFileTypes: true })) {
+      const p = join(d, e.name);
+      if (e.isDirectory()) walk(p, depth + 1);
+      else if (/\.(png|jpe?g|webp)$/i.test(e.name) && !/_thumb\.webp$/i.test(e.name)) {
+        frames.set(e.name, relative(runDir, p).split('\\').join('/'));
+      }
+    }
+  };
+  try { walk(framesDir, 0); } catch { /* run 没出帧就不挂图 */ }
+  try {
+    if (ex(castDir)) {
+      for (const e of rd(castDir, { withFileTypes: true })) {
+        if (!e.isDirectory()) continue;
+        const assetPath = join(castDir, e.name, 'asset.json');
+        let name = e.name;
+        try { name = JSON.parse(rf(assetPath, 'utf8')).name || e.name; } catch { /* 用目录名兜底 */ }
+        const tvDir = join(castDir, e.name, 'default');
+        if (!ex(tvDir)) continue;
+        const files = rd(tvDir).filter((f) => /^ten-view\.v\d+\.png$/i.test(f));
+        if (!files.length) continue;
+        files.sort((a, b) => {
+          let ta = 0, tb = 0;
+          try { ta = st(join(tvDir, a)).mtimeMs; tb = st(join(tvDir, b)).mtimeMs; } catch { /* ignore */ }
+          return (tb - ta) || (Number((b.match(/\d+/) || [0])[0]) - Number((a.match(/\d+/) || [0])[0]));
+        });
+        bibles.set(name, `cast/${e.name}/default/${files[0]}`);
+      }
+    }
+  } catch { /* cast 没出卡就不挂图 */ }
+  return { frames, bibles };
+}
+
+/**
+ * 给一行 QC 结果算「待检帧 / 角色基准卡」两张图的相对路径。
+ * 找不到就返回空串 —— 报告里宁可不挂图，也绝不挂断链图。
+ */
+export function qcRowImages(row, assets) {
+  const frame = String(row?.frame || '').trim();
+  const char = String(row?.charName || '').trim();
+  return {
+    frame: assets?.frames?.get(frame) || '',
+    bible: char ? (assets?.bibles?.get(char) || '') : '',
+  };
+}
+
+/**
  * 生成 QC 面板 HTML（漂移检测结果）。
  * results.json 格式：{ frame, charName, level, max, reasons, scores }[]
  */
-function buildQCPane(results, paneMeta, lang) {
+export function buildQCPane(results, paneMeta, lang, runDir = '.') {
   const t = lang === 'en' ? {
     title: 'Drift QC',
     subtitle: 'Frame vs Bible Card Comparison',
@@ -745,6 +806,12 @@ function buildQCPane(results, paneMeta, lang) {
     return '#888';
   };
 
+  const assets = scanQCAssets({ existsSync, readdirSync, readFileSync, statSync }, runDir);
+  const imgTag = (src, label) => src
+    ? `<a href="${esc(src)}" target="_blank" rel="noopener" title="${esc(label)}">`
+      + `<img class="qc-thumb" src="${esc(src)}" alt="${esc(label)}" loading="lazy"></a>`
+    : '';
+
   const rows = results.map((r, i) => {
     const color = levelColor(r.level);
     const scoresHtml = DRIFT_DIMS.map((d) => {
@@ -757,8 +824,14 @@ function buildQCPane(results, paneMeta, lang) {
       ? `<ul>${r.reasons.map((x) => `<li>${esc(x)}</li>`).join('')}</ul>`
       : '';
 
+    const imgs = qcRowImages(r, assets);
+    const imagesHtml = (imgs.frame || imgs.bible)
+      ? `<div class="qc-imgs">${imgTag(imgs.frame, '待检帧 ' + r.frame)}`
+        + `${imgTag(imgs.bible, '基准卡 ' + r.charName)}</div>`
+      : '';
+
     return `<tr>
-      <td rowspan="${DRIFT_DIMS.length + 1}"><b>${esc(r.frame)}</b><br><small>${esc(t.chars)}: ${esc(r.charName)}</small></td>
+      <td rowspan="${DRIFT_DIMS.length + 1}"><b>${esc(r.frame)}</b><br><small>${esc(t.chars)}: ${esc(r.charName)}</small>${imagesHtml}</td>
       <td rowspan="${DRIFT_DIMS.length + 1}" style="text-align:center;font-size:18px;font-weight:700;color:${color}">${(r.level || '?').toUpperCase()}</td>
       ${scoresHtml}
     </tr>
@@ -780,6 +853,8 @@ td,th{border:1px solid #e3e3e6;padding:6px 10px;font-size:13px}
 .s0{background:#eaf7ee}.s1{background:#e7f4ea}.s2{background:#fff6e0}
 .s3{background:#ffe9cc}.s4{background:#ffd9cc}.s5{background:#ffccc0}
 .reasons{color:#b03;font-size:12px}.summary{color:#555;font-style:italic}
+.qc-imgs{display:flex;gap:6px;margin-top:6px;flex-wrap:wrap}
+.qc-thumb{width:96px;height:96px;object-fit:cover;border:1px solid #d8d8dc;border-radius:4px;background:#f0f0f2;cursor:zoom-in}
 </style>
 </head>
 <body>
@@ -896,7 +971,9 @@ function main(argv) {
       // QC 面板：直接读 results.json 生成 HTML（character-qc report 的轻量版）
       try {
         const results = JSON.parse(readFileSync(jsonPath, 'utf8'));
-        html = buildQCPane(results, p, lang);
+        // run 根 = qc-results.json 所在目录；图片（frames/E*/…、cast/…）相对它解析，
+        // makePane 的 rebaseAssets 再按输出文件位置重算，合成页里图就不会断。
+        html = buildQCPane(results, p, lang, dirname(jsonPath));
       } catch (e) {
         console.error(`⚠️ QC 数据解析失败：${e.message}`);
         continue;

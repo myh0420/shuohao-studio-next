@@ -1898,6 +1898,11 @@ def _S15_qc(ctx):
                 _notify()
             run("⑩QC报告", [NODE, str(qc_script), "report", str(qc_results),
                             "--out", str(output_path / "qc-report.html")])
+            # ⑩ 是 ⑧报告 之后才跑的：总报告那一轮渲染时 qc-results.json 还不存在。
+            # 以前只有「重出过帧」才补渲染，纯 QC 无 fail 帧时总报告永远缺 QC 面板；
+            # 这里无条件补一次（幂等，重渲染 7 个面板），把 QC 面板 + 比对图带进总报告。
+            _render_run_reports(output_path, steps, tag="⑧报告·QC后补渲染",
+                                env=env, job_id=job_id)
         else:
             if cfg.get("skip_drift_qc", False):
                 _why = "skip_drift_qc=true，已跳过"

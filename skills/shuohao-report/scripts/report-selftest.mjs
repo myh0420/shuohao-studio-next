@@ -7,6 +7,7 @@ import assert from 'node:assert/strict';
 import {
   PANES,
   makePane,
+  qcRowImages,
   rebaseAssets,
   renderAlerts,
   renderShell,
@@ -334,6 +335,71 @@ const DOC = `<!doctype html><html lang="zh"><head><meta charset="utf-8">
   ok(paneIdx > alIdx, '告警面板排在分栏面板前面——切面板时它不消失');
   ok(html.includes("fetch(src,{cache:'no-store'})"), '页面脚本会再拉一次 sidecar 覆盖快照');
   ok(html.includes('.catch(function(){})'), '拉取失败静默——file:// 打开时 fetch 会被浏览器拦掉');
+}
+
+/* ---------------- QC 报告比对图 ---------------- */
+{
+  const assets = {
+    frames: new Map([['E01-01-c1.png', 'frames/E01/E01-01-c1.png']]),
+    bibles: new Map([['陆沉', 'cast/陆沉/default/ten-view.v1.png']]),
+  };
+  const imgs = qcRowImages({ frame: 'E01-01-c1.png', charName: '陆沉' }, assets);
+  eq(imgs.frame, 'frames/E01/E01-01-c1.png', 'QC 行解析出待检帧图');
+  eq(imgs.bible, 'cast/陆沉/default/ten-view.v1.png', 'QC 行解析出角色基准卡');
+  const none = qcRowImages({ frame: 'E99-01-c1.png', charName: '路人' }, assets);
+  eq(none.frame + none.bible, '', '帧/角色没图就返回空串——不挂断链图');
+  eq(qcRowImages({}, assets).bible, '', '无角色名不挂基准卡');
+}
+{
+  // href 也要 rebase（点缩略图看原图走 <a href>）；#锚点与外链不受影响。
+  const b = rebaseAssets('<a href="frames/E01/a.png"><img src="frames/E01/a.png"></a>', '/demo', '/demo/x');
+  ok(b.includes('href="../frames/E01/a.png"'), 'QC 原图链接按输出位置重算');
+  ok(b.includes('src="../frames/E01/a.png"'), 'QC 缩略图按输出位置重算');
+  ok(rebaseAssets('<a href="#pane-qc">x</a>', '/demo', '/demo/x').includes('href="#pane-qc"'), '页内锚点不被重算');
+  ok(rebaseAssets('<a data-href="x">v</a>', '/demo', '/demo/x').includes('data-href="x"'), 'data-href 属性名不被误改');
+}
+{
+  // 空 run 目录：buildQCPane 要能降级成纯文字表，不抛异常（老 run 没有 cast/frames 时）。
+  const html = buildQCPane([{ frame: 'E01-01-c1.png', charName: '陆沉', level: 'pass', max: 1, scores: {} }],
+    { id: 'qc' }, 'zh', '.');
+  ok(html.includes('<table>'), '无图时仍出文字表');
+  ok(!/<img\b/.test(html), '图不存在就不挂空 <img>（CSS 里的 .qc-thumb 定义不算）');
+}
+
+/* ---------------- 写回影响面板 ---------------- */
+{
+  // 无清单 / 空清单 → 不返回内容，不占顶部空间
+  eq(buildImpactPane(null, 'zh'), '', '清单为 null 时不渲染');
+  eq(buildImpactPane({ actions: [], summary: { unchanged: true } }, 'zh'), '', '无 action 时不渲染');
+
+  const impact = {
+    version: 1,
+    actions: [
+      { kind: 'reconcat', ep: 3, reason: '顺序变了' },
+      { kind: 'reconcat', ep: 5, reason: '顺序变了' },
+      { kind: 'regen', segment: 'E03-08', ep: 3, fields: ['cuts'], has_asset: true, reason: '内容变了' },
+    ],
+    summary: { reconcat_eps: [3, 5], regen_segments: ['E03-08'], unchanged: false },
+  };
+  const html = buildImpactPane(impact, 'zh');
+  ok(html.includes('rp-impact'), '影响面板有容器');
+  ok(html.includes('需重拼合集') && html.includes('需重出关键帧/视频'), '两类待办都显示');
+  ok(html.includes('E03') && html.includes('E05'), '集号按 E## 显示');
+  ok(html.includes('E03-08'), '重出段 id 显示');
+  ok(html.includes('cuts'), '变化字段显示');
+  ok(html.includes('单段 mp4/png 不受影响'), '明确告诉用户纯换序不用重出资产');
+  eq((html.match(/rp-im-chip-seg/g) || []).length, 1, '只有一个重出段 chip');
+  const en = buildImpactPane(impact, 'en');
+  ok(en.includes('Reconcat episodes') && en.includes('Regen keyframes/videos'), '英文版文案齐全');
+
+  // 注入 HTML 必须转义（段 id / 字段名来自 board.json，可能是脏数据）
+  const evil = buildImpactPane({ actions: [{ kind: 'regen', segment: '<img src=x onerror=1>', ep: 1 }] }, 'zh');
+  ok(!evil.includes('<img src=x'), '段 id 里的 HTML 被转义');
+  ok(evil.includes('&lt;img'), '转义后仍可见原文');
+
+  // renderShell 接 impactHtml 且插在 main 顶部
+  const shell = renderShell([], { impactHtml: '<div class="rp-impact">X</div>' });
+  ok(shell.includes('<div class="rp-impact">X</div>'), 'renderShell 透传影响面板');
 }
 
 console.log(`✓ ${passed} 项自测全部通过`);

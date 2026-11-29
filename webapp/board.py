@@ -2233,6 +2233,7 @@ def _render_run_reports(output_path, steps=None, tag="⑧报告", env=None, job_
     art_json = output_path / "art" / "art.json"
     staging_json = output_path / "staging" / "staging.json"
     outline_json = output_path / "outline" / "outline.json"
+    qc_results_json = output_path / "qc-results.json"
     cast_dir = output_path / "cast"
     frames = output_path / "frames"
     episodes_json = frames / "episodes.json"

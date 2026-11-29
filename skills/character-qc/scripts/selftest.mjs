@@ -173,5 +173,36 @@ writeFileSync(join(tmp, '阿禾', 'asset.json'), JSON.stringify({ name: '阿禾'
   ok(h.includes('证据不足 1 维（不判漂移）'), '报告标出证据不足维度数');
 }
 
+/* ---- 报告：待检帧 + 基准卡图片（QC 三道门得能看图核对） ---- */
+{
+  const run = join(tmp, 'run');
+  mkdirSync(join(run, 'frames', 'E01'), { recursive: true });
+  mkdirSync(join(run, 'cast', '陆沉', 'default'), { recursive: true });
+  writeFileSync(join(run, 'frames', 'E01', 'E01-01-c1.png'), 'fake');
+  writeFileSync(join(run, 'cast', '陆沉', 'asset.json'), JSON.stringify({ name: '陆沉' }));
+  writeFileSync(join(run, 'cast', '陆沉', 'default', 'ten-view.v1.png'), 'fake');
+  const src = join(run, 'qc-results.json');
+  const rep = join(run, 'qc-report.html');
+  writeFileSync(src, JSON.stringify([{
+    frame: 'E01-01-c1.png', charName: '陆沉', level: 'pass', max: 0, reasons: [], scores: {},
+  }]));
+  cmdReport([src, '--out', rep]);   // 故意不设 cwd：图片路径必须相对结果文件算，不靠 cwd
+  const h = readFileSync(rep, 'utf8');
+  ok(h.includes('class="qc-thumb"'), '报告渲染出 QC 比对缩略图');
+  ok(h.includes('src="frames/E01/E01-01-c1.png"'), '待检帧按相对 run 根的路径挂图');
+  ok(h.includes('src="cast/陆沉/default/ten-view.v1.png"'), '基准卡按 asset.json 角色名挂图');
+  ok((h.match(/class="qc-thumb"/g) || []).length === 2, '一行挂两张图（帧 + 卡）');
+}
+{
+  // 没有图的老 run：报告要能降级成纯文字，不挂断链图。
+  const src = join(tmp, 'res-noimg.json');
+  const rep = join(tmp, 'report-noimg.html');
+  writeFileSync(src, JSON.stringify([{ frame: 'E99-01-c1.png', charName: '路人', level: 'pass', max: 0 }]));
+  cmdReport([src, '--out', rep]);
+  const h = readFileSync(rep, 'utf8');
+  ok(!h.includes('class="qc-thumb"'), '图不存在就不挂空缩略图');
+  ok(h.includes('E99-01-c1.png'), '仍然保留文字帧名');
+}
+
 rmSync(tmp, { recursive: true, force: true });
 console.log(`\n✓ ${passed} 项 character-qc 自测全部通过`);

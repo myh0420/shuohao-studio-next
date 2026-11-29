@@ -14,7 +14,7 @@
 // 不调模型也能跑：--dry-run 只构造发给 VLM 的请求并打印，不联网。
 
 import { readdirSync, existsSync, readFileSync, writeFileSync, statSync } from 'node:fs';
-import { join, resolve, basename, extname } from 'node:path';
+import { join, resolve, basename, extname, dirname, relative } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { DRIFT_DIMS, DIM_BY_ID, loadBibleCards, buildAccessoryHint, buildFaceHint } from './core.mjs';
 import { runQC, runPairQC } from './backends.mjs';
@@ -233,13 +233,26 @@ function printResult(r) {
   if (r.parsed?.summary) console.log('结论：' + r.parsed.summary);
 }
 
-function esc(s) { return String(s).replace(/[&<>]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;' }[c])); }
+function esc(s) { return String(s).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c])); }
 
 export function cmdReport(args) {
   const { pos, opt } = parseArgs(args);
   const file = resolve(pos[0]);
   if (!existsSync(file)) bad('结果文件不存在：' + pos[0]);
   const results = JSON.parse(readFileSync(file, 'utf8'));
+  // 报告落在 run 根，图也在 run 根下（frames/E*/…、cast/<角色>/default/ten-view.v*.png）。
+  // 用结果文件所在目录当 run 根，而不是 cwd —— 从任意目录调 CLI 都不断图。
+  const runDir = dirname(file);
+  const out = opt.out || join(process.cwd(), 'character-qc-report.html');
+  const imgBase = relative(dirname(resolve(out)), runDir).split('\\').join('/');
+  const ref = (p) => (imgBase ? `${imgBase}/${p}` : p).replace(/^\.\//, '');
+  const cards = loadBibleCards(join(runDir, 'cast'));
+  const frames = listFrames(join(runDir, 'frames'));
+  const frameByName = new Map(frames.map((p) => [basename(p), relative(runDir, p).split('\\').join('/')]));
+  const thumb = (p, label) => p
+    ? `<a href="${esc(ref(p))}" target="_blank" rel="noopener" title="${esc(label)}">`
+      + `<img class="qc-thumb" src="${esc(ref(p))}" alt="${esc(label)}" loading="lazy"></a>`
+    : '';
   const rows = results.map((r, i) => {
     const badge = r.dryRun ? '<span class="b warn">DRY-RUN</span>'
       : r.error ? `<span class="b fail">ERR</span> <small>${esc(r.error)}</small>`
@@ -253,7 +266,10 @@ export function cmdReport(args) {
       return `<tr><td>${esc(d.zh)}</td><td class="s${s.score}">${s.score}/5</td><td>${esc(s.note)}</td></tr>`;
     }).join('');
     const summary = r.summary ? `<p class="sum">${esc(r.summary)}</p>` : '';
-    return `<tr><td rowspan="${DRIFT_DIMS.length + 1}"><b>${esc(r.frame)}</b><br><span class="c">${esc(r.charName)}</span></td>
+    const imgs = `<div class="qc-imgs">${thumb(frameByName.get(String(r.frame || '')), '待检帧 ' + r.frame)}`
+      + `${thumb(cards.get(String(r.charName || ''))?.bible
+        ? `cast/${cards.get(r.charName).bible}` : '', '基准卡 ' + r.charName)}</div>`;
+    return `<tr><td rowspan="${DRIFT_DIMS.length + 1}"><b>${esc(r.frame)}</b><br><span class="c">${esc(r.charName)}</span>${imgs}</td>
       <td rowspan="${DRIFT_DIMS.length + 1}">${badge}</td>${scoreRows}</tr>
       ${reasons ? `<tr><td colspan="3" class="reasons"><ul>${reasons}</ul></td></tr>` : ''}${summary ? `<tr><td colspan="3">${summary}</td></tr>` : ''}`;
   }).join('');
@@ -268,6 +284,8 @@ td{border-top:none;border-bottom:none}
 .pass{background:#2e9e4f}.warn{background:#c08a00}.fail{background:#c0392b}.undetermined{background:#6f7780}
 .s0{background:#eaf7ee}.s1{background:#e7f4ea}.s2{background:#fff6e0}.s3{background:#ffe9cc}.s4{background:#ffd9cc}.s5{background:#ffccc0}
 .c{color:#888;font-size:12px}.reasons{color:#b03}.sum{color:#555;font-style:italic}
+.qc-imgs{display:flex;gap:6px;margin-top:6px;flex-wrap:wrap}
+.qc-thumb{width:96px;height:96px;object-fit:cover;border:1px solid #d8d8dc;border-radius:4px;background:#f0f0f2;cursor:zoom-in}
 </style></head><body>
 <h1>角色漂移检测报告</h1>
 <h2>比对基准：character-refs 十视图身份圣经卡 · 双做后端（视觉 API 主力 + OmniStudio 本地兜底）</h2>
@@ -275,7 +293,6 @@ td{border-top:none;border-bottom:none}
 <table><tr><th>帧</th><th>结论</th><th>维度</th><th>分</th><th>证据</th></tr>
 ${rows}
 </table></body></html>`;
-  const out = opt.out || join(process.cwd(), 'character-qc-report.html');
   writeFileSync(out, html);
   console.log('✓ 报告 → ' + out);
 }
