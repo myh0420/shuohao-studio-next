@@ -273,6 +273,8 @@ Git 在本机**只编译 schannel 后端**，`http.sslBackend=openssl` 不支持
 
 解法：临时本地 CONNECT 转发器（脚本 `output/_tests/_proxy_relay.py`，不入库）：监听本地端口，
 把 `CONNECT github.com:443` 改写成可用 IP 后转给上游 `HTTPS_PROXY`，TLS/SNI 仍由 git 按 github.com 完成。
+**上游端口每次会话都会变**（实测 59487 → 53615），脚本已从 `HTTPS_PROXY` 环境变量动态读取，
+不要写死；若报 `Proxy CONNECT aborted` 先看转发器 stderr 里的 `ConnectionRefusedError` 是不是上游端口过期。
 ```
 python output/_tests/_proxy_relay.py 140.82.113.3:443   # 后台起，用完停
 git -c http.proxy=http://127.0.0.1:59488 push origin main
