@@ -989,9 +989,12 @@ def _assemble_episode(epno, sbep, creative, cast_info, line_beats, art_info, ban
     return segments
 
 
-def _enrich_agnes_prompts(board, sb):
+def _enrich_agnes_prompts(board, sb, cfg=None):
     """在 board.json 的每个 segment 上内联生成 Agnes 自然语言提示词（agnesPrompt），
-    复用 scripts/convert-to-agnes.py 的转换逻辑，免去流水线之外再单独跑一次 CLI。"""
+    复用 scripts/convert-to-agnes.py 的转换逻辑，免去流水线之外再单独跑一次 CLI。
+
+    cfg 里的 genre/look 必须传下去：视频 prompt 的风格前缀按题材生成，
+    否则都市悬疑题材会被写死的「古装仙侠」前缀带偏（实测 83 段全变古装）。"""
     try:
         agn = None
         for cand in (SCRIPTS_DIR / "convert-to-agnes.py", SCRIPTS_DIR / "convert_to_agnes.py"):
@@ -1004,6 +1007,12 @@ def _enrich_agnes_prompts(board, sb):
         if agn is None:
             raise FileNotFoundError("scripts/convert-to-agnes.py 未找到")
         agnes_prompt_from_segment = agn.agnes_prompt_from_segment
+        video_style_prefix = getattr(agn, "video_style_prefix", None)
+        _c = cfg or {}
+        # 与 pipeline.py 的题材解析同源：outline.params.genre > cfg.genre > 默认仙侠
+        _genre = ((board.get("outline") or {}).get("params") or {}).get("genre") or _c.get("default_genre") or _c.get("genre") or ""
+        _look = _c.get("look") or _c.get("default_look") or ""
+        _style = video_style_prefix(_genre, _look) if video_style_prefix else None
     except Exception as e:
         print(f"[agnes] 无法加载 convert-to-agnes：{e}", file=sys.stderr)
         return
@@ -1017,7 +1026,7 @@ def _enrich_agnes_prompts(board, sb):
             except Exception:
                 scene = None
             try:
-                seg["agnesPrompt"] = agnes_prompt_from_segment(seg, scene)
+                seg["agnesPrompt"] = agnes_prompt_from_segment(seg, scene, style=_style)
             except Exception as e:
                 print(f"[agnes] 段 {seg.get('id')} 转换失败：{e}", file=sys.stderr)
                 seg["agnesPrompt"] = ""
@@ -1171,7 +1180,7 @@ def _generate_storyboard_agnes(script_file, outline_file, cast_file, art_file, b
         for ep in board.get("episodes") or []:
             ep["segments"] = all_segments.get(ep.get("ep"), ep.get("segments") or [])
         board["promptLang"] = "zh"
-        _enrich_agnes_prompts(board, sb)
+        _enrich_agnes_prompts(board, sb, cfg=cfg)
         board_path.write_text(json.dumps(board, ensure_ascii=False, indent=2), encoding="utf-8")
         problems = _validate_board(board_file, script_file, outline_file, cast_file,
                                    recipe_cards_dir=fix_dir, cfg=cfg)
@@ -1218,7 +1227,7 @@ def _generate_storyboard_agnes(script_file, outline_file, cast_file, art_file, b
         for ep in board.get("episodes") or []:
             ep["segments"] = all_segments.get(ep.get("ep"), ep.get("segments") or [])
         board["promptLang"] = "zh"
-        _enrich_agnes_prompts(board, sb)
+        _enrich_agnes_prompts(board, sb, cfg=cfg)
         board_path.write_text(json.dumps(board, ensure_ascii=False, indent=2), encoding="utf-8")
 
         problems = _validate_board(board_file, script_file, outline_file, cast_file,
@@ -1649,8 +1658,14 @@ def generate_videos_for_board(board_file, frames_dir, script_file, cast_dir, cfg
                 if _board_agnes.get(seg_id):
                     prompt_json.write_text(json.dumps({"prompt": _board_agnes[seg_id], "refs": {}}, ensure_ascii=False, indent=2), encoding="utf-8")
                 elif seedance_md.exists():
-                    run_checked(job_id, [sys.executable, str(SCRIPTS_DIR / "convert-to-agnes.py"),
-                                         "--seedance", str(seedance_md), "--out", str(prompt_json)],
+                    _conv_args = [sys.executable, str(SCRIPTS_DIR / "convert-to-agnes.py"),
+                                  "--seedance", str(seedance_md), "--out", str(prompt_json)]
+                    # 与 ⑦ 内联生成同一题材来源：CLI 兜底路径不能退回写死的古装前缀。
+                    _genre = ((cfg or {}).get("default_genre") or (cfg or {}).get("genre") or "")
+                    _look = ((cfg or {}).get("look") or (cfg or {}).get("default_look") or "")
+                    if _genre or _look:
+                        _conv_args += ["--genre", _genre, "--look", _look]
+                    run_checked(job_id, _conv_args,
                                 timeout=60, env=env, cwd=str(PROJECT_ROOT))
                 if prompt_json.exists():
                     try:

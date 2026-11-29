@@ -92,6 +92,40 @@ class QuotaExhausted(RuntimeError):
     """上游明确「配额耗尽 / 无可用上游」：重试无意义，应立即切下一个模型或熔断。"""
 
 
+# 首帧回落的判据：只有「上游明确说这个入参不认」才允许丢掉首帧改文生视频。
+# 任何临时故障（队列满 / 限流 / 5xx / 超时 / 预算耗尽 / 网络错误）都必须抛给上层，
+# 否则关键帧被静默丢弃 → 出片人物场景全错（2026-11-28 实测 83 段事故）。
+_REF_UNSUPPORTED_PATTERNS = (
+    "unsupported parameter", "unknown parameter", "invalid parameter",
+    "does not support image", "image not supported", "image_url not supported",
+    "first_frame", "keyframe mode cannot", "reference image not supported",
+    "不支持首帧", "不支持图片", "不支持参考图", "无效的首帧", "首帧参数",
+    "不认识的参数", "未知参数",
+)
+_REF_TEMPORARY_PATTERNS = (
+    "队列已满", "queue is full", "queue_full", "rate limit", "限流", "too many requests",
+    "timeout", "timed out", "超时", "预算耗尽", "budget", "retry exhausted",
+    "重试耗尽", "bad gateway", "service unavailable", "connection", "网络错误",
+    "http 429", "http 500", "http 502", "http 503", "http 504", "quota", "配额",
+)
+
+
+def is_ref_unsupported_error(exc):
+    """纯函数：这个异常是否「上游明确拒绝首帧入参」（而非临时故障）。
+
+    临时故障优先判否 —— 宁可这次不回落、让整段失败交给上层重试，
+    也不能把关键帧悄悄丢掉后出一部题材/人物全错的视频。
+    """
+    msg = str(exc or "").lower()
+    if not msg:
+        return False
+    if any(p in msg for p in _REF_TEMPORARY_PATTERNS):
+        return False
+    if isinstance(exc, QuotaExhausted):
+        return False
+    return any(p in msg for p in _REF_UNSUPPORTED_PATTERNS)
+
+
 def _remaining():
     if _DEADLINE is None:
         return float("inf")
@@ -1407,9 +1441,13 @@ class VideoProvider:
                 # 配额耗尽是终态，换一种入参再打一次只会白烧预算
                 raise
             except Exception as e:
-                # 首帧模式失败（部分模型/账号不支持 image 模式）→ 自动回落纯文本，
-                # 不让「一张参考图不被接受」把整段视频作废。
-                print("[warn] 首帧模式失败，回落文生视频：%s" % str(e)[:200], file=sys.stderr)
+                # 【不能无差别回落】2026-11-28 实测：上游 503「视频队列已满」被当成
+                # 「模型不支持首帧」→ 悄悄丢掉关键帧改文生视频 → 83 段里出片的 8 段
+                # 全部人物/场景对不上。只有「上游明确拒绝首帧这个入参」才允许回落；
+                # 队列满 / 限流 / 超时这类临时故障必须原样抛给上层重试，首帧必须保留。
+                if not is_ref_unsupported_error(e):
+                    raise
+                print("[warn] 首帧入参被上游拒绝，回落文生视频：%s" % str(e)[:200], file=sys.stderr)
                 self.ref_image = None
         return self._generate_with_key(key, prompt, duration, resolution, aspect)
 

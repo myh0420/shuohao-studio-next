@@ -132,13 +132,52 @@ def parse_seedance(raw):
     }
 
 
-def to_agnes_prompt(parsed, segment_id=''):
-    """把解析后的结构转成 Agnes 自然语言提示词。"""
+# 视频 prompt 风格前缀：必须与本任务题材一致。
+# 历史 bug：这里写死「古装仙侠」，导致都市悬疑题材的每一段视频都被模型画成古装
+# （实测 run-1795759960-e4fe72ca 的 83 段全中招）。前缀是模型最强的风格锚点，
+# 一旦与画面描述冲突，关键帧也会被压过去 —— 绝不能留题材写死。
+# 默认值取「中性」：不声称任何朝代/题材，让关键帧与画面描述自己定调。
+DEFAULT_VIDEO_STYLE = "真人电影感，写实画质，电影级调色，16:9 横画幅，"
+
+# 题材 / look → 风格短语。只覆盖项目里实际在用的枚举，未收录的一律中性。
+_GENRE_STYLE = {
+    "仙侠古风": "古装仙侠", "武侠": "古装武侠", "古装": "古装",
+    "玄幻": "古装玄幻", "民国谍战": "民国年代", "年代怀旧": "年代写实",
+    "港风": "港风年代", "都市复仇": "现代都市", "都市职场": "现代都市",
+    "现代悬疑": "现代都市", "都市现实悬疑": "现代都市", "末世": "末世废土",
+    "克苏鲁": "现代都市", "赛博奇幻": "赛博朋克", "二次元": "动画",
+    "轻小说": "动画", "甜宠恋爱": "现代都市", "无限流": "现代都市",
+}
+_LOOK_STYLE = {
+    "xianxia-cinematic": "古装仙侠", "wuxia": "古装武侠",
+    "realistic-cinematic": "现代都市", "realistic-studio": "现代都市",
+    "vintage": "年代写实", "cyberpunk": "赛博朋克", "anime": "动画",
+}
+
+
+def video_style_prefix(genre='', look=''):
+    """按题材 / 画风生成视频风格前缀。纯函数，未识别题材回中性默认值。
+
+    优先级 genre > look：用户填写的题材是硬约束，look 只是画风预设；
+    两者都为空时给中性前缀，宁可少给风格线索，也不胡猜题材。
+    """
+    for key in (_GENRE_STYLE, _LOOK_STYLE):
+        v = key.get(str(genre or '').strip()) or key.get(str(look or '').strip())
+        if v:
+            return "真人电影感，%s，写实画质，电影级调色，16:9 横画幅，" % v
+    return DEFAULT_VIDEO_STYLE
+
+
+def to_agnes_prompt(parsed, segment_id='', style=None):
+    """把解析后的结构转成 Agnes 自然语言提示词。
+
+    style 为 None 时用中性前缀（不锁定题材）；调用方有题材信息时显式传入
+    `video_style_prefix(genre, look)` 的结果。
+    """
     parts = []
 
-    # 风格前缀
-    style = "真人电影感，古装仙侠，写实画质，电影级调色，16:9 横画幅，"
-    parts.append(style)
+    # 风格前缀（题材相关，由调用方按本任务题材传入）
+    parts.append(style if style is not None else DEFAULT_VIDEO_STYLE)
 
     # 场景与氛围
     if parsed['blocking']:
@@ -197,9 +236,9 @@ def to_agnes_prompt(parsed, segment_id=''):
     return "\n".join(parts)
 
 
-def to_agnes_with_refs(parsed, segment_id=''):
+def to_agnes_with_refs(parsed, segment_id='', style=None):
     """转成 Agnes 格式，附带参考图列表（供 generate-video.py 使用）。"""
-    prompt = to_agnes_prompt(parsed, segment_id)
+    prompt = to_agnes_prompt(parsed, segment_id, style=style)
     refs = parsed['refs']
     return {
         'prompt': prompt,
@@ -295,10 +334,10 @@ def build_seedance_markdown(seg, scene=None):
     return '\n'.join(out)
 
 
-def agnes_prompt_from_segment(seg, scene=None):
+def agnes_prompt_from_segment(seg, scene=None, style=None):
     """直接对结构化分镜段生成 Agnes 自然语言提示词（无需先落盘 seedance.md 再 CLI 转换）。"""
     md = build_seedance_markdown(seg, scene)
-    return to_agnes_prompt(parse_seedance(md))
+    return to_agnes_prompt(parse_seedance(md), style=style)
 
 
 def main():
@@ -306,13 +345,16 @@ def main():
     ap.add_argument('--seedance', help='Seedance 提示词文件路径（seedance.md）')
     ap.add_argument('--h3-dir', help='H3 提示词目录（段文件夹，含 prompt.md）')
     ap.add_argument('--out', help='输出文件路径（默认 stdout）')
+    ap.add_argument('--genre', default='', help='题材（如 都市现实悬疑），决定视频风格前缀；不填用中性前缀')
+    ap.add_argument('--look', default='', help='画风预设（如 xianxia-cinematic），题材缺失时兜底')
     args = ap.parse_args()
+    style = video_style_prefix(args.genre, args.look)
 
     if args.seedance:
         with open(args.seedance, encoding='utf-8') as f:
             raw = f.read()
         parsed = parse_seedance(raw)
-        result = to_agnes_with_refs(parsed, os.path.basename(args.seedance))
+        result = to_agnes_with_refs(parsed, os.path.basename(args.seedance), style=style)
     elif args.h3_dir:
         prompt_file = os.path.join(args.h3_dir, 'prompt.md')
         if not os.path.exists(prompt_file):
@@ -322,7 +364,7 @@ def main():
             raw = f.read()
         # H3 格式与 Seedance 类似，也走同一解析器
         parsed = parse_seedance(raw)
-        result = to_agnes_with_refs(parsed, os.path.basename(args.h3_dir))
+        result = to_agnes_with_refs(parsed, os.path.basename(args.h3_dir), style=style)
     else:
         print("错误：必须指定 --seedance 或 --h3-dir", file=sys.stderr)
         sys.exit(1)
