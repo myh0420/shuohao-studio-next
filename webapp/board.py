@@ -2336,6 +2336,15 @@ def _render_run_reports(output_path, steps=None, tag="⑧报告", env=None, job_
         pane_args += ["--storyboard", str(board)]; pane_present = True
     if episodes_json.exists():
         pane_args += ["--video", str(episodes_json)]; pane_present = True
+    # 画布连边写回的影响清单：有就挂（顶部常驻面板，提示哪些集要重拼/哪些段要重出）。
+    # 清单由 /api/storyboard/save 落盘，/api/reconcat 处理后清空 action，重渲染即消失。
+    impact_json = output_path / "storyboard" / "writeback-impact.json"
+    if impact_json.exists():
+        pane_args += ["--impact", str(impact_json)]
+    # ⑩漂移检测面板：qc-results.json 在 run 根（不在 frames/），有就挂。
+    # 过去这里漏传 --qc → 总报告永远没有 QC 面板，只有独立 qc-report.html。
+    if qc_results_json.exists():
+        pane_args += ["--qc", str(qc_results_json)]; pane_present = True
     if pane_present:
         jobs.append((pane_args, output_path / "report.html", False))
     env = env or os.environ.copy()

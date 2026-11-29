@@ -1,7 +1,7 @@
 // canvas-core 单测：纯逻辑（坐标变换 / 命中测试 / 图构建）
 // 被侧模块仍在 apps/canvas/src/，故用相对路径回指（测试已集中到 tests/）。
 import assert from 'node:assert';
-import { worldToScreen, screenToWorld, hitTestNode, buildGraphFromStoryboard } from '../../apps/canvas/src/canvas-core.js';
+import { worldToScreen, screenToWorld, hitTestNode, buildGraphFromStoryboard, relinkEdges, orderFromEdges, applyOrderToBoard } from '../../apps/canvas/src/canvas-core.js';
 
 let passed = 0;
 const ok = (c, m) => { assert.ok(c, m); passed++; };
@@ -75,5 +75,51 @@ eq(sampleG.nodes[0].sub, '2 镜 · 8s', 'sample 自带 seconds 优先，不被 c
 eq(sampleG.nodes[0].title, 'X · 渡口', 'sample 自带 sceneName 优先');
 eq(sampleG.nodes[0].chars.join('、'), '沈砚', 'sample 角色名不经过 castMap 也原样保留');
 ok(!sampleG.nodes[0].frame, '无帧数据时节点 frame 为空（不渲染缩略图）');
+
+// ── 连边改镜头顺序（写回 storyboard 的纯逻辑）─────────────────────
+const chainBoard = { episodes: [{ ep: 1, segments: [
+  { id: 'E01-01', cuts: [{ seconds: 5, cameraPosition: '正面平视' }] },
+  { id: 'E01-02', cuts: [{ seconds: 6, cameraPosition: '侧面' }] },
+  { id: 'E01-03', cuts: [{ seconds: 7, cameraPosition: '背面' }] },
+] }] };
+const chainG = buildGraphFromStoryboard(chainBoard, []);
+const ids3 = ['E01-01', 'E01-02', 'E01-03'];
+eq(orderFromEdges(chainG.nodes, chainG.edges).join(','), 'E01-01,E01-02,E01-03', '原链顺序');
+
+// 把第 3 镜接到第 1 镜之后 → 01,03,02
+const e2 = relinkEdges(chainG.edges, 'E01-01', 'E01-03', ids3);
+eq(orderFromEdges(chainG.nodes, e2).join(','), 'E01-01,E01-03,E01-02', '连边改序：01→03');
+eq(e2.length, 2, '改序后仍是 n-1 条边（单链）');
+
+// 把首镜接到末镜之后 → 02,03,01
+const e3 = relinkEdges(chainG.edges, 'E01-03', 'E01-01', ids3);
+eq(orderFromEdges(chainG.nodes, e3).join(','), 'E01-02,E01-03,E01-01', '连边改序：03→01');
+
+// 自连、非法 id 不改边
+eq(JSON.stringify(relinkEdges(chainG.edges, 'E01-01', 'E01-01', ids3)), JSON.stringify(chainG.edges), '自连被忽略');
+eq(JSON.stringify(relinkEdges(chainG.edges, 'E01-01', 'BOGUS', ids3)), JSON.stringify(chainG.edges), '非法 id 被忽略');
+
+// 分叉 / 断链 / 多起点 → 拒绝（返回 null，写回端据此不落盘）
+eq(orderFromEdges(chainG.nodes, [{ from: 'E01-01', to: 'E01-02' }, { from: 'E01-01', to: 'E01-03' }]), null, '出边分叉拒绝');
+eq(orderFromEdges(chainG.nodes, [{ from: 'E01-01', to: 'E01-02' }]), null, '断链拒绝');
+eq(orderFromEdges(chainG.nodes, []), null, '无边拒绝');
+
+// 重排保留完整镜头内容（cuts / cameraPosition 不丢），且不改入参
+const order2 = orderFromEdges(chainG.nodes, e2);
+const applied = applyOrderToBoard(chainBoard, order2);
+ok(applied && applied.moved > 0, 'applyOrderToBoard 返回有改动');
+eq(applied.board.episodes[0].segments.map((s) => s.id).join(','), 'E01-01,E01-03,E01-02', '重排后段序正确');
+eq(applied.board.episodes[0].segments.find((s) => s.id === 'E01-03').cuts[0].cameraPosition, '背面', 'segment 的 cuts 内容原样保留');
+eq(chainBoard.episodes[0].segments[0].id, 'E01-01', '入参 board 未被修改（深拷贝）');
+eq(applyOrderToBoard(chainBoard, null), null, 'order 为空拒绝');
+
+// 跨集不换位：连边顺序含两集 id 时，只在各自集内重排，不破坏 ep 归属
+const twoEp = { episodes: [
+  { ep: 1, segments: [{ id: 'E01-01', cuts: [] }, { id: 'E01-02', cuts: [] }] },
+  { ep: 2, segments: [{ id: 'E02-01', cuts: [] }] },
+] };
+const cross = applyOrderToBoard(twoEp, ['E02-01', 'E01-02', 'E01-01']);
+eq(cross.board.episodes[0].segments.map((s) => s.id).join(','), 'E01-02,E01-01', '跨集顺序只在集内生效（集1）');
+eq(cross.board.episodes[1].segments[0].id, 'E02-01', '集归属不被打乱（集2）');
 
 console.log(`\n✓ ${passed} 项 canvas-core 单测全部通过`);

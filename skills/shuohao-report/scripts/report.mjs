@@ -462,6 +462,79 @@ ${rows}
 </div>`;
 }
 
+/* ------------------------------------------------------------------ */
+/* 写回影响面板                                                        */
+/* ------------------------------------------------------------------ */
+
+/**
+ * 画布连边写回后，常驻在报告顶部的「受影响资产」面板。
+ *
+ * 关键事实：关键帧/单段视频按 segment id 命名，纯改镜头顺序不影响它们；
+ * 只有按 board 顺序拼接的「合集」必须重拼。改了镜头内容（cuts/对白/机位）的段，
+ * 其关键帧+视频才要重出。面板把这个区别明确告诉用户，避免盲目全量重出。
+ *
+ * 数据是写回时落盘的 writeback-impact.json 快照（静态内联，file:// 双击可见）。
+ * 没有清单 / 清单为空时不返回任何内容（不占用顶部空间）。
+ */
+const IMPACT_I18N = {
+  zh: {
+    title: '写回后待处理',
+    reconcat: '需重拼合集',
+    regen: '需重出关键帧/视频',
+    reconcatWhy: '镜头顺序变了，合集按新顺序重拼即可；单段 mp4/png 不受影响',
+    regenWhy: '镜头内容改了，对应段的关键帧与视频要重出',
+    ep: '集',
+    seg: '镜头',
+    howto: '在画布点「重拼受影响集」处理合集；需重出的段用报告里的「重出」按钮。',
+    clean: '所有受影响资产已处理',
+  },
+  en: {
+    title: 'After write-back',
+    reconcat: 'Reconcat episodes',
+    regen: 'Regen keyframes/videos',
+    reconcatWhy: 'Only shot order changed — reconcat; per-shot mp4/png are unaffected',
+    regenWhy: 'Shot content changed — regen that segment\'s keyframes and video',
+    ep: 'Ep',
+    seg: 'Shot',
+    howto: 'Use "Reconcat affected" on canvas; regen changed shots via report buttons.',
+    clean: 'All affected assets handled',
+  },
+};
+
+export function buildImpactPane(impact, lang = 'zh') {
+  const t = IMPACT_I18N[lang] ?? IMPACT_I18N.zh;
+  if (!impact || typeof impact !== 'object') return '';
+  const actions = Array.isArray(impact.actions) ? impact.actions : [];
+  const recon = actions.filter((a) => a && a.kind === 'reconcat');
+  const regen = actions.filter((a) => a && a.kind === 'regen');
+  if (!recon.length && !regen.length) return '';
+
+  const epList = recon.map((a) => {
+    const ep = Number.isInteger(a.ep) ? `E${String(a.ep).padStart(2, '0')}` : String(a.ep ?? '?');
+    return `<span class="rp-im-chip">${esc(ep)}</span>`;
+  }).join('');
+  const segList = regen.map((a) => {
+    const sid = String(a.segment || a.id || '?');
+    const fields = Array.isArray(a.fields) && a.fields.length ? `（${esc(a.fields.join('/'))}）` : '';
+    return `<span class="rp-im-chip rp-im-chip-seg">${esc(sid)}${fields}</span>`;
+  }).join('');
+
+  return `<div class="rp-impact" id="rp-impact">
+<div class="rp-im-hd"><span class="rp-im-ico">↻</span><b>${esc(t.title)}</b></div>
+${recon.length ? `<div class="rp-im-row">
+  <span class="rp-im-label">${esc(t.reconcat)} <b>${recon.length}</b></span>
+  <div class="rp-im-chips">${epList}</div>
+  <div class="rp-im-why">${esc(t.reconcatWhy)}</div>
+</div>` : ''}
+${regen.length ? `<div class="rp-im-row">
+  <span class="rp-im-label">${esc(t.regen)} <b>${regen.length}</b></span>
+  <div class="rp-im-chips">${segList}</div>
+  <div class="rp-im-why">${esc(t.regenWhy)}</div>
+</div>` : ''}
+<div class="rp-im-howto">${esc(t.howto)}</div>
+</div>`;
+}
+
 /**
  * 外壳布局：左侧固定导航 + 右侧内容区。
  *
@@ -469,7 +542,7 @@ ${rows}
  * 可 Cmd+F」的设计主张是冲突的。所以留了「平铺全部」开关：按下之后所有面板同时
  * 显示，搜索恢复全局。默认分栏，因为五份加起来将近六十万字符，一次全渲染很沉。
  */
-export function renderShell(panes, { title = '', lang = 'zh', subtitle = '', alerts = [], alertsSrc = '' } = {}) {
+export function renderShell(panes, { title = '', lang = 'zh', subtitle = '', alerts = [], alertsSrc = '', impactHtml = '' } = {}) {
   const t = SHELL_I18N[lang] ?? SHELL_I18N.zh;
   const nav = panes
     .map(
@@ -578,6 +651,25 @@ body{
 .rp-al-d{flex:1 1 auto;font-size:12px;color:var(--ink-3);word-break:break-word}
 @media print{.rp-alerts{break-inside:avoid}}
 
+/* ---- 写回影响面板：连边改序后，告诉用户哪些集要重拼 / 哪些段要重出 ---- */
+.rp-impact{
+  margin:12px 18px 0;padding:10px 14px;border:1px solid var(--rule-2);
+  border-left:4px solid #2c6e8f;border-radius:8px;background:var(--panel);
+}
+.rp-im-hd{display:flex;align-items:center;gap:8px;font-size:13px;color:var(--ink)}
+.rp-im-hd b{font-weight:650}
+.rp-im-ico{color:#2c6e8f;font-size:14px}
+.rp-im-row{display:flex;flex-wrap:wrap;align-items:baseline;gap:8px;margin-top:8px;padding-top:8px;border-top:1px solid var(--rule)}
+.rp-im-row:first-of-type{border-top:0}
+.rp-im-label{font-size:12.5px;color:var(--ink);font-weight:600;flex:0 0 auto}
+.rp-im-label b{color:#2c6e8f}
+.rp-im-chips{display:flex;flex-wrap:wrap;gap:5px;flex:1 1 240px}
+.rp-im-chip{display:inline-block;padding:1px 8px;border-radius:5px;background:#e7f0f5;color:#20566f;font-size:11.5px;font-weight:600}
+.rp-im-chip-seg{background:#f3ece3;color:#8a5a24}
+.rp-im-why{flex:1 1 100%;font-size:11.5px;color:var(--ink-3)}
+.rp-im-howto{margin-top:8px;font-size:11.5px;color:var(--ink-2)}
+@media print{.rp-impact{break-inside:avoid}}
+
 @media (max-width:900px){
   .rp-app{display:block}
   .rp-rail{position:static;width:auto;height:auto;flex:none;border-right:0;border-bottom:1px solid var(--rule)}
@@ -609,6 +701,7 @@ ${panes.map((p) => `/* ===== ${p.id} ===== */\n${p.css}`).join('\n')}
   </nav>
   <main class="rp-main">
 ${renderAlerts(alerts, lang, { src: alertsSrc })}
+${impactHtml}
 ${body}
   </main>
 </div>
@@ -1078,10 +1171,28 @@ function main(argv) {
     alertsSrc = relative(outDir, wPath).split('\\').join('/') || 'run-warnings.json';
   }
 
-  writeFileSync(outPath, renderShell(panes, { title, lang, subtitle: sub, alerts, alertsSrc }));
+  // ── 写回影响清单 ─────────────────────────────────────────────
+  // 静态快照内联进报告（file:// 双击也能看）。清单由画布写回 handler 落在
+  // storyboard/writeback-impact.json；重拼后 action 会被清掉，重渲染即消失。
+  let impactHtml = '';
+  const impactFlag = flag(argv, '--impact');
+  if (impactFlag) {
+    const iPath = resolve(impactFlag);
+    try {
+      if (existsSync(iPath)) {
+        const doc = JSON.parse(readFileSync(iPath, 'utf8'));
+        impactHtml = buildImpactPane(doc, lang);
+      }
+    } catch (e) {
+      console.error(`⚠️ 写回影响清单读取失败：${e.message}`);
+    }
+  }
+
+  writeFileSync(outPath, renderShell(panes, { title, lang, subtitle: sub, alerts, alertsSrc, impactHtml }));
   console.log(`✓ ${panes.length} 个面板 → ${relative(process.cwd(), outPath) || outPath}`);
   for (const p of panes) console.log(`    ${lang === 'en' ? p.meta.labelEn : p.meta.label}  ${p.title || ''}`);
   if (alerts.length) console.log(`    ⚠ 执行告警  ${alerts.length} 条`);
+  if (impactHtml) console.log('    ↻ 写回影响面板 已显示');
 }
 
 function isMainModule() {

@@ -94,18 +94,93 @@ export function buildGraphFromStoryboard(board, castNames = [], opts = {}) {
   return { nodes, edges };
 }
 
+/* ---------------- 连边改镜头顺序：纯函数（可单测） ---------------- */
+// 连边语义：每个 segment 节点最多一个后继、一个前驱（单链）。把 from→to 接上，
+// 同时把 from 的原后继接到 to 的原前驱之后，保持整条链不断、不成环。
+// 只处理 segment 节点之间的边；cast 贴纸不参与。
+export function relinkEdges(edges, from, to, segmentIds) {
+  const ids = Array.isArray(segmentIds) ? segmentIds.slice() : [];
+  if (from === to || !ids.includes(from) || !ids.includes(to)) return edges.slice();
+  // 先把现有边还原成唯一顺序链；断链/分叉则不做（交由上层提示）。
+  const nodes = ids.map((id) => ({ id, type: 'segment' }));
+  const chain = orderFromEdges(nodes, edges);
+  if (!chain || !chain.includes(from)) return edges.slice();
+  // 把 to 从原位置摘下，插到 from 之后（链表式插入，天然单链无环）。
+  const without = chain.filter((x) => x !== to);
+  const at = without.indexOf(from);
+  without.splice(at + 1, 0, to);
+  const next = [];
+  for (let i = 0; i < without.length - 1; i++) next.push({ from: without[i], to: without[i + 1] });
+  return next;
+}
+
+// 从边集按「每节点一进一出」走出唯一顺序；返回 segment id 数组。
+// 有分叉（一个节点两条出边）、断链（中途找不到后继）或节点数不符 → 返回 null，调用方拒绝写回。
+export function orderFromEdges(nodes, edges) {
+  const ids = nodes.filter((n) => n.type === 'segment').map((n) => n.id);
+  if (!ids.length) return null;
+  const valid = new Set(ids);
+  const clean = edges.filter((e) => valid.has(e.from) && valid.has(e.to));
+  if (clean.length !== ids.length - 1) return null; // 单链必是 n-1 条边
+  const out = new Map();
+  const inDeg = new Map(ids.map((id) => [id, 0]));
+  for (const e of clean) {
+    if (out.has(e.from)) return null; // 出边分叉
+    out.set(e.from, e.to);
+    inDeg.set(e.to, (inDeg.get(e.to) || 0) + 1);
+    if (inDeg.get(e.to) > 1) return null; // 入边分叉
+  }
+  const heads = ids.filter((id) => !inDeg.has(id) || inDeg.get(id) === 0);
+  if (heads.length !== 1) return null; // 必须恰好一个起点
+  const order = [];
+  let cur = heads[0], guard = 0;
+  while (cur && guard++ <= ids.length) {
+    order.push(cur);
+    cur = out.get(cur) || null;
+  }
+  if (order.length !== ids.length || new Set(order).size !== ids.length) return null; // 断链/环
+  return order;
+}
+
+// 按新顺序重排 board，返回**新对象**（不改动入参）。只在每个 episode 内部重排，
+// 跨集不换位（集归属由 board 结构决定，连边只调镜头先后）。segment 原对象整体搬运，
+// cuts / dlg / cameraPosition / eyeline 等镜头内容原封不动。
+export function applyOrderToBoard(board, order) {
+  if (!order || !Array.isArray(board.episodes)) return null;
+  const rank = new Map(order.map((id, i) => [id, i]));
+  const cp = JSON.parse(JSON.stringify(board));
+  let moved = 0;
+  for (const ep of cp.episodes) {
+    if (!Array.isArray(ep.segments)) continue;
+    const before = ep.segments.map((s) => s.id).join('|');
+    ep.segments.sort((a, b) => {
+      const ra = rank.has(a.id) ? rank.get(a.id) : 1e9;
+      const rb = rank.has(b.id) ? rank.get(b.id) : 1e9;
+      return ra - rb;
+    });
+    if (ep.segments.map((s) => s.id).join('|') !== before) moved++;
+  }
+  // 内容完整性护栏：段数和 id 集合必须与原文一致，否则拒绝（防丢镜头）
+  const origIds = (board.episodes || []).flatMap((e) => (e.segments || []).map((s) => s.id));
+  const newIds = cp.episodes.flatMap((e) => (e.segments || []).map((s) => s.id));
+  if (origIds.length !== newIds.length || new Set(origIds).size !== new Set(newIds).size) return null;
+  return { board: cp, moved };
+}
+
 /* ---------------- CanvasApp：渲染 + 交互 ---------------- */
 
 export class CanvasApp {
-  constructor(canvas, { onSelect } = {}) {
+  constructor(canvas, { onSelect, onRelink } = {}) {
     this.canvas = canvas;
     this.ctx = canvas.getContext('2d');
     this.cam = { zoom: 1, offsetX: 60, offsetY: 60 };
     this.nodes = [];
     this.edges = [];
     this.selected = null;
-    this.drag = null; // { mode:'pan'|'node', ... }
+    this.drag = null; // { mode:'pan'|'node'|'link', ... }
     this.onSelect = onSelect || (() => {});
+    this.onRelink = onRelink || (() => {}); // 连边变化回调（main.js 据此显示「待写回」）
+    this._linkHover = null; // 当前连线拖到的目标节点 id
     this._imgs = new Map(); // 关键帧缩略图缓存（同源 /output/... URL）
     this._bind();
   }
@@ -140,7 +215,7 @@ export class CanvasApp {
     }, { passive: false });
     c.addEventListener('mousedown', (e) => this._down(e));
     c.addEventListener('mousemove', (e) => this._move(e));
-    window.addEventListener('mouseup', () => { this.drag = null; });
+    window.addEventListener('mouseup', (e) => this._up(e));
     c.addEventListener('dblclick', (e) => this._addNode(e));
   }
 
@@ -152,16 +227,44 @@ export class CanvasApp {
     return null;
   }
 
+  // segment 节点右侧输出锚点（屏幕坐标）；命中半径按缩放缩放、最小 9px 好点。
+  _portAt(screenPt) {
+    if (this.cam.zoom > 0.3) {
+      for (const n of this.nodes) {
+        if (n.type !== 'segment') continue;
+        const p = worldToScreen({ x: n.x + n.w, y: n.y + n.h / 2 }, this.cam);
+        const r = Math.max(9, 12 * this.cam.zoom);
+        if (Math.abs(screenPt.x - p.x) <= r && Math.abs(screenPt.y - p.y) <= r) return n;
+      }
+    }
+    return null;
+  }
+
   _down(e) {
     const p = { x: e.offsetX, y: e.offsetY };
+    const port = this._portAt(p);
+    if (port) {
+      // 输出锚点按下 → 连边模式；拖到目标 segment 节点建立顺序边
+      this.drag = { mode: 'link', from: port.id };
+      this.selected = port.id; this.onSelect(port);
+      this.draw();
+      return;
+    }
     const n = this._nodeAt(p);
     if (n) { this.drag = { mode: 'node', node: n, dx: p.x - worldToScreen({ x: n.x, y: n.y }, this.cam).x, dy: p.y - worldToScreen({ x: n.x, y: n.y }, this.cam).y }; this.selected = n.id; this.onSelect(n); }
     else { this.drag = { mode: 'pan', sx: p.x, sy: p.y, ox: this.cam.offsetX, oy: this.cam.offsetY }; this.selected = null; this.onSelect(null); }
   }
 
   _move(e) {
-    if (!this.drag) return;
     const p = { x: e.offsetX, y: e.offsetY };
+    this._pointer = p;
+    if (this.drag && this.drag.mode === 'link') {
+      const hit = this._nodeAt(p);
+      this._linkHover = hit && hit.type === 'segment' && hit.id !== this.drag.from ? hit.id : null;
+      this.draw();
+      return;
+    }
+    if (!this.drag) return;
     if (this.drag.mode === 'pan') {
       this.cam.offsetX = this.drag.ox + (p.x - this.drag.sx);
       this.cam.offsetY = this.drag.oy + (p.y - this.drag.sy);
@@ -170,6 +273,24 @@ export class CanvasApp {
       this.drag.node.x = w.x - (screenToWorld({ x: this.drag.dx, y: this.drag.dy }, this.cam).x);
       this.drag.node.y = w.y - (screenToWorld({ x: this.drag.dx, y: this.drag.dy }, this.cam).y);
     }
+    this.draw();
+  }
+
+  _up(e) {
+    if (this.drag && this.drag.mode === 'link') {
+      const rect = this.canvas.getBoundingClientRect();
+      const p = { x: e.clientX - rect.left, y: e.clientY - rect.top };
+      const hit = this._nodeAt(p);
+      const to = hit && hit.type === 'segment' ? hit.id : null;
+      if (to && to !== this.drag.from) {
+        const segIds = this.nodes.filter((n) => n.type === 'segment').map((n) => n.id);
+        this.edges = relinkEdges(this.edges, this.drag.from, to, segIds);
+        const order = orderFromEdges(this.nodes, this.edges);
+        this.onRelink({ order, edges: this.edges.slice() }); // order=null → 非单链，main.js 拒绝写回
+      }
+    }
+    this.drag = null;
+    this._linkHover = null;
     this.draw();
   }
 
@@ -212,6 +333,21 @@ export class CanvasApp {
       const pb = worldToScreen({ x: b.x, y: b.y + b.h / 2 }, this.cam);
       ctx.beginPath(); ctx.moveTo(pa.x, pa.y); ctx.lineTo(pb.x, pb.y); ctx.stroke();
     }
+    // 连边拖拽中的临时线：从起点锚点指向鼠标/目标节点
+    if (this.drag && this.drag.mode === 'link') {
+      const a = this.nodes.find((n) => n.id === this.drag.from);
+      if (a) {
+        const pa = worldToScreen({ x: a.x + a.w, y: a.y + a.h / 2 }, this.cam);
+        const target = this.nodes.find((n) => n.id === this._linkHover);
+        const pb = target
+          ? worldToScreen({ x: target.x, y: target.y + target.h / 2 }, this.cam)
+          : (this._pointer || pa);
+        ctx.strokeStyle = '#e08a00'; ctx.lineWidth = 2;
+        ctx.setLineDash([6, 4]);
+        ctx.beginPath(); ctx.moveTo(pa.x, pa.y); ctx.lineTo(pb.x, pb.y); ctx.stroke();
+        ctx.setLineDash([]);
+      }
+    }
     // 节点
     for (const n of this.nodes) {
       const p = worldToScreen({ x: n.x, y: n.y }, this.cam);
@@ -237,6 +373,13 @@ export class CanvasApp {
       if (img) {
         try { ctx.drawImage(img, p.x + w - 84 * this.cam.zoom, p.y + 26 * this.cam.zoom,
                             78 * this.cam.zoom, 50 * this.cam.zoom); } catch {}
+      }
+      // 输出锚点：从此处拖到目标节点即可改镜头顺序（仅 segment 节点）
+      if (n.type === 'segment') {
+        const ap = worldToScreen({ x: n.x + n.w, y: n.y + n.h / 2 }, this.cam);
+        ctx.beginPath(); ctx.arc(ap.x, ap.y, Math.max(5, 7 * this.cam.zoom), 0, Math.PI * 2);
+        ctx.fillStyle = '#e08a00'; ctx.fill();
+        ctx.strokeStyle = '#fff'; ctx.lineWidth = 1; ctx.stroke();
       }
     }
   }

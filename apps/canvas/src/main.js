@@ -1,10 +1,14 @@
 // main.js —— 把 canvas-core 接到 DOM（浏览器版入口）
 // 数据源：画布服务 /api/runs 的真实 run；服务不可用时（file:// 直开）回退 sample-data.js
-import { CanvasApp, buildGraphFromStoryboard } from './canvas-core.js';
+import { CanvasApp, buildGraphFromStoryboard, applyOrderToBoard } from './canvas-core.js';
 import { CAST, STORYBOARD } from './sample-data.js';
 
+// 写回走主链路 8765（画布服务自身只读，不给它开写端点）
+const MAIN_API = 'http://127.0.0.1:8765';
+
 const canvas = document.getElementById('board');
-const app = new CanvasApp(canvas, { onSelect: showInspector });
+let pendingOrder = null; // 连边改动后待写回的 segment 顺序
+const app = new CanvasApp(canvas, { onSelect: showInspector, onRelink: onGraphRelink });
 const inspector = document.getElementById('inspector');
 const castList = document.getElementById('cast-list');
 const sceneList = document.getElementById('scene-list');
@@ -64,6 +68,86 @@ function renderSidebar(castNames, board) {
   }
 }
 
+function saveStatus(text, kind) {
+  const el = document.getElementById('save-status');
+  el.textContent = text || '';
+  el.style.color = kind === 'err' ? '#c0392b' : kind === 'ok' ? '#237a3c' : '';
+}
+
+// 写回响应带回的「需重拼集号」；重拼按钮据此点亮，处理后清空。
+let pendingReconcatEps = [];
+function updateReconcatUI() {
+  const btn = document.getElementById('reconcat');
+  if (!btn) return;
+  btn.disabled = !pendingReconcatEps.length || !current || !current.runId || current.runId === 'sample';
+  btn.textContent = pendingReconcatEps.length
+    ? `重拼受影响集（${pendingReconcatEps.length}）` : '重拼受影响集';
+}
+
+// 从写回响应里读出影响摘要：只换序 → 需重拼；改了内容 → 另提示重出。
+function applyImpactSummary(impact) {
+  pendingReconcatEps = [];
+  if (!impact || !impact.summary) { updateReconcatUI(); return null; }
+  const s = impact.summary;
+  pendingReconcatEps = (s.reconcat_eps || []).slice();
+  updateReconcatUI();
+  const parts = [];
+  if (pendingReconcatEps.length) parts.push(`${pendingReconcatEps.length} 集需重拼`);
+  if ((s.regen_segments || []).length) parts.push(`${s.regen_segments.length} 段需重出关键帧/视频`);
+  return s.unchanged ? '无资产受影响' : parts.join('，');
+}
+
+// 连边变化回调：order=null 表示图已不是单链（分叉/断链），拒绝写回并提示。
+function onGraphRelink({ order }) {
+  const btn = document.getElementById('save-board');
+  if (!order) {
+    pendingOrder = null;
+    btn.disabled = true;
+    saveStatus('⚠ 连边后不是单一镜头链，未记录改动', 'err');
+    return;
+  }
+  if (!current || !current.runId || current.runId === 'sample') {
+    saveStatus('演示数据不写回', '');
+    return;
+  }
+  pendingOrder = order;
+  btn.disabled = false;
+  saveStatus(`● 待写回（${order.length} 镜）`, '');
+}
+
+async function saveBoard() {
+  const btn = document.getElementById('save-board');
+  if (!pendingOrder || !current || !current.runId || current.runId === 'sample') return;
+  // 用新顺序重排完整 board（segment 对象含 cuts 等镜头内容原样搬运，不丢镜头）
+  const result = applyOrderToBoard(current.board, pendingOrder);
+  if (!result) {
+    saveStatus('写回失败：镜头完整性校验未通过', 'err');
+    return;
+  }
+  btn.disabled = true;
+  saveStatus('写回中…', '');
+  try {
+    const res = await fetch(MAIN_API + '/api/storyboard/save', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        output_rel: 'output/' + current.runId,
+        board: result.board,
+        order: pendingOrder,
+      }),
+    });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok || !data.ok) throw new Error(data.error || ('HTTP ' + res.status));
+    current.board = result.board; // 成功后更新内存基准，避免重复写回旧序
+    const impactText = applyImpactSummary(data.impact); // 点亮「重拼受影响集」
+    saveStatus('✓ ' + (data.msg || '已写回') + (impactText ? ' · ' + impactText : ''), 'ok');
+    pendingOrder = null;
+  } catch (e) {
+    saveStatus('写回失败：' + e.message + '（需先启动 8765 主链路）', 'err');
+    btn.disabled = false;
+  }
+}
+
 function applyRun(data) {
   const people = (data.cast && data.cast.characters) || [];
   const castMap = {};
@@ -72,7 +156,12 @@ function applyRun(data) {
   const graph = buildGraphFromStoryboard(data.board || {}, castNames, {
     castMap, frames: data.frames || [],
   });
-  current = { key: data.runId, source: data.source || data.runId, board: data.board || {} };
+  current = { key: data.runId, runId: data.runId, source: data.source || data.runId, board: data.board || {} };
+  pendingOrder = null;
+  pendingReconcatEps = [];
+  document.getElementById('save-board').disabled = true;
+  updateReconcatUI();
+  saveStatus('', '');
   app.setGraph(graph);
   renderSidebar(castNames, data.board || {});
   const segN = graph.nodes.filter((n) => n.type === 'segment').length;
@@ -81,7 +170,11 @@ function applyRun(data) {
 }
 
 function applySample() {
-  current = { key: 'sample', source: STORYBOARD.source || '演示数据', board: STORYBOARD };
+  current = { key: 'sample', runId: '', source: STORYBOARD.source || '演示数据', board: STORYBOARD };
+  pendingOrder = null;
+  pendingReconcatEps = [];
+  document.getElementById('save-board').disabled = true;
+  updateReconcatUI();
   app.setGraph(buildGraphFromStoryboard(STORYBOARD, CAST));
   renderSidebar(CAST, STORYBOARD);
   sourceLabel.textContent = '演示数据 · sample-data.js（未连上画布服务）';
@@ -137,6 +230,34 @@ document.getElementById('import').onclick = () => {
   inp.onchange = async () => { const t = await inp.files[0].text(); app.loadJSON(JSON.parse(t)); };
   inp.click();
 };
+document.getElementById('save-board').onclick = saveBoard;
+
+// 只重拼受影响的集（⑪合集视频）；单段 mp4/png 按 seg id 命名，不受换序影响。
+async function reconcatAffected() {
+  const btn = document.getElementById('reconcat');
+  if (!pendingReconcatEps.length || !current || !current.runId) return;
+  const eps = pendingReconcatEps.slice();
+  btn.disabled = true;
+  saveStatus('重拼中…（' + eps.length + ' 集，ffmpeg 编码中）', '');
+  try {
+    const res = await fetch(MAIN_API + '/api/reconcat', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ output_rel: 'output/' + current.runId, episodes: eps }),
+    });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok || !data.ok) throw new Error(data.error || ('HTTP ' + res.status));
+    const fail = (data.steps || []).filter((s) => s.status === 'error');
+    applyImpactSummary(data.impact); // 后端已清掉 reconcat action，按钮自动熄灭
+    saveStatus(fail.length ? '⚠ 重拼部分失败：' + fail.map((s) => s.name).join('、')
+      : '✓ 已重拼 ' + eps.length + ' 集合集', fail.length ? 'err' : 'ok');
+  } catch (e) {
+    saveStatus('重拼失败：' + e.message, 'err');
+    btn.disabled = false;
+  }
+}
+document.getElementById('reconcat').onclick = reconcatAffected;
+updateReconcatUI(); // 初始态：无清单 → 禁用
 
 function fit() { app.resize(); }
 window.addEventListener('resize', fit);

@@ -6,6 +6,8 @@
 import assert from 'node:assert/strict';
 import {
   PANES,
+  buildImpactPane,
+  buildQCPane,
   makePane,
   qcRowImages,
   rebaseAssets,

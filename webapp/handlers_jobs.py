@@ -18,6 +18,8 @@ from server import (
     _char_desc_apply,
     _char_desc_describe,
     _clear_active_procs,
+    compute_writeback_impact,
+    concatenate_episode_videos,
     _copy_scene_to_frames,
     _delete_jobs_cascade,
     _dir_job_owner,
@@ -37,6 +39,7 @@ from server import (
     _regen_character_tenview,
     _regen_keyframe,
     _regen_keyframes_for_scene,
+    _render_run_reports,
     _resolve_parent,
     _run_conflicts,
     _save_job,
@@ -1243,6 +1246,181 @@ class Jobs_Mixin:
         except Exception:
             rd += "（报告刷新失败，重开页面可能仍是旧内容）"
         self._send_json({"ok": True, "msg": rd})
+        return
+
+    def _h_post_storyboard_save(self, ctx):
+        """分镜画布「写回 storyboard」：把连边改序后的完整 board.json 写回 run 目录。
+
+        POST /api/storyboard/save
+          { output_rel: "output/run-xxx", board: {source, episodes:[...]}, order: [ids] }
+        - 只改镜头先后顺序与 segment 完整内容（cuts/dlg/cameraPosition 等原样写回），
+          不重算关键帧、不改视频；镜头内容若前端已编辑，一并落盘。
+        - 原子替换（os.replace）规避 WorkBuddy safe-delete 守卫；失败不动原文件。
+        - 写回后重渲染第⑧步报告（分镜/方位/汇总），让报告与 board.json 一致。
+        - 有 job 正在跑该 run 时拒绝写回，避免与流水线 worker 抢写。
+        """
+        data = ctx.data or {}
+        rel = str(data.get("output_rel") or "").strip().replace("\\", "/")
+        board = data.get("board")
+        order = data.get("order")
+        if not rel:
+            self._send_json({"error": "需要 output_rel"}, 400)
+            return
+        if ".." in rel.split("/") or rel.startswith("/"):
+            self._send_json({"error": "非法路径"}, 400)
+            return
+        if not isinstance(board, dict) or not isinstance(board.get("episodes"), list):
+            self._send_json({"error": "board 数据不合法（缺少 episodes 数组）"}, 400)
+            return
+        if order is not None and not isinstance(order, list):
+            self._send_json({"error": "order 必须是数组"}, 400)
+            return
+        base = (Path(PROJECT_ROOT) / rel).resolve()
+        if not _is_within(base, Path(PROJECT_ROOT)) or not base.is_dir():
+            self._send_json({"error": "产出目录不存在或越权"}, 403)
+            return
+        board_file = base / "storyboard" / "board.json"
+        if not board_file.is_file():
+            self._send_json({"error": "board.json 不存在，无法保存"}, 400)
+            return
+        # 段数与 id 完整性护栏：写回不能丢镜头（前端 applyOrderToBoard 已有同样护栏）。
+        try:
+            old = json.loads(board_file.read_text(encoding="utf-8"))
+        except Exception as e:
+            self._send_json({"error": "读取原 board.json 失败: %s" % str(e)[:120]}, 500)
+            return
+        old_ids = [s.get("id") for e in (old.get("episodes") or []) for s in (e.get("segments") or [])]
+        new_ids = [s.get("id") for e in board["episodes"] for s in (e.get("segments") or []) if isinstance(s, dict)]
+        if len(old_ids) != len(new_ids) or set(old_ids) != set(new_ids):
+            self._send_json({"error": "段数或镜头 id 不一致，拒绝写回（防止丢镜头）"}, 400)
+            return
+        # 正在跑该 run 的任务拒绝写回，避免 worker 与本端点抢写 board.json。
+        with jobs_lock:
+            busy = any(j.get("output_rel") == rel and j.get("status") == "running"
+                       for j in jobs.values())
+        if busy:
+            self._send_json({"error": "该 run 正在生成中，请等任务结束后再写回"}, 409)
+            return
+        # 原子写：临时文件 + os.replace，绝不先删（safe-delete 守卫会 raise SystemExit）。
+        tmp = board_file.with_name("board.save-%s.tmp" % uuid.uuid4().hex[:8])
+        try:
+            tmp.write_text(json.dumps(board, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+            os.replace(str(tmp), str(board_file))
+        except SystemExit:
+            self._send_json({"error": "写回被系统守卫拦截，原文件未改动"}, 500)
+            return
+        except Exception as e:
+            self._send_json({"error": "写回失败: %s" % str(e)[:200]}, 500)
+            return
+        # 受影响资产清单：diff 写回前后 board，告诉用户哪些集要重拼合集、哪些段
+        # 因镜头内容变化要重出关键帧+视频。纯换序只触发重拼（资产按 seg id 命名，
+        # 不受顺序影响）。清单先落盘，报告渲染器再读它出顶部面板。
+        impact = None
+        try:
+            impact = compute_writeback_impact(old, board, base / "frames")
+            (base / "storyboard" / "writeback-impact.json").write_text(
+                json.dumps(impact, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+        except Exception as e:
+            sys.stderr.write("storyboard impact 分析失败（不影响写回）: %s\n" % str(e)[:200])
+        # 重渲染第⑧步报告：分镜报告、方位报告、汇总总报告都跟着新顺序刷新。
+        rd = "已保存到 board.json"
+        try:
+            env = os.environ.copy()
+            _render_run_reports(base, steps=None, tag="⑧报告·画布写回后", env=env)
+            rd += "，报告已刷新"
+        except Exception as e:
+            rd += "（报告刷新失败，下次跑⑧报告会重渲染: %s）" % str(e)[:80]
+        # 响应回带摘要，画布按钮旁直接显示「N 集需重拼 / M 段需重出」。
+        resp = {"ok": True, "msg": rd, "order": order}
+        if impact:
+            resp["impact"] = {
+                "summary": impact.get("summary"),
+                "actions": impact.get("actions"),
+                "file": "storyboard/writeback-impact.json",
+            }
+        self._send_json(resp)
+        return
+
+    def _h_post_reconcat(self, ctx):
+        """按画布写回的影响清单，只重拼指定集的合集视频（不重出关键帧/单段视频）。
+
+        POST /api/reconcat
+          { output_rel: "output/run-xxx", episodes: [1, 3] }
+        - 只调 ⑪ concatenate_episode_videos(only_eps=..., keep_other_manifest=True)，
+          其他集的 episodes.json 清单与视频不动。
+        - 同步执行（ffmpeg 重拼一条集通常几秒到几十秒），返回每集状态。
+        - 有 job 正在跑该 run 时拒绝（409），避免与流水线 worker 抢写 episodes.json。
+        - 重拼成功后清掉清单里对应的 reconcat action（regen action 保留，等视频重出）。
+        """
+        data = ctx.data or {}
+        rel = str(data.get("output_rel") or "").strip().replace("\\", "/")
+        episodes = data.get("episodes")
+        if not rel:
+            self._send_json({"error": "需要 output_rel"}, 400)
+            return
+        if ".." in rel.split("/") or rel.startswith("/"):
+            self._send_json({"error": "非法路径"}, 400)
+            return
+        if not isinstance(episodes, list) or not episodes:
+            self._send_json({"error": "需要 episodes 数组（要重拼的集号）"}, 400)
+            return
+        eps = []
+        for x in episodes:
+            try:
+                iv = int(x)
+            except (TypeError, ValueError):
+                self._send_json({"error": "集号必须是整数: %s" % x}, 400)
+                return
+            if iv not in eps:
+                eps.append(iv)
+        base = (Path(PROJECT_ROOT) / rel).resolve()
+        if not _is_within(base, Path(PROJECT_ROOT)) or not base.is_dir():
+            self._send_json({"error": "产出目录不存在或越权"}, 403)
+            return
+        board_file = base / "storyboard" / "board.json"
+        if not board_file.is_file():
+            self._send_json({"error": "board.json 不存在，无法重拼"}, 400)
+            return
+        with jobs_lock:
+            busy = any(j.get("output_rel") == rel and j.get("status") == "running"
+                       for j in jobs.values())
+        if busy:
+            self._send_json({"error": "该 run 正在生成中，请等任务结束后再重拼"}, 409)
+            return
+        cfg = load_config()
+        steps = []
+        try:
+            concatenate_episode_videos(str(board_file), base / "frames", cfg,
+                                       steps=steps, only_eps=eps, keep_other_manifest=True)
+        except Exception as e:
+            self._send_json({"error": "重拼失败: %s" % str(e)[:200]}, 500)
+            return
+        ep_steps = [{"name": s.get("name"), "status": s.get("status"),
+                     "stdout": (s.get("stdout") or "")[:200],
+                     "stderr": (s.get("stderr") or "")[:200]}
+                    for s in steps if "合集" in str(s.get("name") or "")]
+        # 清掉已处理的 reconcat action，regen action 留着（视频还没重出）。
+        impact_file = base / "storyboard" / "writeback-impact.json"
+        impact_left = None
+        try:
+            if impact_file.is_file():
+                doc = json.loads(impact_file.read_text(encoding="utf-8"))
+                doc["actions"] = [a for a in (doc.get("actions") or [])
+                                  if not (a.get("kind") == "reconcat" and a.get("ep") in eps)]
+                doc["summary"]["reconcat_eps"] = [e for e in (doc.get("summary", {}).get("reconcat_eps") or [])
+                                                   if e not in eps]
+                doc["summary"]["unchanged"] = not doc["actions"]
+                impact_file.write_text(json.dumps(doc, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+                impact_left = doc.get("summary")
+        except Exception as e:
+            sys.stderr.write("reconcat 清理 impact 失败（不影响重拼结果）: %s\n" % str(e)[:160])
+        # 重渲染报告：让总报告的「待重拼」面板反映最新状态。
+        try:
+            _render_run_reports(base, steps=None, tag="⑧报告·重拼后", env=os.environ.copy())
+        except Exception as e:
+            sys.stderr.write("reconcat 重渲染报告失败: %s\n" % str(e)[:160])
+        self._send_json({"ok": True, "episodes": eps, "steps": ep_steps,
+                         "impact": impact_left, "msg": "已重拼指定集合集"})
         return
 
     def _h_post_upload_docx(self, ctx):

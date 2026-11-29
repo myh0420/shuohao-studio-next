@@ -183,11 +183,17 @@ def _encode_episode_graded(ffmpeg, inputs, out_path, steps=None, name="concat", 
     return False
 
 
-def concatenate_episode_videos(board_file, frames_dir, cfg=None, steps=None, _notify=None, only_eps=None):
+def concatenate_episode_videos(board_file, frames_dir, cfg=None, steps=None, _notify=None,
+                               only_eps=None, keep_other_manifest=False):
     """⑪ 合集视频：把每集下的全部 segment 视频（按 board 顺序）拼接成一条完整 mp4。
     输出 frames/episodes/E{ep:02d}.mp4，并附 episodes.html（带播放器）与 episodes.json 清单。
     cfg 可含 episode_grade（默认 True）。only_eps 非空时只重拼指定集（单集重跑用）。
     frames 下无视频时整体跳过（仍写出占位 episodes.html，保证报告区入口可点）。
+
+    keep_other_manifest（默认 False，零副作用）：only_eps 重拼时，把旧 episodes.json 里
+    不在 only_eps 的集清单保留下来再落盘。旧行为（False）会写成只含本次重拼集的清单，
+    导致画布「重拼受影响集」把其他集的视频清单冲掉；受影响集重拼必须传 True。
+    单集重跑链路不传 → 行为不变。
 
     拼接用 ffmpeg filter_complex（直接 -i 多输入，无需临时 list 文件），兼容性最好；
     单段时直接复制/重编码，不走拼接。"""
@@ -266,6 +272,23 @@ def concatenate_episode_videos(board_file, frames_dir, cfg=None, steps=None, _no
             if callable(_notify):
                 _notify()
             manifest_eps.append({"ep": epno, "video": None, "segments": seg_ids, "missing": missing})
+
+    # 受影响集重拼（only_eps + keep_other_manifest）：保留旧清单里其他集的条目，
+    # 否则重拼 E03 会把 E01/E02… 的合集视频从 episodes.json / episodes.html 抹掉。
+    if keep_other_manifest and only_eps:
+        try:
+            _keep = set(int(x) for x in only_eps)
+            _mf = frames_dir / "episodes.json"
+            if _mf.is_file():
+                _old_eps = json.loads(_mf.read_text(encoding="utf-8")).get("episodes") or []
+                _old_keep = [e for e in _old_eps
+                             if isinstance(e, dict) and e.get("ep") not in _keep]
+                _by_ep = {e.get("ep"): e for e in manifest_eps}
+                for e in _old_keep:
+                    _by_ep.setdefault(e.get("ep"), e)
+                manifest_eps = [_by_ep[k] for k in sorted(_by_ep, key=lambda x: (x is None, x or 0))]
+        except Exception as e:
+            sys.stderr.write("grade_concat keep_other_manifest 失败（保持本次清单）: %s\n" % e)
 
     (frames_dir / "episodes.json").write_text(
         json.dumps({"episodes": manifest_eps}, ensure_ascii=False, indent=2), encoding="utf-8")

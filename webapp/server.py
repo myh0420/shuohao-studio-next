@@ -95,6 +95,9 @@ from grade_concat import (  # noqa: E402  (import 依赖 SCRIPTS_DIR 已就位)
 # ⑩ QC 判定与重出清单构造（纯函数、无网络/子进程）；「重试失败镜头」在
 # tasks 表无生成失败记录时，用它把「QC 未通过」的帧补进重出清单。
 from qc_loop import parse_qc_results, plan_regen  # noqa: E402
+# 画布连边写回后的受影响资产分析（纯 diff）：区分「只换序→只重拼合集」与
+# 「改了镜头内容→关键帧+视频也要重出」。写回 handler 用它落 writeback-impact.json。
+from storyboard_impact import compute_writeback_impact  # noqa: E402
 # P0-3 usage 记账：任务收尾时从 <run>/.usage.jsonl 汇总落 job["usage"] 入 SQLite。
 from usage_ledger import summary as _usage_summary  # noqa: E402 (SCRIPTS_DIR 已在 path)
 # 运行时依赖解析 / 预检（ffmpeg、node、Pillow 的可移植定位）。/api/system/deps 用它。
@@ -152,6 +155,19 @@ from board import (  # noqa: E402
 # P5：流水线 Step 编排（业务实现已移出 server.py）
 from pipeline import build_context, Runner  # noqa: E402
 from pipeline_steps import PIPELINE  # noqa: E402
+
+
+def _is_local_origin(origin):
+    """CORS 白名单：只认本机来源，供 apps/canvas (8080/8087) 或 file:// 跨域写回。
+
+    file:// 页面发出的 Origin 是字符串 "null"；本机服务的 Origin 形如
+    http://127.0.0.1:8087 / http://localhost:8080。外站一律 False。
+    """
+    s = str(origin or "").strip()
+    if s == "null":
+        return True
+    m = re.match(r"^https?://(127\.0\.0\.1|localhost)(?::\d+)?/?$", s)
+    return bool(m)
 
 
 def _is_within(child, parent):
@@ -1955,6 +1971,8 @@ _POST_ROUTES = [
     ('exact', '/api/regen-asset', '_h_post_regen_asset'),
     ('exact', '/api/image-callback', '_h_post_image_callback'),
     ('exact', '/api/staging/save', '_h_post_staging_save'),
+    ('exact', '/api/storyboard/save', '_h_post_storyboard_save'),
+    ('exact', '/api/reconcat', '_h_post_reconcat'),
     ('exact', '/api/config', '_h_post_config'),
     ('exact', '/api/models/default', '_h_post_model_default'),
     ('exact', '/api/models/failover', '_h_post_failover'),
@@ -2023,8 +2041,29 @@ class Handler(BaseHTTPRequestHandler):
         self.send_response(status)
         self.send_header("Content-Type", "application/json; charset=utf-8")
         self.send_header("Content-Length", str(len(body)))
+        # 本机画布（apps/canvas，8080/8087）跨域调用写回端点时回显 Origin。
+        # 只认 127.0.0.1/localhost 的任意端口 + file://(null)，外站一律不回显 → 浏览器拦截。
+        # 仅加响应头，不改变任何既有接口的行为。
+        origin = self.headers.get("Origin") or ""
+        if origin and _is_local_origin(origin):
+            self.send_header("Access-Control-Allow-Origin", origin)
+            self.send_header("Vary", "Origin")
         self.end_headers()
         self.wfile.write(body)
+
+    def do_OPTIONS(self):
+        # 画布从 8087 跨域 POST /api/storyboard/save 的预检；只放行本机来源。
+        origin = self.headers.get("Origin") or ""
+        if not _is_local_origin(origin):
+            self._send_json({"error": "forbidden origin"}, 403)
+            return
+        self.send_response(204)
+        self.send_header("Access-Control-Allow-Origin", origin)
+        self.send_header("Access-Control-Allow-Methods", "POST, OPTIONS")
+        self.send_header("Access-Control-Allow-Headers", "Content-Type")
+        self.send_header("Access-Control-Max-Age", "86400")
+        self.send_header("Vary", "Origin")
+        self.end_headers()
 
     def _send_file(self, path, mime="application/octet-stream"):
         if not path.exists():

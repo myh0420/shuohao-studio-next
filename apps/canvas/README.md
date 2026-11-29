@@ -56,13 +56,28 @@ bun x electrobun build           # 产出可分发包（Windows 用 WebView2，�
 
 ## 自检
 ```bash
-cd apps/canvas && node selftest.mjs       # 22 项纯逻辑（坐标 / 命中 / 图构建 / 真实 board 适配）
-cd apps/canvas && python selftest_api.py  # 22 项 HTTP（run 列表 / 数据 / 静态帧 / 越权 / 只读）
+# 测试已集中到项目 tests/ 下，统一入口（无需进 apps/canvas）
+python tests/run_all.py --only canvas       # 画布类：canvas-core 纯逻辑 + 写回链路
+python tests/run_all.py -q                  # 全量回归
 ```
+
+## 写回 storyboard（连边改镜头顺序）
+画布服务（8080/8087）刻意只读；写回走**主链路 8765** 的 `POST /api/storyboard/save`：
+
+1. 从任一 segment 节点**右侧橙色圆点**拖到目标节点 → 建立顺序边（如把第 3 镜拖到第 1 镜后 → `01→03→02`）。
+   每个节点最多一进一出；分叉/断链时按钮禁用并提示，不写回。
+2. 点顶部「写回 storyboard」→ 画布把**重排后的完整 board**（segment 的 cuts/dlg/机位等镜头内容原样保留）
+   POST 到 8765。8765 校验段数/镜头 id 不变、该 run 无任务在跑，才原子写 `board.json`（`os.replace`）。
+3. 写回后自动重渲染第⑧步报告（分镜 / 方位 / 汇总）。**关键帧和视频不重出**——如需按新顺序出片，
+   在任务页对受影响集做重跑。
+
+前置条件：8765 主链路已启动（画布本身不用为写回改动）。跨域仅限本机 `127.0.0.1`/`localhost`
+与 `file://`，外站 Origin 一律拒绝。
 
 ## 接下来可接
 - ~~从真实 run 灌图~~ ✅ 已完成（只读 API + 真实 board/cast/frames）
+- ~~拖拽连边手动改镜头顺序，反向写回 storyboard JSON~~ ✅ 已完成（主链路 8765 写回）
 - 节点双击打开该 segment 的分镜表 / 圣经卡对照
-- 拖拽连边手动改镜头顺序，反向写回 storyboard JSON（需另加写端点，当前服务刻意只读）
+- 写回后自动触发受影响集的关键帧/视频重出（当前只重渲染报告）
 - character-qc 的漂移结论在节点上挂红/黄/绿角标
 - 接 usage 记账后，在检视器显示该段成本
