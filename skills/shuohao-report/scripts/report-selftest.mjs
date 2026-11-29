@@ -11,6 +11,7 @@ import {
   rebaseAssets,
   renderAlerts,
   renderShell,
+  rollCallArgsForReport,
   scopeCss,
   scopeHtml,
   scopeJs,
@@ -31,6 +32,12 @@ ok(new Set(PANES.map((p) => p.id)).size === PANES.length, '面板 id 不重复')
 ok(new Set(PANES.map((p) => p.flag)).size === PANES.length, '参数名不重复');
 ok(PANES.find((p) => p.id === 'storyboard').needs.includes('--script'), '分镜声明了它对剧本的硬依赖');
 ok(PANES.find((p) => p.id === 'outline').needs.length === 0, '大纲是起点，不吃上游');
+eq(String(rollCallArgsForReport({}, {})), '--roll-call', '点名制三门默认真检（与 board.py 默认开一致）');
+eq(String(rollCallArgsForReport({ roll_call_assign: 0 }, {})), '--no-roll-call', 'cfg=0 关掉');
+eq(String(rollCallArgsForReport({ roll_call_assign: false }, {})), '--no-roll-call', 'cfg=false 关掉');
+eq(String(rollCallArgsForReport({}, { SHUOHAO_ROLL_CALL_ASSIGN: '0' })), '--no-roll-call', 'env=0 关掉');
+eq(String(rollCallArgsForReport({ roll_call_assign: 1 }, { SHUOHAO_ROLL_CALL_ASSIGN: '0' })),
+  '--roll-call', 'cfg 显式开优先于 env');
 for (const p of PANES) {
   ok(p.label && p.labelEn && p.hint && p.hintEn, `${p.id} 的中英文案齐全`);
   ok(p.needs.every((n) => PANES.some((x) => x.flag === n)), `${p.id} 依赖的都是已定义的参数`);

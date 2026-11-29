@@ -31,6 +31,31 @@ import { fileURLToPath } from 'node:url';
 const here = dirname(fileURLToPath(import.meta.url));
 const skillsDir = process.env.SHUOHAO_SKILLS_DIR ? resolve(process.env.SHUOHAO_SKILLS_DIR) : resolve(here, '..', 'skills');
 
+/**
+ * 分镜面板的点名制三门开关：与生成链 board.py::_roll_call_assign_enabled 同一优先级
+ * （cfg.roll_call_assign > env SHUOHAO_ROLL_CALL_ASSIGN > 默认开）。
+ * 过去 report.mjs 调 novel-storyboard.mjs render 时不带这个开关，CLI 默认关 →
+ * 报告里三门永远显示「未提供 --roll-call，本门未检」，即便生成链已真检且全绿。
+ * 合成器不 import skill 代码，这里只读项目 webapp/config.json 的一个键，零副作用。
+ */
+export function rollCallArgsForReport(cfg = undefined, env = process.env) {
+  let c = cfg;
+  if (c === undefined) {
+    try {
+      c = JSON.parse(readFileSync(join(resolve(skillsDir, '..'), 'webapp', 'config.json'), 'utf8'));
+    } catch {
+      c = {};
+    }
+  }
+  let v = c?.roll_call_assign;
+  if (v === undefined || v === null) v = env?.SHUOHAO_ROLL_CALL_ASSIGN;
+  if (v === undefined || v === null) return ['--roll-call'];
+  const off = typeof v === 'boolean'
+    ? !v
+    : ['0', 'false', 'off', 'no', ''].includes(String(v).trim().toLowerCase());
+  return [off ? '--no-roll-call' : '--roll-call'];
+}
+
 /* ------------------------------------------------------------------ */
 /* 面板定义                                                            */
 /* ------------------------------------------------------------------ */
@@ -998,6 +1023,7 @@ function main(argv) {
       if (p.id === 'storyboard') {
         const framesDir = resolve(dirname(jsonPath), '..', 'frames');
         if (existsSync(framesDir)) args.push('--frames', framesDir);
+        args.push(...rollCallArgsForReport());
       }
       try {
         // cwd 定在 json 所在目录：各 skill 的图存在检查是相对那里做的

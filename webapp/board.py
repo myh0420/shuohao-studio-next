@@ -21,7 +21,7 @@ _WEBAPP_DIR = Path(__file__).parent.resolve()
 if str(_WEBAPP_DIR) not in sys.path:
     sys.path.insert(0, str(_WEBAPP_DIR))
 
-from app_state import NODE, PROJECT_ROOT, SCRIPTS_DIR, SKILLS_DIR, JOBS_DIR
+from app_state import NODE, PROJECT_ROOT, SCRIPTS_DIR, SKILLS_DIR, JOBS_DIR, CONFIG_FILE
 # P5 增强名字解析检查发现：_generate_storyboard_agnes 的嵌套修复闭包会用到
 # _llm_chat / _loads_llm，generate_videos_for_board 用 time.strftime 记步骤时间；
 # P4 搬运时漏了这三个 import（只在特定分支运行时才 NameError）。
@@ -267,6 +267,22 @@ def _roll_call_assign_enabled(cfg=None):
     if isinstance(v, bool):
         return v
     return str(v).strip().lower() not in ("0", "false", "off", "no", "")
+
+
+def _render_roll_call_args(cfg=None):
+    """报告渲染与 ⑦ validate 用同一套点名制开关（cfg > env > 默认开）。
+
+    报告里三门过去一律显示「未提供 --roll-call，未检」：生成链 `_validate_board`
+    明明挂了 `--roll-call` 且 fix-roll-call 已写回 cut，只有报告渲染这条路径漏传。
+    board.py 不 import server（依赖方向约定），这里直接读 CONFIG_FILE 的
+    roll_call_assign；读不到就退回 env/默认，与 `_roll_call_assign_enabled` 一致。
+    """
+    if cfg is None:
+        try:
+            cfg = json.loads(CONFIG_FILE.read_text(encoding="utf-8"))
+        except Exception:
+            cfg = {}
+    return ["--roll-call" if _roll_call_assign_enabled(cfg) else "--no-roll-call"]
 
 
 def _recipe_index(cards_dir):
@@ -2247,6 +2263,9 @@ def _render_run_reports(output_path, steps=None, tag="⑧报告", env=None, job_
         (output_path / "storyboard").mkdir(parents=True, exist_ok=True)
         args = [NODE, str(SKILLS_DIR / "novel-storyboard" / "scripts" / "novel-storyboard.mjs"),
                 "render", str(board), "--script", str(script_json), "--html", "--frames", str(frames)] + _shots_args()
+        # 与 ⑦ validate 同一个开关：否则报告里三门永远标「未检」，
+        # 明明生成链已 fix-roll-call 写回并真检过（2026-11-28 用户实测反馈）。
+        args += _render_roll_call_args()
         if cast_dir.exists():
             args += ["--char-refs", str(cast_dir)]
         jobs.append((args, output_path / "storyboard" / "storyboard-report.html", True))
