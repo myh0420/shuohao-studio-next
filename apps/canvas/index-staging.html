@@ -1,0 +1,58 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>shuohao-studio-next · 分镜画布（方位增强）</title>
+<style>
+  * { box-sizing: border-box; }
+  html, body { margin: 0; height: 100%; font-family: system-ui, 'Microsoft YaHei', sans-serif; color: #222; }
+  #app { display: grid; grid-template-columns: 220px 1fr 220px; grid-template-rows: 44px 1fr; height: 100%; }
+  header { grid-column: 1 / 4; background: #1f2430; color: #eee; display: flex; align-items: center; gap: 12px; padding: 0 14px; }
+  header b { font-size: 14px; }
+  header button { background: #3a4150; color: #eee; border: 0; border-radius: 6px; padding: 5px 10px; cursor: pointer; font-size: 12px; }
+  header button:hover { background: #4a5263; }
+  header select { background: #3a4150; color: #eee; border: 1px solid #556; border-radius: 6px; padding: 4px 6px; font-size: 12px; max-width: 300px; }
+  aside { background: #fafafa; border-right: 1px solid #e3e3e6; padding: 10px; overflow: auto; }
+  aside:last-child { border-right: 0; border-left: 1px solid #e3e3e6; }
+  aside h3 { font-size: 12px; color: #888; margin: 4px 0 8px; }
+  ul { list-style: none; margin: 0; padding: 0; }
+  li { padding: 6px 8px; border-radius: 6px; font-size: 13px; cursor: pointer; }
+  li:hover { background: #ececf1; }
+  #stage { position: relative; overflow: hidden; }
+  #board { width: 100%; height: 100%; display: block; }
+  #staging-overlay { position: absolute; left: 0; top: 0; pointer-events: none; }
+  .muted { color: #999; font-size: 12px; }
+  #inspector { font-size: 13px; line-height: 1.6; }
+</style>
+</head>
+<body>
+<div id="app">
+  <header>
+    <b>分镜画布 · 方位增强</b>
+    <label class="muted" for="run-select">数据源</label>
+    <select id="run-select"><option value="">加载中…</option></select>
+    <span id="source-label" class="muted"></span>
+    <button id="zoom-in">放大 +</button>
+    <button id="zoom-out">缩小 −</button>
+    <button id="reset">复位</button>
+    <button id="fit-all" onclick="window.__stagingFitAll && window.__stagingFitAll()">适配全部</button>
+    <button id="toggle-compass" onclick="window.__stagingToggle && window.__stagingToggle(this)">罗盘：开</button>
+    <button id="export">导出 JSON</button>
+    <button id="import">导入 JSON</button>
+    <span class="muted" style="margin-left:auto">滚轮缩放 · 拖空白平移 · 拖卡片移动 · 双击加便签</span>
+  </header>
+  <aside>
+    <h3>角色（cast）</h3><ul id="cast-list"></ul>
+    <h3>场景（scene）</h3><ul id="scene-list"></ul>
+  </aside>
+  <div id="stage">
+    <canvas id="board"></canvas>
+    <canvas id="staging-overlay"></canvas>
+  </div>
+  <aside><h3>检视器</h3><div id="inspector"><span class="muted">选中一个节点看详情</span></div></aside>
+</div>
+<script type="module" src="./src/staging-overlay.js"></script>
+<script type="module" src="./src/main.js"></script>
+</body>
+</html>

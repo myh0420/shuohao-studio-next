@@ -1,0 +1,206 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>shuohao-studio-next · 统一方位检视器</title>
+<style>
+  * { box-sizing: border-box; }
+  html, body { margin: 0; height: 100%; font-family: system-ui, 'Microsoft YaHei', sans-serif; color: #222; background: #fafafa; }
+  #app { display: grid; grid-template-rows: 46px 1fr; height: 100%; }
+  header { background: #1f2430; color: #eee; display: flex; align-items: center; gap: 12px; padding: 0 14px; }
+  header b { font-size: 14px; }
+  header select { background: #3a4150; color: #eee; border: 1px solid #556; border-radius: 6px; padding: 4px 6px; font-size: 12px; max-width: 240px; }
+  header .muted { color: #aab; font-size: 12px; }
+  #main { display: grid; grid-template-columns: minmax(420px, 1.25fr) minmax(300px, 1fr); gap: 12px; padding: 12px; min-height: 0; }
+  .card { background: #fff; border: 1px solid #e3e3e6; border-radius: 10px; padding: 12px; min-height: 0; overflow: auto; }
+  h3 { font-size: 13px; color: #666; margin: 0 0 8px; font-weight: 500; }
+  #plan-wrap { position: relative; width: 100%; aspect-ratio: 16/10; background: #fbfbfc; border: 1px solid #e3e3e6; border-radius: 8px; }
+  #plan { width: 100%; height: 100%; display: block; }
+  .legend { font-size: 11px; color: #888; margin-top: 8px; line-height: 1.7; }
+  .swatch { display: inline-block; width: 9px; height: 9px; border-radius: 2px; margin: 0 4px 0 8px; vertical-align: -1px; }
+  .seg { display: block; width: 100%; text-align: left; border: 1px solid #e3e3e6; background: #fff; border-radius: 8px; padding: 8px 10px; margin-bottom: 7px; cursor: pointer; font-size: 13px; }
+  .seg:hover { border-color: #378add; }
+  .seg.on { border-color: #185fa5; background: #e6f1fb; }
+  .seg .sub { font-size: 11px; color: #888; display: block; margin-top: 3px; }
+  .kv { font-size: 12px; line-height: 1.85; color: #444; }
+  .kv b { color: #222; font-weight: 500; }
+  .warn { background: #faeeda; color: #633806; border-radius: 6px; padding: 8px 10px; font-size: 12px; margin-bottom: 8px; }
+  .muted { color: #999; font-size: 12px; }
+  #detail { margin-top: 12px; border-top: 1px solid #e3e3e6; padding-top: 10px; }
+</style>
+</head>
+<body>
+<div id="app">
+  <header>
+    <b>统一方位检视器</b>
+    <label class="muted" for="run-select">数据源</label>
+    <select id="run-select"><option value="">加载中…</option></select>
+    <label class="muted" for="scene-select">场次</label>
+    <select id="scene-select"></select>
+    <span class="muted" id="status">基准：staging.json</span>
+  </header>
+  <div id="main">
+    <div class="card">
+      <h3>基准俯视图 · 上北下南左西右东</h3>
+      <div id="plan-wrap"><canvas id="plan"></canvas></div>
+      <div class="legend">
+        <span class="swatch" style="background:#854f0b"></span>器物
+        <span class="swatch" style="background:#1d9e75"></span>人物（箭头=面朝）
+        <span class="swatch" style="background:#185fa5"></span>本镜机位（扇形=视锥）
+        <span class="swatch" style="background:#d4537e"></span>视线落点 / 焦点
+        <div id="base-note" class="muted"></div>
+      </div>
+      <div id="detail"></div>
+    </div>
+    <div class="card">
+      <h3>本场镜头 · 点一个叠加到基准图</h3>
+      <div id="warn"></div>
+      <div id="segments"><span class="muted">选择场次后显示</span></div>
+    </div>
+  </div>
+</div>
+<script type="module">
+import { deriveSceneView, segmentsForScene, sceneList } from './src/orientation-core.js';
+
+const $ = (id) => document.getElementById(id);
+let state = { runId: '', board: {}, staging: null, scenes: [], current: null, view: null };
+
+function fitCanvas() {
+  const wrap = $('plan-wrap'), cv = $('plan');
+  const dpr = window.devicePixelRatio || 1;
+  const w = wrap.clientWidth, h = wrap.clientHeight;
+  cv.width = Math.round(w * dpr); cv.height = Math.round(h * dpr);
+  cv.style.width = w + 'px'; cv.style.height = h + 'px';
+  return { ctx: cv.getContext('2d'), w, h, dpr };
+}
+
+function drawArrow(ctx, x1, y1, x2, y2, color, width = 1.6) {
+  ctx.save(); ctx.strokeStyle = color; ctx.fillStyle = color; ctx.lineWidth = width;
+  ctx.beginPath(); ctx.moveTo(x1, y1); ctx.lineTo(x2, y2); ctx.stroke();
+  const a = Math.atan2(y2 - y1, x2 - x1);
+  ctx.beginPath(); ctx.moveTo(x2, y2);
+  ctx.lineTo(x2 - 6 * Math.cos(a - 0.5), y2 - 6 * Math.sin(a - 0.5));
+  ctx.lineTo(x2 - 6 * Math.cos(a + 0.5), y2 - 6 * Math.sin(a + 0.5));
+  ctx.closePath(); ctx.fill(); ctx.restore();
+}
+
+function draw(view) {
+  const { ctx, w, h, dpr } = fitCanvas();
+  ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+  ctx.clearRect(0, 0, w, h);
+  const X = (u) => 24 + u * (w - 48), Y = (v) => 24 + v * (h - 48);
+  ctx.fillStyle = '#fff'; ctx.fillRect(X(0), Y(0), X(1) - X(0), Y(1) - Y(0));
+  ctx.strokeStyle = '#e3e3e6'; ctx.lineWidth = 0.5; ctx.strokeRect(X(0), Y(0), X(1) - X(0), Y(1) - Y(0));
+  ctx.fillStyle = '#999'; ctx.font = '11px system-ui'; ctx.textAlign = 'center';
+  ctx.fillText('北', w / 2, 16); ctx.fillText('南', w / 2, h - 5);
+  ctx.textAlign = 'left'; ctx.fillText('西', 4, h / 2); ctx.textAlign = 'right'; ctx.fillText('东', w - 4, h / 2);
+
+  if (!view || view.fallback) {
+    ctx.fillStyle = '#999'; ctx.textAlign = 'center'; ctx.font = '13px system-ui';
+    ctx.fillText(view?.reason || '没有基准数据', w / 2, h / 2);
+    return;
+  }
+
+  for (const it of view.items) {
+    const [x0, y0, x1, y1] = it.plan;
+    ctx.strokeStyle = '#854f0b'; ctx.fillStyle = it.on ? 'rgba(133,79,11,0.10)' : 'rgba(133,79,11,0.03)';
+    ctx.lineWidth = 1;
+    if (it.round) { ctx.beginPath(); ctx.ellipse((X(x0) + X(x1)) / 2, (Y(y0) + Y(y1)) / 2, (X(x1) - X(x0)) / 2, (Y(y1) - Y(y0)) / 2, 0, 0, Math.PI * 2); ctx.fill(); ctx.stroke(); }
+    else { ctx.fillRect(X(x0), Y(y0), X(x1) - X(x0), Y(y1) - Y(y0)); ctx.strokeRect(X(x0), Y(y0), X(x1) - X(x0), Y(y1) - Y(y0)); }
+    ctx.fillStyle = '#633806'; ctx.font = '11px system-ui'; ctx.textAlign = 'left';
+    ctx.fillText(it.name, X(x0) + 2, Y(y0) - 3);
+  }
+
+  for (const p of view.people) {
+    const px = X(p.x), py = Y(p.y), rad = (p.facing * Math.PI) / 180;
+    const focused = view.focusNames.includes(p.name), eye = view.eyeTargetNames.includes(p.name);
+    ctx.beginPath(); ctx.arc(px, py, 7, 0, Math.PI * 2);
+    ctx.fillStyle = focused ? '#d4537e' : '#1d9e75'; ctx.fill();
+    if (eye) { ctx.strokeStyle = '#d4537e'; ctx.lineWidth = 2; ctx.stroke(); }
+    drawArrow(ctx, px, py, px + Math.cos(rad) * 18, py + Math.sin(rad) * 18, '#0f6e56');
+    ctx.fillStyle = '#0f6e56'; ctx.font = '11px system-ui'; ctx.textAlign = 'center';
+    ctx.fillText(p.name, px, py + 21);
+  }
+
+  const cam = view.camera;
+  if (cam.offsetDeg !== null) {
+    // 机位方向 = 基准朝向(南=90) + 相对偏移；从画面中心外侧射向中心
+    const a = ((90 + cam.offsetDeg) * Math.PI) / 180;
+    const cx = w / 2, cy = h / 2;
+    const mx = cx + Math.cos(a) * (Math.min(w, h) * 0.48);
+    const my = cy + Math.sin(a) * (Math.min(w, h) * 0.48);
+    const half = (cam.fov / 2) * (Math.PI / 180);
+    ctx.beginPath(); ctx.moveTo(mx, my);
+    ctx.arc(mx, my, Math.min(w, h) * 0.95, a + Math.PI - half, a + Math.PI + half);
+    ctx.closePath(); ctx.fillStyle = 'rgba(24,95,165,0.12)'; ctx.fill();
+    drawArrow(ctx, mx, my, mx + Math.cos(a + Math.PI) * 60, my + Math.sin(a + Math.PI) * 60, '#185fa5', 2);
+    ctx.beginPath(); ctx.arc(mx, my, 4, 0, Math.PI * 2); ctx.fillStyle = '#185fa5'; ctx.fill();
+    ctx.fillStyle = '#185fa5'; ctx.font = '11px system-ui'; ctx.textAlign = 'center';
+    ctx.fillText('机位', mx, my + (Math.sin(a) > 0 ? -9 : 17));
+  }
+}
+
+function showDetail(view, seg) {
+  const d = $('detail');
+  if (!view || view.fallback || !seg) { d.innerHTML = ''; return; }
+  const c = view.camera;
+  d.innerHTML = `<h3>${view.sceneLabel} · ${seg.id} 方位拆解</h3><div class="kv">
+    <b>空间基准</b>：staging.json → ${view.locationName}（${view.items.length} 件器物 / ${view.people.length} 人在场）<br>
+    <b>机位</b>：${c.position || '未写'} → ${c.kind === 'high' ? '高机位（俯拍，平面方位不适用）' : c.kind === 'unknown' ? '无法判定，不猜坐标' : '相对正面 ' + c.offsetDeg + '°'} · ${c.shot || ''} · ${c.lens || view.camera.fov + '°视锥'}<br>
+    <b>视线</b>：${c.eyeline || '未写'}${view.eyeTargetNames.length ? ' → ' + view.eyeTargetNames.join('、') : ''}<br>
+    <b>焦点</b>：${c.focus || '未写'}${view.focusNames.length ? '（图上粉色）' : ''}<br>
+    <b>开场走位</b>：${view.blocking || '（分镜未写）'}
+  </div>`;
+}
+
+function selectScene() {
+  const [ep, sc] = $('scene-select').value.split(':').map(Number);
+  state.current = { ep, sc };
+  const segs = segmentsForScene(state.board, ep, sc);
+  const box = $('segments'); box.innerHTML = '';
+  if (!segs.length) { box.innerHTML = '<span class="muted">这场没有分镜段</span>'; draw(null); return; }
+  segs.forEach((seg, i) => {
+    const b = document.createElement('button'); b.className = 'seg';
+    const v = deriveSceneView(state.staging, state.board, seg);
+    const camTag = v.fallback ? '⚠ ' + v.reason : v.camera.kind === 'high' ? '俯拍 · 高机位' : (v.camera.position || '未写机位');
+    b.innerHTML = `<b>${seg.id}</b><span class="sub">${(seg.cuts || []).length} 镜 · ${camTag}</span>`;
+    b.onclick = () => {
+      box.querySelectorAll('.seg').forEach((x) => x.classList.remove('on'));
+      b.classList.add('on');
+      const view = deriveSceneView(state.staging, state.board, seg);
+      state.view = view;
+      $('warn').innerHTML = view.fallback ? `<div class="warn">${view.reason} —— 此时只显示文字，不猜坐标</div>` : '';
+      draw(view); showDetail(view, seg);
+    };
+    box.appendChild(b);
+  });
+  box.querySelector('.seg')?.click();
+}
+
+async function boot() {
+  let runs = [];
+  try { const r = await fetch('/api/runs', { cache: 'no-store' }); if (r.ok) runs = await r.json(); } catch {}
+  if (!runs.length) { $('status').textContent = '没有可用 run（请用画布服务启动）'; return; }
+  const sel = $('run-select'); sel.innerHTML = '';
+  runs.forEach((r) => { const o = document.createElement('option'); o.value = r.id; o.textContent = `${r.label} · ${r.segments}段${r.hasStaging ? ' · 有站位' : ' · 无站位'}`; sel.appendChild(o); });
+  const withBase = runs.find((r) => r.hasStaging);
+  if (withBase) sel.value = withBase.id;
+  sel.onchange = async () => {
+    const r = await fetch('/api/runs/' + encodeURIComponent(sel.value), { cache: 'no-store' });
+    const data = await r.json();
+    state.runId = data.runId; state.board = data.board || {}; state.staging = data.staging || null;
+    $('status').textContent = state.staging ? '基准：staging.json（真实坐标）' : '⚠ 无 staging.json：只显示文字，不猜坐标';
+    state.scenes = sceneList(state.board, state.staging);
+    const s2 = $('scene-select'); s2.innerHTML = '';
+    state.scenes.forEach((s) => { const o = document.createElement('option'); o.value = `${s.ep}:${s.scene}`; o.textContent = s.label + (s.hasBase ? '' : ' ⚠无基准'); s2.appendChild(o); });
+    s2.onchange = selectScene;
+    if (state.scenes.length) selectScene();
+  };
+  await sel.onchange();
+}
+window.addEventListener('resize', () => draw(state.view));
+boot();
+</script>
+</body>
+</html>

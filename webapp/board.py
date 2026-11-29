@@ -2304,6 +2304,12 @@ def _render_run_reports(output_path, steps=None, tag="⑧报告", env=None, job_
     if staging_json.exists():
         jobs.append(([NODE, str(SKILLS_DIR / "novel-staging" / "scripts" / "novel-staging.mjs"),
                       "render", str(staging_json), "--html"], output_path / "staging" / "staging-report.html", True))
+    # 统一方位检视器（apps/canvas）：第⑧步静态产物，单文件全内联，双击即看、不依赖 8087。
+    # 缺 staging.json 时渲染器自行降级为「无站位基准」简版，不猜坐标、不让整步报告失败。
+    if board.exists():
+        (output_path / "staging").mkdir(parents=True, exist_ok=True)
+        jobs.append(([NODE, str(PROJECT_ROOT / "apps" / "canvas" / "render-orientation-report.mjs"),
+                      str(output_path)], output_path / "staging" / "orientation-report.html", True))
     # ③ 汇总总报告 → 根 report.html（shuohao-report 把各段渲染合成单页，前端「打开报告」指向它）
     #    给了哪几段就出哪几个面板；缺某段不影响其它面板。SHUOHAO_SKILLS_DIR 必须指向项目 skills/。
     #    write_stdout=False：report.mjs 已自写 --out 文件，stdout 是进度日志，不能再覆盖。

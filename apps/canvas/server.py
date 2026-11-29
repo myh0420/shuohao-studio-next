@@ -4,7 +4,7 @@
 
 只做三件事：
   1. GET /api/runs          列出 output/run-* 里真实存在的 run（只读）
-  2. GET /api/runs/<id>     返回该 run 的原始 board.json + cast.json + 关键帧 URL
+  2. GET /api/runs/<id>     返回该 run 的 board.json + cast.json + staging.json + 关键帧 URL
   3. 同源静态服务：画布自身文件 + /output/<run>/frames/*.webp|png（供节点贴缩略图）
 
 刻意不做：写回 storyboard、删除 run、调用任何网关。所有操作都是只读，
@@ -59,6 +59,7 @@ def list_runs():
             "frames": thumb_n,
             "hasBoard": bool(board),
             "hasCast": cp.is_file(),
+            "hasStaging": (d / "staging" / "staging.json").is_file(),
             "mtime": bp.stat().st_mtime if bp.is_file() else d.stat().st_mtime,
         })
     return out
@@ -73,10 +74,14 @@ def build_run_payload(run_id: str):
         return None
     board = _read_json(d / "storyboard" / "board.json")
     cast = _read_json(d / "characters" / "cast.json")
+    # 方位检视器用：staging 是唯一空间真相源；缺失时给 null，不伪造
+    staging = _read_json(d / "staging" / "staging.json")
     if not isinstance(board, dict):
         board = {}
     if not isinstance(cast, dict):
         cast = {}
+    if not isinstance(staging, dict):
+        staging = None
 
     # 关键帧：每个 (segment, cut) 只留一张，_thumb.webp 优先（体积小、加载快）
     frames = []
@@ -100,6 +105,7 @@ def build_run_payload(run_id: str):
         "source": str(board.get("source") or "") or run_id,
         "board": board,
         "cast": cast,
+        "staging": staging,
         "frames": frames,
     }
 
