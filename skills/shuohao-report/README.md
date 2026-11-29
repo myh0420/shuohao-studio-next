@@ -6,8 +6,8 @@
 
 把五段产出（大纲 / 角色 / 美术 / 剧本 / 分镜）各自的 `*-report.html` 背后的 JSON，**合成一张单页报告**：
 左侧导航切换面板，有哪几段就出哪几个面板。样式与脚本作用域隔离，图片路径自动重算
-（`src` / `data-img` / `data-src` / `poster` / **`data-full`** 全部跟着重定位——`data-full` 是缩略图协议里
-原图的存放位，丢了它灯箱就只能看缩略图）。
+（`src` / `data-img` / `data-src` / `poster` / **`data-full`** / **`href`** 全部跟着重定位——`data-full` 是缩略图协议里
+原图的存放位，丢了它灯箱就只能看缩略图；`href` 是 QC 缩略图点开看原图的入口）。
 
 它是**组装器，不是独立流水线**——调各 skill 的 `render --html` 拿产物再拼装，五段产出不动一行。
 **零依赖、零 API key**，用的是当前会话额度。
@@ -32,6 +32,11 @@ node {baseDir}/scripts/report.mjs \
   --out report.html
 ```
 
+**可选挂载**：`--qc <qc-results.json>` 挂漂移面板（每条带待检帧 vs 基准卡缩略图）；
+`--impact <writeback-impact.json>` 挂「写回后待处理」面板（需重拼的集 / 需重出的段）；
+`--warnings <run-warnings.json>` 挂执行告警；`--roll-call` / `--no-roll-call` 显式指定分镜点名制三门开关
+（优先级 cfg > env > 默认开，不传会用 CLI 默认值导致已检三门误显示「未检」）。
+
 - **有哪几段就出哪几个面板**：只跑了角色那一段就只有一个面板，不报错。
 - 分镜的 `storyboard/` 目录里，段文件夹（`E01-01/` 等）必须与报告 html **同级**，不能多套一层目录，
   否则报告里的图会静默变成「未生成」占位。
@@ -40,6 +45,8 @@ node {baseDir}/scripts/report.mjs \
 
 单页 `report.html`：默认一次显示一个面板（五份加起来近六十万字符），左下角「平铺全部」展开所有面板，
 数字键 `1`–`5` 切换面板，`#pane-script` 这样的深链可直接分享某一屏。`Cmd/Ctrl+F` 在平铺模式下全局搜索。
+顶部三块常驻面板（不随分栏切换消失）：执行告警、写回后待处理、QC 摘要。QC 面板图片相对 run 根解析；
+⑩ 在 ⑧ 之后跑，流水线会在 QC 收尾后补渲染一次总报告把 QC 面板带上。
 
 ## 与出图引擎的关系
 
@@ -50,7 +57,7 @@ node {baseDir}/scripts/report.mjs \
 ## 自测
 
 ```bash
-node {baseDir}/scripts/report-selftest.mjs   # 92 项断言，不起浏览器
+node {baseDir}/scripts/report-selftest.mjs   # 157 项断言，不起浏览器
 ```
 
 ## 排障（WorkBuddy 沙箱环境）
@@ -69,5 +76,5 @@ shuohao-report/
   SKILL.md                        技能定义与触发词
   README.md / README.en.md        本文档（中 / 英）
   scripts/report.mjs              主脚本（零依赖，node >= 18）
-  scripts/report-selftest.mjs     92 项断言自测
+  scripts/report-selftest.mjs     157 项断言自测
 ```

@@ -98,6 +98,11 @@ report <结果.json> [--out 报告.html]                     出彩色报告
 
 报告里每帧每角色给八维度色块（绿→红）和逐条证据，证据不足的维度单列标灰。`fail` 的帧回 novel-storyboard 重出，或回 character-refs 重出该角色圣经卡（尤其配饰画歪了就重出圣经卡，单张坏了单独重出、不连锁）。
 
+**`report` 产出带图**（2026-11-29）：独立 `qc-report.html` 里每条记录挂**待检帧 vs 角色基准卡**缩略图，
+方便直接肉眼核对 VLM 结论。待检帧从 `frames/E*/…` 扫，基准卡从 `cast/<角色>/default/ten-view.v*.png` 扫
+（真角色名取 `asset.json` 的 `name`，不是目录名）；图片相对 run 根解析，缺图降级为纯文字、不报错。
+总报告合成器 `shuohao-report` 的 `--qc` 面板也复用同一套资产扫描逻辑。
+
 ### 配置（可选，不落盘）
 
 `{baseDir}/config.local.json`：

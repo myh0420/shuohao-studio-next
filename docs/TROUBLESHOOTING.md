@@ -231,6 +231,7 @@
 1. `git diff -U0` 的**纯插入** hunk（`@@ -N,0 +M,K @@`）插入点是 base 的 0-based 索引 **N**，不是 N-1（替换 hunk 才是 N-1）。算错 off-by-one，重建结果整体错位。
 2. diff 正文里以 `---`/`+++` 开头的**内容行不是文件头**（只有 hunk 之前才是）→ 遇着就 break 会漏解析后半段。
 3. Windows 上 subprocess 的 `text=True` 会把 `\n` 翻成 `\r\n`，污染写进 git 的内容 → 统一用二进制模式，比对前再做 CRLF 归一。
+4. **未选中的替换型 op 必须保留原行**（`build_content` 里 `else: out.extend(op["old"])`）：只 `out.extend(op["new"])` 不写 else，会把未分组的替换行整行丢掉 → 部分重建丢函数声明，`node --check` 报 `Illegal return statement`。症状只在**第二组以后**的提交冒出来，全量 selftest（selected=all）却全绿——务必对每组单独跑语法校验。
 
 **动手前先算目标树**：`git add -A && git write-tree` 得到目标树，验证「当前 HEAD → 目标树」的差异**正好等于剩余组的文件清单**，再动手重放。收尾再比一次「新 HEAD 的树 == 目标树」，确认内容零丢失。
 
@@ -264,6 +265,24 @@ TOK=$(printf 'protocol=https\nhost=github.com\n\n' | git credential fill | sed -
 curl -s -x "$https_proxy" -H "Authorization: Bearer $TOK" https://api.github.com/repos/<owner>/<repo>/commits/main
 ```
 push 成功的**权威凭据是远端 ref 更新行**（`2e4546f..f537d95  main -> main`），不是 push 后的 `ls-remote`——后者同样可能被网络抖动误伤。
+
+**2026-11-29 更正：`curloptResolve` 不是万能解**。它只改**客户端 DNS 缓存**，改不了代理的 CONNECT 目标
+（代理自己解析 github.com）。若代理侧命中坏 IP，`git -c http.curloptResolve=... push` 仍报
+`CONNECT tunnel failed, 502`，或隧道建好后报 `schannel: server closed abruptly (missing close_notify)`。
+Git 在本机**只编译 schannel 后端**，`http.sslBackend=openssl` 不支持，别往这边试。
+
+解法：临时本地 CONNECT 转发器（脚本 `output/_tests/_proxy_relay.py`，不入库）：监听本地端口，
+把 `CONNECT github.com:443` 改写成可用 IP 后转给上游 `HTTPS_PROXY`，TLS/SNI 仍由 git 按 github.com 完成。
+```
+python output/_tests/_proxy_relay.py 140.82.113.3:443   # 后台起，用完停
+git -c http.proxy=http://127.0.0.1:59488 push origin main
+```
+可用出口 IP 探测（逐个试，取返回 200 的）：
+```
+curl -sS -o /dev/null -w '%{http_code}' --connect-to github.com:443:<IP>:443 https://github.com
+```
+2026-11-29 实测 `140.82.113.3` / `.113.4` / `.114.3` / `.114.4` 返回 200；
+`20.205.243.166` / `140.82.112.x` / `192.30.255.x` 不通。**不改 hosts、不写 Git config、关 TLS 校验更不行。**
 
 ---
 
@@ -341,6 +360,23 @@ push 成功的**权威凭据是远端 ref 更新行**（`2e4546f..f537d95  main 
 **验证**：`python tests/video/selftest_video_protocol_family.py`（41 项：能力声明 / 族映射 / 告警分支 / Agnes 零扰动）；既有 95 项异步自测与 4 个回归脚本全绿。
 
 **别踩**：`VideoProvider.capability()` 必须是**实例方法**——`ref_field` 是在实例级开启原本不支持的引擎，写成 `@classmethod` 时读不到覆盖，自测里专门锁了这一条。
+
+### ⑨ 503 队列满被误判为首帧不支持 / 题材出成古装（2026-11-29）
+
+**信号**：日志出现「首帧模式失败，回落文生视频：上游视频队列已满 503」，成片构图完全没被关键帧锁住；
+另一路是都市现实题材的片子里冒出古装仙侠台词/画风。
+
+**两个独立根因**：
+1. 首帧回落判据太宽：`QuotaExhausted` / HTTP 503 / 限流 / 超时都被当成「上游不支持首帧入参」，
+   于是丢掉首帧改文生视频。实际上只有**明确拒绝首帧入参**才该回落。
+2. `convert-to-agnes.py` 的视频风格前缀写死「古装仙侠」，与 `default_genre` 无关。
+
+**解法**：
+- `provider_gen.py::is_ref_unsupported_error(e)`：只对明确的入参拒绝返回 True；503/429/超时原样抛出，
+  不丢首帧。日志别只写「异步兜底已启用」——那是腾讯网关行为，不是本机 8799 的真实故障。
+- `video_style_prefix(genre, look)` + `to_agnes_prompt(..., style=...)` 全链路传风格；
+  CLI `--genre/--look`，流水线 `board.py::_enrich_agnes_prompts` 按本任务题材自动传。
+- 验证：`python tests/video/selftest_video_theme_and_ref_fallback.py`。
 
 ### ⑤摆的站位与⑧关键帧点名对不上 / H3 多图对齐相邻帧换位置（2026-11-25）
 

@@ -82,6 +82,10 @@ report <结果.json> [--out 报告.html]                     出彩色报告
 报告标灰。报告里每帧每角色给八维度色块（绿→红）和逐条证据。`fail` 的帧回 novel-storyboard 重出，
 或回 character-refs 重出该角色圣经卡（尤其配饰画歪了就重出圣经卡，单张坏了单独重出、不连锁）。
 
+`report` 产出的独立 `qc-report.html` **带图**（2026-11-29）：每条记录挂待检帧（`frames/E*/…`）与
+角色基准卡（`cast/<角色>/default/ten-view.v*.png`，角色名取 `asset.json` 的 `name`）缩略图，
+相对 run 根解析、缺图降级纯文字。总报告合成器 `shuohao-report --qc` 复用同一套资产扫描逻辑。
+
 ## 配置（可选，不落盘）
 
 `{baseDir}/config.local.json`：

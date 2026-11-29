@@ -896,6 +896,15 @@ python scripts/check_parity.py --json     # 机器可读
 
 核心功能：平移/缩放、拖拽节点、连线镜头顺序、角色贴纸、左侧栏定位、右侧检视器
 
+**写回主链路（2026-11-29）**：从 segment 右侧锚点拖到目标节点改顺序 → 点「写回 storyboard」
+经 8765 的 `POST /api/storyboard/save` 原子写 `board.json`（镜头内容原样保留，校验无任务在跑）；
+写回后落 `writeback-impact.json`，报告顶部显示「写回后待处理」（需重拼的集 / 需重出关键帧视频的段），
+画布点「重拼受影响集」经 `POST /api/reconcat` 只重编码受影响集。纯换序**不重出**单段 png/mp4
+（按 segment id 命名，不受影响），只有镜头内容变了的段才需重出。
+
+**方位检视器第⑧步静态产物**：流水线自动产出 `<run>/staging/orientation-report.html`，单文件全内联、
+`file://` 双击即看，不依赖画布服务 8087。
+
 ★ **这是全新应用**，2.x 没有（原来只有 novel-staging 的单场站位 HTML）
 
 ---
@@ -1549,6 +1558,7 @@ docker compose exec studio python scripts/runtime_deps.py check   # 进容器先
 | `video_submit_mode`                                     | auto                            | ⑨ 提交模式：`auto`（配网关→异步 / 没配→同步串行）/ `sync`（强制串行，尾帧续接生效）/ `async`（强制异步）。仅网关回调链路，直连恒同步 |
 | `video_tail_frame`                                      | false                           | ⑨ 尾帧续接：同集同场景上段末帧作本段首帧（异步提交下本轮不生效）；抽不出自动回落                          |
 | `video_max_inflight`                                    | 0                               | ⑨ 异步最大在途段数：`0`=不限；`N>0` 时限流提交（落盘 1 段补提 1 段），预算耗尽退化为全量提交           |
+| `roll_call_assign`                                      | true                            | ⑦点名制三门开关：报告渲染与 ⑦validate 共用同一优先级（cfg > env SHUOHAO_ROLL_CALL_ASSIGN > 默认开）；关掉后报告不再误显示「未检」 |
 | `qc_regen_rounds`                                       | 1                               | ⑩ 未通过帧自动重出并复检的轮数（0=只出报告，上限 3）                                |
 | `qc_fail_action`                                        | report                          | ⑩ 复检仍不过：`report` 只记录 / `block` 阻断 ⑨视频与 ⑪合集                         |
 | `qc_block_max_fails`                                    | 0                               | `block` 模式下容忍的未通过帧数（防 VLM 误报）                                      |

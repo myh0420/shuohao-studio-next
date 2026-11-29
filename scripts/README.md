@@ -14,7 +14,7 @@
 |------|------|------|
 | `run-full-pipeline.ps1` | Windows PowerShell | Windows 版本 |
 | `run-full-pipeline.sh` | Linux/macOS Bash | Unix 版本 |
-| `convert-to-agnes.py` | Python 3.8+ | Seedance/H3 提示词转 Agnes 格式 |
+| `convert-to-agnes.py` | Python 3.8+ | Seedance/H3 提示词转 Agnes 格式；`--genre/--look` 决定视频风格前缀 |
 | `generate-video.py` | Python 3.8+ | Agnes AI 视频生成包装器 |
 
 ## 使用方法
@@ -175,6 +175,7 @@ cd /path/to/shuohao-studio-next/scripts
 | `视频生成失败: HTTP 401` | AGNES_API_KEY 未设置或无效 | 检查环境变量 `echo $env:AGNES_API_KEY` |
 | `视频生成失败: 429` | 限流 | 等一会儿重试，或降低并发 |
 | `视频生成超时` | 队列拥堵 | 当前任务排队中，稍后查询 status |
+| `上游视频队列已满 HTTP 503` | 网关队列满，**不是首帧入参不支持** | 等 30s 重试；现在只有限流/明确拒绝首帧入参才回落文生视频，503/429/超时**不丢首帧**（`provider_gen.py::is_ref_unsupported_error`） |
 
 ## 视频生成详细说明
 
@@ -198,12 +199,19 @@ export HTTPS_PROXY="http://127.0.0.1:61613"
 # 测试 convert 脚本
 python convert-to-agnes.py --seedance path/to/seedance.md --out prompt.json
 
+# 带题材/画风（视频风格前缀跟本题材，不写死古装仙侠）
+python convert-to-agnes.py --seedance path/to/seedance.md --genre "都市现实悬疑" --look cinematic --out prompt.json
+
 # 测试 generate-video 脚本（dry-run 模式，不真正生成）
 python generate-video.py --prompt-text "你的提示词" --out test.mp4 --duration 5 --dry-run
 
 # 真实生成
 python generate-video.py --prompt-text "你的提示词" --out output.mp4 --duration 5
 ```
+
+`--genre` / `--look` 经 `video_style_prefix()` 转成 prompt 前缀，流水线侧由
+`board.py::_enrich_agnes_prompts` 按本任务 `default_genre` / `default_look` 自动传入；
+不填用中性前缀（**不再**默认写成古装仙侠，都市题材曾因此出成古装）。
 
 ### 提示词转换示例
 
@@ -354,6 +362,8 @@ Web UI 配置页面也支持可视化切换和 Key 管理。
 | POST | `/api/models/default` | 切换默认模型 `{type, profile}` |
 | POST | `/api/models/credentials` | 设置 API Key `{profile, key}` |
 | POST | `/api/models/test` | 测试模型连接 `{type, profile}` |
+| POST | `/api/storyboard/save` | 画布写回：校验段数/镜头 id 不变且无任务在跑后原子写 `board.json`，落影响清单、重渲染报告（仅本机 Origin） |
+| POST | `/api/reconcat` | 按 `storyboard/writeback-impact.json` 只重拼受影响集（保留其他集清单，重渲染报告） |
 | POST | `/api/run` | 提交任务 |
 | GET | `/api/job/<id>` | 查询任务状态（轮询） |
 | GET | `/api/jobs` | 列出所有任务 |

@@ -4,6 +4,7 @@ version: 2.0.0
 description: |
   把 shuohao-skills 五段产出（大纲 / 角色 / 美术 / 剧本 / 分镜）的报告合成一张单页 HTML：
   左侧导航切换面板，有哪几段就出哪几个面板。样式与脚本作用域隔离，图片路径自动重算。
+  另可挂 QC 漂移比对面板（--qc，带待检帧/基准卡缩略图）与写回影响面板（--impact）。
   注意：staging（开场站位）不进合成报告，上游 2.x report 只合 5 个面板。
   触发词：合并报告、合成单页、五段总报告、merged report。
   零依赖、零 API key，用当前会话额度。
@@ -32,6 +33,8 @@ metadata:
 > **staging 不在此列**——上游 2.x report 只合 5 个面板（大纲/角色/美术/剧本/分镜）。staging 报告独立存在，不参与合成。
 
 `{baseDir}` = 本文件所在目录。脚本：`{baseDir}/scripts/report.mjs`（零依赖，`node` 直接跑）。
+图片路径重算同时覆盖 `src` / `data-img` / `data-src` / `data-full` / `poster` / **`href`**
+（QC 缩略图点开看原图走 `<a href>`，不重算会跳到错目录）。
 
 ### 用法
 
@@ -50,6 +53,15 @@ node {baseDir}/scripts/report.mjs \
   --out report.html
 ```
 
+**可选挂载面板 / 开关**（流水线 `_render_run_reports` 会按需传，CLI 手动跑时按需加）：
+
+| 参数 | 作用 |
+| --- | --- |
+| `--qc <qc-results.json>` | 挂⑩漂移检测面板；面板里每条记录带**待检帧 vs 角色基准卡**缩略图（资产从 run 根的 `frames/` + `cast/` 扫，缺图降级纯文字） |
+| `--impact <writeback-impact.json>` | 挂「写回后待处理」面板：分「需重拼合集」与「需重出关键帧/视频」两行；无清单或清单为空时不占顶部空间 |
+| `--warnings <run-warnings.json>` | 顶部常驻执行告警面板 |
+| `--roll-call` / `--no-roll-call` | 分镜面板点名制三门开关；**显式传**，不依赖 CLI 默认值（否则已真检的三门在报告里误显示「未检」）。优先级 cfg.roll_call_assign > env SHUOHAO_ROLL_CALL_ASSIGN > 默认开 |
+
 - **有哪几段就出哪几个面板**：只跑了角色那一段就只有一个面板，不报错
 - 注意：分镜的 `storyboard/` 目录里，段文件夹（`E01-01/` 等）必须与报告 html **同级**，不能多套一层目录，否则报告里的图会静默变成「未生成」占位
 
@@ -57,10 +69,14 @@ node {baseDir}/scripts/report.mjs \
 
 单页 `report.html`：默认一次显示一个面板（五份加起来近六十万字符），左下角「平铺全部」展开所有面板，数字键 `1`–`5` 切换面板，`#pane-script` 这样的深链可直接分享某一屏。`Cmd/Ctrl+F` 在平铺模式下全局搜索。
 
+顶部还有三块**常驻面板**（不随分栏切换消失）：执行告警、写回后待处理（有 `--impact` 时）、QC 摘要（有 `--qc` 时）。QC 面板的图片路径以 `qc-results.json` 所在目录为 run 根解析，`findJson` 同时认 `frames/qc-results.json` 与 run 根的同名文件。
+
+> ⑩ 在 ⑧报告 之后才跑，`qc-results.json` 是后落的盘；流水线在 QC 收尾后会**补渲染一次总报告**，把 QC 面板带上。
+
 ### 自测
 
 ```bash
-node {baseDir}/scripts/report-selftest.mjs   # 92 项断言，不起浏览器
+node {baseDir}/scripts/report-selftest.mjs   # 157 项断言，不起浏览器
 ```
 
 ## 排障（WorkBuddy 沙箱环境）
