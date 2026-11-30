@@ -84,3 +84,10 @@ scripts/历史脚本/
 
 # 架构评估与重构方案（本地评审用，不入库）
 /ARCHITECTURE.md
+
+# 本机应急脚本：写死本机 run 目录 / 含 DPAPI key 解密逻辑，按红线不入库
+# 正式代码不引用它们（webapp 里仅注释提及来源），删掉不影响流水线
+/scripts/_split_handler_mixin.py
+/scripts/resume_videos.py
+/scripts/resume_watchdog.py
+/scripts/video_finalize_watch.py
