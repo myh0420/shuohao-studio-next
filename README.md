@@ -54,3 +54,12 @@ Web 概览页的「🧩 运行环境」卡片是同一份数据（`GET /api/syst
 - 产物只写项目内 `output/`；密钥走环境变量或 `webapp/credentials.json`（加密），**不进镜像不进 git**
 - 测试统一放 `tests/<分类>/`（`python tests/run_all.py` 一键全跑）；技能包自带自测留在各技能 `scripts/` 内，由同一入口调用
 - 依赖解析可移植：`FFMPEG_BIN` 环境变量 → `vendor/ffmpeg/` → `ffmpeg-static` → 系统 PATH
+
+## 许可与署名
+
+本项目内置的 `skills/` 技能包 fork 自开源的 [shuohao-skills](https://github.com/eternityspring/shuohao-skills)（大纲 / 角色 / 美术 / 剧本 / 分镜等），感谢原作者的开源工作。相关技能及本项目其余代码均按 **Apache License 2.0** 分发：
+
+- 许可全文：[LICENSE](LICENSE)
+- 原作者署名、示例说明与本项目对技能的改动声明：[NOTICE](NOTICE)
+
+fork 后的技能在原作者版本基础上有修改（新增 character-qc / character-refs / novel-staging / shot-recipes，并改动质量门、修复端与报告面板等），所有改动仍适用 Apache 2.0，原始版权与署名保持不变。

@@ -15,5 +15,27 @@ limitations under the License.
 
 ---
 
-The bundled sample story `skills/storycast/examples/渡口.txt` is an original
+The bundled sample story `skills/novel-characters/examples/渡口.txt` is an original
 work written for this project and is covered by the same license.
+
+---
+
+MODIFICATIONS by this project (shuohao-studio-next):
+
+This distribution forks the skill packages from shuohao-skills and modifies them.
+The skills/ directory retains the original skills (novel-outline, novel-characters,
+novel-art, novel-script, novel-storyboard, shuohao-pipeline, shuohao-report) and
+adds new ones (character-qc, character-refs, novel-staging, shot-recipes). The
+forked skills have been changed, including quality gates and deterministic repair
+paths, staging and QC reporting, and report panels. All modifications remain
+covered by the Apache License, Version 2.0 above. The original copyright and
+attribution are preserved unchanged.
+
+本项目（shuohao-studio-next）的改动声明：
+
+本分发版本 fork 自 shuohao-skills 并对其技能包做了修改。skills/ 目录保留了原技能
+（novel-outline / novel-characters / novel-art / novel-script / novel-storyboard /
+shuohao-pipeline / shuohao-report），并新增了 character-qc / character-refs /
+novel-staging / shot-recipes。所 fork 的技能均有改动，包括质量门与确定性修复端、
+站位与角色质检、以及汇总报告面板。所有改动仍适用上述 Apache License 2.0，
+原始版权与署名保持不变。
