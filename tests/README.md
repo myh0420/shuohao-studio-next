@@ -6,7 +6,7 @@
 ## 一键跑
 
 ```bash
-python tests/run_all.py                  # 全跑（38 项，约 1.5 分钟）
+python tests/run_all.py                  # 全跑（56 项，约 1.5 分钟）
 python tests/run_all.py --only video     # 只跑一类（可逗号分隔：video,image）
 python tests/run_all.py --list           # 只看清单
 python tests/run_all.py --skip-skills    # 跳过 skills/ 内自测

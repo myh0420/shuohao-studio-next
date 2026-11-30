@@ -294,7 +294,9 @@ curl -sS -o /dev/null -w '%{http_code}' --connect-to github.com:443:<IP>:443 htt
 **信号**：点 ⑥站位单跑，瞬间完成；`staging.json` 里 `places` 全 `null`，站位报告里没有人可拖；网关监控无调用。
 **根因**：⑥站位本来就是**确定性步骤**——`novel-staging.mjs seed` 只从剧本搬骨架（哪场、谁出场），不调模型、不花额度，所以快且网关无记录。旧版 seed 只留空 `places`，没人拖放就一直是空表，只靠 `defaultBlockingFromCast()` 在分镜阶段现编一句走位词兜底，报告里没有可拖的默认位。
 **修复**：seed 之后串 `autofill <staging.json> --art <art.json>`——用 art.json 的 `anchors` 当物品（readFrom=prompt）给每人排一版确定性默认站位（方位/along 拉开/站姿/朝向），**只填空位、不覆盖手动摆位**，产物过 8 道质量门。新任务自动带默认位；旧 run 点 ▶ 单跑 ⑥站位一次即可补上（`_staging_has_manual_placements` 对空骨架返回 False，会重新 seed+autofill）。`force_restage` 可强制重建。
-**生效**：skill `.mjs` 子进程现读、下次新跑生效；流水线改动 `pipeline_steps.py` 需重启 8765。自测 `node skills/novel-staging/scripts/selftest.mjs`（114 项，含 autofill 15 项）。
+
+**衍生坑：占位认图不算数 / 多场复用摆位全挂（2026-11-26）**：美术填充失败时流水线塞的 `Anchor 1/2/3` 是**占位物品**、不是真认图结果。若地点只有占位物品或压根没认图，`autofill` 会用 art 锚点重建 items（`readFrom=prompt`）并排默认位；已有真实 items 则原样保留，不误伤手工认图。同一地点被多场复用时，占位只在第一场重建，其它场次的 `places[].item` 仍指旧名 → `place-valid` 门全挂；修复端按 `sceneId` 记「旧名→新名」remap 逐场把摆位引用改过去（按 sceneId 存，不串行复用）。信号：站位门报「落在认图里没有的东西旁」一批，而图上明明有那件东西。
+**生效**：skill `.mjs` 子进程现读、下次新跑生效；流水线改动 `pipeline_steps.py` 需重启 8765。自测 `node skills/novel-staging/scripts/selftest.mjs`（121 项，含 autofill 15 项）。
 
 ---
 

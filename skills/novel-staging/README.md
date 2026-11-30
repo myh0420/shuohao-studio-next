@@ -75,7 +75,7 @@ node scripts/novel-staging.mjs blocking staging.json                 # 每场的
 SKILL.md                 给 agent 读的工作流
 scripts/
   novel-staging.mjs      seed / validate / checkup / blocking / render / slug
-  selftest.mjs           114 项断言，不调模型
+  selftest.mjs           121 项断言，不调模型
 references/
   schema.md              staging.json 结构 + 坐标系
   read-pass.md           怎么从场景图里认东西（没有图时怎么推算）
@@ -94,6 +94,13 @@ assets/
 node scripts/selftest.mjs
 ```
 
-114 项断言，覆盖平面几何 / 拖动落点 / 走位句 / seed / 8 道门逐项击穿 / 渲染（中英界面、转义、嵌图），还会单独拿嵌进页面的那份算法的源码重建一份核对。不调模型、不花额度、1 秒跑完。改完脚本先跑这个。
+121 项断言，覆盖平面几何 / 拖动落点 / 走位句 / seed / 8 道门逐项击穿 / 渲染（中英界面、转义、嵌图），还会单独拿嵌进页面的那份算法的源码重建一份核对。不调模型、不花额度、1 秒跑完。改完脚本先跑这个。
+
+## 占位认图重建与多场 remap（流水线侧，2026-11-26）
+
+这两条是 `webapp/creative.py` 的流水线行为（改完需重启 8765），skill 本体的 8 道门不变：
+
+- **占位认图不算数**：`fix-gates` 在美术填充失败时塞的 `Anchor N` 占位物品不是真认图结果。地点只有占位物品或压根没认图时，`autofill` 用 `art.json` 场景锚点重建 items（`readFrom=prompt`）+ 排确定性默认站位（只填空位、不动手动摆位）；已有真实 items 原样保留。
+- **多场复用按 sceneId remap**：同一地点只在第一场重建占位物品，其它复用场次的 `places[].item` 仍指旧名会让 `place-valid` 全挂。修复端记下每个 sceneId 的旧名→新名映射，逐场把摆位引用改过去（按 sceneId 存，不串行复用）。
 
 **只在 macOS + Node 24 上实测过。** 代码没有平台相关调用，Linux 和更低版本 Node 理论上没问题，但**没验过**。
