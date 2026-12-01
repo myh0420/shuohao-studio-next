@@ -47,6 +47,8 @@ node {baseDir}/scripts/report.mjs \
 数字键 `1`–`5` 切换面板，`#pane-script` 这样的深链可直接分享某一屏。`Cmd/Ctrl+F` 在平铺模式下全局搜索。
 顶部三块常驻面板（不随分栏切换消失）：执行告警、写回后待处理、QC 摘要。QC 面板图片相对 run 根解析；
 ⑩ 在 ⑧ 之后跑，流水线会在 QC 收尾后补渲染一次总报告把 QC 面板带上。
+左下角「平铺全部」下方自动挂 **🗺 方位检视器** 入口：检测到 `staging/orientation-report.html` 就出相对链接，
+第⑧步先产方位报告后产总报告，所以正常跑完的报告都有；file:// 双击可用、不依赖 8765。
 
 ## 与出图引擎的关系
 
@@ -57,7 +59,7 @@ node {baseDir}/scripts/report.mjs \
 ## 自测
 
 ```bash
-node {baseDir}/scripts/report-selftest.mjs   # 157 项断言，不起浏览器
+node {baseDir}/scripts/report-selftest.mjs   # 166 项断言，不起浏览器
 ```
 
 ## 排障（WorkBuddy 沙箱环境）
@@ -76,5 +78,5 @@ shuohao-report/
   SKILL.md                        技能定义与触发词
   README.md / README.en.md        本文档（中 / 英）
   scripts/report.mjs              主脚本（零依赖，node >= 18）
-  scripts/report-selftest.mjs     157 项断言自测
+  scripts/report-selftest.mjs     166 项断言自测
 ```

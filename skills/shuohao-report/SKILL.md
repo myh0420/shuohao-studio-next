@@ -71,12 +71,14 @@ node {baseDir}/scripts/report.mjs \
 
 顶部还有三块**常驻面板**（不随分栏切换消失）：执行告警、写回后待处理（有 `--impact` 时）、QC 摘要（有 `--qc` 时）。QC 面板的图片路径以 `qc-results.json` 所在目录为 run 根解析，`findJson` 同时认 `frames/qc-results.json` 与 run 根的同名文件。
 
+左下角「平铺全部」下方有 **🗺 方位检视器** 入口：报告渲染时自动探测同目录 `staging/orientation-report.html`，存在就挂相对链接（新标签打开）。第⑧步本就先产方位报告、后产汇总报告，所以流水线跑完的报告必然带这个入口；手工重出报告时若 run 里没有方位报告则不显示。全程 file:// 双击可用，不依赖 8765。
+
 > ⑩ 在 ⑧报告 之后才跑，`qc-results.json` 是后落的盘；流水线在 QC 收尾后会**补渲染一次总报告**，把 QC 面板带上。
 
 ### 自测
 
 ```bash
-node {baseDir}/scripts/report-selftest.mjs   # 157 项断言，不起浏览器
+node {baseDir}/scripts/report-selftest.mjs   # 166 项断言，不起浏览器
 ```
 
 ## 排障（WorkBuddy 沙箱环境）

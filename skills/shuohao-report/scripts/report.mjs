@@ -535,6 +535,29 @@ ${regen.length ? `<div class="rp-im-row">
 </div>`;
 }
 
+/* ------------------------------------------------------------------ */
+/* 工具入口（第⑧步静态产物互链）                                        */
+/* ------------------------------------------------------------------ */
+
+/**
+ * 汇总报告左侧导航底部的「相关工具」入口。
+ *
+ * 方位检视器（staging/orientation-report.html）由第⑧步自动产出，是单文件全内联
+ * 的静态报告，双击即看、不依赖 8765。以前它只有文件、没有任何 UI 入口——用户
+ * 得自己去 run 目录里翻。这里在报告里挂一个相对链接：report.html 与 orientation
+ * 同处一个 run 目录，浏览器按报告所在位置解析 `staging/...`，file:// 双击可用。
+ *
+ * 纯函数、零传参：调用方只给 outDir，函数自己探测文件是否存在。存在才返回链接，
+ * 不存在返回空串（没跑第⑧步 / 旧 run 没有该产物时不占导航空间）。
+ */
+export function buildToolLinks(outDir, lang = 'zh') {
+  const orient = resolve(outDir, 'staging', 'orientation-report.html');
+  if (!existsSync(orient)) return '';
+  const href = relative(outDir, orient).split('\\').join('/');
+  const label = lang === 'en' ? 'Orientation' : '方位检视器';
+  return `<a class="rp-tool" href="${esc(href)}" target="_blank" rel="noopener">🗺 ${esc(label)}</a>`;
+}
+
 /**
  * 外壳布局：左侧固定导航 + 右侧内容区。
  *
@@ -542,7 +565,7 @@ ${regen.length ? `<div class="rp-im-row">
  * 可 Cmd+F」的设计主张是冲突的。所以留了「平铺全部」开关：按下之后所有面板同时
  * 显示，搜索恢复全局。默认分栏，因为五份加起来将近六十万字符，一次全渲染很沉。
  */
-export function renderShell(panes, { title = '', lang = 'zh', subtitle = '', alerts = [], alertsSrc = '', impactHtml = '' } = {}) {
+export function renderShell(panes, { title = '', lang = 'zh', subtitle = '', alerts = [], alertsSrc = '', impactHtml = '', toolLinks = '' } = {}) {
   const t = SHELL_I18N[lang] ?? SHELL_I18N.zh;
   const nav = panes
     .map(
@@ -613,6 +636,13 @@ body{
 }
 .rp-allbtn:hover{border-color:var(--seal);color:var(--seal)}
 .rp-allbtn:focus-visible{outline:2px solid var(--seal);outline-offset:2px}
+.rp-tool{
+  display:block;width:100%;margin-top:6px;padding:7px 10px;border:1px solid var(--rule-2);
+  border-radius:7px;background:var(--panel);color:var(--ink-2);font:inherit;font-size:12px;
+  text-align:center;text-decoration:none;cursor:pointer;
+}
+.rp-tool:hover{border-color:var(--seal);color:var(--seal);background:var(--seal-soft)}
+.rp-tool:focus-visible{outline:2px solid var(--seal);outline-offset:2px}
 .rp-railfoot p{margin:8px 2px 0;font-size:10.5px;color:var(--ink-3);line-height:1.5}
 
 /* ---- 内容区 ---- */
@@ -696,6 +726,7 @@ ${panes.map((p) => `/* ===== ${p.id} ===== */\n${p.css}`).join('\n')}
     ${nav}
     <div class="rp-railfoot">
       <button class="rp-allbtn" id="rp-allbtn" type="button">${esc(t.expandAll)}</button>
+      ${toolLinks}
       <p>${esc(t.expandHint)}</p>
     </div>
   </nav>
@@ -1188,11 +1219,16 @@ function main(argv) {
     }
   }
 
-  writeFileSync(outPath, renderShell(panes, { title, lang, subtitle: sub, alerts, alertsSrc, impactHtml }));
+  // ── 相关工具入口 ─────────────────────────────────────────────
+  // 方位检视器由第⑧步同批产出，存在就在导航底部挂相对链接（file:// 双击可用）。
+  const toolLinks = buildToolLinks(outDir, lang);
+
+  writeFileSync(outPath, renderShell(panes, { title, lang, subtitle: sub, alerts, alertsSrc, impactHtml, toolLinks }));
   console.log(`✓ ${panes.length} 个面板 → ${relative(process.cwd(), outPath) || outPath}`);
   for (const p of panes) console.log(`    ${lang === 'en' ? p.meta.labelEn : p.meta.label}  ${p.title || ''}`);
   if (alerts.length) console.log(`    ⚠ 执行告警  ${alerts.length} 条`);
   if (impactHtml) console.log('    ↻ 写回影响面板 已显示');
+  if (toolLinks) console.log('    🗺 方位检视器入口 已挂载');
 }
 
 function isMainModule() {

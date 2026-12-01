@@ -4,9 +4,13 @@
 //   node scripts/report-selftest.mjs
 
 import assert from 'node:assert/strict';
+import { mkdtempSync, mkdirSync, writeFileSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import {
   PANES,
   buildImpactPane,
+  buildToolLinks,
   buildQCPane,
   makePane,
   qcRowImages,
@@ -409,6 +413,40 @@ const DOC = `<!doctype html><html lang="zh"><head><meta charset="utf-8">
   // renderShell 接 impactHtml 且插在 main 顶部
   const shell = renderShell([], { impactHtml: '<div class="rp-impact">X</div>' });
   ok(shell.includes('<div class="rp-impact">X</div>'), 'renderShell 透传影响面板');
+}
+
+/* ---------------- 工具入口（方位检视器） ---------------- */
+{
+  const dir = mkdtempSync(join(tmpdir(), 'report-tools-'));
+  try {
+    // 没有 staging/orientation-report.html 时不挂入口（旧 run / 没跑第⑧步）
+    eq(buildToolLinks(dir, 'zh'), '', '方位报告不存在时不渲染入口，不占导航空间');
+
+    mkdirSync(join(dir, 'staging'), { recursive: true });
+    writeFileSync(join(dir, 'staging', 'orientation-report.html'), '<!doctype html>', 'utf8');
+
+    const zh = buildToolLinks(dir, 'zh');
+    ok(zh.includes('rp-tool'), '存在时渲染工具入口');
+    ok(zh.includes('方位检视器'), '中文标签');
+    ok(zh.includes('href="staging/orientation-report.html"'), '相对路径正确（file:// 双击可用）');
+    ok(zh.includes('target="_blank"'), '新标签打开，不丢当前报告');
+
+    const en = buildToolLinks(dir, 'en');
+    ok(en.includes('Orientation'), '英文标签');
+
+    // renderShell 把入口挂在左侧导航栏底部
+    const shell = renderShell([], { toolLinks: zh });
+    ok(shell.includes(zh), 'renderShell 透传工具入口');
+    ok(shell.indexOf('rp-railfoot') < shell.indexOf(zh), '入口位于左侧导航栏底部');
+
+    // 路径含空格/特殊字符时仍是可点的相对链接（不抛错）
+    const spaced = mkdtempSync(join(tmpdir(), 'report tools '));
+    try {
+      mkdirSync(join(spaced, 'staging'), { recursive: true });
+      writeFileSync(join(spaced, 'staging', 'orientation-report.html'), 'x', 'utf8');
+      ok(buildToolLinks(spaced).includes('orientation-report.html'), '带空格目录也能生成入口');
+    } finally { rmSync(spaced, { recursive: true, force: true }); }
+  } finally { rmSync(dir, { recursive: true, force: true }); }
 }
 
 console.log(`✓ ${passed} 项自测全部通过`);
