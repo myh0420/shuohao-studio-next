@@ -298,6 +298,16 @@ curl -sS -o /dev/null -w '%{http_code}' --connect-to github.com:443:<IP>:443 htt
 **衍生坑：占位认图不算数 / 多场复用摆位全挂（2026-11-26）**：美术填充失败时流水线塞的 `Anchor 1/2/3` 是**占位物品**、不是真认图结果。若地点只有占位物品或压根没认图，`autofill` 会用 art 锚点重建 items（`readFrom=prompt`）并排默认位；已有真实 items 则原样保留，不误伤手工认图。同一地点被多场复用时，占位只在第一场重建，其它场次的 `places[].item` 仍指旧名 → `place-valid` 门全挂；修复端按 `sceneId` 记「旧名→新名」remap 逐场把摆位引用改过去（按 sceneId 存，不串行复用）。信号：站位门报「落在认图里没有的东西旁」一批，而图上明明有那件东西。
 **生效**：skill `.mjs` 子进程现读、下次新跑生效；流水线改动 `pipeline_steps.py` 需重启 8765。自测 `node skills/novel-staging/scripts/selftest.mjs`（121 项，含 autofill 15 项）。
 
+### 站位面板从总报告消失 / 手工重出报告漏面板（2026-12-01）
+**信号**：总报告 `report.html` 里「站位」面板不见了（其它面板正常），但 `<run>/staging/staging.json`、`staging-report.html`、`orientation-report.html` 全在；报告 mtime 是手工重出的时间。
+**根因**：**不是合成器 bug，也不是站位渲染失败**——是这份报告被「漏传 `--staging`」的命令重出覆盖了。`report.mjs` 在显式列 flag 的模式下**只按给出的参数出面板**：只传 `--outline/--cast/--art/--script` 就只有 4 段 + 分镜，站位不会从 `--from` 自动发现（除非给了 `--from <run目录>`）。生产链路 `board.py` 是正确的、一直传 `--staging`；坑只发生在手工重出。
+**排查序**：① `PANES` 里有没有站位（有）→ ② `board.py` 有没有传 `--staging`（有）→ ③ 手动 `novel-staging.mjs render staging.json --html` 是否成功（成功）→ ④ 显式传 `--staging` 重合成面板是否回来（回来）。四步走完即可确认是重出参数问题，不要去改渲染代码。
+**修复**：用**完整参数**重出报告（每个面板一段 flag），命令见 `USAGE.md` Step 8「手工重出汇总报告」。要点：
+- 必备：`--outline/--cast/--art/--script/--staging/--storyboard/--qc/--warnings`，有 `frames/episodes.json` 再加 `--video`；
+- 不设 `SHUOHAO_SKILLS_DIR` 会报 `MODULE_NOT_FOUND`；
+- 方位入口自动探测 `staging/orientation-report.html`，无需额外参数。
+**预防**：手工重出一律复制 `USAGE.md` 的完整命令改 `$RUN`，不要凭记忆拼参数；宁可多传几个 flag（缺的产物合成器会自己跳过）。
+
 ---
 
 ## 十视图 / 参考图类

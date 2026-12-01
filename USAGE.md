@@ -2,42 +2,42 @@
 
 ## 环境变量参考（速查）
 
-多数变量在对应技能章节也有提到，这里集中列出全部**实际生效**的环境变量，方便排查「某功能找不到 key / 找不到解释器」之类的问题。
+多数变量在对应技能章节也有提到，这里集中列出全部**实际生效**的环境变量，方便排查「某功能找不到 key / 找不到解释器」之类的问题。  
 规则：**API 密钥一律走环境变量或 `webapp/credentials.json`（加密），绝不写进代码、镜像或 git**；本机专属路径用变量/本地配置（gitignored）注入，不写死绝对路径。
 
 ### 一、API / 凭据类
 
-| 变量                                                  | 用途                                                     | 何时必填                | 说明                                                                         |
-| --------------------------------------------------- | ------------------------------------------------------ | ------------------- | -------------------------------------------------------------------------- |
-| `AGNES_API_KEY`                                     | Agnes 图片 / 视频 / LLM 引擎密钥                               | 用 `agnes` profile 时 | 见 Step 3b / Step 9 及各技能 README                                             |
-| `ARK_API_KEY`                                       | 火山 Ark（豆包 Seedream / Seedance）密钥                       | 用 `ark` profile 时   | 见「多模型配置中心 / 故障转移」                                                          |
-| `CQ_API_KEY` / `CQ_API_BASE` / `CQ_API_MODEL`       | character-qc 漂移检测「远端视觉后端」——默认由配置中心 `vision_profile` 注入（不再硬绑 agnes） | 跑漂移检测时（或想手工覆盖 vision_profile 时） | `INTEGRATION.md` 有详述；`vision_profile` 可在「模型选择」卡片单独设           |
-| `CQ_LOCAL_BASE` / `CQ_LOCAL_MODEL` / `CQ_LOCAL_KEY` | 漂移检测「本地视觉网关」（默认 8797）      | 可选，不设走远端            | 例：`http://localhost:8797/v1`。**注意**：默认模型名 `omnistudio-vision` 不在 8797 `/v1/models` 里，实测会被 `route=unknown_model` 改路由到别的模型；这条只在远端 api 链全挂时兜底，建议把 `CQ_LOCAL_MODEL` 改成 `/v1/models` 里真实存在且实测能看图的多模态模型 |
-| `CQ_HTTP_TIMEOUT` / `CQ_HTTP_RETRIES`               | 漂移检测单次超时(秒) / 每后端重试                                    | 可选，默认 `120` / `2`   | —                                                                          |
-| `CQ_BACKENDS`                                       | 漂移检测「视觉后端故障转移链」：JSON 数组，由流水线按配置页「故障转移 → 漂移检测」顺序注入 | 可选，流水线自动注入 | 每项 `{label,baseUrl,model,key}`；未设 / 空 / 坏 JSON 均退回 `api → local` 旧行为；CLI 显式 `--backend api\|local` 优先于链 |
-| `OPENAI_API_KEY`                                    | character-refs 的 `openai` 引擎 / character-qc 兜底         | 可选                  | —                                                                          |
-| `COMFY_URL` / `COMFY_USER` / `COMFY_PASS`           | ComfyUI 本地出图引擎                                         | 用 `comfyui_local` 时 | `skills/character-refs/references/models.md`                               |
-| `SHUOHAO_MASTER_KEY`                                | 凭据加密主密钥：加密 `webapp/credentials.json` 里的 API key（绝不存明文） | 启用凭据加密时             | 可用 `webapp/master_key.json`（gitignored）替代；见 `server.py` / `encrypt_key.py` |
-| `SHUOHAO_IMG_CB_KEY`                                | ④b 图片异步回调的 HMAC 共享密钥                          | 可选；不设则由 8765 懒创建 `webapp/.jobs/img-callback.key` | 8765 与 `provider_gen.py` 必须读同一份，否则回调 401。见 Step 3b「3b-1 异步兜底」 |
-| `SHUOHAO_IMG_ASYNC`                                 | ④b 异步兜底总开关（`0`/`false`/`no` = 关闭，走纯同步）        | 可选，默认开启                       | 排查同步路径或网关未升级时用；关闭后请求体与旧版一字不差 |
-| `SHUOHAO_WEBAPP_PORT` / `SHUOHAO_WEBAPP_HOST`       | 8765 启动参数回写，供 ④b 拼回调地址（`/api/image-callback`） | 自动注入                            | `server.py` 在 `main()` 里按 `--port/--host` 设置；手工跑流水线时才需要自己设 |
+| 变量                                                  | 用途                                                                 | 何时必填                                             | 说明                                                                                                                                                                                                |
+| --------------------------------------------------- | ------------------------------------------------------------------ | ------------------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `AGNES_API_KEY`                                     | Agnes 图片 / 视频 / LLM 引擎密钥                                           | 用 `agnes` profile 时                              | 见 Step 3b / Step 9 及各技能 README                                                                                                                                                                    |
+| `ARK_API_KEY`                                       | 火山 Ark（豆包 Seedream / Seedance）密钥                                   | 用 `ark` profile 时                                | 见「多模型配置中心 / 故障转移」                                                                                                                                                                                 |
+| `CQ_API_KEY` / `CQ_API_BASE` / `CQ_API_MODEL`       | character-qc 漂移检测「远端视觉后端」——默认由配置中心 `vision_profile` 注入（不再硬绑 agnes） | 跑漂移检测时（或想手工覆盖 vision_profile 时）                  | `INTEGRATION.md` 有详述；`vision_profile` 可在「模型选择」卡片单独设                                                                                                                                               |
+| `CQ_LOCAL_BASE` / `CQ_LOCAL_MODEL` / `CQ_LOCAL_KEY` | 漂移检测「本地视觉网关」（默认 8797）                                              | 可选，不设走远端                                         | 例：`http://localhost:8797/v1`。**注意**：默认模型名 `omnistudio-vision` 不在 8797 `/v1/models` 里，实测会被 `route=unknown_model` 改路由到别的模型；这条只在远端 api 链全挂时兜底，建议把 `CQ_LOCAL_MODEL` 改成 `/v1/models` 里真实存在且实测能看图的多模态模型 |
+| `CQ_HTTP_TIMEOUT` / `CQ_HTTP_RETRIES`               | 漂移检测单次超时(秒) / 每后端重试                                                | 可选，默认 `120` / `2`                                | —                                                                                                                                                                                                 |
+| `CQ_BACKENDS`                                       | 漂移检测「视觉后端故障转移链」：JSON 数组，由流水线按配置页「故障转移 → 漂移检测」顺序注入                  | 可选，流水线自动注入                                       | 每项 `{label,baseUrl,model,key}`；未设 / 空 / 坏 JSON 均退回 `api → local` 旧行为；CLI 显式 `--backend api\|local` 优先于链                                                                                           |
+| `OPENAI_API_KEY`                                    | character-refs 的 `openai` 引擎 / character-qc 兜底                     | 可选                                               | —                                                                                                                                                                                                 |
+| `COMFY_URL` / `COMFY_USER` / `COMFY_PASS`           | ComfyUI 本地出图引擎                                                     | 用 `comfyui_local` 时                              | `skills/character-refs/references/models.md`                                                                                                                                                      |
+| `SHUOHAO_MASTER_KEY`                                | 凭据加密主密钥：加密 `webapp/credentials.json` 里的 API key（绝不存明文）             | 启用凭据加密时                                          | 可用 `webapp/master_key.json`（gitignored）替代；见 `server.py` / `encrypt_key.py`                                                                                                                        |
+| `SHUOHAO_IMG_CB_KEY`                                | ④b 图片异步回调的 HMAC 共享密钥                                               | 可选；不设则由 8765 懒创建 `webapp/.jobs/img-callback.key` | 8765 与 `provider_gen.py` 必须读同一份，否则回调 401。见 Step 3b「3b-1 异步兜底」                                                                                                                                     |
+| `SHUOHAO_IMG_ASYNC`                                 | ④b 异步兜底总开关（`0`/`false`/`no` = 关闭，走纯同步）                             | 可选，默认开启                                          | 排查同步路径或网关未升级时用；关闭后请求体与旧版一字不差                                                                                                                                                                      |
+| `SHUOHAO_WEBAPP_PORT` / `SHUOHAO_WEBAPP_HOST`       | 8765 启动参数回写，供 ④b 拼回调地址（`/api/image-callback`）                      | 自动注入                                             | `server.py` 在 `main()` 里按 `--port/--host` 设置；手工跑流水线时才需要自己设                                                                                                                                        |
 
 ### 二、路径 / 运行时类
 
-| 变量                                                             | 用途                                             | 何时必填                          | 说明                                                                                                                |
-| -------------------------------------------------------------- | ---------------------------------------------- | ----------------------------- | ----------------------------------------------------------------------------------------------------------------- |
-| `SHUOHAO_PYTHON`                                               | 桌面端 Electron 拉起 server 时使用的 **Python 解释器绝对路径** | 可选；不设则回退 `python`/`python3`   | 路径匿名化引入：避免写死本机路径，并可锁定 3.13 绕过 PATH 上 3.14 起不来的坑。等价兜底：`webapp/electron/local-config.json`（gitignored）的 `python` 字段 |
-| `SHUOHAO_SKILLS_DIR`                                           | 指向项目 `skills/` 目录；report 脚本与 server 注入子进程时使用   | 通常自动推导，无需手动设                  | `server.py` 按仓库结构自动注入                                                                                             |
-| `SHUOHAO_GATE_LOG_DIR`                                         | 质检门日志 `.gates.jsonl` 的归属 run 目录，避免多任务日志串台      | 自动按 run 注入                    | —                                                                                                                 |
-| `FFMPEG_BIN` / `FFMPEG_PATH`（及 `FFPROBE_BIN` / `FFPROBE_PATH`） | ffmpeg / ffprobe 可执行路径                         | 可选                            | 不设则按 `vendor/ffmpeg/` → `ffmpeg-static` → 系统 PATH 查找                                                              |
-| `FONT_PATH`                                                    | 中文字体路径（合成字幕 / 水印用）                             | 可选                            | 不设则按系统（Win msyh/simhei、mac PingFang、Linux Noto CJK / 文泉驿）                                                         |
-| `TEN_VIEW_REFS`                                                | 角色十视图「参考图模式」开关（`both`/`expr`/`mid`/`back`）     | 可选，覆盖 config                  | `skills/character-refs/references/ten-view-prompt.md`                                                             |
-| `TTS_GATEWAY`                                                  | `finalize.py` 合成有声成片时的 TTS 网关基址（环境变量级覆盖） | 可选，默认 `http://127.0.0.1:8796` | 独立 enhanced-tts-gateway；配置页「模型选择 → TTS 配音模型」选的 profile 优先（`--gateway-base`），环境变量仅在 `gateway` 引擎且未传 `--gateway-base` 时兜底。见 `scripts/finalize.py` |
-| `CHAR_REFS_DIR`                                                | `fix_char_face_consistency.py` 的角色参考图目录        | 可选，默认 `character-refs`        | —                                                                                                                 |
-| `CHARACTER_REFS_CONFIG`                                        | character-refs 配置文件路径                          | 自测用，默认 `config.local.json`    | —                                                                                                                 |
-| `HTTPS_PROXY`                                                  | 出网代理（部分网络需要）                                   | 可选                            | 失效端口会拖死全流程，见 `scripts/README.md`                                                                                  |
+| 变量                                                             | 用途                                             | 何时必填                          | 说明                                                                                                                                              |
+| -------------------------------------------------------------- | ---------------------------------------------- | ----------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------- |
+| `SHUOHAO_PYTHON`                                               | 桌面端 Electron 拉起 server 时使用的 **Python 解释器绝对路径** | 可选；不设则回退 `python`/`python3`   | 路径匿名化引入：避免写死本机路径，并可锁定 3.13 绕过 PATH 上 3.14 起不来的坑。等价兜底：`webapp/electron/local-config.json`（gitignored）的 `python` 字段                               |
+| `SHUOHAO_SKILLS_DIR`                                           | 指向项目 `skills/` 目录；report 脚本与 server 注入子进程时使用   | 通常自动推导，无需手动设                  | `server.py` 按仓库结构自动注入                                                                                                                           |
+| `SHUOHAO_GATE_LOG_DIR`                                         | 质检门日志 `.gates.jsonl` 的归属 run 目录，避免多任务日志串台      | 自动按 run 注入                    | —                                                                                                                                               |
+| `FFMPEG_BIN` / `FFMPEG_PATH`（及 `FFPROBE_BIN` / `FFPROBE_PATH`） | ffmpeg / ffprobe 可执行路径                         | 可选                            | 不设则按 `vendor/ffmpeg/` → `ffmpeg-static` → 系统 PATH 查找                                                                                            |
+| `FONT_PATH`                                                    | 中文字体路径（合成字幕 / 水印用）                             | 可选                            | 不设则按系统（Win msyh/simhei、mac PingFang、Linux Noto CJK / 文泉驿）                                                                                       |
+| `TEN_VIEW_REFS`                                                | 角色十视图「参考图模式」开关（`both`/`expr`/`mid`/`back`）     | 可选，覆盖 config                  | `skills/character-refs/references/ten-view-prompt.md`                                                                                           |
+| `TTS_GATEWAY`                                                  | `finalize.py` 合成有声成片时的 TTS 网关基址（环境变量级覆盖）       | 可选，默认 `http://127.0.0.1:8796` | 独立 enhanced-tts-gateway；配置页「模型选择 → TTS 配音模型」选的 profile 优先（`--gateway-base`），环境变量仅在 `gateway` 引擎且未传 `--gateway-base` 时兜底。见 `scripts/finalize.py` |
+| `CHAR_REFS_DIR`                                                | `fix_char_face_consistency.py` 的角色参考图目录        | 可选，默认 `character-refs`        | —                                                                                                                                               |
+| `CHARACTER_REFS_CONFIG`                                        | character-refs 配置文件路径                          | 自测用，默认 `config.local.json`    | —                                                                                                                                               |
+| `HTTPS_PROXY`                                                  | 出网代理（部分网络需要）                                   | 可选                            | 失效端口会拖死全流程，见 `scripts/README.md`                                                                                                                |
 
-> 设置示例（PowerShell）：`$env:AGNES_API_KEY = "你的密钥"`；bash：`export AGNES_API_KEY="你的密钥"`。
+> 设置示例（PowerShell）：`$env:AGNES_API_KEY = "你的密钥"`；bash：`export AGNES_API_KEY="你的密钥"`。  
 > 桌面端本机 Python 若不在 PATH，推荐在 `webapp/electron/local-config.json` 写 `{"python":"C:/.../python.exe"}`，或在启动前 `set SHUOHAO_PYTHON=...`，二者等效。
 
 ### 路径约定：REPO_ROOT（代码内常量，不是环境变量）
@@ -105,23 +105,27 @@ OUT = REPO_ROOT / "output" / "run-1792845435" / "frames"   # ✅ 相对仓库根
 ⑪ 合集视频             每集合成一条完整 mp4 + 电影质感（ffmpeg 拼接，需装 ffmpeg）
 ```
 
+![运行流程图](docs/流程图_运行流程.png)
+
 **关键：按「是否调用模型/Web 网关」分层——只要经网关（含本机 8797 免 key 网关）就算 API 调用**
 
 > 口径：**纯程序** = 不调任何模型/网关，确定性脚本即可完成；**文本模型 API** = 经 `llm_spec`（默认本机 8797 `free-llm-gateway`，免 key 但**仍是 API 调用**，只是不花外部 key 的钱）；**图片/视觉 API** = `has_img` 图片网关、`has_vid` 视频网关、VLM 视觉模型。旧文案「①→⑤ 无 API key 也能跑」把「免 key」误写成「无调用」——本机 8797 同样是网关请求，只是不出外网。
 
-| 层次 | 步骤 | 真实调用 | 关掉的办法 |
-| --- | --- | --- | --- |
-| 纯程序（零模型） | ①b 设定锚、⓪ 自检、① 数组规范化、⑥站位、⑧报告 | 本地脚本/规则 | —（本来就不需要） |
-| 文本模型 API | ①大纲、②角色、④美术、⑤剧本、⑦分镜（seed 骨架 + LLM 填充） | `llm_spec` → 8797 等 | 无（seed 只出骨架，填充必须有文本模型） |
-| 图片 API | ④b 场景/道具、③十视图、⑧关键帧 | `has_img` → 图片网关 | `skip_scene_props`（仅④b）；③/⑧ 是核心产物，关了就出不了图 |
-| 视觉模型 API | ⑩漂移检测 | VLM | `skip_drift_qc` |
-| 视频 API | ⑨视频 | `has_vid` → 视频网关 | 无（⑨的产物） |
+| 层次       | 步骤                                    | 真实调用                | 关掉的办法                                     |
+| -------- | ------------------------------------- | ------------------- | ----------------------------------------- |
+| 纯程序（零模型） | ①b 设定锚、⓪ 自检、① 数组规范化、⑥站位、⑧报告           | 本地脚本/规则             | —（本来就不需要）                                 |
+| 文本模型 API | ①大纲、②角色、④美术、⑤剧本、⑦分镜（seed 骨架 + LLM 填充） | `llm_spec` → 8797 等 | 无（seed 只出骨架，填充必须有文本模型）                    |
+| 图片 API   | ④b 场景/道具、③十视图、⑧关键帧                    | `has_img` → 图片网关    | `skip_scene_props`（仅④b）；③/⑧ 是核心产物，关了就出不了图 |
+| 视觉模型 API | ⑩漂移检测                                 | VLM                 | `skip_drift_qc`                           |
+| 视频 API   | ⑨视频                                   | `has_vid` → 视频网关    | 无（⑨的产物）                                   |
 
 **执行顺序 ②→③→④ 只调整「图片 API 步骤」的位置，不改变上表任何归属**：③仍走 `has_img`，②④仍走 `llm_spec`，无 key/无网关时③优雅跳过（`has_agnes` 守卫 + try/except），不阻断②④。前移的收益是把最耗时、最易失败的十视图提前暴露；代价是纯文本模式下③会多空转一轮（被吞成 skip）。
 
 ---
 
 ## 快速开始：从小说到分镜报告
+
+![代码架构图](docs/流程图_代码架构.png)
 
 ### 准备工作
 
@@ -142,7 +146,7 @@ node novel-outline.mjs chunk "$WORK/小说原文.txt" "$WORK/volumes"
 node novel-outline.mjs checkup "$WORK/outline/outline.json"
 ```
 
-产出：`outline.json`（改编说明、人物表、爽点表、分集梗概、资产清单）
+产出：`outline.json`（改编说明、人物表、爽点表、分集梗概、资产清单）  
 注意：`novel-outline` 的「内容生成」依赖 LLM（Claude/Codex 等 Agent）；本仓库脚本/服务端只做确定性编排，不会自动生成大纲正文。
 
 ### Step 2 — 角色设定
@@ -199,15 +203,15 @@ python ../character-refs/scripts/agnes_sceneprops.py \
 
 单张图 8~9 分钟时，纯同步链会两头吃亏：我方单请求 300s 先断开、④b 总预算又在第 2 张就被看门狗 kill，结果是「网关出了很多张、run 里只落 1 张」。现在图片链路**三处都支持**（不是只有场景/道具）同步优先 + 异步兜底：**④b 场景与道具**（`provider_gen.py`）、**③ 十视图**（`studio_tenview.py` 分格 / `studio_direct.py` 整卡）、**⑧ 分镜关键帧**（`agnes_keyframes.py`）。
 
-| 环节 | 行为 |
-|---|---|
-| 请求体（仅在启用时） | 追加 `task_id` / `sync_callback_url` / `sync_callback_token` / `mode`；`max_sync_seconds` 只在显式配置时发（默认不发，让网关用它自己的 `sync_budget_sec` 判「够快就同步、否则 202」） |
-| 网关 200 带图 | 照旧同步落盘，**与旧版完全一致** |
-| 网关 202 + `poll_url` | 抛 `AsyncSubmitted`（**不算失败**，不切下一个模型、不换桶重试），调用方记一条 `.img-async/<task_id>.json` 后继续下一张/格 |
-| 网关回调 | `POST http://127.0.0.1:<port>/api/image-callback`，`Authorization: Bearer <HMAC>`；8765 校验后**原子写记录里的 `dest`**（不是猜 `scene-props/`），把记录改 `done/failed` |
-| 收口 | ④b / ③ / ⑧ 各自在子进程退 0 后轮询记录，**全部终态或预算耗尽**才放行下一步 |
-| 晚到的图 | ④b 补回 `image.sheetImage`；③ composite 重拼贴、direct 走 `--settle` 后处理；⑧ 重跑一遍补 thumb/manifest |
-| 网关不认新字段 | 400 → 自动摘字段同请求重试一次，本进程后续改走纯同步（**网关没升级也不会挂**） |
+| 环节                  | 行为                                                                                                                                                 |
+| ------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------- |
+| 请求体（仅在启用时）          | 追加 `task_id` / `sync_callback_url` / `sync_callback_token` / `mode`；`max_sync_seconds` 只在显式配置时发（默认不发，让网关用它自己的 `sync_budget_sec` 判「够快就同步、否则 202」）   |
+| 网关 200 带图           | 照旧同步落盘，**与旧版完全一致**                                                                                                                                 |
+| 网关 202 + `poll_url` | 抛 `AsyncSubmitted`（**不算失败**，不切下一个模型、不换桶重试），调用方记一条 `.img-async/<task_id>.json` 后继续下一张/格                                                             |
+| 网关回调                | `POST http://127.0.0.1:<port>/api/image-callback`，`Authorization: Bearer <HMAC>`；8765 校验后**原子写记录里的 `dest`**（不是猜 `scene-props/`），把记录改 `done/failed` |
+| 收口                  | ④b / ③ / ⑧ 各自在子进程退 0 后轮询记录，**全部终态或预算耗尽**才放行下一步                                                                                                     |
+| 晚到的图                | ④b 补回 `image.sheetImage`；③ composite 重拼贴、direct 走 `--settle` 后处理；⑧ 重跑一遍补 thumb/manifest                                                            |
+| 网关不认新字段             | 400 → 自动摘字段同请求重试一次，本进程后续改走纯同步（**网关没升级也不会挂**）                                                                                                       |
 
 `dest` 直写是关键设计：同一套回调服务三类目标，落点各不相同（`scene-props/S01.png` / `parts-studio/<格>.png` / `frames/E01/s01/f01.png`），靠 `asset_id` 猜不出来 —— 所以由**出图方**在请求前登记绝对路径，回调只做「写这个文件」。目标必须落在本 run 目录内，越界一律 400。
 
@@ -279,8 +283,8 @@ node novel-storyboard.mjs seed "$WORK/script/script.json" --staging "$WORK/stagi
 
 **推荐：成功逻辑版（`gen-studio`，分格生成 + 代码拼贴 + 锚图驱动）**
 
-这是《平安如意渡仙途》项目里反复打磨出的正确方案，已通用化为「读 asset.json 直接出图」：
-右区六格是 **6 张统一正面、同一个人、只换表情**（平静/微笑/严肃/愤怒/悲伤/思索）的头像，
+这是《平安如意渡仙途》项目里反复打磨出的正确方案，已通用化为「读 asset.json 直接出图」：  
+右区六格是 **6 张统一正面、同一个人、只换表情**（平静/微笑/严肃/愤怒/悲伤/思索）的头像，  
 不再是旧版「45°转头/低头抬头/开心生气」那种角度混合格（那种会被模型画成重复或缺格）。
 
 出图引擎由 `config/models.json` 的 `defaults.image_profile` 决定（默认 agnes，与旧版一致）：
@@ -302,21 +306,24 @@ node character-refs.mjs gen-studio "$char/asset.json" --profile openai
 node character-refs.mjs gen-studio "$char/asset.json" --profile comfyui_local
 ```
 
-产出：`$WORK/cast/$c/default/ten-view.v1.png`（下游 `loadCharRefs` 读取；同时生成
+产出：`$WORK/cast/$c/default/ten-view.v1.png`（下游 `loadCharRefs` 读取；同时生成  
 `ten-view-studio.v1.png` 带标签同源副本 + `parts-studio/` 各单格素材，可单独重出）。
-可选参数：`--force`（全重出）、`--concurrency N`、`--only expr|mid|back`（只重做某区）。
 
-**旧版备选（`gen ten-view`，单张合成卡）**：`node character-refs.mjs gen <asset.json> ten-view`
+|                                                     |     |                |
+| --------------------------------------------------- | --- | -------------- |
+| 可选参数：`--force`（全重出）、`--concurrency N`、\`--only expr | mid | back\`（只重做某区）。 |
+
+**旧版备选（`gen ten-view`，单张合成卡）**：`node character-refs.mjs gen <asset.json> ten-view`  
 或拼图版 `node character-refs.mjs compose <asset.json>`。新逻辑已验证更稳，默认走 `gen-studio`。
 
 #### 两种生成模式（配置页「十视图模式」下拉 / config `ten_view_mode`）
 
 ③ 支持两条路线，默认仍是 **代码拼接**，在跑任务与已有产物零扰动：
 
-| 模式 | 命令 | 出图请求/角色 | 特点 |
-|---|---|---|---|
-| **代码拼接**（`composite`，默认） | `gen-studio` | ~18 | 分格生成 + 代码拼贴 + 锚图驱动；一致性可控可解释、坏一格只重出一格（`--only`）；agnes / ark / openai / comfyui **都支持** |
-| **直接生成**（`direct`，自动档） | `gen-direct` | ~1~3 | 整卡一次出图（强布局 prompt 分区）；两个子模式（图生图 / 纯文本）按 `ten_view_direct_priority` 排序依次尝试，任一达标即落盘 → 全链失败自动回退代码拼接；**不产 `parts/`**，仅 agnes 系稳 |
+| 模式                       | 命令           | 出图请求/角色 | 特点                                                                                                                          |
+| ------------------------ | ------------ | ------- | --------------------------------------------------------------------------------------------------------------------------- |
+| **代码拼接**（`composite`，默认） | `gen-studio` | ~18     | 分格生成 + 代码拼贴 + 锚图驱动；一致性可控可解释、坏一格只重出一格（`--only`）；agnes / ark / openai / comfyui **都支持**                                       |
+| **直接生成**（`direct`，自动档）   | `gen-direct` | ~~1~~3  | 整卡一次出图（强布局 prompt 分区）；两个子模式（图生图 / 纯文本）按 `ten_view_direct_priority` 排序依次尝试，任一达标即落盘 → 全链失败自动回退代码拼接；**不产 `parts/`**，仅 agnes 系稳 |
 
 **直接生成的自动决策链（`studio_direct.py`）**——子模式顺序由「直接生成优先级」决定：
 
@@ -339,18 +346,35 @@ priority=txtonly（2026-11-11 可配置）：
 **直接生成优先级（2026-11-11，`ten_view_direct_priority`）**：仅 `direct` 模式生效，`composite` 完全不受影响。
 
 - **配置页**：选「直接生成」后下方出现「直接生成 · 子模式优先级」下拉——`图生图优先`（默认，锁身份最稳）/ `纯文本优先`（无参考图视觉竞争更干净、1312 即收不换桶，省一次请求）。
-- **config**：`config.json` 的 `ten_view_direct_priority`: `img2img`（默认）/ `txtonly`；后端经环境变量 `TEN_VIEW_DIRECT_PRIORITY` 透传给脚本（非法值自动归一回 `img2img`，不会让流程停摆）。
+
+- **config**：`config.json` 的 `ten_view_direct_priority`: `img2img`（默认）/ `txtonly`；后端经环境变量 `TEN_VIEW_DIRECT_PRIORITY` 透传给脚本（非法值自动归一回 `img2img`，不会让流程停摆）。  
+  
+  |     |     |
+  | --- | --- |
+
 - **CLI**：`gen-direct ... --priority img2img|txtonly`（显式参数优先于环境变量）；`python studio_direct.py <asset.json> --priority txtonly` 同理。
+
 - 两子模式的**验收门、换桶、重采样、落盘、回退 composite 契约全部不变**，优先级只改变尝试顺序；每角色 `ten-view-direct.json` 新增 `priority` 字段记本次配置值，`records` 按实际执行顺序记录，便于排障。
 
 - **验收门按子模式分流**：图生图认 agnes 的 1923 档、1312 判废换桶；纯文本 1312 就合格（无参考图视觉竞争，布局反而更完整），不换桶。落盘前一律本地重采样到 `1920×1080`，因此 `validate_ten_view` 尺寸门、⑩漂移检测、分镜、⑧关键帧**全部零改动**。
+
 - **布局骨架一字不动**照搬用户实测定稿（`<<<ABSOLUTE LAYOUT RULE>>>` / ZONE A 五竖带 / ZONE B 六细节 / 一致性规则）；其余**与角色/题材相关的描述全部从 asset 派生或中性化**：背面发式（`asset.layers.hair`）、背面服装与 `backCue`、年龄段与性别（按 `age`）、服装标签（`OUTER GARMENT` 等）、贴身配饰（腕/颈原文，仅 asset 明确「无颈饰」才输出否定）、ZONE B 六物件、画风（`photographic character design`，不锁「中国古装」）——换角色、换题材都不串。
+
 - **题材自适应**（2026-11-10 修）：早期 direct 模板写死过一批《平安如意渡仙途》古装 / 如意专属串（`Chinese costume`、`OUTER ROBE`、`back of robe`、`hair ornament`、`red ritual cord`、`robe back panel` + 共享 spec 的古装 `_ERA_LOCK`「禁现代皮鞋/拉链」），换到现代都市 / 西装 / 警服 / 牛津鞋角色（如 `b984ee9a`）会被强画成古装、年龄 42/60 岁被写成 `a young man`。现所有写死串已清除或中性化，**共享 `studio_tenview_spec.py` 一字未改**（默认 `composite` 古装链零扰动）；direct 侧消费 `spec.macro` 时只认真实 asset 物件项、丢弃古装 pad 兜底。回归锁 `output/_direct_mode_test/verify.py` t14（真实现代资产双模式 + 古装链不误伤）。
+
 - **ZONE B 微距区重构**（2026-11-11，用户选「保留六格 + 织物多角度/空白」退路；诊断见项目根 `ZONE_B_微距区诊断清单.md`）：旧 `build_zone_b` 三处硬伤——① pad 用 `fabrics[fi%len]` 取模复制，同款布一字不差重复（诊断 15/15 角色有重复行）；② `split('.',1)[0]` 砍掉共享 spec 的 `Absolutely NO skin/arm/...` 护栏；③ details 的 hair/neck/sleeve 槽混着否定句/发型/袖型/around the neck/revealing skin，被当独立道具喂进去，与 ZONE_B 头 `NO body parts` 正面冲突。新逻辑（全收敛 `studio_direct.py::build_zone_b`，**共享 spec 与六格布局定稿一字不动、composite 零扰动**）：真物件走白名单（玉佩/发簪/发冠/工牌/卡包/腕表/眼镜/钢笔等）→ 剥掉穿戴语境、只留物件核心、补回护栏，纯否定/袖型/发型句整条丢弃；凑不满 6 格改用同角色织物「6 角度（纹理/内衬/走线/衣摆/纽扣/色卡）× 衣物名」正交组合，同款布也不重样；织物本身不足才退「空白背景无物体」panel。修复后 15/15 角色「重复 0 / 身体词 0 / 否定句 0 / 恒 6 行」。回归锁 `output/_tests/_zone_b_test/verify.py`（116 项）。**首次真用仍需出图冒烟**：本轮未烧真实出图请求。
+
 - **题材一致性双锁 + 穿越剧**（2026-11-10 补）：为解决「古代角色被画上现代皮靴 / 拉链」，CONSISTENCY 段注入两条锁——① **中性 wardrobe 锁（恒注入，所有题材）**：只要求「每个分区照抄 asset 原文的衣服/鞋/发/配饰、全卡一致、不自行脑补异时空单品」，措辞纯正向、不点名任何具体服饰（防扩散模型反向激活）；② **方向锁（可选叠加）**：题材明确且非穿越时才加，古装禁现代 / 现代禁古装做双保险。题材判定 `_era_profile()` 优先读显式 `asset.era / genre / period`（含 `穿越` / `重生` / `crossover` / `time-travel` 直接判 `crossover`），否则按「身份声明 → 服装/鞋投票」派生；**自动穿越检测**：身份↔穿着古今反差且两侧各 ≥2 票 → `crossover`。`crossover` / `neutral` **只留中性锁、不叠加方向锁**——穿越剧（现代穿古代 / 古代穿现代）本就身份与穿着错时空，硬套方向禁会误伤其「混搭」。回归锁 t15（21 真实资产零误判 + 显式/自动穿越双向退化 + `suitable`/`hairpin` 词边界 + `neutral` 兜底 + 三锁避开 t14 红线）。上游若要把大纲 `params.genre` 透传成 `asset.genre`，direct 侧零改动即自动采信。
+
 - **为什么默认图生图优先**（2026-11-10 用户定，2026-11-11 改为可配置）：带定妆图做身份锚，比纯文字描述更能保证与已产出的 `front-full` / `face-front` 一致；纯文本易漂脸。若某引擎/题材下纯文本出图更稳（实测纯文本 1312 档布局反而更完整、且省一次换桶），可在配置页或 CLI 切 `txtonly` 优先。
-- **代价**：direct 未达标前会先烧 1~3 次请求才回退（比直接 composite 多花）；失去 `--only` 单格补跑；`comfyui_local` 不支持 direct（自动回退）；建议仅 agnes 系（默认 `media-gateway-image` / 8798）使用。
+
+- **代价**：direct 未达标前会先烧 1~3 次请求才回退（比直接 composite 多花）；失去 `--only` 单格补跑；`comfyui_local` 不支持 direct（自动回退）；建议仅 agnes 系（默认 `media-gateway-image` / 8798）使用。  
+  
+  |     |     |
+  | --- | --- |
+
 - CLI：`node character-refs.mjs gen-direct "$char/asset.json" [--profile p] [--attempts 3] [--priority img2img|txtonly] [--force]`。
+
 - 排障：每角色 `default/ten-view-direct.json` 记录本次 `priority` 配置值 / 最终子模式 `final_mode` / 各次 via / 宽度 / 尝试次数；`records` 按实际执行顺序罗列，能直接看出先跑了哪个子模式。
 
 ### Step 8 — 渲染分镜报告（带圣经卡引用）
@@ -364,6 +388,30 @@ node novel-storyboard.mjs render "$WORK/storyboard/board.json" \
 ```
 
 关键：`--char-refs` 会让报告中每段自动注入该角色的十视图卡，并显示 `角色名·圣经卡✓` 标记。
+
+#### 手工重出汇总报告（改了 json 后不重跑流水线）
+
+第⑧步产出的根 `report.html` 是**合成器** `report.mjs` 把各段报告拼成的单页。改了某段 json、想让报告立即更新（质量门面板是实时从 json 算的），直接重出即可，不用重跑整条流水线：
+
+```bash
+SHUOHAO_SKILLS_DIR="$REPO_ROOT/skills" \
+node "$REPO_ROOT/skills/shuohao-report/scripts/report.mjs" \
+  --out "$RUN/report.html" --lang zh \
+  --outline "$RUN/outline/outline.json" \
+  --cast    "$RUN/characters/cast.json" \
+  --art     "$RUN/art/art.json" \
+  --script  "$RUN/script/script.json" \
+  --staging "$RUN/staging/staging.json" \
+  --storyboard "$RUN/storyboard/board.json" \
+  --qc      "$RUN/qc-results.json" \
+  --warnings "$RUN/run-warnings.json"
+# 有 frames/episodes.json 时再加：--video "$RUN/frames/episodes.json"
+```
+
+> **⚠️ 每个面板都要显式传对应 flag 的 json，漏一个就少一个面板。** 合成器只有在给了 `--from <run目录>` 时才自动发现各段；显式列 flag 的模式下一律按给出的参数出面板。曾因只传 `--outline/--cast/--art/--script` 漏了 `--staging`，导致「站位」面板从总报告里消失（文件 `staging/staging.json` 明明还在）——这是手工重出最常见的坑。
+> - **不设 `SHUOHAO_SKILLS_DIR` 会报 MODULE_NOT_FOUND**（合成器默认去找 `skills/shuohao-report/skills/`）。
+> - 方位检视器入口自动探测 `staging/orientation-report.html`，存在就挂、无需额外参数。
+> - 只重出报告**不改任何流水线数据**，也不会触发 8765 重启。
 
 ### Step 9 — 视频生成（多引擎支持）
 
@@ -420,16 +468,16 @@ done
 
 网关侧契约见 **`EnhancedGatewaysPlus/docs/P11-VIDEO-SYNC-ASYNC.md`**。它有**三条取结果的通道**：同步（`max_sync_seconds`/`wait`）、回调（`sync_callback_url`）、轮询（`GET /v1/videos/{id}`），由 `delivery` 决定要不要现场等；**给了回调地址就一定推**。我们取「`delivery=async` + 回调 + 轮询兜底」三保险。
 
-| 环节 | 行为 |
-|---|---|
-| 提交 | `POST /v1/videos` 带 `task_id` / `sync_callback_url` / `sync_callback_token` / **`delivery: "async"`**；另带 `wait=1` 只为兼容不认 `delivery` 的老网关（P11 下 `async` 会忽略 `wait`） |
-| 网关同步就给成品 | 回包带 `local_url` / `local_path` / `url` → 当场下载落盘，与旧版一致 |
-| 网关回 202 | 抛 `AsyncSubmitted` → `provider_gen.py` 打印 `⏳ 视频已提交异步生成` 并 **`exit(3)`**；board 记 `queued: true`，**不跑质感、不算失败**，继续提交下一段 |
-| 段内拿不到 id | 走一次 `?wait=600` 同步长等（`timeout=600`），仍拿不到才抛错 |
-| 收口 | 全部段提交完后 board 调 `_settle_video_async()` → `img_cb.wait_pending(run_dir, video_async_budget, kinds=("视频",))`，**全部终态或预算耗尽**才往下走 |
-| 回调 | `POST /api/image-callback`（网关 P11 §5），写记录里的 `dest`（`<run>/frames/<seg>.mp4`），记录改 `done/failed` |
-| 回调没到 | 收口期每 20s 用 `poll_url`（`/v1/videos/<id>`）拉一次；**404 或空**则退回 `task_url`（`/v1/tasks/<我方 task_id>`，带 `push.state`，终态包在 `result` 里，24h 有效） |
-| 晚到 | 收口逐段查 mp4 是否落盘 → 回填 `⑨视频-<seg>` 状态、清 `queued`、补做质感评分 |
+| 环节       | 行为                                                                                                                                                                 |
+| -------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| 提交       | `POST /v1/videos` 带 `task_id` / `sync_callback_url` / `sync_callback_token` / **`delivery: "async"`**；另带 `wait=1` 只为兼容不认 `delivery` 的老网关（P11 下 `async` 会忽略 `wait`） |
+| 网关同步就给成品 | 回包带 `local_url` / `local_path` / `url` → 当场下载落盘，与旧版一致                                                                                                              |
+| 网关回 202  | 抛 `AsyncSubmitted` → `provider_gen.py` 打印 `⏳ 视频已提交异步生成` 并 **`exit(3)`**；board 记 `queued: true`，**不跑质感、不算失败**，继续提交下一段                                               |
+| 段内拿不到 id | 走一次 `?wait=600` 同步长等（`timeout=600`），仍拿不到才抛错                                                                                                                        |
+| 收口       | 全部段提交完后 board 调 `_settle_video_async()` → `img_cb.wait_pending(run_dir, video_async_budget, kinds=("视频",))`，**全部终态或预算耗尽**才往下走                                      |
+| 回调       | `POST /api/image-callback`（网关 P11 §5），写记录里的 `dest`（`<run>/frames/<seg>.mp4`），记录改 `done/failed`                                                                     |
+| 回调没到     | 收口期每 20s 用 `poll_url`（`/v1/videos/<id>`）拉一次；**404 或空**则退回 `task_url`（`/v1/tasks/<我方 task_id>`，带 `push.state`，终态包在 `result` 里，24h 有效）                               |
+| 晚到       | 收口逐段查 mp4 是否落盘 → 回填 `⑨视频-<seg>` 状态、清 `queued`、补做质感评分                                                                                                               |
 
 **① 投递用 `delivery`，绝不能用 `mode`（视频）**：P11 §3.1 明确 `mode` 是**生成模式**（`text`/`keyframe`/`reference`），同步/异步走 `delivery`。而且网关 `normalize_video_params()` 只要看到显式 `mode` 就走「只设 mode、**不搬运 `image`**」的分支 —— `MediaGatewayVideoProvider` 为此刻意不传 `mode`，靠 `image` 在场自动推断 `keyframe`。若误传 `mode:"async"`：老网关会归成 `text` → **首帧被丢弃、图生视频静默退化成文生视频**（⑨ 用 QC 通过帧当首帧等于白做）。所以 `_async_payload_fields(for_video=True)` 只发 `delivery`、不发 `mode`；图片相反（图片没有自己的 `mode` 语义，仍走 `mode`）。
 
@@ -438,6 +486,7 @@ done
 > **实测（2026-11-26，上游队满）**：8799 的**提交阶段自身**耗了 **214s** 才返回失败（`upstream congested (budget exhausted)`），全程没出 202。也就是说旧的 `timeout=60` 必然先断开、连失败原因都拿不到；而 ⑨ 每段 240s 预算刚好够拿到这次失败并进入下一段。上游队列空闲时提交是**几百毫秒**级，300s 只是个上限。
 
 **③ `task_id` 是 24h 幂等键 —— 重试现在安全**：同一 `task_id` + 同一组参数在 24h 内重复提交，网关直接返回既有任务（`202` 重放或 `200` 终态），不重跑上游。所以：
+
 - 提交失败可以重试（我们 `tries=2`），不会像改造前那样造重复任务/僵尸任务；
 - **改了参数再重跑同一 run 的 ⑨** 会撞 `409 task_id_conflict`（`task_id = <run>@<segment>` 没变、prompt 变了）。`_http` 会自动给 id 加一次性后缀 `~rNNNNN` 重提，并**按新 id 重签 token**（`token = HMAC(key, task_id)`，不重签回调必 401）。契约原话是「换了输入就换 id」（§7）。
 
@@ -447,27 +496,27 @@ done
 
 **参数与配置**：
 
-| 名称 | 位置 | 默认 | 说明 |
-|---|---|---|---|
-| `--async-mode` | CLI | video 默认 **`async`**（image 默认 `auto`） | `sync` = 老行为（**不启用异步**、原地轮询到出片） |
-| `--callback-base` / `--callback-key` | CLI | 空 = 不启用 | board 自动用 `img_cb.cli_args_for(run_dir)` 填 |
-| `--async-dir` | CLI | `<run>/.img-async` | 记录目录，图片视频共用 |
-| `--max-sync-seconds` | CLI | 不传 | 传给网关做同步预算（`delivery=async` 下被忽略） |
-| `SHUOHAO_VIDEO_POST_TIMEOUT` | env | **300** | 提交 POST 超时；仍受 `--max-wait` 夹 |
-| `video_async_budget` | `cfg`/表单 | **1800**（秒） | 收口最长等待；到点未完成按「晚到」处理，不强杀 |
-| `video_fail_cooldown_sec` | `cfg` | **1200**（秒 = 20 分钟） | 连败 5 段后的冷却时长；非法/≤0 回落默认 |
-| `video_fail_max_rounds` | `cfg` | **12**（轮 ≈ 4 小时） | 冷却重试软上限；`0` = 不设上限（一直重试）；非法/负数回落 12 |
-| `video_submit_mode` | `cfg`/表单 | **`auto`** | ⑨ 提交模式：`auto`=配了 8799 回调走异步、没配走同步串行；`sync`=强制同步串行（尾帧续接生效）；`async`=强制异步。仅网关回调链路生效，直连上游恒同步 |
-| `video_tail_frame` | `cfg`/表单 | **false**（关） | ⑨ 尾帧续接：段 N 出片抽末帧 → 同集同 `sceneIndex` 的段 N+1 优先作首帧；换景/跨集不链、抽不出自动回落。异步提交下本轮不生效 |
-| `video_max_inflight` | `cfg`/表单 | **0**（不限） | 仅 `video_submit_mode=async` 生效：最多 N 段在途，落盘 1 段补提 1 段；`0`=全提完再统一收口 |
+| 名称                                   | 位置       | 默认                                    | 说明                                                                                       |
+| ------------------------------------ | -------- | ------------------------------------- | ---------------------------------------------------------------------------------------- |
+| `--async-mode`                       | CLI      | video 默认 **`async`**（image 默认 `auto`） | `sync` = 老行为（**不启用异步**、原地轮询到出片）                                                          |
+| `--callback-base` / `--callback-key` | CLI      | 空 = 不启用                               | board 自动用 `img_cb.cli_args_for(run_dir)` 填                                               |
+| `--async-dir`                        | CLI      | `<run>/.img-async`                    | 记录目录，图片视频共用                                                                              |
+| `--max-sync-seconds`                 | CLI      | 不传                                    | 传给网关做同步预算（`delivery=async` 下被忽略）                                                         |
+| `SHUOHAO_VIDEO_POST_TIMEOUT`         | env      | **300**                               | 提交 POST 超时；仍受 `--max-wait` 夹                                                             |
+| `video_async_budget`                 | `cfg`/表单 | **1800**（秒）                           | 收口最长等待；到点未完成按「晚到」处理，不强杀                                                                  |
+| `video_fail_cooldown_sec`            | `cfg`    | **1200**（秒 = 20 分钟）                   | 连败 5 段后的冷却时长；非法/≤0 回落默认                                                                  |
+| `video_fail_max_rounds`              | `cfg`    | **12**（轮 ≈ 4 小时）                      | 冷却重试软上限；`0` = 不设上限（一直重试）；非法/负数回落 12                                                      |
+| `video_submit_mode`                  | `cfg`/表单 | **`auto`**                            | ⑨ 提交模式：`auto`=配了 8799 回调走异步、没配走同步串行；`sync`=强制同步串行（尾帧续接生效）；`async`=强制异步。仅网关回调链路生效，直连上游恒同步 |
+| `video_tail_frame`                   | `cfg`/表单 | **false**（关）                          | ⑨ 尾帧续接：段 N 出片抽末帧 → 同集同 `sceneIndex` 的段 N+1 优先作首帧；换景/跨集不链、抽不出自动回落。异步提交下本轮不生效              |
+| `video_max_inflight`                 | `cfg`/表单 | **0**（不限）                             | 仅 `video_submit_mode=async` 生效：最多 N 段在途，落盘 1 段补提 1 段；`0`=全提完再统一收口                        |
 
 **④ 提交节奏三开关：同步/异步、尾帧续接、在途窗口（2026-11-26 落地）**：三项都在「新建任务 → 🎞️ 电影质感」卡里，默认值与旧行为一字不差。
 
-| 开关 | 取值与行为 | 边界 |
-|---|---|---|
-| `video_submit_mode` | `auto`（默认）= 配了 8799 回调就异步提交、没配就同步串行；`sync` = 即使配了回调也不附加回调参数，一段出完再提下一段；`async` = 强制异步，没拿到回调 key 会写告警并回落同步 | **只影响网关回调链路**；直连上游（agnes / ComfyUI 等）恒同步串行，此值不改变行为。`auto` 与改造前一致 |
-| `video_tail_frame` | 关（默认）= 完全旧行为。开 = 段 N 同步出片（含质感重编码后的最终 mp4）就用 ffprobe 拿时长、取 `时长−0.1s` 那一帧存 `frames/<seg>/tail-frame.png`（无 ffprobe 退 `-sseof -0.1`）；段 N+1 提交时若同集、同 `sceneIndex` 且上段尾帧已落盘，就用 `--ref-image` 覆盖 `video_first_frame` 的场景图/关键帧 | 换场景 / 跨集不链；引擎不支持参考图（`_ref_ok=false`）跳过；抽不出 / 文件缺失 / 无 ffmpeg 静默回落，不阻断出片。**异步提交下本轮不生效**（下一段提交时上段还没出片），异步收口落盘后会补抽尾帧供下一轮使用；要本轮连贯请配 `sync` |
-| `video_max_inflight` | `0`（默认）= 一次性提交全部段、最后统一 `wait_pending` 收口。设 N>0：仅异步提交（退 3）路径生效，已提交未落盘（img_cb「视频」kind 的 status 非 done/failed）达到 N 就每 5s 刷心跳等名额，落盘 1 段补提 1 段 | 等待预算 1800s，耗尽则照常继续提交（退化为全量提交，**不丢段、不死等**）；同步 / 直连忽略。网关真实并行度仍由 `rate_limit.max_concurrency` 闸门决定，设得比它大不会更快，只起「提交节奏保护」作用 |
+| 开关                   | 取值与行为                                                                                                                                                                                                                   | 边界                                                                                                                                     |
+| -------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------- |
+| `video_submit_mode`  | `auto`（默认）= 配了 8799 回调就异步提交、没配就同步串行；`sync` = 即使配了回调也不附加回调参数，一段出完再提下一段；`async` = 强制异步，没拿到回调 key 会写告警并回落同步                                                                                                                | **只影响网关回调链路**；直连上游（agnes / ComfyUI 等）恒同步串行，此值不改变行为。`auto` 与改造前一致                                                                       |
+| `video_tail_frame`   | 关（默认）= 完全旧行为。开 = 段 N 同步出片（含质感重编码后的最终 mp4）就用 ffprobe 拿时长、取 `时长−0.1s` 那一帧存 `frames/<seg>/tail-frame.png`（无 ffprobe 退 `-sseof -0.1`）；段 N+1 提交时若同集、同 `sceneIndex` 且上段尾帧已落盘，就用 `--ref-image` 覆盖 `video_first_frame` 的场景图/关键帧 | 换场景 / 跨集不链；引擎不支持参考图（`_ref_ok=false`）跳过；抽不出 / 文件缺失 / 无 ffmpeg 静默回落，不阻断出片。**异步提交下本轮不生效**（下一段提交时上段还没出片），异步收口落盘后会补抽尾帧供下一轮使用；要本轮连贯请配 `sync` |
+| `video_max_inflight` | `0`（默认）= 一次性提交全部段、最后统一 `wait_pending` 收口。设 N>0：仅异步提交（退 3）路径生效，已提交未落盘（img_cb「视频」kind 的 status 非 done/failed）达到 N 就每 5s 刷心跳等名额，落盘 1 段补提 1 段                                                                               | 等待预算 1800s，耗尽则照常继续提交（退化为全量提交，**不丢段、不死等**）；同步 / 直连忽略。网关真实并行度仍由 `rate_limit.max_concurrency` 闸门决定，设得比它大不会更快，只起「提交节奏保护」作用                 |
 
 命中时步骤列表会写 `⑨视频提交模式`，开关开启时写 `⑨尾帧续接`（含命中段数），可据此核对是否真的生效。回归：`python tests/run_all.py --only video`（含 `tests/video/selftest_video_p1.py` 64 项：尾帧抽取、在途窗口、配置链路、映射健壮性）。改的是 `webapp/*.py`，**需重启 8765 生效**；前端控件已随构建号 `20261126-7` 带出。
 
@@ -509,18 +558,18 @@ curl -s --noproxy '*' 127.0.0.1:8799/v1/tasks/<task_id>   # 回调库视图（�
 > 检测对象始终是**静态关键帧 PNG 对比十视图身份圣经卡**，不是视频文件（不读 mp4、不抽帧、不做时序一致性）。
 > 结果现在会被下游消费：未通过帧按定妆图自动重出并只复检这些帧；⑨ 视频默认用 ⑩ 通过的关键帧作首帧；
 > `qc_fail_action=block` 时复检仍不过就阻断 ⑨/⑪。
->
+> 
 > **2026-11-04 起流水线已全自动**：⑩门会自动聚合各集 `frames/E*/manifest.json` 生成
 > `frames/qc-manifest.json`、注入 `CQ_API_BASE/MODEL/KEY`（agnes-2.5-flash vision）、
 > 按比对规模动态算看门狗超时、并发 3 跑——不需要手动跑下面这些命令。
->
+> 
 > **2026-11-10 起有实时进度**：⑩ 是整条流水线最长的步骤（几百组 VLM 比对，可达 1~2 小时），
 > 现在任务详情弹窗顶部与新建任务页进度日志会显示 `已完成/总组数 · 百分比 · 已用时长 · 预计剩余`，
 > 逐组刷新，不用再干等。原理：`character-qc.mjs` 每组打印 `[45/360] 帧 × 角色 …`，
 > `webapp/job_runtime.py::run_checked` 的 `progress_label` 模式逐行读并解析，主线程回填 `job["progress"]`
 > 供前端轮询（进度写入与 `cb()` 写 steps 都在主线程，无并发竞态；不传 `progress_label` 的其余步骤零扰动）。
 > 进度写入同时兼做看门狗心跳，受控长子进程不会再因 45 分钟无进度被误杀。
->
+> 
 > **2026-11-11 起修掉两条整批假阳性**：① `character-qc` 的 VLM 提示词里严禁写死任何具体作品/角色的
 > 专属物件与伤疤（曾把某部样例小说的石刀 / 火纹河石 / 素玉坠 / 左额角旧疤当成所有剧集的必检清单，
 > 都市现代剧 190 行 fail 里 158 行由配饰维度触发）；本剧配饰线索改由 `asset.json` 的
@@ -549,12 +598,12 @@ manifest 格式：`{"E01-01-c1.png": ["角色甲", "角色乙"], ...}`（键为�
 
 闭环判定逻辑在 `webapp/qc_loop.py`（webapp 与 `scripts/qc_loop_cli.py` 共用一套纯函数）：
 
-| 配置键（`webapp/config.json`） | 默认 | 作用 |
-| --- | --- | --- |
-| `qc_regen_rounds` | `1` | 未通过帧按 `agnes_keyframes.py --cut E01-01:1 --force` 重出并只复检这些帧的轮数；`0` = 只出报告（老行为），上限 3 |
-| `qc_fail_action` | `report` | `report` = 只记录不阻断；`block` = 复检后仍不过则跳过 ⑨视频与 ⑪合集 |
-| `qc_block_max_fails` | `0` | `block` 模式下容忍的未通过帧数，给 VLM 误报留余量 |
-| `video_first_frame` | `keyframe` | `off`=文生视频；`scene`/`true`=④b 场景图；`keyframe`=⑧ 关键帧（有 ⑩ 结论时只取 pass/warn）；`qc_passed`=没有 ⑩ 通过结论就不给首帧 |
+| 配置键（`webapp/config.json`） | 默认         | 作用                                                                                                |
+| ------------------------- | ---------- | ------------------------------------------------------------------------------------------------- |
+| `qc_regen_rounds`         | `1`        | 未通过帧按 `agnes_keyframes.py --cut E01-01:1 --force` 重出并只复检这些帧的轮数；`0` = 只出报告（老行为），上限 3               |
+| `qc_fail_action`          | `report`   | `report` = 只记录不阻断；`block` = 复检后仍不过则跳过 ⑨视频与 ⑪合集                                                    |
+| `qc_block_max_fails`      | `0`        | `block` 模式下容忍的未通过帧数，给 VLM 误报留余量                                                                   |
+| `video_first_frame`       | `keyframe` | `off`=文生视频；`scene`/`true`=④b 场景图；`keyframe`=⑧ 关键帧（有 ⑩ 结论时只取 pass/warn）；`qc_passed`=没有 ⑩ 通过结论就不给首帧 |
 
 复检走 `scan --manifest <只含重出帧的临时 manifest> --manifest-only`，不会把全部帧重新烧一遍 vision；
 合并后的结论写回 `qc-results.json`，`qc-report.html` 是最终视图。
@@ -622,10 +671,21 @@ PY
 关闭方式任选其一：
 
 - **Web 端**：新建任务时取消「🎞️ 电影质感」下对应勾选；
+
 - **CLI 全自动脚本**：`run-full-pipeline.ps1` 用 `-VideoGrade:$false -EpisodeGrade:$true`，`run-full-pipeline.sh` 用 `--video-grade false --episode-grade true`；
+  
+  |     |     |
+  | --- | --- |
+  
   - 两个脚本的 ⑨ 都是**真实生成视频**（导出投产包 → board 内联 agnesPrompt / convert-to-agnes.py 转换 → `generate-video.py` 逐段出片，已有 mp4 自动跳过断点续传），⑪ 合集后自动跑；`.sh` 额外支持 `--resolution 720P|1080P` 参数；
+
 - **单段预览/生成脚本** `scripts/generate-video.py`：加 `--grade` 开关（默认不加），例如 `python generate-video.py --prompt-text "..." --out seg.mp4 --grade`；
+  
+  |     |     |     |
+  | --- | --- | --- |
+
 - **手动调用共享模块** `scripts/grade_concat.py`：`concat --episode-grade true|false`（⑪ 合集）、`grade-clip --grade true|false --src a.mp4 --out b.mp4`（⑨ 单段）；
+
 - 或在 `config/models.json` 的对应 profile 里加 `video_grade` / `episode_grade`。
 
 > 提示：`video_grade` 与 `episode_grade` 是两个独立开关，可分别控制。两者都开时单段带质感、合集再叠一层"最后一道保险"。
@@ -731,11 +791,12 @@ python scripts/check_parity.py --json     # 机器可读
 质量门：14 道（角色上限、爽点间隔≤3集、主场景上限随集数动态计算……）
 
 > **生成难点预警清单（G9）自动登记（2026-11-08 修）**：质量门 `risk-flag` 要求梗概里扫到「雨戏 / 肢体接触 / 人群 / 手部特写」时，该集 `episodes[].warnings` 必须列出对应标签。旧版大纲生成 prompt 只给了 `"warnings": []` 的空示例、没有任何规则，`checkup` 又只打印 ✓/✗ 不改文件，且只在「上传大纲」分支跑，于是报告里长期出现「✗ 生成难点已进预警清单 — 第 1 集缺「人群」…」。现在：
+> 
 > - `novel-outline.mjs fix-warnings <outline.json>` 复用 G9 的 `RISK_PATTERNS` 扫描三栏文本、自动补登缺失标签（幂等、保留模型已写的标注），关键词只维护一份，Python 侧不复刻；
 > - 流水线 ①大纲 的上传 / 沿用 / 生成三条分支之后**统一**先 `fix-warnings`、再 `checkup`，报告面板自动从 ✗ 变 ✓，进度里也能看到「①生成难点预警」登记了哪几条；
 > - 大纲生成 prompt 同步写明登记规则（模型侧配合）；
 > - ⑦分镜 `_creative_prompt()` 按集把 `warnings` 变成切镜约束（人群分组出镜 / 雨戏一致性 / 手部特写单独稳定镜 / 肢体接触遮挡连贯），预警清单不再只是报告里的标签。
->
+> 
 > 注意：这条门说的是「难点有没有被登记」，不是「剧情里的雨戏/人群要不要删」。自动补登是修正数据，难点本身仍保留，由下游生成按约束拆解。
 
 ### ② novel-characters（角色设定）
@@ -766,7 +827,7 @@ python scripts/check_parity.py --json     # 机器可读
 边界：不做分镜、不写剧本、不管角色。
 
 > **美术 10 道质量门：质检没过就别进下一步（2026-11-08 修）**
->
+> 
 > 旧行为：报告里「✗ 4 项未过」（反向提示词禁人 / 出图提示词全部英文 / 道具尺度参照 / 道具设定图纯白背景），
 > 点多少次「✏️ 重跑本步」还是同样 4 项；一键成片也一样。原因是 `checkup` 只诊断、`render` 只展示，
 > 而 ④ `seed` 每次从大纲重建 `art.json`、④a LLM 填充只补 `image.prompt`，从不修 `sheet`、中文残留、
@@ -774,8 +835,9 @@ python scripts/check_parity.py --json     # 机器可读
 > 场景图又会被关键帧当参考图：缺禁人词 → 参考图里出现人、被当成固定锚点；混中文 → 出图理解漂移；
 > 缺 `handheld scale` → 手持道具被画成家具尺寸；`sheet` 是图片路径 → 白底可抠的门必挂。
 > 所以这不是「报告好不好看」，是会实打实污染下游产物。
->
+> 
 > 现在的质量门是「**确定性修补 → 复检 → 不过就阻断**」：
+> 
 > - `node skills/novel-art/scripts/novel-art.mjs fix-gates <art.json> --cast <cast.json>`：
 >   幂等、不调模型、原子写回。补禁人/禁手词、机器字段去中文、`lighting`/`states` 中文字符串转
 >   `{state, 英文 prompt}`、`scale` 归一成中文枚举、连字符 `handheld-scale` 改成门认的 `handheld scale`、
@@ -791,7 +853,7 @@ python scripts/check_parity.py --json     # 机器可读
 >   新建任务页 `art` 节点现在直接给「美术质检报告」链接，修补结果当场可核对。
 > - 兜底守护「失败自动重启续跑」对这类**确定性阻断**自动豁免（同一份输入重启多少次结果都一样，
 >   不该空转到 `fallback_max_restarts`）；用户改好数据后手动重启不受影响，不落任何持久开关。
->
+> 
 > 实测：那次 run 的 `art.json` 副本 63 处修补后 10/10 全绿，第二遍「无需修补」且文件逐字节不变；
 > `novel-art` 自测 156 → 180 项。
 
@@ -979,13 +1041,13 @@ python webapp/model-config.py test video
 }
 ```
 
-| 字段 | 作用 | 缺省行为 |
-|---|---|---|
-| `auth` | `provider_gen` 生成鉴权头：`bearer`/`key`/`none` | `bearer`（与旧版逐字一致） |
-| `ref.style` / `ref.field` | 参考图写进请求体的位置（点分路径） | 顶层 `image` |
-| `ref.max` / `onOverflow` | 输入图上限与超限策略 | 名字含 agnes 时兜底 6 张，其余不限 |
-| `response.*` | 响应字段归一（点分路径，`[]` 取数组首个有效值） | `data[].b64_json` / `data[].url` 等 |
-| `delivery` | `sync`/`poll`/`callback`，文档与配置页展示用 | 不改调用路径 |
+| 字段                        | 作用                                         | 缺省行为                               |
+| ------------------------- | ------------------------------------------ | ---------------------------------- |
+| `auth`                    | `provider_gen` 生成鉴权头：`bearer`/`key`/`none` | `bearer`（与旧版逐字一致）                  |
+| `ref.style` / `ref.field` | 参考图写进请求体的位置（点分路径）                          | 顶层 `image`                         |
+| `ref.max` / `onOverflow`  | 输入图上限与超限策略                                 | 名字含 agnes 时兜底 6 张，其余不限             |
+| `response.*`              | 响应字段归一（点分路径，`[]` 取数组首个有效值）                 | `data[].b64_json` / `data[].url` 等 |
+| `delivery`                | `sync`/`poll`/`callback`，文档与配置页展示用         | 不改调用路径                             |
 
 **接第 14 个模型不用改代码**：只要新 profile 用已有的底层 `provider`（如 `openai` 兼容类），
 在配置里声明 auth / ref / response 三项即可——工厂层 `build_provider()` 会把 manifest 注入
@@ -1000,9 +1062,9 @@ provider，鉴权头、参考图写入位置、响应字段都按声明走。真
 参考图截断/拒绝/字段位置、响应归一、工厂注入、配置写错回落、**第 14 模型零代码**、AST 结构锁）。
 
 > **⑩ 视觉模型的能力判定（2026-11-15 实测修订）**：⑩ 发的是「身份圣经卡 + 待检帧」双图 `image_url` vision chat，所以**模型必须真能看图**。早期 `supports_vision = has_llm` 把所有对话 profile 都标成「视觉」，是错的；现在 profile 的 `llm` 段用 `vision: true/false` 显式标注，配置页下拉以 **👁**（已标注）/ **?**（老配置未标注，兼容保留）区分，能力表新增「视觉⑩」列，`get_fallback_chain("vision")` 与 `profile_usable` 会剔除 `vision: false` 的纯文本模型，避免主模型失败时回落到「假视觉」。
->
+> 
 > **但不要只看模型名**：本机 8797 增强网关的 `route_audit` 会把部分模型名改路由（`enhanced_route.reason=upstream_fallback` / `unknown_model`），实际服务的模型与请求里的名字可能完全不同。三轮实测（单图简答题 / 项目真实 `runQC` / 双图 JSON 严格对照）结论：当前默认 `free-llm-gateway`（`agnes-2.5-flash`）在 ⑩ 的真实契约下**稳定看图且未被改路由**，语义判定也最细，因此默认保持不变；`glm-4v-flash` 同样稳定，已作为可选专用 VLM 加进 `free-vision-gateway` profile。带 `:free` 后缀或被改路由的模型表现不稳定（时而读图、时而空正文），不建议作 ⑩ 主模型。
->
+> 
 > 另外 `backends.mjs::chatVisionOnce` 现在会兜底 `message.reasoning_content`：推理型上游在短 `max_tokens` 下可能把答案全写进 reasoning、`content` 为空，旧版会误判成「后端不可用」而整批跳过 ⑩。
 
 > **⑫ TTS 模型选择**：配置页第五个下拉「TTS 配音模型」写的是 `defaults.tts_profile`，可选 `tts-edge`（edge-tts 本地免费）/ `tts-gateway`（本机 8796 网关）。⑫ 从该 profile 读出 engine / voice / model_id / api_base，自动拼 `--tts` / `--voice` / `--tts-model` / `--gateway-base`；任务 `config.json` 里若显式写了 `tts_engine` / `tts_voice` / `tts_key`，仍以任务级为准（向后兼容）。**注意**：真正决定音频的是所选 `engine`（本地 edge-tts 还是 8796 网关）；`model_id` 只作为请求体 `model` 传给网关，8796 按自身固定引擎链取首个成功者、不按 model 选（当前实测落在 bosonai/higgs-tts-v3，且 bosonai 会覆盖 model、忽略 voice），本地 edge-tts 则完全忽略 model、由 `voice` 决定音色。Agnes 平台不提供 TTS 端点（2026-11-15 实测 `GET /v1/audio/speech` → 404），不列入可选 profile。详见「⑫ 成片」小节。
@@ -1032,12 +1094,12 @@ provider，鉴权头、参考图写入位置、响应字段都按声明走。真
 
 > **端口口径（2026-11-15）**：Enhanced Gateways 把 LLM / 图片 / 视频网关从 `8787/8788/8789` 迁到 `8797/8798/8799`（面板 `8897`；唯一源 `config/enhanced-config.json`，`EG_*_PORT` 环境变量优先，改端口需重启该组件）。本项目的 `config/models.json` 三条 `api_base` 与 label、`TTS_GATEWAY` / `CQ_LOCAL_BASE` 两处旁路默认值、以及全部当前配置说明均已同步为新端口。**下文带日期的「续修 / 历史 bug」引用块仍保留当时的旧端口，属历史记录，不是当前配置**。网关端口现可配置，项目侧目前仍是固定值：若下次再改端口，需同步 `config/models.json` + `scripts/finalize.py`（TTS） + `skills/character-qc/scripts/backends.mjs`（漂移 QC）三处；项目侧暂未实现自动读取网关配置或 `EG_*_PORT` 覆盖。
 
-| 通道 | 端点 | 参考图 / 首帧字段 | 说明 |
-| --- | --- | --- | --- |
-| `media-gateway-image`（8798，**默认出图**） | `/v1/images/generations` | 顶层 `image`：dataURI **数组** | 网关按 `agnes-image.img2img` 用 `pack_img2img()` 从顶层 `image` / `image_url` 收集，再翻译成上游 `extra_body.image`。**入站直接写 `extra_body` 会被整段忽略** |
-| `media-gateway-video`（8799，**默认出图视频**） | `/v1/videos` | 顶层 `image`：dataURI **字符串**，且**不传 `mode`** | `normalize_video_params()` 只在未显式指定 `mode` 时推断 `mode="reference"` 并转发 `image`；显式传 `mode` 会走另一分支，反而不转发 `image` |
-| `agnes` **直连** | `/v1/images/generations` / `/v1/videos` | 图片 `extra_body.image` 数组；视频 `mode="reference"` + `image` 字符串 | 不经网关，用 Agnes 私有协议；网关那条「顶层 image」是给 8798/8799 用的 |
-| `openai` / `ark` | `/v1/images/generations` | 顶层 `image` 数组 | 保持不变 |
+| 通道                                     | 端点                                      | 参考图 / 首帧字段                                                   | 说明                                                                                                                                |
+| -------------------------------------- | --------------------------------------- | ------------------------------------------------------------ | --------------------------------------------------------------------------------------------------------------------------------- |
+| `media-gateway-image`（8798，**默认出图**）   | `/v1/images/generations`                | 顶层 `image`：dataURI **数组**                                    | 网关按 `agnes-image.img2img` 用 `pack_img2img()` 从顶层 `image` / `image_url` 收集，再翻译成上游 `extra_body.image`。**入站直接写 `extra_body` 会被整段忽略** |
+| `media-gateway-video`（8799，**默认出图视频**） | `/v1/videos`                            | 顶层 `image`：dataURI **字符串**，且**不传 `mode`**                    | `normalize_video_params()` 只在未显式指定 `mode` 时推断 `mode="reference"` 并转发 `image`；显式传 `mode` 会走另一分支，反而不转发 `image`                      |
+| `agnes` **直连**                         | `/v1/images/generations` / `/v1/videos` | 图片 `extra_body.image` 数组；视频 `mode="reference"` + `image` 字符串 | 不经网关，用 Agnes 私有协议；网关那条「顶层 image」是给 8798/8799 用的                                                                                   |
+| `openai` / `ark`                       | `/v1/images/generations`                | 顶层 `image` 数组                                                | 保持不变                                                                                                                              |
 
 ⑧ 的 `refs_b64` 由 `agnes_keyframes.py::b64_file()` 产出，是**裸 base64**；`_gw_ref_uri()` 会规范成 `data:image/png;base64,...`，与 ③ 十视图及网关文档一致（已是 dataURI / URL / 本地路径则原样透传）。
 
@@ -1047,11 +1109,11 @@ provider，鉴权头、参考图写入位置、响应字段都按声明走。真
 
 ⑨ 不再对任何引擎都发 `agnesPrompt`。`webapp/board.py::_video_profile_family()` 读 `config/models.json` 里 `video_profile` 对应的 `provider` 字段，按族选提示词源：
 
-| provider 族 | 提示词源 | 首帧参考图 | 说明 |
-| --- | --- | --- | --- |
-| `agnes` / `media-gateway` | `segment.agnesPrompt`（零扰动） | 支持，`image` 字符串 | 默认链路，行为与改动前逐字一致 |
-| `seedance` / `ark`(volc) | `frames/<段>/seedance.md`（结构化镜头表，不写秒数） | 支持，`image_url` | fal 组用 `Key` 鉴权；方舟走 `/content/generation` |
-| `minimax_h3` | `segment.h3Prompt`（含 `<Picture k>` 对齐与切点时刻） | **默认不支持**，需显式配置 | 见下 |
+| provider 族                | 提示词源                                        | 首帧参考图           | 说明                                        |
+| ------------------------- | ------------------------------------------- | --------------- | ----------------------------------------- |
+| `agnes` / `media-gateway` | `segment.agnesPrompt`（零扰动）                  | 支持，`image` 字符串  | 默认链路，行为与改动前逐字一致                           |
+| `seedance` / `ark`(volc)  | `frames/<段>/seedance.md`（结构化镜头表，不写秒数）       | 支持，`image_url`  | fal 组用 `Key` 鉴权；方舟走 `/content/generation` |
+| `minimax_h3`              | `segment.h3Prompt`（含 `<Picture k>` 对齐与切点时刻） | **默认不支持**，需显式配置 | 见下                                        |
 
 **H3 参考图不臆造字段**：各聚合网关的 H3 参考图字段互不兼容（`image_urls`+`@Image1` / `refers[]` / `content[].role` / `first_frame_image` 都出现过），本项目直连 `api.minimaxi.com` 没有可确证契约。因此 `MinimaxVideoProvider` 默认声明 `supports_ref_image=false`，⑨ 在 `video_first_frame` 非 `off` 时写一条「⑨首帧参考图(不可用)」告警并**明确按纯文生视频生成**——不再像旧版那样静默吞掉图片。部署方确认了自家端点字段后，在 `config/models.json` 写 `"video": {..., "ref_field": "first_frame_image"}` 即可启用；命令行临时试字段可用 `provider_gen.py video --ref-field <字段名>`。多图对齐用 `--ref-images`（逗号分隔路径，按 h3Prompt 的 `<Picture k>` 顺序），⑨ 在 H3 + 首帧模式下自动传该段全部关键帧。
 
@@ -1059,14 +1121,14 @@ provider，鉴权头、参考图写入位置、响应字段都按声明走。真
 
 ##### 协议细节与 2026-11-09 实测结论
 
-| 项 | 结论 |
-| --- | --- |
-| `response_format` | 8798 的 `agnes-image` 组 `supports_response_format=false`，网关组装上游 `fwd` 时会剥掉该字段（实测强制 `b64_json` 还可能拿到空 `b64_json` + 有效 url）。⑧ 现在**不发**该字段；③ 十视图发 `"url"` 也无害 |
-| 图片响应解析 | 网关同时返回 `data[].url`、`saved[].local_path`、`saved[].local_url`。`_extract_image_bytes()` 按「`b64_json` → 各 URL → 本地路径」逐项兜底，任一 URL 下载失败不再直接抛错。原因是网关拼 `local_url` 依赖 `CFG['host']`，comfyui 分支的默认值曾写成 `127.0.0.`（少一位） |
-| 鉴权 | 8798 **不读取入站 `Authorization`**，上游 key 一律取组内成员自己的凭证；本适配器不发该头（旧注释说「原样转发、失效 key 会 401」已更正） |
-| 连通性探针 | `is_reachable()` 对纯 host 优先 `GET /healthz`（现 8797/8798/8799；`/healthz` 返回 200 并带 `service` 标识），失败回退 `/`；若调用方已给具体路径（ComfyUI `/system_stats`、网关 `/status`）则原样探测，不改写 URL |
-| **`--size 1280x720` 实测** | 直连 agnes 上游发「`extra_body.image` 数组 + dataURI + `1280x720`」，**HTTP 200 / 42.5s**，返回 1312×736 PNG（上游按 16 的倍数重对齐，比例仍约 16:9），输出与红色参考图一致。即 `image-config.json` 声明的 5 档**不是硬性拒绝条件**，无需加尺寸映射；继续依赖 `normalize_16x9()` 事后裁到 16:9，不要删 |
-| `--tts gateway` | **已改指独立 TTS 网关 8796**（8797 是 LLM 网关，本来就没有 TTS 端点）。2026-11-15 实测：8796 `GET /v1/audio/speech` 200、`/v1/models` 列出 `tts-1` / `higgs-tts-v3` / `zh-CN-XiaoxiaoNeural` / `kokoro`；用项目 `finalize.py::_tts_http` 指定 `zh-CN-XiaoxiaoNeural`（网关内 edge-tts 引擎、零付费消耗）真实合成出 **15,500 字节 ID3 MP3**，`gateway_tts_supported()` 探测通过。`finalize.py` 仍保留合成前 GET 探测：404 就明确告警并跳过整集配音，不逐行白发注定失败的 POST；默认 `edge-tts` 与 `agnes` 不受影响 |
+| 项                        | 结论                                                                                                                                                                                                                                                                                                                                                                                                             |
+| ------------------------ | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `response_format`        | 8798 的 `agnes-image` 组 `supports_response_format=false`，网关组装上游 `fwd` 时会剥掉该字段（实测强制 `b64_json` 还可能拿到空 `b64_json` + 有效 url）。⑧ 现在**不发**该字段；③ 十视图发 `"url"` 也无害                                                                                                                                                                                                                                                      |
+| 图片响应解析                   | 网关同时返回 `data[].url`、`saved[].local_path`、`saved[].local_url`。`_extract_image_bytes()` 按「`b64_json` → 各 URL → 本地路径」逐项兜底，任一 URL 下载失败不再直接抛错。原因是网关拼 `local_url` 依赖 `CFG['host']`，comfyui 分支的默认值曾写成 `127.0.0.`（少一位）                                                                                                                                                                                                 |
+| 鉴权                       | 8798 **不读取入站 `Authorization`**，上游 key 一律取组内成员自己的凭证；本适配器不发该头（旧注释说「原样转发、失效 key 会 401」已更正）                                                                                                                                                                                                                                                                                                                        |
+| 连通性探针                    | `is_reachable()` 对纯 host 优先 `GET /healthz`（现 8797/8798/8799；`/healthz` 返回 200 并带 `service` 标识），失败回退 `/`；若调用方已给具体路径（ComfyUI `/system_stats`、网关 `/status`）则原样探测，不改写 URL                                                                                                                                                                                                                                          |
+| **`--size 1280x720` 实测** | 直连 agnes 上游发「`extra_body.image` 数组 + dataURI + `1280x720`」，**HTTP 200 / 42.5s**，返回 1312×736 PNG（上游按 16 的倍数重对齐，比例仍约 16:9），输出与红色参考图一致。即 `image-config.json` 声明的 5 档**不是硬性拒绝条件**，无需加尺寸映射；继续依赖 `normalize_16x9()` 事后裁到 16:9，不要删                                                                                                                                                                                    |
+| `--tts gateway`          | **已改指独立 TTS 网关 8796**（8797 是 LLM 网关，本来就没有 TTS 端点）。2026-11-15 实测：8796 `GET /v1/audio/speech` 200、`/v1/models` 列出 `tts-1` / `higgs-tts-v3` / `zh-CN-XiaoxiaoNeural` / `kokoro`；用项目 `finalize.py::_tts_http` 指定 `zh-CN-XiaoxiaoNeural`（网关内 edge-tts 引擎、零付费消耗）真实合成出 **15,500 字节 ID3 MP3**，`gateway_tts_supported()` 探测通过。`finalize.py` 仍保留合成前 GET 探测：404 就明确告警并跳过整集配音，不逐行白发注定失败的 POST；默认 `edge-tts` 与 `agnes` 不受影响 |
 
 #### ComfyUI IP-Adapter（代码就绪，默认关闭）
 
@@ -1074,12 +1136,12 @@ IP-Adapter 是「事前」锁身份：给扩散模型加一条独立的图像特
 
 当前状态（**只落代码与配置，不装模型、不启用**）：
 
-| 项 | 状态 |
-|---|---|
-| 工作流构造 / checkpoint 探测 / 参考图上传 / 提交轮询 | 已统一到 `scripts/provider_gen.py` 公共层，④b / ③ / ⑧ 共用 |
-| `config/models.json` → `profiles.comfyui_local.image.ipadapter` | 已加，`enabled: false`（未启用时工作流与旧版 7 节点**逐字一致**） |
-| 本机 ComfyUI 8188 / 插件 / CLIP Vision / IP-Adapter 权重 | 均未安装，后续再说 |
-| 显存 | SDXL + IP-Adapter 约需 8–12GB；本机 GTX 1060 Max-Q 6GB 不够，仅 SD1.5 方案可能塞下但画质下降 |
+| 项                                                               | 状态                                                                       |
+| --------------------------------------------------------------- | ------------------------------------------------------------------------ |
+| 工作流构造 / checkpoint 探测 / 参考图上传 / 提交轮询                            | 已统一到 `scripts/provider_gen.py` 公共层，④b / ③ / ⑧ 共用                         |
+| `config/models.json` → `profiles.comfyui_local.image.ipadapter` | 已加，`enabled: false`（未启用时工作流与旧版 7 节点**逐字一致**）                             |
+| 本机 ComfyUI 8188 / 插件 / CLIP Vision / IP-Adapter 权重              | 均未安装，后续再说                                                                |
+| 显存                                                              | SDXL + IP-Adapter 约需 8–12GB；本机 GTX 1060 Max-Q 6GB 不够，仅 SD1.5 方案可能塞下但画质下降 |
 
 本次一并修掉的历史问题：
 
@@ -1106,6 +1168,7 @@ IP-Adapter 是「事前」锁身份：给扩散模型加一条独立的图像特
 - LLM 链另有总预算上限 `llm_total_budget`（默认 900s）：所有模型都超时则提前停止并报「已尝试 N 个模型」，防假死。
 
 **长输出：P14 一次出优先，P15 只在失败时兜底**（2026-11-27，网关 8797）：
+
 - **P14 能力路由**是默认路径——`config/models.json` 里 `free-llm-gateway.llm.model_id = "auto"`：调用方只声明 `max_tokens`，网关从候选池挑一个 `out_max` 装得下的模型**一次出**（如 16192 → nemotron-65536，实测 43s 出完整 JSON）。点名模型装不下时网关自动降到能承接的模型，不硬发截断。
 - **P15 长输出续写**是兜底，默认关闭（`llm_long_output` 不配或 `false`）。设为 `true` 后，正常请求**仍不带 P15 头、仍走 P14**；仅当出现以下两种「一次出失败」才带 `X-EG-Long-Output:1` **重投一次**：
   1. HTTP `413 output_budget_deadlock`（所有候选模型 `out_max` 都装不下 `need`）；
@@ -1126,23 +1189,23 @@ IP-Adapter 是「事前」锁身份：给扩散模型加一条独立的图像特
 
 ## 故障排查
 
-| 问题                                               | 原因                                                                                                                                                                                                                                                                                                                                 | 解决                                                                                                                                                                                                                                                                                     |
-| ------------------------------------------------ | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `EISDIR: illegal operation on a directory, read` | `--char-refs` 指向文件而非目录                                                                                                                                                                                                                                                                                                             | 确认路径是目录                                                                                                                                                                                                                                                                                |
-| 质量门 19 报错「缺圣经卡」                                  | 角色没出 ten-view 图                                                                                                                                                                                                                                                                                                                    | 先跑 `character-refs gen <asset> ten-view`                                                                                                                                                                                                                                               |
-| 漂移检测 fetch failed                                | 无 API key                                                                                                                                                                                                                                                                                                                          | 用 `--dry-run` 或配置 `config.local.json`                                                                                                                                                                                                                                                  |
-| 画布白屏                                             | GPU 与 WebView2 不兼容                                                                                                                                                                                                                                                                                                                 | 加 `--use-gl=swiftshader` 启动参数                                                                                                                                                                                                                                                          |
-| Seedance 提示词缺圣经卡                                 | `--char-refs` 路径不对或角色无十视图                                                                                                                                                                                                                                                                                                          | 检查路径和 `ten-view.v<N>.png` 是否存在                                                                                                                                                                                                                                                         |
-| `gen-studio` 报「缺少 API Key」                       | 当前 image_profile 无 key                                                                                                                                                                                                                                                                                                             | 检查 `config/models.json` 的 `defaults.image_profile` 对应 profile 是否配 key                                                                                                                                                                                                                  |
-| 火山 Ark 出图返回错误                                    | ARK_API_KEY 未设或模型 ID 拼错                                                                                                                                                                                                                                                                                                            | `ARK_API_KEY` 写环境变量，或用 `model-config.py test image` 验证                                                                                                                                                                                                                                 |
-| ComfyUI 十视图参考图失效                                 | ComfyUI 不支持 ref 节点                                                                                                                                                                                                                                                                                                                 | 降级为纯文生图，expr2-6 一致性下降；建议改用 agnes/ark 出十视图                                                                                                                                                                                                                                              |
-| 点「📄 报告」完全没反应                                    | ①桌面版 Electron 旧版 `setWindowOpenHandler` 把站内 `target=_blank` 一律 deny；②关掉桌面时 8765 服务被一起清掉，页面只是缓存                                                                                                                                                                                                                                     | 现版桌面会为站内报告开独立子窗口；服务掉线时任务列表顶部显示红字提示，重新双击 `start-desktop.bat` 或 `start-webapp.bat` 即可                                                                                                                                                                                                    |
-| 任务数比 `output/` 里的文件夹多 / 两条任务详情看着一模一样             | 六步向导单步重跑、重启续跑都会**沿用原 run 目录**，每次运行生成一条新任务记录；报告/合集是产出目录级共享文件，不同任务打开的是同一份                                                                                                                                                                                                                                                            | 现按「主任务 → 子任务」缩进分组：主任务显示「含 N 个子任务」并可折叠，子任务标 `↳ 分步任务`/`↳ 续跑任务` 与本次阶段；详情弹窗画出父子关系、可点 id 跳转，并说明报告共享。不需要的记录用卡片 🗑 单独删，删主任务时最早的子任务会自动升为主                                                                                                                                                      |
-| 详情弹窗不显示「打开报告」按钮 / 产出目录显示 `—`                     | `GET /api/job/<id>` 只返回 `output_rel`，前端读的是 `output`                                                                                                                                                                                                                                                                                | 接口已补 `output` 别名 + `report_ready`/`storyboard_report_ready`/`episodes_ready`，刷新页面即可                                                                                                                                                                                                    |
-| SQLite 里任务缺 `parent_id` 等层级字段 / 写库像没生效           | `jobdb.py` 的 `_SCHEMA` 曾在老库补列**之前**建 `idx_jobs_parent(parent_id)`，`executescript` 整段抛 `no such column`，`JobDB.ok=False` 后所有 upsert 被静默吞掉；`JobDB.delete_job()` 又对 jobs 表误用 `WHERE job_id=?`（主键实为 `id`）                                                                                                                              | 索引已移到补列之后逐个容错创建，删除改用 `id=?`；现已是 SQLite 单源，启动从 DB 加载，不再有「JSON 写了、DB 没写」的分叉。另修了 `FALLBACK_COOLDOWN_SEC` 被上一行注释吞掉导致看门狗 `NameError` 的隐患                                                                                                                                                    |
-| 🧩 运行环境里「✗ 输出目录可写」但提示让我挂载 `/app/output`          | 该项只是往 `output/` 写 `.write_probe` 临时文件再删掉来验证写权限；旧版把 Docker 的修复文案套在所有环境上，且异常原因被吞掉，Windows 裸机上看着像路径错了                                                                                                                                                                                                                                 | 与流水线无关，不会阻断已生成的产物；现在 `error` 会显示具体异常（如 `PermissionError: ...`），hint 按容器/裸机分别给。裸机常见原因是服务进程被沙箱限制写盘、目录只读/ACL、磁盘满或安全软件拦截；点「🔄 复检」或重启 8765 服务即可                                                                                                                                             |
+| 问题                                               | 原因                                                                                                                                                                                                                                                                                                                                 | 解决                                                                                                                                                                                                                                                                                                           |
+| ------------------------------------------------ | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `EISDIR: illegal operation on a directory, read` | `--char-refs` 指向文件而非目录                                                                                                                                                                                                                                                                                                             | 确认路径是目录                                                                                                                                                                                                                                                                                                      |
+| 质量门 19 报错「缺圣经卡」                                  | 角色没出 ten-view 图                                                                                                                                                                                                                                                                                                                    | 先跑 `character-refs gen <asset> ten-view`                                                                                                                                                                                                                                                                     |
+| 漂移检测 fetch failed                                | 无 API key                                                                                                                                                                                                                                                                                                                          | 用 `--dry-run` 或配置 `config.local.json`                                                                                                                                                                                                                                                                        |
+| 画布白屏                                             | GPU 与 WebView2 不兼容                                                                                                                                                                                                                                                                                                                 | 加 `--use-gl=swiftshader` 启动参数                                                                                                                                                                                                                                                                                |
+| Seedance 提示词缺圣经卡                                 | `--char-refs` 路径不对或角色无十视图                                                                                                                                                                                                                                                                                                          | 检查路径和 `ten-view.v<N>.png` 是否存在                                                                                                                                                                                                                                                                               |
+| `gen-studio` 报「缺少 API Key」                       | 当前 image_profile 无 key                                                                                                                                                                                                                                                                                                             | 检查 `config/models.json` 的 `defaults.image_profile` 对应 profile 是否配 key                                                                                                                                                                                                                                        |
+| 火山 Ark 出图返回错误                                    | ARK_API_KEY 未设或模型 ID 拼错                                                                                                                                                                                                                                                                                                            | `ARK_API_KEY` 写环境变量，或用 `model-config.py test image` 验证                                                                                                                                                                                                                                                       |
+| ComfyUI 十视图参考图失效                                 | ComfyUI 不支持 ref 节点                                                                                                                                                                                                                                                                                                                 | 降级为纯文生图，expr2-6 一致性下降；建议改用 agnes/ark 出十视图                                                                                                                                                                                                                                                                    |
+| 点「📄 报告」完全没反应                                    | ①桌面版 Electron 旧版 `setWindowOpenHandler` 把站内 `target=_blank` 一律 deny；②关掉桌面时 8765 服务被一起清掉，页面只是缓存                                                                                                                                                                                                                                     | 现版桌面会为站内报告开独立子窗口；服务掉线时任务列表顶部显示红字提示，重新双击 `start-desktop.bat` 或 `start-webapp.bat` 即可                                                                                                                                                                                                                          |
+| 任务数比 `output/` 里的文件夹多 / 两条任务详情看着一模一样             | 六步向导单步重跑、重启续跑都会**沿用原 run 目录**，每次运行生成一条新任务记录；报告/合集是产出目录级共享文件，不同任务打开的是同一份                                                                                                                                                                                                                                                            | 现按「主任务 → 子任务」缩进分组：主任务显示「含 N 个子任务」并可折叠，子任务标 `↳ 分步任务`/`↳ 续跑任务` 与本次阶段；详情弹窗画出父子关系、可点 id 跳转，并说明报告共享。不需要的记录用卡片 🗑 单独删，删主任务时最早的子任务会自动升为主                                                                                                                                                                            |
+| 详情弹窗不显示「打开报告」按钮 / 产出目录显示 `—`                     | `GET /api/job/<id>` 只返回 `output_rel`，前端读的是 `output`                                                                                                                                                                                                                                                                                | 接口已补 `output` 别名 + `report_ready`/`storyboard_report_ready`/`episodes_ready`，刷新页面即可                                                                                                                                                                                                                          |
+| SQLite 里任务缺 `parent_id` 等层级字段 / 写库像没生效           | `jobdb.py` 的 `_SCHEMA` 曾在老库补列**之前**建 `idx_jobs_parent(parent_id)`，`executescript` 整段抛 `no such column`，`JobDB.ok=False` 后所有 upsert 被静默吞掉；`JobDB.delete_job()` 又对 jobs 表误用 `WHERE job_id=?`（主键实为 `id`）                                                                                                                              | 索引已移到补列之后逐个容错创建，删除改用 `id=?`；现已是 SQLite 单源，启动从 DB 加载，不再有「JSON 写了、DB 没写」的分叉。另修了 `FALLBACK_COOLDOWN_SEC` 被上一行注释吞掉导致看门狗 `NameError` 的隐患                                                                                                                                                                          |
+| 🧩 运行环境里「✗ 输出目录可写」但提示让我挂载 `/app/output`          | 该项只是往 `output/` 写 `.write_probe` 临时文件再删掉来验证写权限；旧版把 Docker 的修复文案套在所有环境上，且异常原因被吞掉，Windows 裸机上看着像路径错了                                                                                                                                                                                                                                 | 与流水线无关，不会阻断已生成的产物；现在 `error` 会显示具体异常（如 `PermissionError: ...`），hint 按容器/裸机分别给。裸机常见原因是服务进程被沙箱限制写盘、目录只读/ACL、磁盘满或安全软件拦截；点「🔄 复检」或重启 8765 服务即可                                                                                                                                                                   |
 | 美术报告「✗ 参考图无人：反向提示词禁人」「✗ 出图提示词全部英文」               | `novel-art` 的确定性门禁查 `image.negativePrompt` 是否含 `people/human/figure/character/crowd`（缺就 4 个场景全挂），以及 `image.prompt / negativePrompt / sheet / lighting.prompt / states.prompt / tags` 是否含中日韩字符。本次 `art.json` 的反向词只列了现代物件、S02/S03 的 prompt 混了中文；另外 `lighting` 被写成中文字符串数组（规范是 `{state, prompt}` 对象、prompt 必须英文），旧门禁只读 `l.prompt` 反而漏检 | 2026-11-06 先修了数据本身（反向词补禁人 + `Absolutely no people anywhere`、prompt 去中文、lighting 改对象数组、门禁加 `machineText()` 兜底）；**2026-11-08 起不再需要手工改数据**：`fix-gates <art.json> --cast cast.json` 确定性修补全部 10 道门并写回，流水线在 ④b 出图前 / ⑤ 剧本对账后各跑一次、复检不过就硬阻断。详见「③ novel-art」章节。历史 run 可直接对旧 `art.json` 跑一次 `fix-gates` 再重渲染报告；新任务自动生效 |
-| 子任务点「🔄 重启」跑成了全流程                                | `_do_restart()` 只从脱敏后的 `config` 恢复参数，而 `stage_plan` 被 `_sanitize_cfg` 白名单剔除、只存在 job 顶层，门控因此全开                                                                                                                                                                                                                                      | 现从 `job.stage_plan` 单独恢复：分步子任务只重跑点名阶段，主任务/续跑才是全量断点续跑；REST 回 `scope`，前端确认框写明范围                                                                                                                                                                                                          |
+| 子任务点「🔄 重启」跑成了全流程                                | `_do_restart()` 只从脱敏后的 `config` 恢复参数，而 `stage_plan` 被 `_sanitize_cfg` 白名单剔除、只存在 job 顶层，门控因此全开                                                                                                                                                                                                                                      | 现从 `job.stage_plan` 单独恢复：分步子任务只重跑点名阶段，主任务/续跑才是全量断点续跑；REST 回 `scope`，前端确认框写明范围                                                                                                                                                                                                                                |
 
 ---
 
@@ -1180,18 +1243,18 @@ IP-Adapter 是「事前」锁身份：给扩散模型加一条独立的图像特
 `webapp/server.py` 仍是唯一启动入口（`python webapp/server.py --port 8765`）与 HTTP 组装点，
 业务实现已按领域与流水线步骤拆开，改某一步不必再动几千行的主文件：
 
-| 模块 | 约行数 | 职责 | 依赖 |
-| --- | ---: | --- | --- |
-| `app_state.py` | 68 | 路径常量 / 共享锁 / 代理探测缓存 / `KeyPool` | 零上层依赖 |
-| `text_utils.py` | 293 | docx 解析 / LLM 返回 JSON 修复 / 正文提取 | 纯 stdlib |
-| `creds.py` | 270 | 主密钥 / 加解密 / profile 与密钥池 | `app_state` |
-| `llm.py` | 305 | spec 解析 / 故障转移链 / `_llm_chat` | `app_state` + `creds` + `text_utils` |
-| `job_runtime.py` | 272 | 取消信号 / 活跃子进程表 / `run_checked` | `app_state` |
-| `creative.py` | 1984 | ①大纲 ②角色 intake ④美术 ⑤剧本 | 上述 infra + `story_bible` |
-| `board.py` | 1099 | ⑦分镜 ⑨关键帧 / 视频 ⑧报告 | 上述 infra + `story_bible` / `cast_anchor` / `grade_concat` |
-| `pipeline.py` | 392 | `PipelineContext` / `Step` 策略接口 / `Runner` 模板方法 | 上述 infra |
-| `pipeline_steps.py` | 1002 | 16 个 Step（11 个 stage_plan 门控 + 5 个无条件） | `pipeline` + 上述 infra |
-| `server.py` | 3035 | HTTP 路由 / 看门狗 / Composition Root（`init_runtime()`） | 全部 |
+| 模块                  | 约行数  | 职责                                                 | 依赖                                                        |
+| ------------------- | ----:| -------------------------------------------------- | --------------------------------------------------------- |
+| `app_state.py`      | 68   | 路径常量 / 共享锁 / 代理探测缓存 / `KeyPool`                    | 零上层依赖                                                     |
+| `text_utils.py`     | 293  | docx 解析 / LLM 返回 JSON 修复 / 正文提取                    | 纯 stdlib                                                  |
+| `creds.py`          | 270  | 主密钥 / 加解密 / profile 与密钥池                           | `app_state`                                               |
+| `llm.py`            | 305  | spec 解析 / 故障转移链 / `_llm_chat`                      | `app_state` + `creds` + `text_utils`                      |
+| `job_runtime.py`    | 272  | 取消信号 / 活跃子进程表 / `run_checked`                      | `app_state`                                               |
+| `creative.py`       | 1984 | ①大纲 ②角色 intake ④美术 ⑤剧本                             | 上述 infra + `story_bible`                                  |
+| `board.py`          | 1099 | ⑦分镜 ⑨关键帧 / 视频 ⑧报告                                  | 上述 infra + `story_bible` / `cast_anchor` / `grade_concat` |
+| `pipeline.py`       | 392  | `PipelineContext` / `Step` 策略接口 / `Runner` 模板方法    | 上述 infra                                                  |
+| `pipeline_steps.py` | 1002 | 16 个 Step（11 个 stage_plan 门控 + 5 个无条件）             | `pipeline` + 上述 infra                                     |
+| `server.py`         | 3035 | HTTP 路由 / 看门狗 / Composition Root（`init_runtime()`） | 全部                                                        |
 
 **流水线编排**：`run_pipeline()` 现在只有 8 行——构造上下文后交给 `Runner(PIPELINE).run(ctx)`。
 `Runner` 只管遍历、`should_run()` 门控、跳过记录、早退与结果汇总；每个 Step 的 `run(ctx)`
@@ -1345,11 +1408,20 @@ assert server.init_runtime(jobs_dir=<临时目录>) is True
 | `mode`       | `auto` 一键成片 / `step` 步进手动；步进模式每跑完一步暂停、展示成果、用户确认后再继续 |
 
 - 新建任务时 `_resolve_parent()` 按产出目录找主记录，找不到就自己当主任务；启动服务时 `_backfill_job_tree()` 按目录归组、幂等回填历史任务（老记录的 `stage_plan` 被脱敏白名单过滤掉了，用步骤里的 `(阶段跳过)` 反推是否为分步任务）。
+
 - 列表按主任务分组、子任务缩进，主任务上有「▾ 收起 / ▸ 展开 N 个子任务」；折叠只切 `display`，子任务 DOM 仍在，勾选状态不会被折叠清掉，但隐藏项**不参与全选 / 删除选中**（避免误删看不见的子任务，取消全选会把它们一并清空）；父记录已删的孤儿仍按顶层显示。
+
 - **概览「📋 最近任务」与列表共用同一套渲染**（`buildJobGroups()` + `renderJobGroupedHtml()` + `jobCardHtml()`）：同样的主/子徽标、缩进、折叠、产出目录、最新步骤，以及报告 / 合集 / 兜底 / 重启 / 停止 / 详情 / 删除按钮；差别只是概览不显示批量勾选框，且只显示「最近 5 组」（按组内最近活动排序，老主任务今天单步重跑也会带着子任务一起出现），顶部有「查看全部任务」入口。折叠状态两处共享；异常链（父记录本身又是子任务）会沿 `parent_id` 回溯到根主任务挂靠，不会被拆成独立顶层。概览 5s 轮询、列表 2s 轮询且切页互斥，增删改后 `refreshJobs()` 会强制同步两处。
+  
+  |     |     |
+  | --- | --- |
+
 - **重启范围（2026-11-06 修）**：点「🔄 重启」是**原地重启这一条任务记录**（`steps` 清空重写、`started_at` 重置，不新建子任务、不改父子关系），复用它的 `output_dir` + `config`。主任务 / 续跑任务 → 全流水线 ①~⑪ 从断点续跑；六步向导分步子任务 → 只重跑它 `stage_plan` 点名的阶段（其余记为 `(阶段跳过)`）。旧版 `_do_restart()` 只从脱敏后的 `config` 恢复参数，而 `stage_plan` 被 `_PIPELINE_CFG_KEYS` 白名单剔除、只存在 job 顶层，导致子任务重启时门控全开、跑成全量（和主任务没区别）；现从 `job.stage_plan` 单独恢复，REST 返回 `scope=stage|full`，前端确认框与 toast 按范围显示。
+
 - **详情范围**：`GET /api/job/<id>` 的「步骤」是**这一条任务本次执行**的步骤，`config / errors / warnings / result` 也都是它自己的；`parent` 是直接父，`children` 是递归收集的整棵子树（带 `depth` / `parent_id`，BFS、防环、深度上限 8），详情弹窗按层级缩进列出，多个子任务或子任务下又挂子任务都能看见；`sibling_count` 说明同层兄弟数。报告 / 合集是产出目录级共享文件，六步向导圆点是同目录所有任务合并后的完成度——这就是不同任务详情看着一样、但步骤数不同的原因。
+
 - 详情弹窗显示主/子徽标、父任务或子任务列表（点 id 可跳转），并写明「报告/合集是产出目录级共享文件」——这就是两条任务详情看着一样的原因。
+
 - 删除主任务时 `_reparent_children()` 把最早的子任务升为主、其余改挂到它下面；批量删除会排除本次一并删掉的 id，不产生幽灵主任务。
 
 **任务存储（2026-11-07 起：SQLite 主 + JSON 镜像双保险）**
@@ -1466,7 +1538,6 @@ webapp\start-desktop.bat      # 首次会自动 npm install electron（npmmirror
 >   ⑤ **无熔断**：前 20 段已全部失败，仍串行跑完 90 段，白烧约 100 分钟。
 >   修复：`video-gateway.py` 冷却标记 transient 并回 `503 upstream_cooling + retry_after_sec`；`scripts/provider_gen.py` 新增 `--max-wait` 总预算（429 `insufficient_quota` 立即切下一个模型、尊重服务端冷却时长、轮询与备用模型共享预算）；`webapp/server.py` ⑨ 每段传 `--max-wait 240`（300s 硬超时只作兜底）、连续 5 段失败即熔断并写明确告警、新增 `profile_usable()` 按「是否真能调用」过滤兜底链（兼容免 key 网关，不再靠 `"local"` 占位串侥幸判 True）。
 >   验证：`py_compile`×3 + AST 结构断言；provider_gen 6 项实测（配额耗尽 0.17s 快速失败 / 冷却 120s 超预算立即放弃 / 服务端 1s 冷却按 1s 重试 / 请求超时被预算压缩 / 轮询预算 / 不限预算）；server 桩测试 10 段只跑 5 段即熔断；故障转移链由 6 个收敛到 3 个真实可用（`media-gateway-video` / `agnes` / `comfyui_local`）。
->
 >   **后续更正（2026-11-26）**：上面这条「连败 5 段即熔断、余下段跳过」已按用户要求改为
 >   **失败段重排队 + 冷却 20 分钟再重试，直到所有段完成**（实现移到 `webapp/board.py`，
 >   见 9-1 节）。上面的验证记录是当时的历史快照，不代表现行策略。
@@ -1540,37 +1611,37 @@ docker compose exec studio python scripts/runtime_deps.py check   # 进容器先
 > 旧字段 `default_duration`（分钟）只作兼容输入，不参与计算；`default_duration_seconds` 是「每段视频/生成段」的秒数，和单集时长是两个不同的量。
 > 所有换算集中在 `webapp/creative.py::_episode_seconds()`（P4 从 `server.py` 抽出，server 仍以同名函数导入），下游一律直接拿秒，不再自行 ×60。
 
-| 键                                                       | 默认                              | 作用                                                               |
-| ------------------------------------------------------- | ------------------------------- | ---------------------------------------------------------------- |
-| `default_episodes`                                      | 5                               | 总集数                                                              |
-| `default_episode_seconds`                               | 120                             | **单集时长（秒）**——全链路唯一口径：UI → outline → 剧本 `targetSeconds` → 分镜 → 视频 |
-| `default_duration`                                      | 2                               | 遗留兼容：单集时长（分钟）。仅旧任务/旧 CLI 读取；新任务由前端写成 `秒/60`                      |
-| `default_duration_seconds`                              | 10                              | **每段（生成段/单镜）时长（秒）**；与单集时长无关                                      |
-| `default_genre` / `default_look` / `default_resolution` | 仙侠古风 / xianxia-cinematic / 720P | 题材、画风、分辨率                                                        |
-| `skip_scene_props`                                      | false                           | 跳过 ④b 场景/道具出图（只出角色卡时用，省时间）                                       |
-| `skip_video_generation`                                 | false                           | 跳过 ⑨ 视频，只出关键帧                                                    |
-| `skip_drift_qc`                                         | false                           | 跳过 ⑩ 漂移检测（省掉 vision 调用）                                          |
-| `skip_aigc_label`                                       | false                           | 跳过 ⑫成片的 AIGC 隐式标识写入（国标 GB 45438-2025，默认写；一般勿关）                    |
-| `aigc_producer`                                         | shuohao-studio                  | AIGC 隐式标识里的「生成服务提供者名称/编码」，投稿/发布有主体编码时填这里                     |
-| `force_restage`                                         | false                           | ⑥站位已有人工摆位时仍强制重建（默认保留编辑）                                          |
-| `video_grade` / `episode_grade`                         | true / true                     | ⑨单段 / ⑪成片 是否叠加电影质感重编码（每段 +10~20s）                                |
-| `video_first_frame`                                     | keyframe                        | ⑨ 首帧模式：`off` / `scene` / `keyframe`（⑧关键帧，⑩ 通过才用）/ `qc_passed`（严格）      |
-| `video_submit_mode`                                     | auto                            | ⑨ 提交模式：`auto`（配网关→异步 / 没配→同步串行）/ `sync`（强制串行，尾帧续接生效）/ `async`（强制异步）。仅网关回调链路，直连恒同步 |
-| `video_tail_frame`                                      | false                           | ⑨ 尾帧续接：同集同场景上段末帧作本段首帧（异步提交下本轮不生效）；抽不出自动回落                          |
-| `video_max_inflight`                                    | 0                               | ⑨ 异步最大在途段数：`0`=不限；`N>0` 时限流提交（落盘 1 段补提 1 段），预算耗尽退化为全量提交           |
-| `roll_call_assign`                                      | true                            | ⑦点名制三门开关：报告渲染与 ⑦validate 共用同一优先级（cfg > env SHUOHAO_ROLL_CALL_ASSIGN > 默认开）；关掉后报告不再误显示「未检」 |
-| `qc_regen_rounds`                                       | 1                               | ⑩ 未通过帧自动重出并复检的轮数（0=只出报告，上限 3）                                |
-| `qc_fail_action`                                        | report                          | ⑩ 复检仍不过：`report` 只记录 / `block` 阻断 ⑨视频与 ⑪合集                         |
-| `qc_block_max_fails`                                    | 0                               | `block` 模式下容忍的未通过帧数（防 VLM 误报）                                      |
-| `character_full_turn_views`                             | false                           | 是否多出 `side-full` / `back-full` 转身图（十视图不依赖它们，默认省 2 次出图）           |
-| `ten_view_refs`                                         | both                            | 十视图参考图模式：`both` / `face` / `front`（仅 composite 模式生效）            |
-| `ten_view_mode`                                         | composite                       | ③ 十视图模式：`composite` 代码拼接（默认，稳、可单格补跑，~18 次出图）/ `direct` 直接生成（自动档，~1~3 次出图；配置页有下拉） |
+| 键                                                       | 默认                              | 作用                                                                                                                               |
+| ------------------------------------------------------- | ------------------------------- | -------------------------------------------------------------------------------------------------------------------------------- |
+| `default_episodes`                                      | 5                               | 总集数                                                                                                                              |
+| `default_episode_seconds`                               | 120                             | **单集时长（秒）**——全链路唯一口径：UI → outline → 剧本 `targetSeconds` → 分镜 → 视频                                                                 |
+| `default_duration`                                      | 2                               | 遗留兼容：单集时长（分钟）。仅旧任务/旧 CLI 读取；新任务由前端写成 `秒/60`                                                                                      |
+| `default_duration_seconds`                              | 10                              | **每段（生成段/单镜）时长（秒）**；与单集时长无关                                                                                                      |
+| `default_genre` / `default_look` / `default_resolution` | 仙侠古风 / xianxia-cinematic / 720P | 题材、画风、分辨率                                                                                                                        |
+| `skip_scene_props`                                      | false                           | 跳过 ④b 场景/道具出图（只出角色卡时用，省时间）                                                                                                       |
+| `skip_video_generation`                                 | false                           | 跳过 ⑨ 视频，只出关键帧                                                                                                                    |
+| `skip_drift_qc`                                         | false                           | 跳过 ⑩ 漂移检测（省掉 vision 调用）                                                                                                          |
+| `skip_aigc_label`                                       | false                           | 跳过 ⑫成片的 AIGC 隐式标识写入（国标 GB 45438-2025，默认写；一般勿关）                                                                                   |
+| `aigc_producer`                                         | shuohao-studio                  | AIGC 隐式标识里的「生成服务提供者名称/编码」，投稿/发布有主体编码时填这里                                                                                         |
+| `force_restage`                                         | false                           | ⑥站位已有人工摆位时仍强制重建（默认保留编辑）                                                                                                          |
+| `video_grade` / `episode_grade`                         | true / true                     | ⑨单段 / ⑪成片 是否叠加电影质感重编码（每段 +10~20s）                                                                                                |
+| `video_first_frame`                                     | keyframe                        | ⑨ 首帧模式：`off` / `scene` / `keyframe`（⑧关键帧，⑩ 通过才用）/ `qc_passed`（严格）                                                                |
+| `video_submit_mode`                                     | auto                            | ⑨ 提交模式：`auto`（配网关→异步 / 没配→同步串行）/ `sync`（强制串行，尾帧续接生效）/ `async`（强制异步）。仅网关回调链路，直连恒同步                                                |
+| `video_tail_frame`                                      | false                           | ⑨ 尾帧续接：同集同场景上段末帧作本段首帧（异步提交下本轮不生效）；抽不出自动回落                                                                                        |
+| `video_max_inflight`                                    | 0                               | ⑨ 异步最大在途段数：`0`=不限；`N>0` 时限流提交（落盘 1 段补提 1 段），预算耗尽退化为全量提交                                                                          |
+| `roll_call_assign`                                      | true                            | ⑦点名制三门开关：报告渲染与 ⑦validate 共用同一优先级（cfg > env SHUOHAO_ROLL_CALL_ASSIGN > 默认开）；关掉后报告不再误显示「未检」                                        |
+| `qc_regen_rounds`                                       | 1                               | ⑩ 未通过帧自动重出并复检的轮数（0=只出报告，上限 3）                                                                                                    |
+| `qc_fail_action`                                        | report                          | ⑩ 复检仍不过：`report` 只记录 / `block` 阻断 ⑨视频与 ⑪合集                                                                                       |
+| `qc_block_max_fails`                                    | 0                               | `block` 模式下容忍的未通过帧数（防 VLM 误报）                                                                                                    |
+| `character_full_turn_views`                             | false                           | 是否多出 `side-full` / `back-full` 转身图（十视图不依赖它们，默认省 2 次出图）                                                                           |
+| `ten_view_refs`                                         | both                            | 十视图参考图模式：`both` / `face` / `front`（仅 composite 模式生效）                                                                             |
+| `ten_view_mode`                                         | composite                       | ③ 十视图模式：`composite` 代码拼接（默认，稳、可单格补跑，~18 次出图）/ `direct` 直接生成（自动档，~1~3 次出图；配置页有下拉）                                                 |
 | `ten_view_direct_priority`                              | img2img                         | 仅 `direct` 生效：子模式优先级 `img2img` 图生图优先→纯文本兜底（默认，零扰动）/ `txtonly` 纯文本优先→图生图兜底（更干净省请求）；非法值归一回 `img2img`。配置页下拉 / CLI `--priority` 均可设置 |
-| `llm_concurrency`                                       | 3                               | ⑤剧本 / ⑦分镜切镜逐集 LLM 并发路数（1=串行，上限 6）；也可 env `SHUOHAO_LLM_CONCURRENCY` 覆盖。配置页「并发设置」可填 |
-| `keyframe_concurrency`                                  | 4                               | ⑧关键帧并发出图数（1=串行，上限 8）；也可 env `SHUOHAO_KEYFRAME_CONCURRENCY` 覆盖（优先级更高）。配置页可填 |
-| `drift_qc_concurrency`                                  | 3                               | ⑩漂移检测并行比对组数（1=串行，上限 8）。配置页可填                                   |
-| `tenview_concurrency`                                   | 3                               | ③十视图 `composite` 分格并发出图数（1=串行，上限 8），仅代码拼接模式生效；direct 整卡不受影响。配置页可填 |
-| `https_proxy`                                           | 空（直连）                           | 出站代理。**只在代理此刻真的在跑时才填**——保存时后端会探测，不通会自动改直连并告警                     |
+| `llm_concurrency`                                       | 3                               | ⑤剧本 / ⑦分镜切镜逐集 LLM 并发路数（1=串行，上限 6）；也可 env `SHUOHAO_LLM_CONCURRENCY` 覆盖。配置页「并发设置」可填                                                |
+| `keyframe_concurrency`                                  | 4                               | ⑧关键帧并发出图数（1=串行，上限 8）；也可 env `SHUOHAO_KEYFRAME_CONCURRENCY` 覆盖（优先级更高）。配置页可填                                                       |
+| `drift_qc_concurrency`                                  | 3                               | ⑩漂移检测并行比对组数（1=串行，上限 8）。配置页可填                                                                                                     |
+| `tenview_concurrency`                                   | 3                               | ③十视图 `composite` 分格并发出图数（1=串行，上限 8），仅代码拼接模式生效；direct 整卡不受影响。配置页可填                                                                |
+| `https_proxy`                                           | 空（直连）                           | 出站代理。**只在代理此刻真的在跑时才填**——保存时后端会探测，不通会自动改直连并告警                                                                                     |
 
 ### 成片 AIGC 隐式标识（2026-11-26，国标 GB 45438-2025）
 
@@ -1586,12 +1657,12 @@ docker compose exec studio python scripts/runtime_deps.py check   # 进容器先
 
 四个并发旋钮统一在配置页暴露、存进 `config.json`，全部保持历史默认值 → **改动前已在跑的任务、已有产物零扰动**，只影响之后新提交的任务。越高越省墙钟时间，但会同时占用更多上游 API 配额；网关限流（503 / queue full）时适当调低。
 
-| 旋钮 | 默认 / 范围 | 作用于 | 透传链路 |
-|---|---|---|---|
-| `llm_concurrency` | 3 / 1–6 | ⑤剧本、⑦分镜切镜逐集并行调 LLM | `webapp/llm.py::llm_concurrency()`（cfg > env `SHUOHAO_LLM_CONCURRENCY` > 默认 3，cap 6）→ `creative.py` / `board.py::parallel_map` |
-| `keyframe_concurrency` | 4 / 1–8 | ⑧同集各镜头关键帧并发出图 | `board.py` / `pipeline_steps.py` 读 cfg（env `SHUOHAO_KEYFRAME_CONCURRENCY` 可覆盖）→ `agnes_keyframes.py --concurrency` |
-| `drift_qc_concurrency` | 3 / 1–8 | ⑩视觉模型并行比对「帧×角色」 | `pipeline_steps.py` → `character-qc.mjs --concurrency` |
-| `tenview_concurrency` | 3 / 1–8 | ③十视图 `composite` 分格并发出图 | `pipeline_steps.py` → `character-refs.mjs gen-studio/gen-direct --concurrency` → `studio_tenview.py --concurrency`（**旧版未透传=恒用脚本默认 3，本轮修好**） |
+| 旋钮                     | 默认 / 范围 | 作用于                     | 透传链路                                                                                                                                        |
+| ---------------------- | ------- | ----------------------- | ------------------------------------------------------------------------------------------------------------------------------------------- |
+| `llm_concurrency`      | 3 / 1–6 | ⑤剧本、⑦分镜切镜逐集并行调 LLM      | `webapp/llm.py::llm_concurrency()`（cfg > env `SHUOHAO_LLM_CONCURRENCY` > 默认 3，cap 6）→ `creative.py` / `board.py::parallel_map`              |
+| `keyframe_concurrency` | 4 / 1–8 | ⑧同集各镜头关键帧并发出图           | `board.py` / `pipeline_steps.py` 读 cfg（env `SHUOHAO_KEYFRAME_CONCURRENCY` 可覆盖）→ `agnes_keyframes.py --concurrency`                          |
+| `drift_qc_concurrency` | 3 / 1–8 | ⑩视觉模型并行比对「帧×角色」         | `pipeline_steps.py` → `character-qc.mjs --concurrency`                                                                                      |
+| `tenview_concurrency`  | 3 / 1–8 | ③十视图 `composite` 分格并发出图 | `pipeline_steps.py` → `character-refs.mjs gen-studio/gen-direct --concurrency` → `studio_tenview.py --concurrency`（**旧版未透传=恒用脚本默认 3，本轮修好**） |
 
 - 边界由后端统一归一到 `[1, 上限]`，配置页输入框也带 `min/max` + 前端钳制；`0 / 空 / 非法` 回落默认值，不会让流程停摆。
 - `direct`（直接生成）整卡串行，不吃 `tenview_concurrency`；只在它失败回退 `composite` 时才用该并发数。
@@ -1599,36 +1670,36 @@ docker compose exec studio python scripts/runtime_deps.py check   # 进容器先
 
 **⑩ 漂移检测（QC）预算**
 
-| 键                                      | 默认               | 作用                                  |
-| -------------------------------------- | ---------------- | ----------------------------------- |
-| `drift_qc_concurrency`                 | 3                | 并发比对数（越大越快，也越吃并发配额）                 |
-| `drift_qc_per_check_timeout`           | 60               | 单组「帧×角色」比对的超时秒数                     |
-| `drift_qc_timeout`                     | 按规模动态算           | 整步超时；不填则按 `组数 ÷ 并发 × 单组超时 + 300` 计算 |
+| 键                                      | 默认                                                                                           | 作用                                                 |
+| -------------------------------------- | -------------------------------------------------------------------------------------------- | -------------------------------------------------- |
+| `drift_qc_concurrency`                 | 3                                                                                            | 并发比对数（越大越快，也越吃并发配额）                                |
+| `drift_qc_per_check_timeout`           | 60                                                                                           | 单组「帧×角色」比对的超时秒数                                    |
+| `drift_qc_timeout`                     | 按规模动态算                                                                                       | 整步超时；不填则按 `组数 ÷ 并发 × 单组超时 + 300` 计算                |
 | `drift_qc_api_base` / `drift_qc_model` | 跟随 `vision_profile`（当前默认 `free-llm-gateway` / `agnes-2.5-flash`，配置中心可单独改；缺省回退 `llm_profile`） | 覆盖 QC 用的 vision 端点与模型（单任务级，优先级高于 `vision_profile`） |
 
 **LLM 调用（大纲 / 剧本 / 切镜 / 补拍裁剪都走这套）**
 
-| 键                       | 默认  | 作用                                                            |
-| ----------------------- | --- | ------------------------------------------------------------- |
-| `llm_timeout`           | 180 | 单次请求超时秒数                                                      |
-| `llm_tries`             | 3   | 每个模型的重试次数                                                     |
-| `llm_total_budget`      | 900 | 整条故障转移链的**总预算**秒数；耗尽即放弃剩余模型（防「N 模型 × M 重试 × 单次超时」把步骤拖成几十分钟假死） |
-| `llm_concurrency`       | 3   | ⑤剧本 / ⑦分镜切镜的逐集 LLM **并发**路数（1=串行，上限 6）。降墙钟时间，不减请求数；受上游网关并发配额约束 |
+| 键                       | 默认  | 作用                                                                                                                           |
+| ----------------------- | --- | ---------------------------------------------------------------------------------------------------------------------------- |
+| `llm_timeout`           | 180 | 单次请求超时秒数                                                                                                                     |
+| `llm_tries`             | 3   | 每个模型的重试次数                                                                                                                    |
+| `llm_total_budget`      | 900 | 整条故障转移链的**总预算**秒数；耗尽即放弃剩余模型（防「N 模型 × M 重试 × 单次超时」把步骤拖成几十分钟假死）                                                                |
+| `llm_concurrency`       | 3   | ⑤剧本 / ⑦分镜切镜的逐集 LLM **并发**路数（1=串行，上限 6）。降墙钟时间，不减请求数；受上游网关并发配额约束                                                               |
 | `cast_persona_batch`    | 4   | ②角色档案的**分批合并**大小 K：每 K 个角色一次 LLM 调用，请求数 N→⌈N/K⌉（1=旧「每角色一次」，上限 8）。减请求数、不增并发；批失败/漏吐自动降级为逐角色重试，补全率不降；单批 `max_tokens=K×1600+400` |
-| `fallback_max_restarts` | 100 | 兜底守护单任务自动续跑次数上限（上游持续故障时防无限重启循环）                               |
+| `fallback_max_restarts` | 100 | 兜底守护单任务自动续跑次数上限（上游持续故障时防无限重启循环）                                                                                              |
 
 #### LLM 输出预算按实际产出去虚高（2026-11-26，无需配置）
 
 `max_tokens` **不是越大越好**：本机 free-llm-gateway（`model=auto`）按 `need_out` 从候选池挑模型，预算填太大 → 只有 `out_max` 装得下的大模型能进池，一批可用免费模型被预筛直接跳过、反而更容易撞 429/0；填太小才会截断。现在各调用点按**实际产出**定预算，不再是全覆盖值：
 
-| 调用 | `max_tokens` | 依据 |
-| --- | --- | --- |
-| 大纲（按集数放大） | 8192 起，每多一集 +1600，封顶 16384 | 大纲字段全在一集结构里，10 集旧值 8192 必断在 `beats` |
-| ⑤剧本逐集主轮 | **4096** | 单集有 `_max_beats` 天花板，实测完整单集最大 2133 token（中位 ~1050）；降到 4096 让 `out_max=4096` 的模型也进池 |
-| ⑤剧本抢救轮 | **8192** | 主轮 3 次没出完整 JSON 的集再给一轮，翻倍足够；不再用 16384 |
-| ②角色档案逐角色 / 分批 | 1600 / `K×1600+400`（cap 12000） | 按单角色 schema 线性放大 |
-| ④美术场景填充 | 2400 | 按实际产出收紧，不求大 |
-| intake / 时长修剪等 | 4096 / 8192 | 够用即可 |
+| 调用             | `max_tokens`                   | 依据                                                                                 |
+| -------------- | ------------------------------ | ---------------------------------------------------------------------------------- |
+| 大纲（按集数放大）      | 8192 起，每多一集 +1600，封顶 16384     | 大纲字段全在一集结构里，10 集旧值 8192 必断在 `beats`                                                |
+| ⑤剧本逐集主轮        | **4096**                       | 单集有 `_max_beats` 天花板，实测完整单集最大 2133 token（中位 ~1050）；降到 4096 让 `out_max=4096` 的模型也进池 |
+| ⑤剧本抢救轮         | **8192**                       | 主轮 3 次没出完整 JSON 的集再给一轮，翻倍足够；不再用 16384                                              |
+| ②角色档案逐角色 / 分批  | 1600 / `K×1600+400`（cap 12000） | 按单角色 schema 线性放大                                                                   |
+| ④美术场景填充        | 2400                           | 按实际产出收紧，不求大                                                                        |
+| intake / 时长修剪等 | 4096 / 8192                    | 够用即可                                                                               |
 
 **这是代码内定值，不是配置项**；要改只能改 `webapp/creative.py` 对应调用点（改完需重启 8765）。单集时长配到 150s+ 时逐集预算可能需要调回 8192。
 
@@ -1663,11 +1734,20 @@ LLM 写长戏时的「复述」和「堆拍」是估时虚高、画面重复的�
 ```
 
 - **顶层**：`书名` / `题材` 覆盖大纲的 `source` / `params.genre`，且在 ①b 世界观锚**之前**生效——`build_bible` 拿到用户写死的题材，「都市现实悬疑」不会被当古装、题材锁方向正确。
+
 - **角色**：`样貌+穿着+随身物`→`persona.appearance`、`小动作`→`persona.habits`、`声音`→`persona.temperament` + `voice` 中文六字段、`姓名｜性别，年龄`→精确 `gender`/`ageRange`、`人物简要`→`persona.identity`。
+
 - **省请求**：设定完整覆盖的角色**跳过 persona 提取 LLM**；唯一仍需 LLM 的是把「声音中文描述」中译英成 TTS 的 `voice.prompt`，**全批合并成 1 次**调用。没写到的角色 / 字段仍走原 `cast_persona_batch` 分批提取，补全率不降。
+
 - **穿透到出图**：③ 圣经卡读到 `persona.briefSource=user_brief` 标记后，把设定原文升级为「逐字照抄、禁止增删配饰鞋履」的权威锁，喂进十视图出图——设定真正锁进人物图，而不只停留在报告。没有设定的角色行为完全不变（零扰动）。
+
 - **性别最高优先级**：设定里 `姓名｜男/女` 是确定值，性别自愈门对它短路，不被 appearance 里的亲属称谓带偏（如「证件夹里夹着女儿的照片」曾把 `male` 误翻成 `female`）。
+  
+  |     |     |
+  | --- | --- |
+
 - **优雅降级**：识别不到设定区（纯正文）→ 全走原分批 LLM，零影响；没配 LLM → 设定照样回填写回。兼容竖线 `|` / 英文逗号 / 阿拉伯数字年龄 / 「外貌·着装·衣着·习惯」等字段别名。
+
 - 回归锁：`output/_tests/_task_brief_test/verify.py`（75/0）。
 
 > 故障转移链按 `config/models.json` 的 `failover.<type>_order`（对话=`llm_order` / 图片=`image_order` / 视频=`video_order` / 漂移检测=`vision_order`）排序；**未配置该 order 时**退化为「默认 profile → 其余有可用 key/环境变量的 profile」。
@@ -1812,16 +1892,29 @@ LLM 写长戏时的「复述」和「堆拍」是估时虚高、画面重复的�
 #### P0 锚点串（唯一来源，全片只写一次）
 
 - `webapp/anchor_spec.py`：40–80 字、四槽位（年龄体型 / 恰好三处面部特征 / 发型 / 服装标志物）、禁「浓眉 / 大眼 / 高鼻 / 瓜子脸」四个高频无效词。结构化唯一来源是 `anchorSlots`，`anchor` 字符串由它确定性生成。
+
 - **中英文冲突的处理**：角色卡 `*.en` 是出图提示词（出图模型吃英文最稳），中文锚点串**绝不注入出图提示词**；只存 `intake.anchor` / `asset.json` 顶层 `anchor`，并把三处面部特征作为线索注入 ⑩ 漂移检测的 L2（VLM 提示词本来就是中文）。
+  
+  |     |     |
+  | --- | --- |
+
 - ③ 生成链在写 intake 前调用幂等修复端 `repair_anchor()`；CLI：`python webapp/anchor_spec.py check|fix <intake.json> [--write]`（`fix` 加 `--write` 才落盘），`selftest` 跑 12 项断言。
+
 - `assetFromIntake()` 把 `anchor / anchorSlots / anchorVersion` 挂在 asset 顶层而非 `layers`，所以不会让已生成视图被判「过期」。
 
 #### P1 四层验收（30 / 30 / 20 / 20，60 分只是及格线）
 
 - 顺序不可颠倒：L1 硬伤（任一项整镜作废）→ L2 一致性 → L3 连续性 → L4 情绪。评分唯一来源 `webapp/qc_layers.py`；L2 直接复用 ⑧/⑩ 已有的 8 维漂移分数，不额外烧 VLM；没有观测的层如实标「未检」。
+
 - ⑩ 在 QC 结论前落 `qc-layers.json`（分层报告 + 抽卡预算）与 `qc-l3-pairs.json`（同段相邻帧 c1-c2、c2-c3… 的成对计划），附在「⑩QC四层验收」步骤里。
+
 - L3 必须两镜并排：确定性预检（人数 / 场景 / 光源变化）在 `qc_layers.py`；VLM 成对检查走 `node skills/character-qc/scripts/character-qc.mjs pair-scan <pairs.json> --frames <帧目录> [--out qc-l3-pairs.result.json]`，结果由 `score --l3` 回吃。默认不跑，`qc_l3_pair_scan=true` 才启用。
+
 - 可选硬门禁 `qc_layer_min_score`（默认 0=关，且需 `qc_fail_action=block`）；`qc_fail_action=report`（默认）永不阻断。
+  
+  |     |     |     |     |     |
+  | --- | --- | --- | --- | --- |
+
 - CLI：`python scripts/qc_layers_cli.py score|pairs|budget|diagnose|selftest`。
 
 #### P2 点名制硬门禁（A10 / A11 / 人物段与点名段分离）
