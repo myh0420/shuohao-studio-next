@@ -17,7 +17,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from _paths import ROOT, WEBAPP  # noqa: E402
 sys.path.insert(0, str(WEBAPP))
 
-import creative  # noqa: E402
+import creative_art as creative  # noqa: E402
 
 FAILED = []
 PASS = 0

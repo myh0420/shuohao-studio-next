@@ -134,15 +134,11 @@ from job_runtime import (  # noqa: E402
     bind_jobs, run_checked, system_exit_message
 )
 from creative import (  # noqa: E402
-    _DETAIL_PARTS, _DETAIL_SLOTS, _GENDER_FEMALE_WORDS, _GENDER_MALE_WORDS, _MAX_DETAILS,
-    _OVERRUN_RE, _SHORTFALL_RE, _compose_mob_sheet, _detail_slot_guess, _ensure_en_text,
-    _episode_seconds, _extend_script_agnes, _fill_art_scenes, _fill_cast_persona, _fill_source,
-    _fit_contain, _fix_cast_gender, _fix_details, _fix_script_gates, _gen_intake_agnes,
-    _gen_mob_members, _generate_outline_agnes, _generate_script_agnes,
-    _infer_gender_from_source, _match_scene_by_idx, _mob_sheet_valid, _mob_sheet_version_file,
-    _normalize_intake, _parse_overrun, _parse_shortfall, _repair_intake_costume,
-    _script_validate, _sync_scene_characters, _trim_script_agnes, _with_scene_index
+    _OVERRUN_RE, _SHORTFALL_RE, _episode_seconds, _extend_script_agnes, _fix_script_gates, _generate_outline_agnes, _generate_script_agnes,
+    _match_scene_by_idx, _parse_overrun, _parse_shortfall, _script_validate, _sync_scene_characters, _trim_script_agnes, _with_scene_index
 )
+from creative_cast import _DETAIL_PARTS, _DETAIL_SLOTS, _GENDER_FEMALE_WORDS, _GENDER_MALE_WORDS, _MAX_DETAILS, _compose_mob_sheet, _detail_slot_guess, _ensure_en_text, _fill_cast_persona, _fill_source, _fit_contain, _fix_cast_gender, _fix_details, _gen_intake_agnes, _gen_mob_members, _infer_gender_from_source, _mob_sheet_valid, _mob_sheet_version_file, _normalize_intake, _repair_intake_costume  # noqa: E402
+from creative_art import _fill_art_scenes  # noqa: E402
 from board import (  # noqa: E402
     CAMERA_MOVES_ZH, SHOT_SIZES_ZH, _BANNED_FOR_SHOT, _CAMERA_MOVES_JSCAM, _SHOT_SIZES,
     _STABILITY, _as_int_pair, _assemble_episode, _assign_seconds, _build_blocking,
@@ -151,8 +147,8 @@ from board import (  # noqa: E402
     _line_chars, _merge_staging_blocking, _parse_script_beats,
     _refresh_board_blocking_from_staging, _render_run_reports, _sanitize_shot,
     _script_line_beats, _staging_has_manual_placements, _validate_board,
-    generate_videos_for_board, list_board_seg_ids, plan_missing_video_segs, seg_ids_to_eps
 )
+from board_video import generate_videos_for_board, list_board_seg_ids, plan_missing_video_segs, seg_ids_to_eps  # noqa: E402
 
 # P5：流水线 Step 编排（业务实现已移出 server.py）
 from pipeline import build_context, Runner  # noqa: E402
@@ -2077,7 +2073,6 @@ _HTML_CACHE = {"mtime": 0.0, "text": ""}
 def _load_html_page():
     """前端页面拆到独立静态文件 webapp/static/index.html（便于维护，改 HTML 不必动 server.py 大段代码）。
     按 mtime 缓存；保留 ${PROJECT_ROOT} 注入。"""
-    global _HTML_CACHE
     with _config_lock:
         try:
             mtime = HTML_PAGE_PATH.stat().st_mtime
@@ -2522,10 +2517,10 @@ def main():
     # ThreadingHTTPServer：每请求一线程。单线程版里任何慢请求（出图探测、
     # 大目录扫描、管道轮询）都会卡住整个 UI；共享状态已由 jobs_lock 保护。
     server = ThreadingHTTPServer((args.host, args.port), Handler)
-    print(f"🎬 短剧制作流水线 Web UI")
+    print("🎬 短剧制作流水线 Web UI")
     print(f"   地址: http://{args.host}:{args.port}")
     print(f"   已加载 {len(jobs)} 个任务（唯一数据源：{JOBDB.db_path}）")
-    print(f"   按 Ctrl+C 停止\n")
+    print("   按 Ctrl+C 停止\n")
     try:
         server.serve_forever()
     except KeyboardInterrupt:

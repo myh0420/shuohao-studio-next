@@ -19,7 +19,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from _paths import ROOT, WEBAPP, STATIC  # noqa: E402
 sys.path.insert(0, str(WEBAPP))
-import board  # noqa: E402
+import board_video as board  # noqa: E402
 
 passed = 0
 failures = []

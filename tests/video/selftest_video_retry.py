@@ -27,7 +27,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from _paths import ROOT, SCRIPTS as HERE, WEBAPP  # noqa: E402
 sys.path.insert(0, str(ROOT / "webapp"))
-import board                      # noqa: E402
+import board_video as board             # noqa: E402
 import board_video               # noqa: E402
 from job_runtime import _PipelineCancelled   # noqa: E402
 

@@ -34,13 +34,15 @@ from job_runtime import (
     safe_name as _safe_name,
 )
 from creative import (
-    _apply_brief_top_to_outline, _ensure_en_text, _episode_seconds, _extend_script_agnes, _fill_art_scenes, _fill_cast_persona, _fix_script_gates, _gen_intake_agnes, _gen_mob_members, _generate_outline_agnes, _generate_script_agnes, _normalize_intake, _outline_gen_shape_error, _parse_overrun, _parse_shortfall, _repair_intake_costume, _script_validate, _slim_script_agnes, _trim_script_agnes,
-)
+    _episode_seconds, _extend_script_agnes, _fix_script_gates, _generate_outline_agnes, _generate_script_agnes, _outline_gen_shape_error, _parse_overrun, _parse_shortfall, _script_validate, _slim_script_agnes, _trim_script_agnes)
+from creative_flow import _apply_brief_top_to_outline  # noqa: E402
+from creative_cast import _ensure_en_text, _fill_cast_persona, _gen_intake_agnes, _gen_mob_members, _normalize_intake, _repair_intake_costume  # noqa: E402
+from creative_art import _fill_art_scenes  # noqa: E402
 from grade_concat import concatenate_episode_videos
 from story_bible import build_bible
 from board import (
-    _generate_keyframes, _generate_storyboard_agnes, _render_run_reports, _staging_has_manual_placements, generate_videos_for_board,
-)
+    _generate_keyframes, _generate_storyboard_agnes, _render_run_reports, _staging_has_manual_placements)
+from board_video import generate_videos_for_board  # noqa: E402
 from cast_anchor import looks_group as _looks_group_char, resolve_and_remember as _resolve_cast_spec
 from anchor_spec import repair_anchor as _repair_cast_anchor
 
@@ -1481,8 +1483,8 @@ def _S9_cast(ctx):
                                 "name": f"③十视图补跑后自检-{char_name}",
                                 "status": "error",
                                 "stderr": (
-                                    f"十视图 ten-view.v1.png 未生成（direct 两子模式均失败且 composite 素材不齐），"
-                                    f"关键帧将跳过本角色参考图注入，下游一致性受损"
+                                    "十视图 ten-view.v1.png 未生成（direct 两子模式均失败且 composite 素材不齐），"
+                                    "关键帧将跳过本角色参考图注入，下游一致性受损"
                                 )
                             })
                             _notify()

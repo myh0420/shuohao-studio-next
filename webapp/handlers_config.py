@@ -89,7 +89,7 @@ class Config_Mixin:
     """Config_Mixin handler 方法集(多继承到 server.Handler)"""
 
     def _h_get_config(self, ctx):
-        path, qs, data, body, content_type, m = ctx.path, ctx.qs, ctx.data, ctx.body, ctx.content_type, ctx.m
+        pass  # no ctx fields used
         self._send_json({
             **load_config(),
             "project_root": str(PROJECT_ROOT),
@@ -97,7 +97,7 @@ class Config_Mixin:
         return
 
     def _h_get_credentials(self, ctx):
-        path, qs, data, body, content_type, m = ctx.path, ctx.qs, ctx.data, ctx.body, ctx.content_type, ctx.m
+        pass  # no ctx fields used
         if self.command == "GET":
             creds = load_creds()
             out = {}
@@ -117,7 +117,7 @@ class Config_Mixin:
         return
 
     def _h_get_master_key(self, ctx):
-        path, qs, data, body, content_type, m = ctx.path, ctx.qs, ctx.data, ctx.body, ctx.content_type, ctx.m
+        pass  # no ctx fields used
         mk = get_master_key()
         src = "none"
         if MASTER_KEY_FILE.exists():
@@ -137,7 +137,7 @@ class Config_Mixin:
         return
 
     def _h_get_model_families(self, ctx):
-        path, qs, data, body, content_type, m = ctx.path, ctx.qs, ctx.data, ctx.body, ctx.content_type, ctx.m
+        pass  # no ctx fields used
         try:
             self._send_json({"families": _mf.list_families()})
         except Exception as e:
@@ -145,7 +145,7 @@ class Config_Mixin:
         return
 
     def _h_get_models(self, ctx):
-        path, qs, data, body, content_type, m = ctx.path, ctx.qs, ctx.data, ctx.body, ctx.content_type, ctx.m
+        pass  # no ctx fields used
         if self.command == "GET":
             self._send_json({
                 "profiles": list_profiles(),
@@ -160,7 +160,7 @@ class Config_Mixin:
         return
 
     def _h_get_skill_md(self, ctx):
-        path, qs, data, body, content_type, m = ctx.path, ctx.qs, ctx.data, ctx.body, ctx.content_type, ctx.m
+        m = ctx.m
         md = SKILLS_DIR / m.group(1) / "SKILL.md"
         if not md.is_file():
             self._send_json({"error": f"SKILL.md 不存在: {m.group(1)}"}, 404)
@@ -170,7 +170,7 @@ class Config_Mixin:
         return
 
     def _h_get_skill_snapshot(self, ctx):
-        path, qs, data, body, content_type, m = ctx.path, ctx.qs, ctx.data, ctx.body, ctx.content_type, ctx.m
+        m = ctx.m
         snap = (SKILLS_DIR / m.group(1) / ".snapshots" / m.group(2)).resolve()
         snapdir = (SKILLS_DIR / m.group(1) / ".snapshots").resolve()
         if snapdir not in snap.parents or not snap.is_file():
@@ -181,7 +181,7 @@ class Config_Mixin:
         return
 
     def _h_get_skill_snapshots(self, ctx):
-        path, qs, data, body, content_type, m = ctx.path, ctx.qs, ctx.data, ctx.body, ctx.content_type, ctx.m
+        m = ctx.m
         sd = SKILLS_DIR / m.group(1)
         snapdir = sd / ".snapshots"
         snaps = []
@@ -193,7 +193,7 @@ class Config_Mixin:
         return
 
     def _h_get_skills(self, ctx):
-        path, qs, data, body, content_type, m = ctx.path, ctx.qs, ctx.data, ctx.body, ctx.content_type, ctx.m
+        pass  # no ctx fields used
         # ── SKILL.md 在线编辑 ──────────────────────────────
         items = []
         if SKILLS_DIR.is_dir():
@@ -212,7 +212,7 @@ class Config_Mixin:
         return
 
     def _h_get_system_deps(self, ctx):
-        path, qs, data, body, content_type, m = ctx.path, ctx.qs, ctx.data, ctx.body, ctx.content_type, ctx.m
+        pass  # no ctx fields used
         try:
             rep = _runtime_deps.collect()
         except Exception as _e:  # noqa: BLE001
@@ -228,7 +228,7 @@ class Config_Mixin:
         return
 
     def _h_post_config(self, ctx):
-        path, qs, data, body, content_type, m = ctx.path, ctx.qs, ctx.data, ctx.body, ctx.content_type, ctx.m
+        data = ctx.data
         try:
             cfg = load_config()
             cfg.update(sanitize_config_update(data))
@@ -243,7 +243,7 @@ class Config_Mixin:
         return
 
     def _h_post_credentials(self, ctx):
-        path, qs, data, body, content_type, m = ctx.path, ctx.qs, ctx.data, ctx.body, ctx.content_type, ctx.m
+        data = ctx.data
         profile_name = data.get("profile")
         if not profile_name:
             self._send_json({"error": "Missing profile name"}, 400)
@@ -292,7 +292,7 @@ class Config_Mixin:
         return
 
     def _h_post_credentials_batch(self, ctx):
-        path, qs, data, body, content_type, m = ctx.path, ctx.qs, ctx.data, ctx.body, ctx.content_type, ctx.m
+        data = ctx.data
         profile_name = data.get("profile")
         keys_raw = data.get("keys")
         if not profile_name:
@@ -330,7 +330,7 @@ class Config_Mixin:
         return
 
     def _h_post_credentials_reveal(self, ctx):
-        path, qs, data, body, content_type, m = ctx.path, ctx.qs, ctx.data, ctx.body, ctx.content_type, ctx.m
+        data = ctx.data
         profile_name = data.get("profile")
         index = data.get("index")
         if not profile_name or not isinstance(index, int):
@@ -346,7 +346,7 @@ class Config_Mixin:
         return
 
     def _h_post_credentials_test(self, ctx):
-        path, qs, data, body, content_type, m = ctx.path, ctx.qs, ctx.data, ctx.body, ctx.content_type, ctx.m
+        data = ctx.data
         profile_name = data.get("profile")
         if not profile_name:
             self._send_json({"error": "Missing profile"}, 400)
@@ -447,7 +447,7 @@ class Config_Mixin:
         return
 
     def _h_post_failover(self, ctx):
-        path, qs, data, body, content_type, m = ctx.path, ctx.qs, ctx.data, ctx.body, ctx.content_type, ctx.m
+        data = ctx.data
         cfg = load_models()
         fo = cfg.setdefault("failover", {})
         if "enabled" in data:
@@ -471,7 +471,7 @@ class Config_Mixin:
         return
 
     def _h_post_master_key(self, ctx):
-        path, qs, data, body, content_type, m = ctx.path, ctx.qs, ctx.data, ctx.body, ctx.content_type, ctx.m
+        data = ctx.data
         new_key = (data.get("master_key") or "").strip()
         if not new_key:
             self._send_json({"error": "Missing master_key"}, 400)
@@ -507,7 +507,7 @@ class Config_Mixin:
         return
 
     def _h_post_model_default(self, ctx):
-        path, qs, data, body, content_type, m = ctx.path, ctx.qs, ctx.data, ctx.body, ctx.content_type, ctx.m
+        data = ctx.data
         model_type = data.get("type")
         profile_name = data.get("profile")
         if model_type in ("image", "video", "llm", "vision", "tts") and profile_name:
@@ -521,7 +521,7 @@ class Config_Mixin:
         return
 
     def _h_post_model_profile(self, ctx):
-        path, qs, data, body, content_type, m = ctx.path, ctx.qs, ctx.data, ctx.body, ctx.content_type, ctx.m
+        data = ctx.data
         name = (data.get("name") or "").strip()
         family = (data.get("family") or "").strip()
         label = (data.get("label") or "").strip()
@@ -560,7 +560,7 @@ class Config_Mixin:
         return
 
     def _h_post_models_apibase(self, ctx):
-        path, qs, data, body, content_type, m = ctx.path, ctx.qs, ctx.data, ctx.body, ctx.content_type, ctx.m
+        data = ctx.data
         name = (data.get("profile") or "").strip()
         if not name:
             self._send_json({"error": "profile 必填"}, 400)
@@ -579,7 +579,7 @@ class Config_Mixin:
         return
 
     def _h_post_models_enabled(self, ctx):
-        path, qs, data, body, content_type, m = ctx.path, ctx.qs, ctx.data, ctx.body, ctx.content_type, ctx.m
+        data = ctx.data
         name = (data.get("profile") or "").strip()
         if not name:
             self._send_json({"error": "profile 必填"}, 400)
@@ -598,7 +598,7 @@ class Config_Mixin:
         return
 
     def _h_post_models_probe(self, ctx):
-        path, qs, data, body, content_type, m = ctx.path, ctx.qs, ctx.data, ctx.body, ctx.content_type, ctx.m
+        data = ctx.data
         # 轻量连通探测：只 GET api_base（3s 超时），不真发生成请求——
         # 能力表里逐行点「探测」用；真出图的连通测试走 /api/models/test。
         profile_name = (data.get("profile") or "").strip()
@@ -631,7 +631,7 @@ class Config_Mixin:
         return
 
     def _h_post_models_test(self, ctx):
-        path, qs, data, body, content_type, m = ctx.path, ctx.qs, ctx.data, ctx.body, ctx.content_type, ctx.m
+        data = ctx.data
         model_type = data.get("type", "image")
         profile_name = data.get("profile")
         model = None
@@ -686,7 +686,7 @@ class Config_Mixin:
         return
 
     def _h_post_skill_restore(self, ctx):
-        path, qs, data, body, content_type, m = ctx.path, ctx.qs, ctx.data, ctx.body, ctx.content_type, ctx.m
+        data, m = ctx.data, ctx.m
         name = m.group(1)
         md = SKILLS_DIR / name / "SKILL.md"
         rel = data.get("snapshot") or ""
@@ -705,7 +705,7 @@ class Config_Mixin:
         return
 
     def _h_post_skill_save(self, ctx):
-        path, qs, data, body, content_type, m = ctx.path, ctx.qs, ctx.data, ctx.body, ctx.content_type, ctx.m
+        data, m = ctx.data, ctx.m
         # ── SKILL.md 保存 / 快照恢复 ──────────────────────
         name = m.group(1)
         md = SKILLS_DIR / name / "SKILL.md"

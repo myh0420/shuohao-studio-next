@@ -19,7 +19,8 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from _paths import WEBAPP  # noqa: E402
 sys.path.insert(0, str(WEBAPP))
 
-import creative  # noqa: E402
+import creative_flow as creative  # noqa: E402
+import creative as _creative_main  # noqa: E402
 
 FAILED = []
 PASS = 0
@@ -135,7 +136,7 @@ ok(len(flat) == len(dlg + acts)
    "拆分不动顺序与内容（按对象身份逐个对齐）")
 
 print("[6] 源码形状：三处调用点都接上了")
-src = Path(creative.__file__).read_text(encoding="utf-8")
+src = Path(_creative_main.__file__).read_text(encoding="utf-8")
 clean_start = src.index("def _generate_script_agnes")
 clean = src[clean_start: src.index("\ndef ", clean_start + 10)]
 ok("dedupe_scene_flow(flow)" in clean, "填充端用整场去重（不再是相邻窗口）")

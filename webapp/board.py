@@ -44,7 +44,7 @@ from grade_concat import _find_ffmpeg, _find_ffprobe, _grade_single_clip
 # 告警 sidecar：报告页顶部的「执行告警」面板读它（run_warnings 零依赖）
 from run_warnings import write_run_warnings
 
-from board_video import _video_max_rounds, _video_cooldown_sec, _video_retry_on_result, _video_cooldown, _merge_step_stdout, list_board_seg_ids, plan_missing_video_segs, seg_ids_to_eps, generate_videos_for_board, _build_tail_prev, _inflight_drain, _extract_tail_frame, _settle_video_async, _wait_keyframe_async, VIDEO_FAIL_STREAK, VIDEO_COOLDOWN_SEC, VIDEO_FAIL_MAX_ROUNDS  # noqa: F401
+from board_video import _wait_keyframe_async  # noqa: F401
 _CAMERA_MOVES_JSCAM = {
     'Static Shot': '固定', 'Push In': '推', 'Pull Out': '拉', 'Pan Left': '左摇',
     'Pan Right': '右摇', 'Truck Left': '左移', 'Truck Right': '右移', 'Tilt Up': '仰摇',
@@ -189,7 +189,7 @@ def _sanitize_shot_names(text, names):
     if not text or not names:
         return text
     # 按长度降序，避免长名前缀截断短名字
-    subs = sorted([(nm, f"人物N") for nm in names if nm], key=lambda x: -len(x[0]))
+    subs = sorted([(nm, "人物N") for nm in names if nm], key=lambda x: -len(x[0]))
     for old, new in subs:
         text = text.replace(old, new)
     return text
