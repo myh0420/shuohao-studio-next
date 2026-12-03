@@ -275,6 +275,8 @@ console.log('\n[1] patchDetailSteps —— 执行记录列表增量更新');
   ok(box.children[0] === r0 && box.children[1] === r1 && box.children[2] === r2,
      '变化的行也没有被销毁重建（三个行节点引用保持不变）');
   eq(box.children[1].querySelector('.sr-icon').textContent, '✓', '运行中的图标就地改成 ✓');
+  eq(r1.querySelector('.sr-icon').style.color, 'var(--success)',
+     'running→ok 时图标配色就地变成成功绿（不留蓝色）');
 
   // 第三轮：追加一步
   const steps3 = steps2.concat([{ name: '⑤剧本', status: 'ok', stderr: '' }]);
@@ -290,6 +292,8 @@ console.log('\n[1] patchDetailSteps —— 执行记录列表增量更新');
   sandbox.patchDetailSteps([{ name: '③ten-view-陆沉', status: 'fail', stderr: 'HTTP 401' }]);
   const row = box.children[0];
   ok(!!row.querySelector('.sr-regen'), '失败步骤出现「重出」按钮');
+  eq(row.querySelector('.sr-icon').style.color, 'var(--danger)',
+     'running→fail 时图标配色就地变成失败红');
   const rowRef = row;
   sandbox.patchDetailSteps([{ name: '④美术', status: 'fail', stderr: 'HTTP 401' }]);
   ok(box.children[0] === rowRef, '按钮已存在时不再重建行');

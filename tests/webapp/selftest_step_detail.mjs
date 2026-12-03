@@ -24,6 +24,9 @@ const sandbox = {
   navigator: { language: 'zh-CN' },
   fetch: async () => ({ ok: true, json: async () => ({}) }),
   setInterval: () => 0, clearInterval() {}, setTimeout: () => 0, clearTimeout() {},
+  // esc 生产代码定义在 wizard.js（页面加载顺序在 core.js 之后）；本自测只加载
+  // core.js+jobs.js，故注入同款实现，否则 stepRowHtml 会 ReferenceError。
+  esc: (s) => String(s ?? '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;'),
   console,
 };
 sandbox.globalThis = sandbox;
@@ -107,7 +110,30 @@ console.log('\n[3] _plogRows —— 进度日志面板行');
   ok(!rows[1].text.includes('启动提示'), 'error 行不含启动提示');
 }
 
-console.log('\n[4] 构建号两处一致（不硬编码具体值）');
+console.log('\n[4] 步骤图标配色 —— 成功绿 / 失败红 / 告警橙 / 跳过灰');
+{
+  const tone = (status) => sandbox.stepRowModel({ name: 'X', status, stderr: '' }).tone;
+  eq(tone('ok'), 'var(--success)', '成功 → 绿');
+  eq(tone('fail'), 'var(--danger)', '失败 → 红');
+  eq(tone('error'), 'var(--danger)', 'error → 红');
+  eq(tone('warn'), 'var(--warning)', '告警 → 橙');
+  eq(tone('timeout'), 'var(--warning)', '超时 → 橙');
+  eq(tone('running'), 'var(--accent)', '运行中 → 蓝');
+  eq(tone('skip'), 'var(--text2)', '跳过 → 灰');
+  eq(tone('cancelled'), 'var(--text2)', '已取消 → 灰');
+
+  const htmlOk = sandbox.stepRowHtml(sandbox.stepRowModel({ name: '①大纲', status: 'ok' }));
+  ok(htmlOk.includes('class="sr-icon" style="color:var(--success)"'), '成功行渲染出绿色对钩');
+  ok(htmlOk.includes('✓'), '成功行图标是 ✓');
+  const htmlFail = sandbox.stepRowHtml(sandbox.stepRowModel({ name: '⑨视频', status: 'fail' }));
+  ok(htmlFail.includes('color:var(--danger)'), '失败行渲染出红色');
+  ok(htmlFail.includes('✗'), '失败行图标是 ✗');
+  // 兼容老调用：模型没有 tone 时回落默认灰，不能出现 color:undefined
+  const legacy = sandbox.stepRowHtml({ icon: '✓', name: '老调用' });
+  ok(!legacy.includes('undefined'), '缺省 tone 不产生 color:undefined');
+}
+
+console.log('\n[5] 构建号两处一致（不硬编码具体值）');
 {
   const core = fs.readFileSync(path.join(STATIC, 'core.js'), 'utf8');
   const bj = JSON.parse(fs.readFileSync(path.join(STATIC, 'app-build.json'), 'utf8'));

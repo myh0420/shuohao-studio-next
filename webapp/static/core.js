@@ -332,6 +332,13 @@ function stepRowModel(s) {
   const icon = s.status === 'ok' ? '✓' : s.status === 'running' ? '⟳'
     : (s.status === 'warn' || s.status === 'timeout') ? '△'
     : s.status === 'skip' ? '⊘' : s.status === 'cancelled' ? '⏹' : '✗';
+  // 详情步骤行的图标配色：与 app.css 的 .step.done/.fail/.log.ok 同一套口径。
+  // 此前 sr-icon 没有任何颜色规则 → 成功/失败全落默认灰，无法一眼区分。
+  const tone = s.status === 'ok' ? 'var(--success)'
+    : s.status === 'running' ? 'var(--accent)'
+    : (s.status === 'warn' || s.status === 'timeout') ? 'var(--warning)'
+    : (s.status === 'fail' || s.status === 'error') ? 'var(--danger)'
+    : 'var(--text2)';
   const full = (s.stderr || s.stdout || '').trim();
   const err = stepDetailLine(s, 60);
   // 完整错误挂 title：以前只看得到 60 字残句（如「HTTP 40」），真实 401 响应体被吞掉。
@@ -342,7 +349,7 @@ function stepRowModel(s) {
     const t = stepRegenTarget(s);
     if (t) regen = { kind: t.kind, id: t.id, view: t.view || '' };
   }
-  return { icon, name: s.name || '', err, tip, regen };
+  return { icon, tone, name: s.name || '', err, tip, regen };
 }
 // 「重出」按钮的 onclick 文本：渲染与增量 patch 共用，避免两处口径分叉。
 function stepRegenOnclick(regen) {
@@ -356,7 +363,10 @@ function stepRowHtml(m) {
     ? ` <button class="btn btn-secondary btn-sm sr-regen" style="padding:0 6px;font-size:11px;"
         onclick="${stepRegenOnclick(m.regen)}">↻ 重出</button>`
     : '';
-  return `<div class="step-row" style="padding:4px 8px;border-radius:4px;margin-bottom:4px;background:var(--surface2);"><span class="sr-icon">${m.icon}</span> <b class="sr-name">${esc(m.name)}</b> ${errHtml}${regenHtml}</div>`;
+  // 图标按状态上色（成功绿 ✓ / 失败红 ✗ / 告警橙 △ / 运行中蓝 ⟳ / 跳过灰）；
+  // 名称与错误摘要保持默认色，避免整行花掉。m.tone 缺省时回落默认灰，兼容老调用。
+  const iconColor = m.tone || 'var(--text2)';
+  return `<div class="step-row" style="padding:4px 8px;border-radius:4px;margin-bottom:4px;background:var(--surface2);"><span class="sr-icon" style="color:${iconColor}">${m.icon}</span> <b class="sr-name">${esc(m.name)}</b> ${errHtml}${regenHtml}</div>`;
 }
 function renderStepHtml(s) { return stepRowHtml(stepRowModel(s)); }
 function renderStepsHtml(steps) {

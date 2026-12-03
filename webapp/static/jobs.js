@@ -433,6 +433,11 @@ let _detailStepsBoxRef = null;
 function _patchStepRow(row, old, m) {
   if (!row || !old) return;
   if (old.icon !== m.icon) { const e = row.querySelector('.sr-icon'); if (e) e.textContent = m.icon; }
+  // 图标配色随状态一起变：running→ok 时 ⟳(蓝) 要变成 ✓(绿)，否则会出现「绿勾但蓝字」。
+  if (old.tone !== m.tone) {
+    const e = row.querySelector('.sr-icon');
+    if (e) e.style.color = m.tone || 'var(--text2)';
+  }
   if (old.name !== m.name) { const e = row.querySelector('.sr-name'); if (e) e.textContent = m.name; }
   if (old.err !== m.err) {
     const e = row.querySelector('.sr-err');
