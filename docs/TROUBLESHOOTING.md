@@ -203,6 +203,14 @@
 **别踩**：任务卡片上的「最新: … ✗」是**那条旧记录自己的**真实结果（该任务确实失败了），修节点不等于修卡片；不要把卡片也改成合并视角，否则「哪条记录失败了」就再也看不出来。
 **验证**：`node --check static/wizard.js` + 用线上 `/api/jobs?with_steps=1` 数据跑一遍 `_wizStatusOf`（① 大纲 旧口径 `fail` → 新口径 `done`）；纯前端改动，bump `APP_BUILD` 与 `app-build.json` 两处即可，无需重启 8765。
 
+### 视频「重新生成」把已出片的段全量重跑 = 用「只补缺失」按钮（2026-12-03）
+**信号**：视频生成到一半点「停止本阶段」，关掉详情再打开点「重新生成」，已出片的段全部重跑一遍，白烧时间/配额。
+**根因**：`generate_videos_for_board` 原先只有 `only_eps`（按集），没有「按段跳过已存在 mp4」的口径；全量入口不看 `frames/<seg>.mp4` 是否存在，manifest 里所有段照跑。
+**解法**：新增「➕ 只补缺失视频」按钮 + `POST /api/job/<jid>/regen-missing-videos`；判据是纯函数 `board.plan_missing_video_segs`（mp4 不存在或 0 字节算缺失），只把缺失段传给 `generate_videos_for_board(only_segs=[...])`，已出片段一律不碰。段 id 来自 `board.list_board_seg_ids`；受影响集由 `board.seg_ids_to_eps` 提取，重拼时传 `keep_other_manifest=True` 保住其它集清单。**别把 `only_segs` 的内联判定写进 handler**——抽纯函数才有 `tests/video/selftest_video_regen.py`（24 项）可直测。
+**单段重出**：`GET /api/job/<jid>/videos`（视频画廊数据源）+ `POST /api/job/<jid>/regen-video-seg {seg}`，段 id 必须在 board 内；只重出该段、不重切分镜、只重拼该集。
+**画廊撑变形**：内容网格统一挂 `.rp-gallery-scroll`（`max-height:360px; overflow-y:auto`），标题行在外不滚；新增画廊务必复用这个 class，别再造无高度限制的 `grid`。
+**生效**：后端 `.py` 改动需**重启 8765**；前端 bump 构建号两处（`core.js::APP_BUILD` + `app-build.json::build`）即重载。
+
 ---
 
 ## 数据与提交类

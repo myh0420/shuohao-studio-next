@@ -1017,12 +1017,15 @@ async function showJobDetail(jid) {
             <button class="btn btn-warning btn-sm" onclick="retryFailedShots('${job.id}', this)">✂ 重试失败镜头</button>
             <span id="detailStgInline" style="display:contents;">${detailStgInlineHtml(job)}</span>
             <button class="btn btn-secondary btn-sm" onclick="loadKeyframeGallery('${job.id}', this)">🖼 关键帧画廊</button>
+            <button class="btn btn-secondary btn-sm" onclick="loadVideoGallery('${job.id}', this)">🎞 视频画廊</button>
             <button class="btn btn-secondary btn-sm" onclick="loadSceneGallery('${job.id}', this)">🏞 场景画廊</button>
             <button class="btn btn-secondary btn-sm" onclick="loadPropGallery('${job.id}', this)">🎬 道具画廊</button>
             <button class="btn btn-secondary btn-sm" onclick="loadCharacterGallery('${job.id}', this)">👤 角色画廊</button>
+            <button class="btn btn-primary btn-sm" onclick="regenMissingVideos('${job.id}', this)">➕ 只补缺失视频</button>
             <span id="retryMsg" style="font-size:12px;color:var(--text2);"></span>
           </div>
           <div id="kfGallery" style="display:none;"></div>
+          <div id="videoGallery" style="display:none;margin-top:12px;"></div>
           <div id="sceneGallery" style="display:none;margin-top:12px;"></div>
           <div id="propGallery" style="display:none;margin-top:12px;"></div>
           <div id="charGallery" style="display:none;margin-top:12px;"></div>

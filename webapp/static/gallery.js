@@ -7,6 +7,10 @@ async function loadKeyframeGallery(jid, btn) {
   if (!box) return;
   box.style.display = 'block';
   box.dataset.jid = jid;
+  for (const id of ['videoGallery', 'sceneGallery', 'propGallery', 'charGallery']) {
+    const b = document.getElementById(id);
+    if (b) b.style.display = 'none';
+  }
   box.innerHTML = '<div style="font-size:12px;color:var(--text2);">加载中...</div>';
   try {
     const res = await fetch(API + '/api/job/' + jid + '/keyframes');
@@ -18,7 +22,7 @@ async function loadKeyframeGallery(jid, btn) {
       return;
     }
     box.innerHTML = '<div style="font-size:12px;color:var(--text2);margin-bottom:8px;">共 ' + items.length + ' 张关键帧（缩略图，点图看原图，点「重出」单独重出这一镜）：</div>'
-      + '<div style="display:grid;grid-template-columns:repeat(auto-fill,minmax(160px,1fr));gap:8px;">'
+      + '<div class="rp-gallery-scroll" style="display:grid;grid-template-columns:repeat(auto-fill,minmax(160px,1fr));gap:8px;">'
       + items.map(it => `<div style="border:1px solid var(--border);border-radius:6px;overflow:hidden;background:var(--surface2);">
             <div style="cursor:pointer;" onclick="openLightbox('${it.full}')">
               <img src="${it.thumb}" loading="lazy" style="width:100%;display:block;aspect-ratio:16/9;object-fit:cover;" alt="${it.name}">
@@ -337,7 +341,7 @@ function _renderAssetGallery(box, items, title, emptyHint, kind) {
   }
   const kindAttr = kind ? " data-kind=\"" + kind + "\"" : '';
   box.innerHTML = '<div style="font-size:12px;color:var(--text2);margin-bottom:8px;">' + title + '</div>'
-    + '<div style="display:grid;grid-template-columns:repeat(auto-fill,minmax(160px,1fr));gap:8px;">'
+    + '<div class="rp-gallery-scroll" style="display:grid;grid-template-columns:repeat(auto-fill,minmax(160px,1fr));gap:8px;">'
     + items.map(it => `<div style="border:1px solid var(--border);border-radius:6px;overflow:hidden;background:var(--surface2);"${kindAttr}>
           <div style="cursor:pointer;" onclick="openLightbox('${it.full}')">
             <img src="${it.thumb}" loading="lazy" style="width:100%;display:block;aspect-ratio:16/9;object-fit:cover;" alt="${it.name}">
@@ -366,7 +370,7 @@ async function loadCharacterGallery(jid, btn) {
   if (!box) return;
   box.style.display = 'block';
   box.dataset.jid = jid;
-  for (const id of ['kfGallery', 'sceneGallery', 'propGallery']) {
+  for (const id of ['kfGallery', 'videoGallery', 'sceneGallery', 'propGallery']) {
     const b = document.getElementById(id);
     if (b) b.style.display = 'none';
   }
@@ -387,8 +391,10 @@ async function loadSceneGallery(jid, btn) {
   if (!box) return;
   box.style.display = 'block';
   box.dataset.jid = jid;
-  if (document.getElementById('kfGallery')) document.getElementById('kfGallery').style.display = 'none';
-  if (document.getElementById('propGallery')) document.getElementById('propGallery').style.display = 'none';
+  for (const id of ['kfGallery', 'videoGallery', 'propGallery', 'charGallery']) {
+    const b = document.getElementById(id);
+    if (b) b.style.display = 'none';
+  }
   box.innerHTML = '<div style="font-size:12px;color:var(--text2);">加载中...</div>';
   try {
     const res = await fetch(API + '/api/job/' + jid + '/scenes');
@@ -404,8 +410,10 @@ async function loadPropGallery(jid, btn) {
   if (!box) return;
   box.style.display = 'block';
   box.dataset.jid = jid;
-  if (document.getElementById('kfGallery')) document.getElementById('kfGallery').style.display = 'none';
-  if (document.getElementById('sceneGallery')) document.getElementById('sceneGallery').style.display = 'none';
+  for (const id of ['kfGallery', 'videoGallery', 'sceneGallery', 'charGallery']) {
+    const b = document.getElementById(id);
+    if (b) b.style.display = 'none';
+  }
   box.innerHTML = '<div style="font-size:12px;color:var(--text2);">加载中...</div>';
   try {
     const res = await fetch(API + '/api/job/' + jid + '/props');
@@ -413,6 +421,99 @@ async function loadPropGallery(jid, btn) {
     _renderAssetGallery(box, d.items || [], '共 ' + (d.items || []).length + ' 张道具图（点图看原图，点「重出」单独重出这一张）', '暂无道具图缩略图。', 'prop');
   } catch (e) {
     box.innerHTML = '<div style="font-size:12px;color:var(--danger);">加载失败: ' + esc(e.message) + '</div>';
+  }
+}
+
+// ── 视频画廊：每段 mp4 状态 + 单段重出 ───────────────────────────────
+// 数据来自 GET /api/job/<jid>/videos（按 board 段序列出是否已出片）。
+async function loadVideoGallery(jid, btn) {
+  const box = document.getElementById('videoGallery');
+  if (!box) return;
+  box.style.display = 'block';
+  box.dataset.jid = jid;
+  for (const id of ['kfGallery', 'sceneGallery', 'propGallery', 'charGallery']) {
+    const b = document.getElementById(id);
+    if (b) b.style.display = 'none';
+  }
+  box.innerHTML = '<div style="font-size:12px;color:var(--text2);">加载中...</div>';
+  try {
+    const res = await fetch(API + '/api/job/' + jid + '/videos');
+    const d = await res.json();
+    if (d.error) throw new Error(d.error);
+    const items = d.items || [];
+    if (!items.length) {
+      box.innerHTML = '<div style="font-size:13px;color:var(--text2);">'
+        + (d.has_board ? 'board.json 里没有可列出的段。' : '未找到 board.json，无法列出视频段。') + '</div>';
+      return;
+    }
+    const head = '<div style="font-size:12px;color:var(--text2);margin-bottom:8px;">共 '
+      + d.total + ' 段：已出片 <b style="color:var(--success,#3ecf8e);">' + d.done
+      + '</b>，缺失 <b style="color:var(--warn,#e6a700);">' + d.missing
+      + '</b>。点文件名打开视频，点「↻ 重出」只重出这一段。</div>';
+    const cards = items.map(it => {
+      const state = it.done
+        ? '<span style="color:var(--success,#3ecf8e);">✓ 已出片</span>'
+        : '<span style="color:var(--warn,#e6a700);">○ 未生成</span>';
+      const size = it.done ? ' · ' + (it.size / 1024 / 1024).toFixed(1) + 'MB' : '';
+      const href = API + (it.href || '');
+      return `<div style="display:flex;align-items:center;gap:8px;padding:6px 8px;border:1px solid var(--border);border-radius:6px;background:var(--surface2);">
+          <span style="font-size:12px;flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;${it.done ? 'cursor:pointer;' : ''};"
+            ${it.done ? `onclick="window.open('${href}','_blank')"` : ''}>${esc(it.id)}</span>
+          <span style="font-size:11px;flex:none;">${state}${size}</span>
+          <button class="btn btn-secondary btn-sm" style="padding:1px 6px;font-size:11px;flex:none;"
+            onclick="regenVideoSeg('${jid}', '${it.id}', this)">↻ 重出</button>
+        </div>`;
+    }).join('');
+    box.innerHTML = head + '<div class="rp-gallery-scroll" style="display:grid;grid-template-columns:repeat(auto-fill,minmax(240px,1fr));gap:8px;">'
+      + cards + '</div>';
+  } catch (e) {
+    box.innerHTML = '<div style="font-size:12px;color:var(--danger);">加载失败: ' + esc(e.message) + '</div>';
+  }
+}
+
+// 单段视频重出：只重出该段 mp4，不碰其它段。
+async function regenVideoSeg(jid, seg, btn) {
+  const old = btn ? btn.textContent : '';
+  if (btn) { btn.disabled = true; btn.textContent = '提交中…'; }
+  try {
+    const res = await fetch(API + '/api/job/' + jid + '/regen-video-seg', {
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ seg: seg }),
+    });
+    const d = await res.json();
+    if (!res.ok) throw new Error(d.error || '提交失败');
+    toast(d.msg || ('已提交重出 ' + seg), 'ok');
+    if (typeof refreshJobs === 'function') refreshJobs();
+  } catch (e) {
+    toast('重出失败: ' + e.message, 'error');
+  } finally {
+    if (btn) { btn.disabled = false; btn.textContent = old; }
+  }
+}
+
+// 只补未生成：后端过滤已存在 mp4，只跑缺失段；已生成的跳过不浪费时间。
+async function regenMissingVideos(jid, btn) {
+  const old = btn ? btn.textContent : '';
+  if (btn) { btn.disabled = true; btn.textContent = '检查中…'; }
+  const msg = document.getElementById('retryMsg');
+  try {
+    const res = await fetch(API + '/api/job/' + jid + '/regen-missing-videos', {
+      method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}',
+    });
+    const d = await res.json();
+    if (!res.ok) throw new Error(d.error || '提交失败');
+    const line = d.msg || ('已提交补跑 ' + d.submitted + ' 段');
+    if (msg) { msg.textContent = line; msg.style.color = 'var(--success,#3ecf8e)'; }
+    toast(line, d.submitted ? 'ok' : 'error');
+    if (d.submitted && typeof refreshJobs === 'function') refreshJobs();
+    // 补跑后刷新已打开的视频画廊（若可见）
+    const vg = document.getElementById('videoGallery');
+    if (vg && vg.style.display !== 'none') setTimeout(() => loadVideoGallery(jid), 1500);
+  } catch (e) {
+    if (msg) { msg.textContent = '补跑失败: ' + e.message; msg.style.color = 'var(--danger,#ff6b6b)'; }
+    toast('补跑失败: ' + e.message, 'error');
+  } finally {
+    if (btn) { btn.disabled = false; btn.textContent = old; }
   }
 }
 

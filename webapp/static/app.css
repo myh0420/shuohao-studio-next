@@ -315,6 +315,17 @@ a { color: var(--accent2); text-decoration: none; }
 .toast.error { border-left: 3px solid var(--danger); }
 @keyframes slideUp { from{transform:translateY(20px);opacity:0} to{transform:translateY(0);opacity:1} }
 
+/* 画廊内容区：固定高度 + 内部滚动（标题行在外、不滚）。
+   内容多时只在盒子内部滚，避免把详情弹窗/页面整体撑变形。 */
+.rp-gallery-scroll {
+  max-height: 360px;
+  overflow-y: auto;
+  overflow-x: hidden;
+  align-content: start;
+  padding-right: 4px;
+  scrollbar-width: thin;
+}
+
 /* 空状态 */
 .empty { text-align: center; padding: 60px 20px; color: var(--text2); }
 .empty-icon { font-size: 48px; margin-bottom: 16px; }

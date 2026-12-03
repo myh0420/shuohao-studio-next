@@ -46,12 +46,15 @@ from server import (
     _scan_thumb_items,
     acquire_run,
     effective_proxy,
+    generate_videos_for_board,
     get_fallback_chain,
     get_master_key,
     jobs,
     jobs_lock,
     json,
+    list_board_seg_ids,
     load_config,
+    plan_missing_video_segs,
     load_models,
     os,
     parse_docx,
@@ -61,6 +64,7 @@ from server import (
     re,
     release_run,
     resolve_profile_keys,
+    seg_ids_to_eps,
     run_checked,
     run_pipeline,
     subprocess,
@@ -286,6 +290,45 @@ class Jobs_Mixin:
                             "full": "/api/output/" + quote(rel_full),
                         })
         self._send_json({"items": items, "has_frames": os.path.isdir(frames)})
+        return
+
+    def _h_get_job_videos(self, ctx):
+        """视频画廊（GET）：列出 board 全部段 + 是否已出片（frames/<seg>.mp4）。
+        前端据此画「🎞 视频画廊」，每段带「↻ 重出」按钮；也供「只补缺失」预判。
+        """
+        jid = ctx.m.group(1)
+        with jobs_lock:
+            job = jobs.get(jid)
+        if not job:
+            self._send_json({"error": "任务不存在"}, 404)
+            return
+        out_dir = job.get("output_dir") or (
+            str(PROJECT_ROOT / job["output_rel"]) if job.get("output_rel") else "")
+        board_file = os.path.join(out_dir, "storyboard", "board.json")
+        frames_dir = os.path.join(out_dir, "frames")
+        seg_ids = list_board_seg_ids(board_file)
+        try:
+            out_rel = str(Path(out_dir).relative_to(PROJECT_ROOT)).replace("\\", "/")
+        except ValueError:
+            out_rel = out_dir.replace("\\", "/")
+        from urllib.parse import quote
+        items = []
+        for sid in seg_ids:
+            mp4 = os.path.join(frames_dir, sid + ".mp4")
+            try:
+                size = os.path.getsize(mp4) if os.path.isfile(mp4) else 0
+            except OSError:
+                size = 0
+            items.append({
+                "id": sid, "ep": sid.split("-")[0],
+                "done": size > 0, "size": size,
+                "href": "/api/output/" + "/".join(quote(x) for x in out_rel.split("/"))
+                        + "/frames/" + quote(sid + ".mp4"),
+            })
+        done_n = sum(1 for it in items if it["done"])
+        self._send_json({"items": items, "total": len(items),
+                         "done": done_n, "missing": len(items) - done_n,
+                         "has_board": os.path.isfile(board_file)})
         return
 
     def _h_get_job_log(self, ctx):
@@ -809,6 +852,217 @@ class Jobs_Mixin:
     def _h_post_regen_episode(self, ctx):
         path, qs, data, body, content_type, m = ctx.path, ctx.qs, ctx.data, ctx.body, ctx.content_type, ctx.m
         return self._handle_regen_episode(data)
+
+    def _spawn_video_seg_job(self, output_dir, segs, title, parent_jid=""):
+        """登记后台任务：只重出 segs 指定段的视频 → 只重拼受影响集 → ⑧报告补渲染。
+
+        「只补缺失」与「单段重出」共用本方法，区别只在传入的 segs 列表。
+        成功返回 (True, jid, affected_eps)；失败返回 (False, error_msg, http_status)。
+        """
+        _out = Path(output_dir)
+        out_path = (_out if _out.is_absolute() else Path(PROJECT_ROOT) / _out).resolve()
+        out_dir = str(out_path)
+        board_file = out_path / "storyboard" / "board.json"
+        script_file = out_path / "script" / "script.json"
+        cast_dir = out_path / "cast"
+        if not board_file.is_file():
+            return False, "未找到 board.json，无法重出视频", 400
+        cfg = load_config()
+        models_cfg = load_models()
+        _defaults = models_cfg.get("defaults", {}) or {}
+        vid_profile = _defaults.get("video_profile", "agnes")
+        vid_chain = get_fallback_chain("video", models_cfg)
+        vid_fb = ",".join([p for p in vid_chain
+                           if p and p != vid_profile and profile_usable(p, "video", models_cfg)])
+        try:
+            output_rel = str(out_path.relative_to(PROJECT_ROOT))
+        except ValueError:
+            output_rel = out_dir
+        segs = list(dict.fromkeys(str(x) for x in segs if x))  # 去重保序
+        affected = seg_ids_to_eps(segs)
+        jid = _new_job_id()
+        job = {
+            "id": jid, "status": "running", "config": dict(cfg),
+            "output_dir": out_dir, "output_rel": output_rel,
+            "steps": [], "errors": [], "warnings": [],
+            "started_at": time.strftime("%Y-%m-%d %H:%M:%S"), "finished_at": None,
+            "result": None, "last_update": time.time(), "_cancel": False,
+            "stage_plan": ["⑨视频生成", "⑪合集视频", "⑧报告·补渲染"],
+            "title": title,
+        }
+        conflict_msg = ""
+        with jobs_lock:
+            _conf = _run_conflicts(out_dir, jid)
+            if _conf:
+                conflict_msg = "产出目录正被任务 %s 占用，请等它结束" % _conf
+            else:
+                _ok, _msg = acquire_run(out_dir, jid, title)
+                if not _ok:
+                    conflict_msg = _msg
+                else:
+                    parent_id, run_kind = _resolve_parent(output_rel, job["stage_plan"])
+                    if parent_jid and jobs.get(parent_jid):
+                        parent_id, run_kind = parent_jid, "stage"
+                    job["parent_id"] = parent_id
+                    job["run_kind"] = run_kind if parent_id else "main"
+                    jobs[jid] = job
+                    _save_job(jid, job)
+        if conflict_msg:
+            return False, conflict_msg, 409
+
+        env = os.environ.copy()
+        _mk = get_master_key()
+        if _mk:
+            env[MASTER_KEY_ENV] = _mk
+        _pr = effective_proxy(cfg)
+        if _pr:
+            env["HTTPS_PROXY"] = _pr
+            env["HTTP_PROXY"] = _pr
+        env["SHUOHAO_KEYPOOL_STATE"] = str(out_path / ".keypool-state.json")
+
+        def _worker():
+            _TLS.job_id = jid
+            steps = job["steps"]
+
+            def _notify():
+                with jobs_lock:
+                    if jid not in jobs:
+                        return
+                    job["steps"] = steps
+                    job["last_update"] = time.time()
+                    _save_job(jid, job)
+
+            try:
+                steps.append({"name": "⑨视频补跑", "status": "ok",
+                              "stdout": "本次只重出 %d 段：%s" % (len(segs), "、".join(segs[:30]))})
+                _notify()
+                generate_videos_for_board(str(board_file), out_path / "frames", str(script_file),
+                                          cast_dir, cfg, vid_profile, env, steps, _notify,
+                                          vid_fb=vid_fb, only_segs=segs, job_id=jid)
+                # 只重拼受影响的集，且保留其它集清单（keep_other_manifest=True）
+                if affected:
+                    concatenate_episode_videos(str(board_file), out_path / "frames", cfg, steps, _notify,
+                                               only_eps=affected, keep_other_manifest=True)
+                frames_root = out_path / "frames"
+                if frames_root.exists() and any(frames_root.glob("*/*.png")):
+                    _render_run_reports(out_path, steps, tag="⑧报告·补渲染", env=env)
+                with jobs_lock:
+                    if jid not in jobs:
+                        return
+                    if job.get("_stalled"):
+                        job["status"] = "error"
+                        if not job.get("errors"):
+                            job["errors"] = ["任务被看门狗判定为卡死并已强制终止"]
+                    elif job.get("_cancel"):
+                        job["status"] = "cancelled"
+                        job["errors"] = ["用户已取消"]
+                    else:
+                        job["status"] = "done"
+                    job["finished_at"] = time.strftime("%Y-%m-%d %H:%M:%S")
+                    job["last_update"] = time.time()
+                    _save_job(jid, job)
+            except Exception as e:
+                import traceback as _tb
+                _t = "".join(_tb.format_exception(type(e), e, e.__traceback__))
+                with jobs_lock:
+                    if jid not in jobs:
+                        return
+                    if job.get("_stalled"):
+                        job["status"] = "error"
+                    elif job.get("_cancel"):
+                        job["status"] = "cancelled"
+                        job["errors"] = ["用户已取消"]
+                    else:
+                        job["status"] = "error"
+                        job["errors"] = [str(e)]
+                        job["traceback"] = _t[-4000:]
+                    job["finished_at"] = time.strftime("%Y-%m-%d %H:%M:%S")
+                    _save_job(jid, job)
+            finally:
+                _clear_active_procs(jid)
+                release_run(out_dir, jid)
+
+        _deleted = False
+        with jobs_lock:
+            if jid in jobs:
+                _th = threading.Thread(target=_worker, daemon=True)
+                job["_thread"] = _th
+            else:
+                _deleted = True
+        if _deleted:
+            release_run(out_dir, jid)
+            return False, "任务记录已被删除", 409
+        _th.start()
+        return True, jid, affected
+
+    def _h_post_regen_missing_videos(self, ctx):
+        """POST /api/job/<jid>/regen-missing-videos：只补还没生成成功的段。
+        已存在且非空的 mp4 一律跳过；返回 submitted/skipped/affectedEps。"""
+        jid = ctx.m.group(1)
+        with jobs_lock:
+            job = jobs.get(jid)
+        if not job:
+            self._send_json({"error": "任务不存在"}, 404)
+            return
+        out_dir = job.get("output_dir") or (
+            str(PROJECT_ROOT / job["output_rel"]) if job.get("output_rel") else "")
+        if not out_dir:
+            self._send_json({"error": "任务没有产出目录"}, 400)
+            return
+        board_file = os.path.join(out_dir, "storyboard", "board.json")
+        if not os.path.isfile(board_file):
+            self._send_json({"error": "未找到 board.json，无法判断哪些段缺视频"}, 400)
+            return
+        missing, existing = plan_missing_video_segs(board_file, os.path.join(out_dir, "frames"))
+        if not missing:
+            self._send_json({"ok": True, "submitted": 0, "skipped": len(existing),
+                             "msg": "全部 %d 段视频都已生成，无需补跑" % len(existing)})
+            return
+        cfg_patch = {}
+        ok, info, affected = self._spawn_video_seg_job(
+            out_dir, missing, "只补缺失视频（%d 段）" % len(missing), jid)
+        if not ok:
+            self._send_json({"error": info, "conflict": True}, affected if isinstance(affected, int) else 409)
+            return
+        self._send_json({
+            "ok": True, "id": info, "submitted": len(missing), "skipped": len(existing),
+            "segs": missing[:30], "affectedEps": affected,
+            "msg": "已提交后台补跑 %d 段（跳过已生成的 %d 段），进度见任务列表" % (
+                len(missing), len(existing)),
+        })
+        return
+
+    def _h_post_regen_video_seg(self, ctx):
+        """POST /api/job/<jid>/regen-video-seg {seg: 'E01-03'}：只重出单段视频。
+        段 id 必须在 board 内；重出后只重拼该段所属集。"""
+        jid = ctx.m.group(1)
+        seg = str((ctx.data or {}).get("seg") or "").strip()
+        with jobs_lock:
+            job = jobs.get(jid)
+        if not job:
+            self._send_json({"error": "任务不存在"}, 404)
+            return
+        if not seg:
+            self._send_json({"error": "需要 seg（段 id，如 E01-03）"}, 400)
+            return
+        out_dir = job.get("output_dir") or (
+            str(PROJECT_ROOT / job["output_rel"]) if job.get("output_rel") else "")
+        board_file = os.path.join(out_dir, "storyboard", "board.json")
+        if not os.path.isfile(board_file):
+            self._send_json({"error": "未找到 board.json"}, 400)
+            return
+        valid = list_board_seg_ids(board_file)
+        if seg not in valid:
+            self._send_json({"error": "段 %s 不在 board 内（共 %d 段）" % (seg, len(valid))}, 400)
+            return
+        ok, info, affected = self._spawn_video_seg_job(
+            out_dir, [seg], "重出视频 %s" % seg, jid)
+        if not ok:
+            self._send_json({"error": info, "conflict": True}, 409)
+            return
+        self._send_json({"ok": True, "id": info, "seg": seg, "affectedEps": affected,
+                         "msg": "已提交后台重出 %s，进度见任务列表" % seg})
+        return
 
     def _h_post_retry_failed_shots(self, ctx):
         path, qs, data, body, content_type, m = ctx.path, ctx.qs, ctx.data, ctx.body, ctx.content_type, ctx.m

@@ -149,7 +149,7 @@ from board import (  # noqa: E402
     _line_chars, _merge_staging_blocking, _parse_script_beats,
     _refresh_board_blocking_from_staging, _render_run_reports, _sanitize_shot,
     _script_line_beats, _staging_has_manual_placements, _validate_board,
-    generate_videos_for_board
+    generate_videos_for_board, list_board_seg_ids, plan_missing_video_segs, seg_ids_to_eps
 )
 
 # P5：流水线 Step 编排（业务实现已移出 server.py）
@@ -1956,6 +1956,7 @@ _GET_ROUTES = [
     ('regex', '^/api/job/([^/]+)$', '_h_get_job'),
     ('regex', '^/api/job/([^/]+)/log$', '_h_get_job_log'),
     ('regex', '^/api/job/([^/]+)/keyframes$', '_h_get_job_keyframes'),
+    ('regex', '^/api/job/([^/]+)/videos$', '_h_get_job_videos'),
     ('regex', '^/api/job/([^/]+)/scenes$', '_h_get_job_scenes'),
     ('regex', '^/api/job/([^/]+)/characters$', '_h_get_job_characters'),
     ('regex', '^/api/job/([^/]+)/characters/([^/]+)/description$', '_h_get_char_description'),
@@ -1991,6 +1992,8 @@ _POST_ROUTES = [
     ('regex', '^/api/job/([^/]+)/restart$', '_h_post_job_restart'),
     ('regex', '^/api/job/([^/]+)/fallback$', '_h_post_job_fallback'),
     ('regex', '^/api/job/([^/]+)/retry-failed-shots$', '_h_post_retry_failed_shots'),
+    ('regex', '^/api/job/([^/]+)/regen-missing-videos$', '_h_post_regen_missing_videos'),
+    ('regex', '^/api/job/([^/]+)/regen-video-seg$', '_h_post_regen_video_seg'),
     ('regex', '^/api/job/([^/]+)/keyframes$', '_h_post_job_keyframes'),
     ('regex', '^/api/job/([^/]+)/make-thumbs$', '_h_post_make_thumbs'),
     ('exact', '/api/run', '_h_post_run'),

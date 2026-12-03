@@ -1389,9 +1389,59 @@ def _merge_step_stdout(step, result_stdout, limit=2000):
     return (step.get("stdout") or (result_stdout or "")[:limit])[:limit]
 
 
-def generate_videos_for_board(board_file, frames_dir, script_file, cast_dir, cfg, vid_profile, env, steps, _notify, vid_fb="", only_eps=None, job_id=None):
+def list_board_seg_ids(board_file):
+    """从 board.json 按 episode 顺序列出全部段 id（如 E01-01、E01-02）。
+    纯函数、只读磁盘，供「只补未生成」与自测直接调用。读不到返回 []。"""
+    try:
+        data = json.loads(Path(board_file).read_text(encoding="utf-8"))
+    except Exception:
+        return []
+    ids = []
+    for ep in data.get("episodes") or []:
+        for sg in ep.get("segments") or []:
+            sid = str(sg.get("id") or "").strip()
+            if sid and sid not in ids:
+                ids.append(sid)
+    return ids
+
+
+def plan_missing_video_segs(board_file, frames_dir, min_bytes=1):
+    """算出「还没生成成功」的视频段：board 里每个段对应 frames/<id>.mp4，
+    文件不存在或小于 min_bytes 都算缺失。返回 (missing, existing) 两个有序列表。
+    纯函数（只读磁盘），供 /api/regen-missing-videos 与自测共用。
+
+    min_bytes 默认 1（空文件也算没生成）；判断口径与 ⑨ 主循环产出判据一致。
+    """
+    frames_dir = Path(frames_dir)
+    missing, existing = [], []
+    for sid in list_board_seg_ids(board_file):
+        mp4 = frames_dir / (sid + ".mp4")
+        try:
+            ok = mp4.is_file() and mp4.stat().st_size >= min_bytes
+        except OSError:
+            ok = False
+        (existing if ok else missing).append(sid)
+    return missing, existing
+
+
+def seg_ids_to_eps(seg_ids):
+    """从段 id（如 E01-03、E12-01）提取集号列表（int，去重保序）；解析不出的忽略。
+    用于「补缺失 / 单段重出」后只重拼受影响的集。纯函数，可直测。"""
+    eps = []
+    for sid in seg_ids or []:
+        m = re.match(r"^E(\d+)-", str(sid))
+        if m:
+            ep = int(m.group(1))
+            if ep not in eps:
+                eps.append(ep)
+    return eps
+
+
+def generate_videos_for_board(board_file, frames_dir, script_file, cast_dir, cfg, vid_profile, env, steps, _notify, vid_fb="", only_eps=None, job_id=None, only_segs=None):
     """⑨ 视频生成：把 board 的 segments 导出 seedance manifest，再逐段出视频。
-    only_eps 非空时只重出指定集的视频（用于单集重跑），其余集不动。"""
+    only_eps 非空时只重出指定集的视频（用于单集重跑），其余集不动。
+    only_segs 非空时只重出指定段 id（如 ['E01-01','E03-02']，用于「只补未生成」/
+    单段重出），优先级高于 only_eps；两者都不传才全量。"""
     import subprocess as _sp
     # 单段硬超时 vs provider 内部预算：预算留 60s 余量给进程启动/写盘，
     # provider_gen 会在预算内自行收尾并把机会让给备用模型，硬超时只作兜底。
@@ -1585,9 +1635,12 @@ def generate_videos_for_board(board_file, frames_dir, script_file, cast_dir, cfg
             _qc_state = {}
     _ff_used, _ff_skipped = 0, 0
 
-    # only_eps 过滤：只重出指定集的 segment
+    # only_segs 优先（精确到段，用于只补未生成 / 单段重出）；否则 only_eps 按集过滤。
+    # 两者都不传时 allowed=None → 全量。
     allowed = None
-    if only_eps:
+    if only_segs:
+        allowed = set(str(x) for x in only_segs)
+    elif only_eps:
         allowed = set()
         try:
             _b = json.loads(Path(board_file).read_text(encoding="utf-8"))
