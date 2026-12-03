@@ -244,8 +244,8 @@ def test_model(model_type):
             print(f"✗ 连接失败: {e}")
             return False
 
-    print("（视频模型暂不支持连接测试）")
-    return True
+    print("（视频模型暂不支持连接测试，跳过）")
+    return None
 
 
 def main():
@@ -300,7 +300,7 @@ def main():
         set_credential(args.profile, key)
     elif args.cmd == "test":
         ok = test_model(args.type)
-        sys.exit(0 if ok else 1)
+        sys.exit(0 if ok is not False else 1)
     else:
         ap.print_help()
         sys.exit(1)

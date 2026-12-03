@@ -31,6 +31,7 @@ from text_utils import _normalize_outline, _strip_cjk_from_en
 from llm import _diagnose_img_failure, _vision_chat_base, _vision_spec, _vision_specs
 from job_runtime import (
     _PipelineCancelled, _check_cancelled, _current_job_id, run_checked,
+    safe_name as _safe_name,
 )
 from creative import (
     _apply_brief_top_to_outline, _ensure_en_text, _episode_seconds, _extend_script_agnes, _fill_art_scenes, _fill_cast_persona, _fix_script_gates, _gen_intake_agnes, _gen_mob_members, _generate_outline_agnes, _generate_script_agnes, _normalize_intake, _outline_gen_shape_error, _parse_overrun, _parse_shortfall, _repair_intake_costume, _script_validate, _slim_script_agnes, _trim_script_agnes,
@@ -50,21 +51,6 @@ from qc_loop import (
     merge_results, gate_decision, scan_argv, regen_argv,
 )
 from qc_layers import score_file as _score_layers, layer_decision as _layer_decision
-
-
-def _safe_name(s):
-    """与 character-refs skill 的 safeName 完全等价（角色目录名归一化）。
-
-    character-refs.mjs 的 `new` 命令用 safeName(name) 建角色目录（把空格/斜杠/冒号/
-    问号/引号/尖括号/竖线/中点「·」等替换成半角减号「-」），而 ⑥ 后续读取 asset.json
-    时若仍用原始角色名（含 ·）拼路径，目录名(减号)与逻辑名(点)错位 → ENOENT 批量失败。
-    故所有「cast_dir / 角色名 / ...」的磁盘路径都先过本函数，消除错位。
-    """
-    import re
-    s = str(s).strip()
-    s = re.sub(r'[\s/\\:*?"<>|·]+', '-', s)
-    s = re.sub(r'^-+|-+$', '', s)
-    return s or 'character'
 
 
 def _write_tv_meta_to_cast(cast_dir, cast_file, cast_data):

@@ -440,7 +440,7 @@ curl -sS -o /dev/null -w '%{http_code}' --connect-to github.com:443:<IP>:443 htt
 **解法**：
 - `VideoProvider.supports_ref_image` 能力声明 + `set_ref_image()` 对不支持的引擎**明确打 `[warn]` 并返回 False**；`board.py` 另有「⑨首帧参考图(不可用)」汇总步骤，报告顶部告警面板可见。
 - `board.py::_video_prompt_kind(_video_profile_family(vid_profile))` 按 provider 族选提示词源：agnes/gateway 用 agnesPrompt（零扰动）、H3 用 h3Prompt、seedance/volc 用 seedance.md。
-- H3 字段**不臆造**：各家聚合网关契约互不兼容，`minimax_h3` 默认 `supports_ref_image=false`；确认了自家端点字段后在 `config/models.json` 的 `profile.video` 写 `"ref_field": "<实际字段>"` 启用。多图用 `--ref-images`，⑨ 在 H3+首帧模式下自动按段内 cut 顺序传全部关键帧。
+- H3 字段**不臆造**：各家聚合网关契约互不兼容，`minimax_h3` 默认 `supports_ref_image=false`；确认了自家端点字段后在 `config/models.json` 的 `profile.video` 写 `"ref_field": "<实际字段>"` 启用。单图首帧参考已全链路打通（`--ref-images` CLI + ⑨ 按段内 cut 顺序传关键帧）；H3 多图对齐（同段多张首帧）`provider_gen.py:1367` 注明「暂未落地」，`ref_mode: "multi"` 分支在 CLI 层尚未接通。
 
 **验证**：`python tests/video/selftest_video_protocol_family.py`（41 项：能力声明 / 族映射 / 告警分支 / Agnes 零扰动）；既有 95 项异步自测与 4 个回归脚本全绿。
 
@@ -582,3 +582,14 @@ gpt-image 不误伤/三处兜底结构锁）；真实跑 E05-01-c1（7 角色+�
 回调落盘 / 记录翻 done）+ `tests/video/selftest_video_retry.py`（54 项：调度纯函数、多轮队列模拟、
 失败段不丢、心跳/分片 sleep/取消响应、软上限与「到点停但不丢未试段」、AST 结构锁）。
 活服务真实回调已验证：200 + `frames/*.mp4` 落盘。
+
+### server.py 暂不拆分（2026-12-03）
+
+任务存储/看门狗/重启等功能（`_save_job` / `_watchdog_loop` / `_do_restart` 等 ~20 个函数）
+与 `Handler` 类共享 `jobs_lock` / `JobStore` 两个全局变量。拆到独立模块需要把全局锁
+也外移，跨模块全局状态比单文件大更难排查。**决定：保留现状，等 Handler 类重构时一并处理。**
+
+creative.py 已拆为 `creative_flow.py`（14 函数，541行）+ `creative_cast.py`（18 函数，1180行）
++ `creative_art.py`（6 函数，336行）+ `creative.py`（25 函数，2315行）。
+board.py 已拆为 `board_video.py`（14 函数，992行）+ `board.py`（35 函数，1483行）。
+外部 `from creative import X` / `from board import X` 全部保持兼容（转发层自动导出）。

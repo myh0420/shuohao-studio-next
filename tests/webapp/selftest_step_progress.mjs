@@ -29,6 +29,9 @@ const sandbox = {
   fetch: async () => ({ ok: true, json: async () => ({}) }),
   setInterval: () => 0, clearInterval() {}, setTimeout: () => 0, clearTimeout() {},
   console,
+  // esc 生产代码定义在 core.js（页面加载顺序在 wizard.js 之前）；
+  // 本自测只加载 wizard.js，需手动注入同款实现。
+  esc: (s) => String(s ?? '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;'),
 };
 sandbox.globalThis = sandbox;
 vm.createContext(sandbox);

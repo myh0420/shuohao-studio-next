@@ -1,6 +1,9 @@
 // 由 index.html 拆出：导航 / Toast / 预览 / 版本同步 / 产出目录 URL / 全局状态声明
 // 顶层函数保持全局，供 HTML 内联 onclick/onchange 调用
 
+// 通用 HTML 转义，供所有 .js 文件在顶层调用（放在 core.js 最早加载处，消除加载顺序依赖）
+function esc(s) { return String(s ?? '').replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;'); }
+
 const API = '';
 let currentJobId = null;
 let pollTimer = null;
@@ -206,7 +209,7 @@ function previewScript() {
 // 改了 index.html 后，已打开的页面不必手动 Ctrl+F5：轮询里定期比对 app-build.json，
 // 版本不一致且页面空闲时自动静默重载一次并恢复当前页签。这只在「代码升级」时发生，
 // 与进度更新无关 —— 进度永远是增量 patch，不刷新页面。
-const APP_BUILD = '20261203-5';
+const APP_BUILD = '20261203-6';
 let _lastBuildCheck = 0;
 async function checkAppBuild() {
   if (Date.now() - _lastBuildCheck < 30000) return;   // 30s 节流，不给轮询加负担

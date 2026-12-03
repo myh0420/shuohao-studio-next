@@ -491,3 +491,17 @@ def run_checked(job_id, args, timeout=300, env=None, cwd=None, progress_label=No
     if rc is None:      # 极端情况：wait 没拿到退出码，绝不能当成成功
         rc = -1
     return subprocess.CompletedProcess(args, rc, stdout, stderr)
+
+def safe_name(s):
+    """与 character-refs skill 的 safeName 完全等价（角色目录名归一化）。
+
+    character-refs.mjs 的 `new` 命令用 safeName(name) 建角色目录（把空格/斜杠/
+    冒号/问号/引号/尖括号/竖线/中点「·」等替换成半角减号「-」），后续读取
+    asset.json 时若仍用原始角色名（含 ·）拼路径，目录名(减号)与逻辑名(点)
+    错位 → ENOENT 批量失败。所有「cast_dir / 角色名 / ...」的磁盘路径都先过
+    本函数，消除错位。
+    """
+    s = str(s).strip()
+    s = re.sub(r'[\s/\\:*?"<>|·]+', '-', s)
+    s = re.sub(r'^-+|-+$', '', s)
+    return s or 'character'

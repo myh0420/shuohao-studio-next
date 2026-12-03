@@ -1932,7 +1932,7 @@ LLM 写长戏时的「复述」和「堆拍」是估时虚高、画面重复的�
 - 三门挂在 `novel-storyboard` 的 `gateReport`，**可选挂载**：`--roll-call` 真检、未挂载标「未检」不假绿；webapp ⑦ 的 `validate` 默认挂 `--roll-call`（`roll_call_assign=0` 或 `SHUOHAO_ROLL_CALL_ASSIGN=0` 可关，关时传 `--no-roll-call`）。
   - **CLI 优先级**（`rollCallEnabledOf()`，纯函数有回归锁）：显式 `--no-roll-call` > `--roll-call` / `--fix` > env `SHUOHAO_ROLL_CALL_ASSIGN` > **默认关**。`--fix` 打开是为了自愈后必须复检三门，否则「修完仍标未检」等于没验证。
   - 默认关是硬约定：手动 `checkup` 只读体检旧 run 时零扰动，新门不得把历史分镜判红（旧 run 不追溯修改）。生成链靠 `board.py::_validate_board` 显式挂 `--roll-call`，不受 CLI 默认值影响。
-- `no-vague-crowd`：动作描述不含指向人的模糊量词，词表在 `scripts/vague-quantifiers.mjs`（加一个词就多一条拦截；只管人，不管「许多卷宗」这类物件）。
+- `no-vague-crowd`：动作描述不含指向人的模糊量词，词表在 `skills/novel-storyboard/scripts/vague-quantifiers.mjs`（加一个词就多一条拦截；只管人，不管「许多卷宗」这类物件）。
 - `cast-roll-call`：含人镜头必须写 `cut.rollCall`（谁 + 画面位置 + 朝向 + `人数：N 人`）。`extras-counted`：群演写明 `×N`，且每类至少 2 个不同变体（mob-sheet 下限由 `min_mob_variants` 控制，默认 2）。
 - **每个门都有确定性修复端** `fixRollCall()`：`node skills/novel-storyboard/scripts/novel-storyboard.mjs fix-roll-call <board.json> [--cast cast.json]`；webapp 在 `validate` 之前常驻调用，`checkup --fix` 也可手动自愈。已有合格的人工点名不被覆盖，二次运行零变更。
 - 模糊量词没写数量时显式补 `extrasCount=3`（默认值，可人工改）并在变更日志里点名，不静默猜人数。

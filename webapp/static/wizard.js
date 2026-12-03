@@ -775,7 +775,6 @@ async function regenEp(output, episode, btn, parentJid) {
   }
 }
 
-function esc(s) { return String(s ?? '').replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;'); }
 document.addEventListener('keydown', (e) => { if (e.key === 'Escape') closeJobDetail(); });
 
 async function deleteJob(jid) {
