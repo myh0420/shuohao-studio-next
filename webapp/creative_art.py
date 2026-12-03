@@ -8,31 +8,19 @@
           → 本模块 → server。本模块不 import server，可独立 import 单测。
 """
 import json
-import math
-import os
 import re
 import sys
-import time
-import uuid
-import threading
-import urllib.request
-import urllib.error
 from pathlib import Path
 
 _WEBAPP_DIR = Path(__file__).parent.resolve()
 if str(_WEBAPP_DIR) not in sys.path:
     sys.path.insert(0, str(_WEBAPP_DIR))
 
-from app_state import NODE, PROJECT_ROOT
-from text_utils import (_repair_json, _loads_llm, _sanitize_en,
-                         rescue_scenes_from_broken_json)
-from llm import (_llm_chat, _llm_spec, _call_agnes_text,
-                 llm_concurrency, parallel_map)
-from job_runtime import _PipelineCancelled, _current_job_id, run_checked
-from story_bible import bible_block, lint_costume, apply_fixes, fallback_rewrite
-from runlock import _safe_unlink
+from text_utils import _repair_json
+from llm import _llm_chat
+from job_runtime import _PipelineCancelled
+from story_bible import bible_block
 
-from creative_cast import _DETAIL_SLOTS, _DETAIL_PARTS, _MAX_DETAILS  # noqa: F401
 
 
 _ART_SUMMARY_PLACEHOLDER = "（自动补登，待美术细化）"

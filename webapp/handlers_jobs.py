@@ -85,7 +85,7 @@ class Jobs_Mixin:
     """Jobs_Mixin handler 方法集(多继承到 server.Handler)"""
 
     def _h_delete_job(self, ctx):
-        path, qs, data, body, content_type, m = ctx.path, ctx.qs, ctx.data, ctx.body, ctx.content_type, ctx.m
+        m = ctx.m
         jid = m.group(1)
         with jobs_lock:
             job = jobs.get(jid)
@@ -114,7 +114,7 @@ class Jobs_Mixin:
         return
 
     def _h_delete_jobs(self, ctx):
-        path, qs, data, body, content_type, m = ctx.path, ctx.qs, ctx.data, ctx.body, ctx.content_type, ctx.m
+        body, data = ctx.body, ctx.data
         # 批量删除 / 清空：删除主任务时连带删除它的整棵分步/续跑子树。
         # 运行中任务保留「停止而非删除」的既有语义（原因见 _delete_jobs_cascade）。
         body = data if isinstance(data, dict) else {}
@@ -129,14 +129,14 @@ class Jobs_Mixin:
         return
 
     def _h_delete_regen_episode(self, ctx):
-        path, qs, data, body, content_type, m = ctx.path, ctx.qs, ctx.data, ctx.body, ctx.content_type, ctx.m
+        data = ctx.data
         # ── 单集重跑：用当前 staging.json 重切该集分镜 + 只重出该集视频（不碰 ①–⑤）──
         return self._handle_regen_episode(data)
 
     def _h_get_char_description(self, ctx):
         """── 角色可编辑描述（GET）：供「重出时改描述」弹窗预填 ──"""
         from urllib.parse import unquote
-        path, qs, data, body, content_type, m = ctx.path, ctx.qs, ctx.data, ctx.body, ctx.content_type, ctx.m
+        m = ctx.m
         # 角色名含中文，前端用 encodeURIComponent 编码进 URL path，必须解码后才能匹配 asset.json。
         jid, role = unquote(m.group(1)), unquote(m.group(2))
         with jobs_lock:
@@ -162,7 +162,7 @@ class Jobs_Mixin:
         return
 
     def _h_get_job(self, ctx):
-        path, qs, data, body, content_type, m = ctx.path, ctx.qs, ctx.data, ctx.body, ctx.content_type, ctx.m
+        m = ctx.m
         jid = m.group(1)
         with jobs_lock:
             job = jobs.get(jid)
@@ -221,7 +221,7 @@ class Jobs_Mixin:
 
     def _h_get_job_characters(self, ctx):
         """── 角色十视图画廊（GET）：cast/<角色>/default/ten-view*.png ──"""
-        path, qs, data, body, content_type, m = ctx.path, ctx.qs, ctx.data, ctx.body, ctx.content_type, ctx.m
+        m = ctx.m
         jid = m.group(1)
         with jobs_lock:
             job = jobs.get(jid)
@@ -262,7 +262,7 @@ class Jobs_Mixin:
         return
 
     def _h_get_job_keyframes(self, ctx):
-        path, qs, data, body, content_type, m = ctx.path, ctx.qs, ctx.data, ctx.body, ctx.content_type, ctx.m
+        m = ctx.m
         # ── 关键帧相册（GET）：扫描 frames 目录返回缩略图/原图路径（供前端快速画廊）──
         jid = m.group(1)
         with jobs_lock:
@@ -346,7 +346,7 @@ class Jobs_Mixin:
         按「完整行」切分：从 offset 读到末尾（或 max 上限），只返回到最后一个
         \n，next_offset 落在行尾，避免多字节 UTF-8 被游标拦腰截断。
         """
-        path, qs, data, body, content_type, m = ctx.path, ctx.qs, ctx.data, ctx.body, ctx.content_type, ctx.m
+        m, qs = ctx.m, ctx.qs
         jid = m.group(1)
         with jobs_lock:
             job = jobs.get(jid)
@@ -412,7 +412,7 @@ class Jobs_Mixin:
         return
 
     def _h_get_job_props(self, ctx):
-        path, qs, data, body, content_type, m = ctx.path, ctx.qs, ctx.data, ctx.body, ctx.content_type, ctx.m
+        m = ctx.m
         # ── 道具相册（GET）：scene-props 下缩略图 ──
         jid = m.group(1)
         with jobs_lock:
@@ -427,7 +427,7 @@ class Jobs_Mixin:
         return
 
     def _h_get_job_scenes(self, ctx):
-        path, qs, data, body, content_type, m = ctx.path, ctx.qs, ctx.data, ctx.body, ctx.content_type, ctx.m
+        m = ctx.m
         # ── 场景相册（GET）：frames/scenes 下缩略图 ──
         jid = m.group(1)
         with jobs_lock:
@@ -442,7 +442,7 @@ class Jobs_Mixin:
         return
 
     def _h_get_jobs(self, ctx):
-        path, qs, data, body, content_type, m = ctx.path, ctx.qs, ctx.data, ctx.body, ctx.content_type, ctx.m
+        qs = ctx.qs
         with_steps = (qs.get("with_steps", ["0"])[0] or "0") not in ("0", "", "false")
         with jobs_lock:
             child_count = {}
@@ -477,7 +477,7 @@ class Jobs_Mixin:
         return
 
     def _h_get_jobs_archived(self, ctx):
-        path, qs, data, body, content_type, m = ctx.path, ctx.qs, ctx.data, ctx.body, ctx.content_type, ctx.m
+        pass  # no ctx fields used
         rows = JOBDB.list_jobs()
         self._send_json([
             {"id": r.get("id"), "status": r.get("status"),
@@ -489,7 +489,7 @@ class Jobs_Mixin:
         return
 
     def _h_get_output(self, ctx):
-        path, qs, data, body, content_type, m = ctx.path, ctx.qs, ctx.data, ctx.body, ctx.content_type, ctx.m
+        m = ctx.m
         from urllib.parse import unquote
         rel = unquote(m.group(1))
         # 安全：只允许 ../../ 之外的路径
@@ -508,12 +508,12 @@ class Jobs_Mixin:
         return
 
     def _h_get_root(self, ctx):
-        path, qs, data, body, content_type, m = ctx.path, ctx.qs, ctx.data, ctx.body, ctx.content_type, ctx.m
+        pass  # no ctx fields used
         self._send_html(_load_html_page())
         return
 
     def _h_get_static(self, ctx):
-        path, qs, data, body, content_type, m = ctx.path, ctx.qs, ctx.data, ctx.body, ctx.content_type, ctx.m
+        path = ctx.path
         # 静态资源（i18n.js 等）：只放行 static/ 下的单个文件名，禁止子路径与穿越
         fname = path[len("/static/"):]
         if not re.fullmatch(r"[A-Za-z0-9_.-]+", fname or ""):
@@ -533,7 +533,7 @@ class Jobs_Mixin:
         return
 
     def _h_get_tasks(self, ctx):
-        path, qs, data, body, content_type, m = ctx.path, ctx.qs, ctx.data, ctx.body, ctx.content_type, ctx.m
+        qs = ctx.qs
         jid = (qs.get("job") or [None])[0]
         failed_only = (qs.get("failed") or ["0"])[0] in ("1", "true", "yes")
         with jobs_lock:
@@ -549,7 +549,7 @@ class Jobs_Mixin:
         return
 
     def _h_post_job_fallback(self, ctx):
-        path, qs, data, body, content_type, m = ctx.path, ctx.qs, ctx.data, ctx.body, ctx.content_type, ctx.m
+        data, m = ctx.data, ctx.m
         # ── 兜底守护开关 ──────────────────────────────────────────────────────────
         # 仅当本任务开启后才会在 error/cancelled 时由看门狗自动重启续跑（不会自动启动全局守护）。
         jid = m.group(1)
@@ -565,7 +565,7 @@ class Jobs_Mixin:
         return
 
     def _h_post_job_keyframes(self, ctx):
-        path, qs, data, body, content_type, m = ctx.path, ctx.qs, ctx.data, ctx.body, ctx.content_type, ctx.m
+        m = ctx.m
         # ── 关键帧相册：扫描 frames 目录，返回缩略图/原图路径（供前端快速画廊）────
         jid = m.group(1)
         with jobs_lock:
@@ -603,7 +603,7 @@ class Jobs_Mixin:
         return
 
     def _h_post_job_restart(self, ctx):
-        path, qs, data, body, content_type, m = ctx.path, ctx.qs, ctx.data, ctx.body, ctx.content_type, ctx.m
+        m = ctx.m
         # ── 重启续跑 ──────────────────────────────────────────────────────────────
         # 对 error/cancelled 的任务，复用其 output_dir 与 config 重新跑；已完成阶段
         # （⑥tenview/⑦分镜/⑥站位/①大纲 等）按 resume 跳过，从断点继续。
@@ -628,7 +628,7 @@ class Jobs_Mixin:
         return
 
     def _h_post_make_thumbs(self, ctx):
-        path, qs, data, body, content_type, m = ctx.path, ctx.qs, ctx.data, ctx.body, ctx.content_type, ctx.m
+        m = ctx.m
         # ── 为旧任务补生成关键帧缩略图（*_thumb.webp）──────────────────────────────
         jid = m.group(1)
         with jobs_lock:
@@ -862,7 +862,7 @@ class Jobs_Mixin:
         return
 
     def _h_post_regen_episode(self, ctx):
-        path, qs, data, body, content_type, m = ctx.path, ctx.qs, ctx.data, ctx.body, ctx.content_type, ctx.m
+        data = ctx.data
         return self._handle_regen_episode(data)
 
     def _spawn_video_seg_job(self, output_dir, segs, title, parent_jid=""):
@@ -1043,7 +1043,6 @@ class Jobs_Mixin:
             self._send_json({"ok": True, "submitted": 0, "skipped": len(existing),
                              "msg": "全部 %d 段视频都已生成，无需补跑" % len(existing)})
             return
-        cfg_patch = {}
         ok, info, affected = self._spawn_video_seg_job(
             out_dir, missing, "只补缺失视频（%d 段）" % len(missing), jid)
         if not ok:
@@ -1090,7 +1089,7 @@ class Jobs_Mixin:
         return
 
     def _h_post_retry_failed_shots(self, ctx):
-        path, qs, data, body, content_type, m = ctx.path, ctx.qs, ctx.data, ctx.body, ctx.content_type, ctx.m
+        m = ctx.m
         # ── 重试失败的关键帧镜头（按 tasks 表 status='failed' + action='keyframe_gen'）────
         # 只重跑失败的镜头，不重跑整个任务；按集分组后每集一次 agnes_keyframes.py（--cut 多值）。
         # 后台线程执行，HTTP 立即返回。
@@ -1222,7 +1221,7 @@ class Jobs_Mixin:
         return
 
     def _h_post_run(self, ctx):
-        path, qs, data, body, content_type, m = ctx.path, ctx.qs, ctx.data, ctx.body, ctx.content_type, ctx.m
+        data = ctx.data
         novel_text = data.get("novel_text", "")
         outline_data = data.get("outline_data")
         # 六步向导：stage_plan 指定「只跑这些阶段」（到既有 output_dir 续跑），
@@ -1710,7 +1709,7 @@ class Jobs_Mixin:
         return
 
     def _h_post_upload_docx(self, ctx):
-        path, qs, data, body, content_type, m = ctx.path, ctx.qs, ctx.data, ctx.body, ctx.content_type, ctx.m
+        body, content_type, data = ctx.body, ctx.content_type, ctx.data
         boundary = None
         if "boundary=" in content_type:
             boundary = content_type.split("boundary=", 1)[1].strip('"')

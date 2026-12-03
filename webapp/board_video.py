@@ -7,42 +7,32 @@
           → 本模块 → server。本模块不 import server，可独立 import 单测。
 """
 import json
-import math as _math
-import os
 import re
 import subprocess
 import sys
 import time
-import uuid
-import threading
 from pathlib import Path
 
 _WEBAPP_DIR = Path(__file__).parent.resolve()
 if str(_WEBAPP_DIR) not in sys.path:
     sys.path.insert(0, str(_WEBAPP_DIR))
 
-from app_state import NODE, PROJECT_ROOT, SCRIPTS_DIR, SKILLS_DIR, JOBS_DIR, CONFIG_FILE
+from app_state import PROJECT_ROOT, SCRIPTS_DIR, SKILLS_DIR
 # P5 增强名字解析检查发现：_generate_storyboard_agnes 的嵌套修复闭包会用到
 # _llm_chat / _loads_llm，generate_videos_for_board 用 time.strftime 记步骤时间；
 # P4 搬运时漏了这三个 import（只在特定分支运行时才 NameError）。
-from text_utils import _loads_llm
-from llm import _llm_chat, llm_concurrency, parallel_map
 from qc_loop import parse_qc_results, pick_first_frame
-from runlock import _safe_unlink
 
 # grade_concat 在 scripts/ 下；server.py 启动时插过，独立 import 时这里补上。
 if str(SCRIPTS_DIR) not in sys.path:
     sys.path.insert(0, str(SCRIPTS_DIR))
 
 from job_runtime import (
-    _PipelineCancelled, _check_cancelled, _current_job_id, _job_cancelled, run_checked,
+    _PipelineCancelled, _check_cancelled, _current_job_id, run_checked,
     _beat_job,
 )
-from story_bible import build_bible, generic_look
-from cast_anchor import looks_group as _looks_group_char
 from grade_concat import _find_ffmpeg, _find_ffprobe, _grade_single_clip
 # 告警 sidecar：报告页顶部的「执行告警」面板读它（run_warnings 零依赖）
-from run_warnings import write_run_warnings
 
 # 拆分遗留：video helpers defined in board.py，在需要处做 lazy import（避免循环导入）
 
@@ -233,7 +223,6 @@ def generate_videos_for_board(board_file, frames_dir, script_file, cast_dir, cfg
     only_eps 非空时只重出指定集的视频（用于单集重跑），其余集不动。
     only_segs 非空时只重出指定段 id（如 ['E01-01','E03-02']，用于「只补未生成」/
     单段重出），优先级高于 only_eps；两者都不传才全量。"""
-    import subprocess as _sp
     # 单段硬超时 vs provider 内部预算：预算留 60s 余量给进程启动/写盘，
     # provider_gen 会在预算内自行收尾并把机会让给备用模型，硬超时只作兜底。
     VIDEO_SEG_TIMEOUT = 300

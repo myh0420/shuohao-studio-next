@@ -8,29 +8,15 @@
           → 本模块 → server。本模块不 import server，可独立 import 单测。
 """
 import json
-import math
 import os
 import re
 import sys
-import time
-import uuid
-import threading
-import urllib.request
-import urllib.error
 from pathlib import Path
 
 _WEBAPP_DIR = Path(__file__).parent.resolve()
 if str(_WEBAPP_DIR) not in sys.path:
     sys.path.insert(0, str(_WEBAPP_DIR))
 
-from app_state import NODE, PROJECT_ROOT
-from text_utils import (_repair_json, _loads_llm, _sanitize_en,
-                         rescue_scenes_from_broken_json)
-from llm import (_llm_chat, _llm_spec, _call_agnes_text,
-                 llm_concurrency, parallel_map)
-from job_runtime import _PipelineCancelled, _current_job_id, run_checked
-from story_bible import bible_block, lint_costume, apply_fixes, fallback_rewrite
-from runlock import _safe_unlink
 
 _VISUAL_DELIVERY_WORDS = ("盯着", "凝视", "望向", "后仰", "前倾", "逼近",
                           "皱眉", "抬头", "低头", "转身", "抬手", "侧身",
@@ -457,7 +443,7 @@ def _persona_intro_block(c, oc, declared_gender):
 
 
 def _apply_persona_data(c, data, declared_gender, names):
-    from creative_cast import _rel_from_text, VOICE_FIELDS, _ensure_voice, _CN_DIGITS  # noqa: F401
+    from creative_cast import _rel_from_text, VOICE_FIELDS, _ensure_voice  # noqa: F401
     """把一个角色读到的 persona dict 回填到 cast 条目（含全部确定性兜底）。
 
     批量与单角色降级共用同一实现，确保两条路径的字段处理**完全一致**。
@@ -531,7 +517,7 @@ def _cast_batch_size(cfg=None):
 
 
 def _cn_age_to_int(text):
-    from creative_cast import _rel_from_text, VOICE_FIELDS, _ensure_voice, _CN_DIGITS  # noqa: F401
+    from creative_cast import _CN_DIGITS  # noqa: F401
     """中文/阿拉伯年龄 → 精确 int；取不到返回 None。支持 三十四/五十一/二十/十八/34 岁。"""
     s = str(text or '')
     m = re.search(r'(\d{1,3})\s*岁', s)
