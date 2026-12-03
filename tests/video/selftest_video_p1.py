@@ -30,6 +30,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from _paths import ROOT, SCRIPTS as HERE, WEBAPP  # noqa: E402
 sys.path.insert(0, str(ROOT / "webapp"))
 import board                                  # noqa: E402
+import board_video                        # noqa: E402
 from job_runtime import _PipelineCancelled    # noqa: E402
 
 passed = 0
@@ -102,7 +103,7 @@ BOARD = {"episodes": [
         {"id": "E02-02", "sceneIndex": 1},   # 链 E02-01
     ]},
 ]}
-m = board._build_tail_prev(BOARD)
+m = board_video._build_tail_prev(BOARD)
 check(m.get("E01-02") == "E01-01", "同集同场景第二段链第一段", str(m))
 check("E01-01" not in m, "场景首段不在映射（无前段）")
 check(m.get("E01-03") is None, "换场景不续接（跨景会穿帮）")
@@ -111,16 +112,16 @@ check(m.get("E02-01") is None, "跨集即使 sceneIndex 相同也不续接")
 check(m.get("E02-02") == "E02-01", "新集内正常成链")
 check(len(m) == 3, "总链数=3（E01-02 / E01-04 / E02-02）", str(m))
 
-check(board._build_tail_prev({}) == {}, "空 board → {}")
-check(board._build_tail_prev(None) == {}, "非 dict → {} 不炸")
-check(board._build_tail_prev({"episodes": [None, {"segments": [None, {"no_id": 1}]}]}) == {},
+check(board_video._build_tail_prev({}) == {}, "空 board → {}")
+check(board_video._build_tail_prev(None) == {}, "非 dict → {} 不炸")
+check(board_video._build_tail_prev({"episodes": [None, {"segments": [None, {"no_id": 1}]}]}) == {},
       "脏数据（None 集/段、缺 id）静默跳过")
-_m_missing_scene = board._build_tail_prev({"episodes": [
+_m_missing_scene = board_video._build_tail_prev({"episodes": [
     {"ep": 1, "segments": [{"id": "A"}, {"id": "B"}]}]})
 check(_m_missing_scene.get("B") == "A", "sceneIndex 缺失时按同集同(None)处理，仍串")
 
 # 一场景多段（>2）成链而非全指向首段
-_m_chain = board._build_tail_prev({"episodes": [
+_m_chain = board_video._build_tail_prev({"episodes": [
     {"ep": 1, "segments": [{"id": f"E01-0{i}", "sceneIndex": 3} for i in (1, 2, 3, 4)]}]})
 check([_m_chain.get(f"E01-0{i}") for i in (2, 3, 4)] == ["E01-01", "E01-02", "E01-03"],
       "长场景逐段成链（不是都指向首段）", str(_m_chain))
@@ -128,7 +129,7 @@ check([_m_chain.get(f"E01-0{i}") for i in (2, 3, 4)] == ["E01-01", "E01-02", "E0
 # -------------------------------------------------------------- [2] 尾帧抽取
 print("\n[2] 尾帧抽取 _extract_tail_frame（稳健取末帧 / 失败静默）")
 
-_ffmpeg = board._find_ffmpeg()
+_ffmpeg = board_video._find_ffmpeg()
 
 
 def _make_video(path, seconds=2, color="red"):
@@ -146,14 +147,14 @@ with tempfile.TemporaryDirectory() as td:
     if _ffmpeg:
         vid = tdp / "E01-01.mp4"
         _make_video(vid)
-        out = board._extract_tail_frame(frames, "E01-01", vid)
+        out = board_video._extract_tail_frame(frames, "E01-01", vid)
         check(bool(out) and Path(out).exists(), "真实视频抽出末帧", str(out))
         check(Path(out).name == "tail-frame.png", "落点固定 <seg>/tail-frame.png")
         check(Path(out).stat().st_size > 0, "末帧文件非空")
         check(Path(out).parent.name == "E01-01", "落在段目录下而非 frames 根")
 
         # 末帧应该是纯红（取到的是画面而不是黑帧）——用 ffmpeg 读回平均色近似判断
-        _probe = board._find_ffprobe()
+        _probe = board_video._find_ffprobe()
         if _probe:
             r = subprocess.run([_ffmpeg, "-v", "error", "-i", out, "-vf",
                                 "scale=1:1", "-f", "rawvideo", "-pix_fmt", "rgb24", "-"],
@@ -164,32 +165,32 @@ with tempfile.TemporaryDirectory() as td:
                       "rgb=(%d,%d,%d)" % (rr, gg, bb))
 
         # 无 ffprobe：必须回退 -sseof 仍能抽到
-        _old_probe = board._find_ffprobe
-        board._find_ffprobe = lambda: None
+        _old_probe = board_video._find_ffprobe
+        board_video._find_ffprobe = lambda: None
         try:
             frames2 = tdp / "frames2"
             frames2.mkdir()
-            out2 = board._extract_tail_frame(frames2, "E01-02", vid)
+            out2 = board_video._extract_tail_frame(frames2, "E01-02", vid)
             check(bool(out2) and Path(out2).exists() and Path(out2).stat().st_size > 0,
                   "无 ffprobe 时回退 -sseof 仍抽到末帧", str(out2))
         finally:
-            board._find_ffprobe = _old_probe
+            board_video._find_ffprobe = _old_probe
 
         # 无 ffmpeg：静默 None
-        _old_ff = board._find_ffmpeg
-        board._find_ffmpeg = lambda: None
+        _old_ff = board_video._find_ffmpeg
+        board_video._find_ffmpeg = lambda: None
         try:
-            check(board._extract_tail_frame(frames, "E01-03", vid) is None,
+            check(board_video._extract_tail_frame(frames, "E01-03", vid) is None,
                   "无 ffmpeg → None（不阻断出片）")
         finally:
-            board._find_ffmpeg = _old_ff
+            board_video._find_ffmpeg = _old_ff
 
     # 文件不存在 / 空文件
-    check(board._extract_tail_frame(frames, "NOPE", tdp / "nope.mp4") is None,
+    check(board_video._extract_tail_frame(frames, "NOPE", tdp / "nope.mp4") is None,
           "视频文件不存在 → None")
     empty = tdp / "empty.mp4"
     empty.write_bytes(b"")
-    check(board._extract_tail_frame(frames, "EMPTY", empty) is None,
+    check(board_video._extract_tail_frame(frames, "EMPTY", empty) is None,
           "空文件（0 字节）→ None 不调 ffmpeg")
     # 段子目录必须自动创建
     check((frames / "NOPE").exists() is False, "未产出时不留空目录（早期 return）")
@@ -208,9 +209,9 @@ def _run_drain(records, limit, budget_s=1800, poll_every=1, job_id=None,
     clk = FakeClock()
     fake = FakeCb(records)
     restore = _swap_module("img_cb", fake)
-    old_time = board.time
-    old_check = board._check_cancelled
-    old_beat = board._beat_job
+    old_time = board_video.time
+    old_check = board_video._check_cancelled
+    old_beat = board_video._beat_job
     beats = {"n": 0}
 
     def _beat(j):
@@ -221,17 +222,17 @@ def _run_drain(records, limit, budget_s=1800, poll_every=1, job_id=None,
             on_poll(fake)
         return None
 
-    board.time = clk
-    board._beat_job = _beat
-    board._check_cancelled = _chk
+    board_video.time = clk
+    board_video._beat_job = _beat
+    board_video._check_cancelled = _chk
     try:
-        ret = board._inflight_drain(Path("."), limit, job_id,
+        ret = board_video._inflight_drain(Path("."), limit, job_id,
                                     lambda: None, budget_s=budget_s,
                                     poll_every=poll_every)
     finally:
-        board.time = old_time
-        board._check_cancelled = old_check
-        board._beat_job = old_beat
+        board_video.time = old_time
+        board_video._check_cancelled = old_check
+        board_video._beat_job = old_beat
         restore()
     return ret, clk, beats["n"]
 
@@ -288,18 +289,18 @@ def _run_cancel():
     clk = FakeClock()
     fake = FakeCb([_rec("视频", "processing")] * 5)
     restore = _swap_module("img_cb", fake)
-    old_time, old_check, old_beat = board.time, board._check_cancelled, board._beat_job
-    board.time = clk
-    board._check_cancelled = _cancel_check
-    board._beat_job = lambda j: None
+    old_time, old_check, old_beat = board_video.time, board_video._check_cancelled, board_video._beat_job
+    board_video.time = clk
+    board_video._check_cancelled = _cancel_check
+    board_video._beat_job = lambda j: None
     try:
-        board._inflight_drain(Path("."), 2, "j1", lambda: None, budget_s=999,
+        board_video._inflight_drain(Path("."), 2, "j1", lambda: None, budget_s=999,
                              poll_every=1)
         return False
     except _PipelineCancelled:
         return True
     finally:
-        board.time, board._check_cancelled, board._beat_job = old_time, old_check, old_beat
+        board_video.time, board_video._check_cancelled, board_video._beat_job = old_time, old_check, old_beat
         restore()
 
 
@@ -316,14 +317,14 @@ def _spy_check(j, name):
 def _run_no_job():
     fake = FakeCb([_rec("视频", "done")])
     restore = _swap_module("img_cb", fake)
-    old_check, old_beat, old_time = board._check_cancelled, board._beat_job, board.time
-    board._check_cancelled = _spy_check
-    board._beat_job = lambda j: None
-    board.time = FakeClock()
+    old_check, old_beat, old_time = board_video._check_cancelled, board_video._beat_job, board_video.time
+    board_video._check_cancelled = _spy_check
+    board_video._beat_job = lambda j: None
+    board_video.time = FakeClock()
     try:
-        board._inflight_drain(Path("."), 3, None, lambda: None)
+        board_video._inflight_drain(Path("."), 3, None, lambda: None)
     finally:
-        board._check_cancelled, board._beat_job, board.time = old_check, old_beat, old_time
+        board_video._check_cancelled, board_video._beat_job, board_video.time = old_check, old_beat, old_time
         restore()
 
 
@@ -338,13 +339,13 @@ class BoomCb:
 
 def _run_boom():
     restore = _swap_module("img_cb", BoomCb())
-    old_time, old_beat = board.time, board._beat_job
-    board.time = FakeClock()
-    board._beat_job = lambda j: None
+    old_time, old_beat = board_video.time, board_video._beat_job
+    board_video.time = FakeClock()
+    board_video._beat_job = lambda j: None
     try:
-        return board._inflight_drain(Path("."), 2, None, lambda: None, budget_s=5)
+        return board_video._inflight_drain(Path("."), 2, None, lambda: None, budget_s=5)
     finally:
-        board.time, board._beat_job = old_time, old_beat
+        board_video.time, board_video._beat_job = old_time, old_beat
         restore()
 
 
@@ -390,7 +391,7 @@ check(_mb is not None and _mb.group(1) == app_build.get("build"),
       "构建号两处一致", "%s vs %s" % (_mb.group(1) if _mb else "?", app_build.get("build")))
 
 # 提交模式三态分支形状（AST 锁：防止有人删了 sync/无回调 warn 分支）
-src_b = (ROOT / "webapp" / "board.py").read_text(encoding="utf-8")
+src_b = (ROOT / "webapp" / "board_video.py").read_text(encoding="utf-8")
 check('if _submit_mode == "sync":' in src_b, "board 有 sync 强制同步分支")
 check('_submit_mode not in ("auto", "sync", "async")' in src_b, "非法模式回落 auto")
 check('video_submit_mode=async 但当前无网关回调' in src_b, "无回调时 async 会告警回落")

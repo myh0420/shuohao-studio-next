@@ -80,7 +80,7 @@ check("stdout" not in _step, "纯函数：不修改传入的 step 字典")
 
 
 # ── [2] AST 锁：不许再出现自引用赋值 ─────────────────────────────
-src = (ROOT / "webapp" / "board.py").read_text(encoding="utf-8")
+src = (ROOT / "webapp" / "board_video.py").read_text(encoding="utf-8")
 tree = ast.parse(src)
 
 # 找形如 `X[...] = X[...] or ...` 且左右是同一个下标目标（自引用先读后写）

@@ -67,9 +67,10 @@ ok(creative._art_scene_is_placeholder({
 ok(not creative._art_scene_is_placeholder(None), " None 安全返回 False")
 
 print("[4] 源码形状：填充分支确实用上了两条新规则")
-src = Path(creative.__file__).read_text(encoding="utf-8")
+import creative_art  # noqa: E402
+src = Path(creative_art.__file__).read_text(encoding="utf-8")
 fill_start = src.index("def _fill_art_scenes(")
-fill_end = src.index("def _extend_script_agnes(") if "def _extend_script_agnes(" in src[fill_start:] else len(src)
+fill_end = len(src)  # _fill_art_scenes 是 creative_art.py 里最后一个函数
 seg = src[fill_start:fill_start + 7200]
 ok("_art_scene_is_placeholder(sc)" in seg, "场景填充的跳过条件检查占位资产")
 ok('"anchors": ["画面里必须固定出现的元素，4-5 条，中文"]' in seg,

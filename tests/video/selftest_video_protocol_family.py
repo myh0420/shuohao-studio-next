@@ -116,7 +116,7 @@ _ok3, _ = board._video_ref_capable("minimax_h3", "minimax_h3", models_cfg=_cfg)
 check(_ok3 is True, "H3 配 ref_field 后 board 侧放行")
 
 # ── E. 源码级守门：⑨ 的分支齐全 ──────────────────────────
-_src = (ROOT / "webapp" / "board.py").read_text(encoding="utf-8")
+_src = (ROOT / "webapp" / "board_video.py").read_text(encoding="utf-8")
 check("_prompt_kind == \"agnes\"" in _src, "⑨ 保留 agnes 零扰动分支")
 check("_prompt_kind == \"h3\"" in _src, "⑨ 有 H3 分支")
 check("缺 h3Prompt" in _src, "⑨ H3 回落时告警")

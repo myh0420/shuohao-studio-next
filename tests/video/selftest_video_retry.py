@@ -28,6 +28,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from _paths import ROOT, SCRIPTS as HERE, WEBAPP  # noqa: E402
 sys.path.insert(0, str(ROOT / "webapp"))
 import board                      # noqa: E402
+import board_video               # noqa: E402
 from job_runtime import _PipelineCancelled   # noqa: E402
 
 passed = 0
@@ -64,11 +65,11 @@ class FakeClock:
 
 def with_fake_clock(fn):
     clk = FakeClock()
-    board.time = clk
+    board_video.time = clk
     try:
         return fn(clk)
     finally:
-        board.time = _real_time
+        board_video.time = _real_time
 
 
 print("[1] 冷却时长配置")
@@ -133,7 +134,7 @@ print("[4] 冷却等待：分片 / 心跳 / 可见进度")
 
 def _normal_wait(clk):
     beats, notices, steps = [], [], []
-    board._video_cooldown(
+    board_video._video_cooldown(
         31, "J-TEST", steps, lambda: notices.append(1),
         reason="上游队列满", pending=["E01-01", "E01-02"],
         round_no=2, tick=5,
@@ -154,13 +155,13 @@ check(notices and len(notices) >= 2, "倒计时进度会通知前端", str(len(n
 
 
 clk = FakeClock()
-board.time = clk
+board_video.time = clk
 try:
-    board._video_cooldown(31, "", [], lambda: None, tick=5,
-                          sleep_fn=clk.sleep, beat_fn=lambda j: None,
-                          cancel_fn=lambda j, w: None)
+    board_video._video_cooldown(31, "", [], lambda: None, tick=5,
+                                sleep_fn=clk.sleep, beat_fn=lambda j: None,
+                                cancel_fn=lambda j, w: None)
 finally:
-    board.time = _real_time
+    board_video.time = _real_time
 check(clk.sleeps == [5, 5, 5, 5, 5, 5, 1],
       "分片 sleep 不超过 tick（5×6 + 1）", str(clk.sleeps))
 
@@ -178,9 +179,9 @@ def _cancel_wait(clk):
 
     raised = False
     try:
-        board._video_cooldown(1200, "J-TEST", steps, lambda: None, tick=5,
-                              sleep_fn=clk.sleep, beat_fn=lambda j: None,
-                              cancel_fn=cancel)
+        board_video._video_cooldown(1200, "J-TEST", steps, lambda: None, tick=5,
+                                    sleep_fn=clk.sleep, beat_fn=lambda j: None,
+                                    cancel_fn=cancel)
     except _PipelineCancelled:
         raised = True
     return raised, steps
@@ -191,7 +192,7 @@ check(raised, "停止信号冒泡为 _PipelineCancelled")
 check(csteps[-1]["status"] == "cancelled", "取消时 step 标 cancelled", csteps[-1]["status"])
 
 clk2 = FakeClock()
-board.time = clk2
+board_video.time = clk2
 try:
     n = [0]
 
@@ -201,13 +202,13 @@ try:
             raise _PipelineCancelled("用户停止")
 
     try:
-        board._video_cooldown(1200, "J-TEST", [], lambda: None, tick=5,
-                              sleep_fn=clk2.sleep, beat_fn=lambda j: None,
-                              cancel_fn=cancel2)
+        board_video._video_cooldown(1200, "J-TEST", [], lambda: None, tick=5,
+                                    sleep_fn=clk2.sleep, beat_fn=lambda j: None,
+                                    cancel_fn=cancel2)
     except _PipelineCancelled:
         pass
 finally:
-    board.time = _real_time
+    board_video.time = _real_time
 check(len(clk2.sleeps) <= 3 and sum(clk2.sleeps) <= 15,
       "几秒内响应停止，不会睡满 20 分钟", str(clk2.sleeps))
 
@@ -258,7 +259,7 @@ check(notified == 1, "上限告警只写一次（不刷屏）")
 check(attempts3.count("S0") >= 2, "放弃前确实重试过", str(attempts3.count("S0")))
 
 print("[7] 结构锁（主循环不再熔断）")
-src = (ROOT / "webapp" / "board.py").read_text(encoding="utf-8")
+src = (ROOT / "webapp" / "board_video.py").read_text(encoding="utf-8")
 tree = ast.parse(src)
 fn = next(n for n in tree.body
           if isinstance(n, ast.FunctionDef) and n.name == "generate_videos_for_board")

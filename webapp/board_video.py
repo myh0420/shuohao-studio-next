@@ -1,0 +1,988 @@
+#!/usr/bin/env python3
+# -*- coding: utf-8 -*-
+"""分镜域（P4 从 server.py 抽出，定义与原处逐字一致）：
+⑦ 分镜切镜 / 调度与站位 / ⑨ 关键帧 / ⑨ 视频 / ⑧ 报告。
+
+依赖方向：app_state + job_runtime + story_bible + cast_anchor + grade_concat
+          → 本模块 → server。本模块不 import server，可独立 import 单测。
+"""
+import json
+import math as _math
+import os
+import re
+import subprocess
+import sys
+import time
+import uuid
+import threading
+from pathlib import Path
+
+_WEBAPP_DIR = Path(__file__).parent.resolve()
+if str(_WEBAPP_DIR) not in sys.path:
+    sys.path.insert(0, str(_WEBAPP_DIR))
+
+from app_state import NODE, PROJECT_ROOT, SCRIPTS_DIR, SKILLS_DIR, JOBS_DIR, CONFIG_FILE
+# P5 增强名字解析检查发现：_generate_storyboard_agnes 的嵌套修复闭包会用到
+# _llm_chat / _loads_llm，generate_videos_for_board 用 time.strftime 记步骤时间；
+# P4 搬运时漏了这三个 import（只在特定分支运行时才 NameError）。
+from text_utils import _loads_llm
+from llm import _llm_chat, llm_concurrency, parallel_map
+from qc_loop import parse_qc_results, pick_first_frame
+from runlock import _safe_unlink
+
+# grade_concat 在 scripts/ 下；server.py 启动时插过，独立 import 时这里补上。
+if str(SCRIPTS_DIR) not in sys.path:
+    sys.path.insert(0, str(SCRIPTS_DIR))
+
+from job_runtime import (
+    _PipelineCancelled, _check_cancelled, _current_job_id, _job_cancelled, run_checked,
+    _beat_job,
+)
+from story_bible import build_bible, generic_look
+from cast_anchor import looks_group as _looks_group_char
+from grade_concat import _find_ffmpeg, _find_ffprobe, _grade_single_clip
+# 告警 sidecar：报告页顶部的「执行告警」面板读它（run_warnings 零依赖）
+from run_warnings import write_run_warnings
+
+# 拆分遗留：video helpers defined in board.py，在需要处做 lazy import（避免循环导入）
+
+VIDEO_FAIL_STREAK = 5
+
+
+VIDEO_COOLDOWN_SEC = 20 * 60
+
+
+VIDEO_FAIL_MAX_ROUNDS = 12
+
+
+def _video_max_rounds(cfg):
+    """最大冷却轮数：cfg.video_fail_max_rounds 可覆盖；0 = 不设上限（一直重试）；
+    非法/缺省回落 12。"""
+    raw = (cfg or {}).get("video_fail_max_rounds", None)
+    if raw is None or raw == "":
+        return VIDEO_FAIL_MAX_ROUNDS
+    try:
+        n = int(raw)
+        return n if n >= 0 else VIDEO_FAIL_MAX_ROUNDS
+    except (TypeError, ValueError):
+        return VIDEO_FAIL_MAX_ROUNDS
+
+
+def _video_cooldown_sec(cfg):
+    """冷却时长：cfg.video_fail_cooldown_sec 可覆盖；非法/<=0 回落 20 分钟。"""
+    try:
+        n = int((cfg or {}).get("video_fail_cooldown_sec") or 0)
+        if n > 0:
+            return n
+    except (TypeError, ValueError):
+        pass
+    return VIDEO_COOLDOWN_SEC
+
+
+def _video_retry_on_result(streak, threshold, ok):
+    """纯函数：一段视频结束后的调度决策 → (new_streak, requeue, cooldown)。
+
+    成功 → 连败清零、不再入队；失败 → 一定重新入队，连败到阈值时再清零并
+    触发一次冷却。抽成纯函数是为了让这条链能脱离 8765 独立单测。
+    """
+    if ok:
+        return 0, False, False
+    n = int(streak) + 1
+    if n >= int(threshold):
+        return 0, True, True
+    return n, True, False
+
+
+def _video_cooldown(seconds, job_id, steps, _notify, *, reason="", pending=(),
+                    round_no=1, tick=5, sleep_fn=None, beat_fn=None, cancel_fn=None):
+    """连败后的冷却等待：分片 sleep + 心跳 + 取消检查 + 倒计时进度。
+
+    看门狗 45min 无进度会杀任务，20 分钟冷却必须持续刷 last_update；
+    用户点「停止」也必须几秒内生效，不能睡满 20 分钟才响应。
+    sleep_fn / beat_fn / cancel_fn 仅供单测注入，生产走 time.sleep /
+    _beat_job / _check_cancelled。
+    """
+    seconds = max(0, int(seconds or 0))
+    tick = max(1, min(int(tick or 5), 30))
+    _sleep = sleep_fn or time.sleep
+    _beat = beat_fn or _beat_job
+    _cancel = cancel_fn or (lambda jid, where: _check_cancelled(jid, where))
+    _jid = job_id or _current_job_id()
+    _names = "、".join(str(x) for x in list(pending)[:12])
+    _suffix = ("：" + _names) if _names else ""
+    _t0 = time.time()
+    step = {
+        "name": "⑨视频·冷却等待(第%d轮)" % int(round_no),
+        "status": "running",
+        "started_at": time.strftime("%Y-%m-%d %H:%M:%S"),
+        "stdout": ("%s；%d 分钟后自动重试，共 %d 段待处理%s"
+                   % (reason, int(seconds / 60), len(pending), _suffix)),
+    }
+    steps.append(step)
+    try:
+        _notify()
+    except Exception:
+        pass
+    try:
+        _next_ui = 0.0
+        while True:
+            _left = seconds - (time.time() - _t0)
+            if _left <= 0:
+                break
+            _cancel(_jid, "⑨视频冷却等待")
+            try:
+                _beat(_jid)
+            except Exception:
+                pass
+            _sleep(min(float(tick), float(_left)))
+            if time.time() >= _next_ui:
+                step["stdout"] = ("冷却中 %.1f/%.1f 分钟；%d 段待重试%s（点「停止」可立即中断）"
+                                  % ((time.time() - _t0) / 60.0, seconds / 60.0,
+                                     len(pending), _suffix))
+                _next_ui = time.time() + 30
+                try:
+                    _notify()
+                except Exception:
+                    pass
+        _cancel(_jid, "⑨视频冷却等待")
+        step["status"] = "ok"
+        # 结束态也要留着原因/段名 —— 前端只显示最终 stdout，覆盖掉就成了
+        # 「冷却完了」却不知道刚才为什么失败、下一轮重试哪些段。
+        step["stdout"] = ("%s；冷却 %.0f 分钟结束，开始第 %d 轮重试（%d 段待处理）%s"
+                          % (reason, seconds / 60.0, int(round_no) + 1,
+                             len(pending), _suffix))
+    except _PipelineCancelled:
+        step["status"] = "cancelled"
+        step["stderr"] = "冷却期间收到停止信号"
+        step["finished_at"] = time.strftime("%Y-%m-%d %H:%M:%S")
+        try:
+            _notify()
+        except Exception:
+            pass
+        raise
+    step["finished_at"] = time.strftime("%Y-%m-%d %H:%M:%S")
+    try:
+        _notify()
+    except Exception:
+        pass
+    return True
+
+
+def _merge_step_stdout(step, result_stdout, limit=2000):
+    """把本次 stdout 并入 step，保留 rc=3 分支已写入的「已提交异步」说明。
+
+    2026-11-27 实锤：原写法 `steps[-1]["stdout"] = steps[-1]["stdout"] or ...`
+    在 rc!=3（正常出片 rc=0、或失败 rc=1）时，新建的 step 字典里根本没有
+    `stdout` 键 → KeyError('stdout') → 被外层 except 吞成 status=error，步骤详情
+    字面显示 `'stdout'`，⑨ 导出与全部同步视频段被误判失败（视频其实已出片）。
+    用 .get() 读，键不存在时回落本次 stdout，两种退出码都不再抛。
+    """
+    return (step.get("stdout") or (result_stdout or "")[:limit])[:limit]
+
+
+def list_board_seg_ids(board_file):
+    """从 board.json 按 episode 顺序列出全部段 id（如 E01-01、E01-02）。
+    纯函数、只读磁盘，供「只补未生成」与自测直接调用。读不到返回 []。"""
+    try:
+        data = json.loads(Path(board_file).read_text(encoding="utf-8"))
+    except Exception:
+        return []
+    ids = []
+    for ep in data.get("episodes") or []:
+        for sg in ep.get("segments") or []:
+            sid = str(sg.get("id") or "").strip()
+            if sid and sid not in ids:
+                ids.append(sid)
+    return ids
+
+
+def plan_missing_video_segs(board_file, frames_dir, min_bytes=1):
+    """算出「还没生成成功」的视频段：board 里每个段对应 frames/<id>.mp4，
+    文件不存在或小于 min_bytes 都算缺失。返回 (missing, existing) 两个有序列表。
+    纯函数（只读磁盘），供 /api/regen-missing-videos 与自测共用。
+
+    min_bytes 默认 1（空文件也算没生成）；判断口径与 ⑨ 主循环产出判据一致。
+    """
+    frames_dir = Path(frames_dir)
+    missing, existing = [], []
+    for sid in list_board_seg_ids(board_file):
+        mp4 = frames_dir / (sid + ".mp4")
+        try:
+            ok = mp4.is_file() and mp4.stat().st_size >= min_bytes
+        except OSError:
+            ok = False
+        (existing if ok else missing).append(sid)
+    return missing, existing
+
+
+def seg_ids_to_eps(seg_ids):
+    """从段 id（如 E01-03、E12-01）提取集号列表（int，去重保序）；解析不出的忽略。
+    用于「补缺失 / 单段重出」后只重拼受影响的集。纯函数，可直测。"""
+    eps = []
+    for sid in seg_ids or []:
+        m = re.match(r"^E(\d+)-", str(sid))
+        if m:
+            ep = int(m.group(1))
+            if ep not in eps:
+                eps.append(ep)
+    return eps
+
+
+def generate_videos_for_board(board_file, frames_dir, script_file, cast_dir, cfg, vid_profile, env, steps, _notify, vid_fb="", only_eps=None, job_id=None, only_segs=None):
+    """⑨ 视频生成：把 board 的 segments 导出 seedance manifest，再逐段出视频。
+    only_eps 非空时只重出指定集的视频（用于单集重跑），其余集不动。
+    only_segs 非空时只重出指定段 id（如 ['E01-01','E03-02']，用于「只补未生成」/
+    单段重出），优先级高于 only_eps；两者都不传才全量。"""
+    import subprocess as _sp
+    # 单段硬超时 vs provider 内部预算：预算留 60s 余量给进程启动/写盘，
+    # provider_gen 会在预算内自行收尾并把机会让给备用模型，硬超时只作兜底。
+    VIDEO_SEG_TIMEOUT = 300
+    VIDEO_MAX_WAIT = 240
+    # 上游配额耗尽时「90 段串行逐段空等」曾白烧约 100 分钟、产出 0 个 mp4。
+    # 2026-11-26 起不再熔断跳过：失败段重排队，连败 5 段冷却 20 分钟再重试，
+    # 直到队列清空。冷却时长可由 cfg.video_fail_cooldown_sec 覆盖，随时可点停止。
+    frames_dir = Path(frames_dir)
+    frames_dir.mkdir(parents=True, exist_ok=True)
+    if cfg.get("skip_video_generation", False):
+        return
+
+    # ⑨ 视频异步（与 ④b/⑧ 同一套 P10 回调）：启用后每段「提交即释放」，网关出完直接
+    # POST 回调写 frames/<seg>.mp4；不再用一条连接死等 5~10 分钟被自己的预算/看门狗切断。
+    # 取不到 key 或 SHUOHAO_IMG_ASYNC=0 时参数为空 → provider_gen 走原来那条轮询路，
+    # payload 与行为逐字不变（本地 ComfyUI / 直连 agnes 等不支持回调的引擎会自然跳过）。
+    _async_args = []
+    _submit_mode = str(cfg.get("video_submit_mode") or "auto").lower()
+    if _submit_mode not in ("auto", "sync", "async"):
+        _submit_mode = "auto"
+    # B：异步最大在途窗口（0=不限，保持现状「全提完再统一 settle」）。
+    # 仅异步提交路径（段 rc=3）会用；同步/直连本来就一段一段提，自动忽略。
+    try:
+        _inflight_limit = int(cfg.get("video_max_inflight") or 0)
+    except (TypeError, ValueError):
+        _inflight_limit = 0
+    if _inflight_limit < 0:
+        _inflight_limit = 0
+    try:
+        import img_cb as _img_cb
+        _ca, _async_dir = _img_cb.cli_args_for(frames_dir.parent)
+        if _ca:
+            # 有网关回调可用。auto/async 走「提交即释放、等推送落盘」；
+            # sync 走「一段出完再提交下一段」的原同步串行（不附加回调参数，
+            # provider_gen 便回到原地轮询出片的旧行为）。
+            if _submit_mode == "sync":
+                _async_args = []
+                steps.append({"name": "⑨视频提交模式", "status": "ok",
+                              "stdout": "video_submit_mode=sync：强制同步串行（一段出完再提交下一段）；"
+                                         "尾帧续接可用"})
+                _notify()
+            else:
+                _async_args = list(_ca) + ["--async-mode", "async"]
+                _tag = "强制多线程异步" if _submit_mode == "async" else "自动（配了回调→异步提交）"
+                steps.append({"name": "⑨视频提交模式", "status": "ok",
+                              "stdout": "video_submit_mode=%s：%s；提交即释放，等网关回调落盘（%s）"
+                                         "；尾帧续接在异步提交下不生效"
+                                         % (_submit_mode, _tag, _async_dir or "-")})
+                _notify()
+        else:
+            # 直连上游（无 8799 回调）：天然同步串行，与 video_submit_mode 无关。
+            if _submit_mode == "async":
+                steps.append({"name": "⑨视频提交模式", "status": "warn",
+                              "stdout": "video_submit_mode=async 但当前无网关回调（直连上游）→"
+                                         "回落同步串行；尾帧续接可用"})
+                _notify()
+    except Exception:
+        _async_args = []
+    _pending_async = []     # [(seg_id, out_mp4)]：已提交、等回调的段
+
+    def _step(name, args, out_file=None, timeout=300):
+        # ⑨ 视频循环此前完全不查取消标记：任务被标 cancelled 后仍一段接一段出视频，
+        # 每段还卡满 300s 超时，能继续烧几小时。启动前 + 运行中都查一次。
+        _check_cancelled(job_id or _current_job_id(), name)
+        steps.append({"name": name, "status": "running",
+                      "started_at": time.strftime("%Y-%m-%d %H:%M:%S")})
+        _notify()
+        try:
+            r = run_checked(job_id, args, timeout=timeout,
+                            cwd=str(PROJECT_ROOT), env=env)
+            # 退出码 3 = 「已提交异步」（provider_gen video 专用约定），不是失败：
+            # 既不能算成功（文件还没来，质感/合集不能跑），也不能触发连续失败冷却。
+            ok = r.returncode in (0, 3)
+            steps[-1]["status"] = "ok" if ok else "warn"
+            if r.returncode == 3:
+                steps[-1]["queued"] = True
+                steps[-1]["stdout"] = ((r.stdout or "")
+                                       + "\n（退出码 3：已提交异步，等网关回调落盘）")[:2000]
+            steps[-1]["finished_at"] = time.strftime("%Y-%m-%d %H:%M:%S")
+            steps[-1]["stdout"] = _merge_step_stdout(steps[-1], r.stdout)
+            steps[-1]["stderr"] = (r.stderr or "")[:2000]
+            if out_file and r.stdout:
+                Path(out_file).parent.mkdir(parents=True, exist_ok=True)
+                Path(out_file).write_text(r.stdout, encoding="utf-8")
+            _notify()
+            return r.stdout
+        except subprocess.TimeoutExpired:
+            steps[-1]["status"] = "timeout"
+            steps[-1]["finished_at"] = time.strftime("%Y-%m-%d %H:%M:%S")
+            steps[-1]["stderr"] = f"超过 {timeout}s 未结束"
+            _notify()
+            return None
+        except _PipelineCancelled:
+            # 必须继续冒泡：若在这里吞掉，外层 for 循环会接着出下一段视频。
+            steps[-1]["status"] = "cancelled"
+            steps[-1]["finished_at"] = time.strftime("%Y-%m-%d %H:%M:%S")
+            steps[-1]["stderr"] = "任务已取消"
+            _notify()
+            raise
+        except Exception as e:
+            steps[-1]["status"] = "error"
+            steps[-1]["stderr"] = str(e)[:500]
+            _notify()
+            return None
+
+    export_args = ["node", str(SKILLS_DIR / "novel-storyboard" / "scripts" / "novel-storyboard.mjs"),
+                   "export", str(board_file), "--script", str(script_file), "--protocol", "seedance"]
+    if cast_dir and Path(cast_dir).exists():
+        export_args += ["--char-refs", str(cast_dir)]
+    export_args += ["--out", str(frames_dir)]
+    _step("⑨导出seedance", export_args)
+    manifest_file = frames_dir / "seedance-manifest.json"
+    if not manifest_file.exists():
+        return
+
+    # 按模型族选提示词源：agnes/media-gateway 沿用 agnesPrompt（零扰动）；
+    # minimax_h3 用 ⑦ 内联的 h3Prompt（含 <Picture k> 对齐指令与切点时刻）；
+    # seedance 族用 ⑨ export 出的 seedance.md（【镜头N】结构化字段表，不写秒数）。
+    from board import _video_profile_family, _video_prompt_kind, _video_ref_capable  # noqa: F401
+    _vid_family = _video_profile_family(vid_profile)
+    _prompt_kind = _video_prompt_kind(_vid_family)
+    _ref_ok, _ref_why = _video_ref_capable(vid_profile, _vid_family)
+    _ref_cap_warned = False
+    _board_agnes = {}   # agnesPrompt（原路径，零扰动）
+    _board_h3 = {}      # h3Prompt（H3 用）
+    _board_segs = {}    # segment 原对象（H3 多图要读 cuts[].frame）
+    try:
+        _b = json.loads(Path(board_file).read_text(encoding="utf-8"))
+        for _ep in _b.get("episodes") or []:
+            for _sg in _ep.get("segments") or []:
+                _sid = _sg.get("id")
+                if not _sid:
+                    continue
+                _board_segs[_sid] = _sg
+                if _sg.get("agnesPrompt"):
+                    _board_agnes[_sid] = _sg["agnesPrompt"]
+                if _sg.get("h3Prompt"):
+                    _board_h3[_sid] = _sg["h3Prompt"]
+    except Exception:
+        pass
+    steps.append({"name": "⑨提示词协议", "status": "ok",
+                  "stdout": ("video_profile=%s → provider族=%s → prompt=%s"
+                             % (vid_profile, _vid_family or "(未识别)", _prompt_kind))})
+    _notify()
+
+    # P1-5 尾帧续接：cfg.video_tail_frame（默认 False）→ 段 N+1 优先用同场景段 N 的
+    # 尾帧作首帧（比场景图/关键帧连贯）。默认关闭=与现有行为一字不差。
+    # 注意：开关必须在「建映射」之前求值，否则映射块读到未定义名直接 NameError。
+    _tail_frame_on = bool(cfg.get("video_tail_frame"))
+    _tail_used = 0
+
+    # P1-5 尾帧续接：建「段 → 同场景前一段」映射（只跨同 sceneIndex、同集），
+    # 以及「段 → 尾帧落点」frames/<seg>/tail-frame.png。只在开关开启时构建。
+    _tail_prev = {}
+    if _tail_frame_on:
+        try:
+            _tail_prev = _build_tail_prev(
+                json.loads(Path(board_file).read_text(encoding="utf-8")))
+        except Exception:
+            _tail_prev = {}
+
+    # sceneIndex → 场景名：⑨ 可选把场景图作为首帧（config.video_first_frame）
+    _scene_name_by_idx = {}
+    try:
+        _art = json.loads((Path(frames_dir).parent / "art" / "art.json").read_text(encoding="utf-8"))
+        _id2name = {str(s.get("id")): str(s.get("name") or s.get("id"))
+                    for s in (_art.get("scenes") or []) if s.get("id")}
+        _bp = json.loads(Path(board_file).read_text(encoding="utf-8"))
+        for _ep in _bp.get("episodes") or []:
+            for _sc in _ep.get("scenes", []):
+                if _sc.get("sceneIndex") is not None and _sc.get("sceneId") in _id2name:
+                    _scene_name_by_idx[_sc["sceneIndex"]] = _id2name[_sc["sceneId"]]
+    except Exception:
+        _scene_name_by_idx = {}
+
+    # ⑨ 首帧模式（⑩ 前移后才可能生效）：
+    #   off/False      纯文生视频（默认，兼容旧行为）
+    #   scene/True     ④b 场景图作首帧（旧 video_first_frame=true）
+    #   keyframe       ⑧ 关键帧作首帧；若 ⑩ 出过报告，只取 pass/warn 的帧
+    #   qc_passed      严格模式：没有 QC 结果或该段帧未通过，就不给首帧（回退文生视频）
+    _vff = cfg.get("video_first_frame")
+    _vff_s = str(_vff).lower() if _vff not in (None, False) else ""
+    _vff_mode = ("scene" if _vff is True or _vff_s in ("true", "scene", "1") else
+                 "qc_passed" if _vff_s in ("qc_passed", "qc", "pass") else
+                 "keyframe" if _vff_s in ("keyframe", "frame") else "off")
+    _qc_state = {}
+    if _vff_mode in ("keyframe", "qc_passed"):
+        try:
+            _qc_state, _, _ = parse_qc_results(frames_dir.parent / "qc-results.json")
+        except Exception:
+            _qc_state = {}
+    _ff_used, _ff_skipped = 0, 0
+
+    # only_segs 优先（精确到段，用于只补未生成 / 单段重出）；否则 only_eps 按集过滤。
+    # 两者都不传时 allowed=None → 全量。
+    allowed = None
+    if only_segs:
+        allowed = set(str(x) for x in only_segs)
+    elif only_eps:
+        allowed = set()
+        try:
+            _b = json.loads(Path(board_file).read_text(encoding="utf-8"))
+            for _ep in _b.get("episodes") or []:
+                if _ep.get("ep") in only_eps:
+                    for _sg in _ep.get("segments") or []:
+                        allowed.add(_sg.get("id"))
+        except Exception:
+            allowed = None
+
+    def _grade_one(seg_id, out_video, vstat):
+        """单段电影质感（三层：eq + vignette + noise）。
+
+        从主循环里抽出来是为了**异步段也能补做**：回调落盘时视频早已不在本轮
+        生成窗口内，不抽出来就只能给同步生成的段做质感。
+        前置门：只有 mp4 真的存在且非空才跑 ffmpeg（上游失败/预算耗尽时绝不启动）。
+        """
+        if not cfg.get("video_grade", True):
+            return
+        _p = Path(out_video)
+        if vstat == "ok" and _p.exists() and _p.stat().st_size > 0:
+            vid_path = _p.resolve()
+            _ffmpeg = _find_ffmpeg()
+            if _ffmpeg:
+                # 不用 _step(..., [])：空 argv 交给 run_checked → subprocess 在 Windows
+                # 抛 [WinError 87]，凭空多一条 error step。这里手动插占位再回填状态。
+                _qname = f"⑨质感-{seg_id}"
+                _qstep = {"name": _qname, "status": "running",
+                          "started_at": time.strftime("%Y-%m-%d %H:%M:%S")}
+                steps.append(_qstep)
+                _notify()
+                _qok = _grade_single_clip(_ffmpeg, vid_path, vid_path, steps, _qname, True)
+                _qstep["status"] = "ok" if _qok else "warn"
+                _qstep["finished_at"] = time.strftime("%Y-%m-%d %H:%M:%S")
+                _notify()
+            else:
+                steps.append({"name": f"⑨质感-{seg_id}", "status": "warn",
+                              "stderr": "未找到 ffmpeg，跳过单段重编码"})
+        else:
+            steps.append({"name": f"⑨质感-{seg_id}", "status": "skip",
+                          "stderr": "视频未产出（上游失败/预算耗尽），跳过质感，待修好上游后续跑"})
+            _notify()
+
+    try:
+        manifest = json.loads(manifest_file.read_text(encoding="utf-8"))
+        # 失败段重新入队，连败 5 段冷却 20 分钟再来一轮，直到队列清空。
+        # 队满/配额耗尽是暂时性的，直接熔断会把本次任务后面几十段全丢掉。
+        from collections import deque as _deque
+        _queue = _deque(seg for seg in manifest
+                        if allowed is None or seg.get("segment") in allowed)
+        _consec_fail = 0
+        _cool_round = 0
+        _cooldown_sec = _video_cooldown_sec(cfg)
+        _max_rounds = _video_max_rounds(cfg)
+        _give_up = False        # 到上限后：不再重排失败段，但剩余未试过的段照常跑
+        _limit_notified = False  # 上限告警只写一次，避免后续失败刷屏
+        _failed_segs = []       # 最终放弃的段（写进收尾告警）
+        while _queue:
+            seg = _queue.popleft()
+            seg_id = seg.get("segment", "")
+            # 每段的显式检查点：即使某一步的异常被吞掉，也不会继续往下一段烧钱
+            _check_cancelled(job_id or _current_job_id(), f"⑨视频-{seg_id}")
+            seedance_md = frames_dir / seg_id / "seedance.md"
+            prompt_json = frames_dir / seg_id / ("%s-prompt.json" % _prompt_kind)
+            prompt_text = ""
+            if _prompt_kind == "agnes":
+                # 原路径逐字保留：优先 ⑦ 内联 agnesPrompt，否则 seedance.md 转 agnes
+                if _board_agnes.get(seg_id):
+                    prompt_json.write_text(json.dumps({"prompt": _board_agnes[seg_id], "refs": {}}, ensure_ascii=False, indent=2), encoding="utf-8")
+                elif seedance_md.exists():
+                    _conv_args = [sys.executable, str(SCRIPTS_DIR / "convert-to-agnes.py"),
+                                  "--seedance", str(seedance_md), "--out", str(prompt_json)]
+                    # 与 ⑦ 内联生成同一题材来源：CLI 兜底路径不能退回写死的古装前缀。
+                    _genre = ((cfg or {}).get("default_genre") or (cfg or {}).get("genre") or "")
+                    _look = ((cfg or {}).get("look") or (cfg or {}).get("default_look") or "")
+                    if _genre or _look:
+                        _conv_args += ["--genre", _genre, "--look", _look]
+                    run_checked(job_id, _conv_args,
+                                timeout=60, env=env, cwd=str(PROJECT_ROOT))
+                if prompt_json.exists():
+                    try:
+                        prompt_text = json.loads(prompt_json.read_text(encoding="utf-8")).get("prompt", "")
+                    except Exception:
+                        prompt_text = ""
+            elif _prompt_kind == "h3":
+                # H3 官方协议：正文手写 h3Prompt（含 <Picture k> 对齐与切点时刻）。
+                # 未生成时回落 agnesPrompt 并显式告警，不静默用错协议。
+                prompt_text = _board_h3.get(seg_id) or ""
+                if not prompt_text:
+                    prompt_text = _board_agnes.get(seg_id) or ""
+                    steps.append({"name": "⑨提示词回落", "status": "warn",
+                                  "stderr": "%s 缺 h3Prompt，已回落 agnesPrompt（H3 对齐指令不可用）" % seg_id})
+                    _notify()
+                prompt_json.write_text(json.dumps({"prompt": prompt_text, "refs": {}}, ensure_ascii=False, indent=2), encoding="utf-8")
+                # 兼容旧 CLI（resume_videos / run-full-pipeline）硬编码读 agnes-prompt.json
+                (frames_dir / seg_id / "agnes-prompt.json").write_text(
+                    json.dumps({"prompt": prompt_text, "refs": {}}, ensure_ascii=False, indent=2), encoding="utf-8")
+            else:  # seedance 族：直接发 export 出的结构化镜头表，不写秒数
+                if seedance_md.exists():
+                    prompt_text = seedance_md.read_text(encoding="utf-8")
+                elif _board_segs.get(seg_id, {}).get("blocking"):
+                    # 兜底：从 board 段字段拼一份最小结构化文本（无 seedance.md 时）
+                    _sg = _board_segs[seg_id]
+                    prompt_text = "【人物关系与构图逻辑】%s\n%s" % (
+                        _sg.get("blocking") or "", (seg.get("prompt") or ""))
+                else:
+                    prompt_text = _board_agnes.get(seg_id) or ""
+                    steps.append({"name": "⑨提示词回落", "status": "warn",
+                                  "stderr": "%s 缺 seedance.md，已回落 agnesPrompt" % seg_id})
+                    _notify()
+                prompt_json.write_text(json.dumps({"prompt": prompt_text, "refs": {}}, ensure_ascii=False, indent=2), encoding="utf-8")
+                (frames_dir / seg_id / "agnes-prompt.json").write_text(
+                    json.dumps({"prompt": prompt_text, "refs": {}}, ensure_ascii=False, indent=2), encoding="utf-8")
+            if prompt_text:
+                dur = min(max(int(seg.get("seconds", 10)), 4), 12)
+                out_video = frames_dir / f"{seg_id}.mp4"
+                # provider_gen 内部对每个片段随机挑一个 key
+                # 首帧参考图：scene=④b 场景图；keyframe/qc_passed=⑧ 关键帧（⑩ 通过后）。
+                # 部分模型不支持 image 模式，provider_gen 内部会自动回落文生视频。
+                _ref_args = []
+                # P1-5 尾帧续接：同场景上一段的末帧（若已落盘）优先作首帧，
+                # 比场景图/关键帧更连贯。仅当开关开、引擎支持参考图、尾帧确在才命中。
+                _tail_hit = ""
+                if _tail_frame_on and _ref_ok:
+                    _prev = _tail_prev.get(seg_id)
+                    if _prev:
+                        _tp = Path(frames_dir) / _prev / "tail-frame.png"
+                        if _tp.exists() and _tp.stat().st_size > 0:
+                            _tail_hit = str(_tp)
+                            _ref_args = ["--ref-image", str(_tp)]
+                            _tail_used += 1
+                if not _tail_hit:
+                    if _vff_mode != "off" and not _ref_ok:
+                        # 首帧模式开着但引擎不支持：明确记一条，不再假装生效。
+                        # provider_gen 也会在 set_ref_image 时打 [warn] 到步骤 stderr；
+                        # 这里再加一条汇总级步骤，报告顶部告警面板能直接看到。
+                        if not _ref_cap_warned:
+                            steps.append({"name": "⑨首帧参考图(不可用)", "status": "warn",
+                                          "stderr": _ref_why + "；本次按纯文生视频生成"})
+                            _ref_cap_warned = True
+                            _notify()
+                    elif _vff_mode == "scene":
+                        _sname = _scene_name_by_idx.get(seg.get("sceneIndex"))
+                        if _sname:
+                            _scp = Path(frames_dir) / "scenes" / f"{_sname}.png"
+                            if _scp.exists():
+                                _ref_args = ["--ref-image", str(_scp)]
+                    elif _vff_mode in ("keyframe", "qc_passed"):
+                        _strict = _vff_mode == "qc_passed" or bool(_qc_state)
+                        _kfp = pick_first_frame(frames_dir, seg_id,
+                                                _qc_state if _strict else None,
+                                                require_pass=_strict)
+                        if _kfp:
+                            _ref_args = ["--ref-image", _kfp]
+                            _ff_used += 1
+                        else:
+                            _ff_skipped += 1
+                # H3 的 h3Prompt 用 <Picture k> 对齐每段各 cut；按 cut 序号把该段
+                # 所有关键帧按序传入，让对齐指令有实际图片可指。仅在 ref_field
+                # 已配置（provider 真支持多图）时才传，否则上面已记「不可用」告警。
+                if _prompt_kind == "h3" and _ref_ok and _vff_mode in ("keyframe", "qc_passed"):
+                    # seg_id 形如 E01-01 → 帧在 frames/E01/E01-01-cN.png
+                    _ep_dir = Path(frames_dir) / seg_id.split("-")[0] if "-" in seg_id else Path(frames_dir)
+                    _seg_frames = sorted(_ep_dir.glob(f"{seg_id}-c*.png"))
+                    if len(_seg_frames) > 1:
+                        _ref_args += ["--ref-images", ",".join(str(p) for p in _seg_frames)]
+                _step(f"⑨视频-{seg_id}", [sys.executable, str(SCRIPTS_DIR / "provider_gen.py"), "video",
+                                          "--profile", vid_profile, "--prompt", prompt_text,
+                                          "--out", str(out_video), "--duration", str(dur),
+                                          "--resolution", cfg.get("default_resolution", "720P"),
+                                          "--fallback-profiles", vid_fb,
+                                          "--max-wait", str(VIDEO_MAX_WAIT),
+                                          *_async_args,
+                                          *_ref_args], timeout=VIDEO_SEG_TIMEOUT)
+                # 失败调度：段重新入队到队尾，连败到阈值就冷却一轮再来。
+                # 必须在 ⑨质感 step 插入之前读 steps[-1]，否则读到的是质感步骤。
+                _vstat = steps[-1].get("status")
+                _queued = bool(steps[-1].get("queued"))
+                _consec_fail, _requeue, _cool = _video_retry_on_result(
+                    _consec_fail, VIDEO_FAIL_STREAK, _vstat == "ok")
+                # 先判上限再决定要不要重排：到上限的那一段本身也要记为放弃，
+                # 不能先 append 再关闭重试（否则它会永远留在队列里转）。
+                _hit_limit = bool(_cool and _max_rounds and _cool_round >= _max_rounds)
+                if _hit_limit:
+                    _give_up = True
+                if _requeue and not _give_up:
+                    _queue.append(seg)      # 失败段留到下一轮，不跳过、不丢段
+                elif _requeue:
+                    _failed_segs.append(seg_id)
+                if _cool:
+                    _verr = (steps[-1].get("stderr") or steps[-1].get("stdout") or "")[:220]
+                    if _hit_limit:
+                        if not _limit_notified:
+                            steps.append({
+                                "name": "⑨视频·重试上限",
+                                "status": "warn",
+                                "stderr": ("已冷却重试 %d 轮（约 %.1f 小时）仍有段失败：%s。"
+                                           "按 cfg.video_fail_max_rounds=%d 停止重试；"
+                                           "放弃的段不再重排，队列剩余 %d 段仍会各尝试一次。"
+                                           "若上游需要更久，调大该值；设 0 则无限重试。"
+                                           % (_cool_round,
+                                              _cool_round * _cooldown_sec / 3600.0,
+                                              _verr, _max_rounds, len(_queue))),
+                            })
+                            _notify()
+                            _limit_notified = True
+                        continue
+                    _cool_round += 1
+                    _video_cooldown(
+                        _cooldown_sec, job_id, steps, _notify,
+                        reason=("连续 %d 段视频失败，最后一因：%s；上游多半是队列满/配额耗尽"
+                                % (VIDEO_FAIL_STREAK, _verr)),
+                        pending=[s.get("segment", "") for s in _queue],
+                        round_no=_cool_round)
+                    continue
+                # 已提交异步：文件还在网关队列里，本轮不做质感；收口阶段等回调落盘后
+                # 由 `_settle_video_async` 统一补做（否则会报「未产出」的假 skip）。
+                if _queued:
+                    _pending_async.append((seg_id, out_video))
+                    # B：异步最大在途窗口（_inflight_limit>0 才启用；0=现状「全提完再统一 settle」）。
+                    # 本段已提交、已计入在途；达到上限就原地等到任一回调/轮询落盘
+                    # （在途数回落到 < 上限）才放行下一段，避免上百段一次性打爆上游。
+                    # 预算耗尽仍未腾出名额则照常继续提交（退化为全量提交，不丢段、不死等）。
+                    if _inflight_limit > 0:
+                        _inflight_drain(frames_dir.parent, _inflight_limit,
+                                        job_id, _notify)
+                    continue
+                # ⑨后加：若 video_grade 开，则对单段再叠加电影质感（_GRADE 三层：eq + vignette + noise）
+                # 前置门：只有视频真正产出 mp4 才叠加质感。上游配额耗尽/队列满时 out_video
+                # 根本不存在，旧代码无条件跑 ffmpeg 降级阶梯 → 3 条 "No such file" 噪声。
+                # 失败段已重排队，此处不再记 skip（20 分钟一轮会刷屏且误导）。
+                _grade_one(seg_id, out_video, _vstat)
+                # P1-5：段同步出片成功（含质感重编码后的最终 mp4）→ 抽末帧备给
+                # 同场景下一段作首帧。抽不出静默回落，不影响出片。
+                if _tail_frame_on and _vstat == "ok":
+                    _extract_tail_frame(frames_dir, seg_id, out_video)
+        if _failed_segs:
+            steps.append({
+                "name": "⑨视频·未完成段",
+                "status": "warn",
+                "stderr": ("重试上限后仍有 %d 段未产出：%s。"
+                           "可用「单集重跑」补跑，或调大 cfg.video_fail_max_rounds 后重跑本步。"
+                           % (len(_failed_segs), "、".join(_failed_segs[:20]))),
+            })
+            _notify()
+        # ⑨ 异步收口：所有段都提交完后一次性等回调（不是每段等），
+        # 于是总耗时≈最慢一段，而不是「段数 × 超时」。
+        if _pending_async:
+            _settle_video_async(frames_dir, _pending_async, cfg, steps, _notify,
+                                job_id=job_id, grade_one=_grade_one,
+                                tail_frame_on=_tail_frame_on)
+        if _vff_mode != "off":
+            steps.append({"name": "⑨首帧模式", "status": "ok",
+                          "stdout": (f"video_first_frame={_vff_mode}：{_ff_used} 段使用首帧参考图，"
+                                     f"{_ff_skipped} 段回退文生视频；⑩ 结论覆盖 {len(_qc_state)} 帧")})
+            _notify()
+        if _tail_frame_on:
+            steps.append({"name": "⑨尾帧续接", "status": "ok",
+                          "stdout": (f"video_tail_frame=on：{_tail_used} 段以同场景上段尾帧作首帧"
+                                     f"（比场景图/关键帧连贯）；其余段回落 {_vff_mode or '纯文'}")})
+            _notify()
+    except _PipelineCancelled:
+        steps.append({"name": "⑨视频生成", "status": "cancelled", "stderr": "任务已取消"})
+        _notify()
+        raise
+    except Exception as e:
+        steps.append({"name": "⑨视频生成", "status": "error", "stderr": str(e)[:300]})
+        _notify()
+
+
+def _build_tail_prev(board_obj):
+    """P1-5：建「段 id → 同集同场景内的前一段 id」映射。
+
+    只有同集（ep）且同 sceneIndex 的相邻段才续接：跨场景（换景）或跨集
+    （时间/地点跳）串尾帧会穿帮，故不链。同一场景内按分镜顺序串成链：
+    E01-02→E01-01、E01-03→E01-02 ……
+
+    返回 {段id: 前一段id}；每场景首段不在映射里（没有前段）。
+    数据异常（board 结构不合法）返回 {}，调用方静默回落。
+    """
+    if not isinstance(board_obj, dict):
+        return {}
+    prev_of = {}
+    last_in_scene = {}
+    for ep in board_obj.get("episodes") or []:
+        if not isinstance(ep, dict):
+            continue
+        epn = ep.get("ep")
+        for sg in ep.get("segments") or []:
+            if not isinstance(sg, dict):
+                continue
+            sid = sg.get("id")
+            if not sid:
+                continue
+            key = (epn, sg.get("sceneIndex"))   # 同集 + 同场景才续接
+            prev_id = last_in_scene.get(key)
+            if prev_id:
+                prev_of[str(sid)] = str(prev_id)
+            last_in_scene[key] = sid
+    return prev_of
+
+
+def _inflight_drain(run_dir, limit, job_id=None, _notify=None, budget_s=1800, poll_every=5):
+    """B：异步提交节奏保护。已提交到 limit 段在途时，原地等到任一回调/轮询落盘
+    （在途数 < limit）才放行下一段，避免上百段一次性全塞进网关队列打爆上游。
+
+    只读 img_cb 的「视频」kind 记录在途数（status 非 done/failed），每 poll_every 秒
+    刷一次心跳；任务取消立刻冒泡 _PipelineCancelled；预算耗尽仍未腾出名额则返回
+    False，调用方照常继续提交（退化为现状「全提完再 settle」，不丢段、不死等）。
+    默认 limit=0 时本函数根本不会被调用（零扰动）。返回 True=腾出名额 / False=预算耗尽。
+    """
+    import img_cb as _icb
+    try:
+        total = int(budget_s or 0)
+    except (TypeError, ValueError):
+        total = 1800
+    t0 = time.time()
+    while True:
+        if job_id is not None:
+            _check_cancelled(job_id, "⑨视频·在途窗口")
+        try:
+            _beat_job(job_id)
+        except Exception:
+            pass
+        try:
+            inflight = sum(1 for r in _icb.list_records(run_dir)
+                           if str(r.get("kind") or "") == "视频"
+                           and r.get("status") not in ("done", "failed"))
+        except Exception:
+            inflight = 0
+        if inflight < limit:
+            return True
+        if time.time() - t0 >= total:
+            return False
+        try:
+            _notify()
+        except Exception:
+            pass
+        time.sleep(poll_every)
+
+
+def _extract_tail_frame(frames_dir, seg_id, out_video):
+    """P1-5：从已产出的段视频抽末帧 → frames/<seg>/tail-frame.png。
+
+    稳健取法：ffprobe 拿时长 → 从（时长-0.1s）精确取 1 帧（≈末帧）；
+    拿不到时长/无 ffprobe 时退回 ffmpeg `-sseof -0.1`。失败/无 ffmpeg/空文件
+    静默回落返回 None，绝不阻断出片——尾帧只是下一段的「可选」首帧来源，
+    抽不出就回落到场景图/关键帧首帧逻辑。
+    """
+    try:
+        _p = Path(out_video)
+        if not (_p.exists() and _p.stat().st_size > 0):
+            return None
+        _ffmpeg = _find_ffmpeg()
+        if not _ffmpeg:
+            return None
+        _dst = Path(frames_dir) / seg_id / "tail-frame.png"
+        _dst.parent.mkdir(parents=True, exist_ok=True)
+        # 定位 ffprobe（grade_concat 现成的解析器，比手搓路径可靠）
+        _probe = _find_ffprobe()
+        _ss = None
+        if _probe:
+            try:
+                _dur = subprocess.run(
+                    [_probe, "-v", "error", "-show_entries", "format=duration",
+                     "-of", "default=nw=1:nk=1", str(_p)],
+                    capture_output=True, text=True, timeout=30)
+                if _dur.returncode == 0 and _dur.stdout.strip():
+                    _ss = max(0.0, float(_dur.stdout.strip()) - 0.1)
+            except Exception:
+                _ss = None
+        if _ss is not None:
+            # -ss 放 -i 之后=精确定位（解码到该时刻取 1 帧，短视频也快）
+            _r = subprocess.run(
+                [_ffmpeg, "-y", "-i", str(_p), "-ss", "%.3f" % _ss,
+                 "-frames:v", "1", str(_dst)],
+                capture_output=True, text=True, timeout=120)
+        else:
+            _r = subprocess.run(
+                [_ffmpeg, "-y", "-sseof", "-0.1", "-i", str(_p),
+                 "-frames:v", "1", str(_dst)],
+                capture_output=True, text=True, timeout=120)
+        if _r.returncode == 0 and _dst.exists() and _dst.stat().st_size > 0:
+            return str(_dst)
+    except Exception:
+        pass
+    return None
+
+
+def _settle_video_async(frames_dir, pending, cfg, steps, _notify, job_id=None, grade_one=None,
+                       tail_frame_on=False):
+    """⑨ 视频异步收口：等网关回调把已提交的段写进 frames/<seg>.mp4。
+
+    pending: [(seg_id, out_path)]，返回 (done, left_seg_ids)。
+
+    为什么先提交完再统一等：每段一个子进程、提交只要几秒，真正的耗时在网关出片。
+    旧做法是逐段「请求 + 轮询」，一条连接要挂 5~10 分钟，撞上我方 240s 预算/看门狗
+    就被切断，网关却还在出 —— 成品永远送不回来（2026-11-26 现象）。
+    现在提交完立刻释放连接，等回调或 `img_cb.wait_pending` 的 poll_url 兜底。
+    """
+    try:
+        import img_cb
+    except Exception:
+        return 0, [s for s, _ in pending]
+    if not pending:
+        return 0, []
+    run_dir = Path(frames_dir).parent
+    try:
+        budget = int(cfg.get("video_async_budget") or 1800)
+    except (TypeError, ValueError):
+        budget = 1800
+
+    step = {"name": "⑨视频异步等待", "status": "running",
+            "started_at": time.strftime("%Y-%m-%d %H:%M:%S"),
+            "stdout": "已提交 %d 段，等网关回调落盘（预算 %ds）" % (len(pending), budget)}
+    steps.append(step)
+    try:
+        _notify()
+    except Exception:
+        pass
+
+    def _tick(done, total, left):
+        step["stdout"] = "视频异步：已完成 %d/%d，仍等 %d 段（%s）" % (
+            done, total, len(left), "、".join(sorted(left)[:12]))
+
+    def _stop():
+        # 只抛不返回 True：取消要立刻冒泡成 _PipelineCancelled，
+        # 而不是让 wait_pending 当成「正常结束」继续往下走。
+        if job_id:
+            _check_cancelled(job_id, "⑨视频异步等待")
+        return False
+
+    try:
+        done, left = img_cb.wait_pending(run_dir, budget, on_tick=_tick,
+                                         should_stop=_stop, kinds=("视频",))
+    except _PipelineCancelled:
+        step["status"] = "cancelled"
+        step["finished_at"] = time.strftime("%Y-%m-%d %H:%M:%S")
+        try:
+            _notify()
+        except Exception:
+            pass
+        raise
+    except Exception as e:
+        step["status"] = "warn"
+        step["stderr"] = ("等待回调异常：%s" % str(e)[:200])
+        step["finished_at"] = time.strftime("%Y-%m-%d %H:%M:%S")
+        try:
+            _notify()
+        except Exception:
+            pass
+        return 0, [s for s, _ in pending]
+
+    left_set = set(str(x) for x in (left or []))
+    arrived = 0
+    for seg_id, out in pending:
+        _st = None
+        for s in reversed(steps):
+            if s.get("name") == "⑨视频-%s" % seg_id:
+                _st = s
+                break
+        _p = Path(out)
+        if _p.exists() and _p.stat().st_size > 0:
+            arrived += 1
+            if _st is not None:
+                _st.pop("queued", None)
+                _st["status"] = "ok"
+                _st["stdout"] = ((_st.get("stdout") or "")
+                                 + "\n（已由网关回调落盘：%s）" % _p.name)[:2000]
+            if grade_one:
+                grade_one(seg_id, out, "ok")
+            # P1-5：异步段落盘后补抽尾帧（下一段可能拿它当首帧）
+            if tail_frame_on:
+                _extract_tail_frame(frames_dir, seg_id, out)
+        else:
+            if _st is not None:
+                _st["status"] = "warn"
+                _st["stderr"] = ("预算耗尽仍未回调落盘；网关可能仍在出片，"
+                                 "稍后重跑本步（未落盘的段会重新提交）")[:2000]
+
+    if left_set:
+        step["status"] = "warn"
+        step["stderr"] = ("预算耗尽，仍有 %d 段未落盘：%s\n"
+                          "【怎么处理】网关任务仍在内存里时，重跑本步会再次提交；"
+                          "也可先看 8799 的 /admin/async-tasks 确认状态"
+                          % (len(left_set), "、".join(sorted(left_set)[:20])))
+    else:
+        step["status"] = "ok"
+        step["stdout"] = "视频异步全部落盘（%d 段，经网关回调）" % arrived
+    step["finished_at"] = time.strftime("%Y-%m-%d %H:%M:%S")
+    try:
+        _notify()
+    except Exception:
+        pass
+    return arrived, sorted(left_set)
+
+
+def _wait_keyframe_async(frames_dir, ep, budget_s, steps, _notify, job_id=None):
+    """⑧ 本集异步收口：等网关回调把 202 的帧写进 frames/E##/，返回 (完成数, 剩余 key)。
+
+    与 ④b 共用 img_cb.wait_pending（含 poll_url 兜底）。board 不能 import
+    pipeline_steps（反向依赖），所以这里只做薄封装：步骤记账 + 取消检查。
+    """
+    try:
+        import img_cb
+    except Exception:
+        return 0, []
+    run_dir = Path(frames_dir).parent
+    pref = "E%02d-" % int(ep)
+    match = lambda rec, p=pref: str(rec.get("asset_id") or "").startswith(p)
+
+    step = {"name": "⑧关键帧异步等待-E%02d" % int(ep), "status": "running",
+            "started_at": time.strftime("%Y-%m-%d %H:%M:%S"),
+            "stdout": "等待网关回调落盘（预算 %ds）" % budget_s}
+    steps.append(step)
+    try:
+        _notify()
+    except Exception:
+        pass
+
+    def _tick(done, total, left):
+        step["stdout"] = "关键帧异步：已完成 %d/%d，仍等 %d 帧（%s）" % (
+            done, total, len(left), "、".join(sorted(left)[:10]))
+
+    try:
+        done, left = img_cb.wait_pending(run_dir, budget_s, on_tick=_tick,
+                                         kinds=("关键帧",), match=match)
+    except Exception as e:
+        step["status"] = "warn"
+        step["stderr"] = str(e)[:200]
+        step["finished_at"] = time.strftime("%Y-%m-%d %H:%M:%S")
+        try:
+            _notify()
+        except Exception:
+            pass
+        return 0, []
+
+    if left:
+        step["status"] = "warn"
+        step["stderr"] = ("预算耗尽，仍有 %d 帧未回调落盘：%s\n"
+                          "【怎么处理】可稍后单步重跑本集关键帧（已出的帧会跳过）"
+                          % (len(left), "、".join(sorted(left))))
+    else:
+        step["status"] = "ok"
+        step["stdout"] = "本集关键帧异步全部落盘（%d 帧）" % done
+    step["finished_at"] = time.strftime("%Y-%m-%d %H:%M:%S")
+    try:
+        _notify()
+    except Exception:
+        pass
+    return done, left
+
+

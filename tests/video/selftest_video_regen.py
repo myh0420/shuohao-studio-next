@@ -81,7 +81,7 @@ check(board.seg_ids_to_eps([]) == [] and board.seg_ids_to_eps(None) == [], "空�
 
 # ── [4] 结构锁 ───────────────────────────────────────────────────
 print("[4] 结构锁")
-src = (WEBAPP / "board.py").read_text(encoding="utf-8")
+src = (WEBAPP / "board_video.py").read_text(encoding="utf-8")
 tree = ast.parse(src)
 fn = next(n for n in tree.body if isinstance(n, ast.FunctionDef)
           and n.name == "generate_videos_for_board")

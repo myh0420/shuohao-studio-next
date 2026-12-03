@@ -85,10 +85,12 @@ slim_end = src.find("\ndef ", slim_start + 10)
 slim = src[slim_start: slim_end if slim_end != -1 else len(src)]
 ok("max_tokens=8192" in slim, "slim 台词精修（diff）显式 8192，不再走默认 16384")
 ok("max_tokens=16384" not in slim, "slim 不再用 16384 满档")
-# _gen_intake_agnes：单角色服装 intake，8192→4096
-intake_start = src.index("def _gen_intake_agnes")
-intake_end = src.find("\ndef ", intake_start + 10)
-intake = src[intake_start: intake_end if intake_end != -1 else len(src)]
+# _gen_intake_agnes 随拆分迁到 creative_cast.py（单角色服装 intake 逻辑）
+import creative_cast  # noqa: E402
+cast_src = Path(creative_cast.__file__).read_text(encoding="utf-8")
+intake_start = cast_src.index("def _gen_intake_agnes")
+intake_end = cast_src.find("\ndef ", intake_start + 10)
+intake = cast_src[intake_start: intake_end if intake_end != -1 else len(cast_src)]
 ok("max_tokens=4096" in intake, "intake 单角色服装 4096（实际 ~0.5k token，8192 虚高）")
 ok("max_tokens=8192" not in intake, "intake 不再写死 8192")
 
