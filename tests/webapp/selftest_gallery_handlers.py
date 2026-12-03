@@ -84,6 +84,28 @@ def main():
     else:
         check("_h_get_char_description 存在", False)
 
+    # 2026-12-03：mixin 注入白名单漏掉内部 helper（_spawn_video_seg_job 等）
+    # → handler 里 self.<helper> 抛 AttributeError → 连接切断 → Failed to fetch。
+    # 锁住注入循环：必须按「非 dunder 全注入」，不能退回 _h_/_icb_ 白名单。
+    server_src = (WEBAPP / "server.py").read_text(encoding="utf-8")
+    inject_seg = ""
+    tree = ast.parse(server_src, filename="server.py")
+    for node in ast.walk(tree):
+        if isinstance(node, ast.FunctionDef) and node.name == "_inject_handler_mixins":
+            inject_seg = ast.get_source_segment(server_src, node) or ""
+            break
+    check("_inject_handler_mixins 用 dunder 排除而非白名单",
+          "startswith('__')" in inject_seg and "endswith('__')" in inject_seg
+          and "setattr(Handler" in inject_seg,
+          "退回 _h_/_icb_ 白名单 → 新增 helper 漏注入 → Failed to fetch")
+    # 动态验证：新 helper 与三个视频 handler 都在注入集合里
+    sys.path.insert(0, str(WEBAPP))
+    import server as _srv  # noqa: E402
+    from handlers_jobs import Jobs_Mixin as _JM  # noqa: E402
+    for _name in ("_spawn_video_seg_job", "_h_post_regen_missing_videos",
+                  "_h_post_regen_video_seg", "_h_get_job_videos"):
+        check(f"Jobs_Mixin 含 {_name}", callable(getattr(_JM, _name, None)))
+
     print(f"\n{'ALL PASS' if _fail == 0 else f'{_fail} FAILURE(S)'}")
     return 0 if _fail == 0 else 1
 

@@ -131,7 +131,7 @@
 **最容易踩的四个点**：
 1. **`AsyncSubmitted` 会被 `_http` 自己的 `except Exception` 吃掉** → 被当成网络抖动重试 4 次后报「HTTP 重试耗尽」。必须在 `_http` 里 `except AsyncSubmitted: raise` 提前接管。
 2. **202 回包的 `id` 不是我们的 task_id**（网关内部的 `img_xxx`）→ 用它当 task_id 回调会路由不到本 run。必须用我方 `run_id@asset_id` 覆盖。
-3. **mixin 注入只复制 `_h_*`，helper 会 AttributeError** → 连接被切断（客户端只见 `RemoteDisconnected`）。`_icb_*` 也必须注入，且**不能用 `@staticmethod`**（`getattr` 取出来是裸函数，挂上去 self 顶掉第一个实参）。
+3. **mixin 注入只复制 `_h_*`，helper 会 AttributeError** → 连接被切断（客户端只见 `RemoteDisconnected`/`Failed to fetch`）。`_inject_handler_mixins` 已从 `_h_*/_icb_*` 白名单改为**注入所有非 dunder 可调用成员**（2026-12-03 根治，见前端类「点按钮 Failed to fetch = 内部 helper 漏注入」）。helper **不能用 `@staticmethod`**（`getattr` 取出来是裸函数，挂上去 self 顶掉第一个实参）。
 4. **网关没升级会 400** → 必须「摘字段同请求重试 + 本进程后续走纯同步」，否则这次改造直接把 ④b 弄挂。
 **验证**：`python tests/image/selftest_img_async.py`（95 项：编解码/鉴权/幂等/1.6MB 时延/真实子进程三态/收口/真实 HTTP 往返/dest 直写/poll 兜底/⑥ direct 202+settle+收口分流）。
 **关闭开关**：`SHUOHAO_IMG_ASYNC=0`（走纯同步，payload 与旧版一字不差）。
@@ -189,6 +189,14 @@
 就直接用 `m.group(1)` → `NameError` → handler 抛异常、连接断开 → 前端只看到 `Failed to fetch`（不是 500、不是 JSON error，**没有 traceback**）。对照 `_h_get_job_keyframes/scenes/props` 都有这行，唯独 characters 漏了。
 **解法**：补上解包行。`py_compile` 抓不到这类错（变量名合法），用 `tests/webapp/selftest_gallery_handlers.py` 做 AST 静态锁（所有 `_h_get_job_*` 用 `m` 前必须绑定）；别的 handler 照抄同一行。
 **生效**：后端 `.py` 改动需**重启 8765**（`webapp/start-webapp.bat`），重启不影响已完成资产。
+
+### 点按钮（只补缺失视频）Failed to fetch = 内部 helper 漏注入 Handler（2026-12-03）
+**信号**：详情弹窗点「➕ 只补缺失视频」→ `补跑失败: Failed to fetch`；`curl -X POST -d {} --noproxy '*' http://127.0.0.1:8765/api/job/<真实jid>/regen-missing-videos` 返回 `curl: (52) Empty reply from server`（HTTP 000，0.03s 断开）；但**用不存在的 jid 测同一路由会正常返回 404 JSON**（因为 handler 在 `if not job` 提前返回，没走到 helper）。
+**根因**：`server.py::_inject_handler_mixins` 旧版只把 mixin 的 `_h_*`/`_icb_*`/少数特殊方法注入 `Handler`。新 handler `_h_post_regen_missing_videos` 内部调 `self._spawn_video_seg_job(...)`——这是下划线开头但**非 `_h_`/`_icb_`** 的内部 helper，不在白名单 → Handler 实例上没这方法 → `AttributeError` → `do_POST` 无兜底 → 连接被切断。**独立进程直接调 mixin 实例永远正常（方法在），只有走真实 `Handler` 分发才漏**，极难复现。
+**排查序（同类 Failed to fetch 通用）**：① `curl --noproxy '*'` 确认服务在听（别用默认 curl，走系统代理会误判）；② 不存在 jid 测路由 → 正常说明路由/方法名对；③ 真实 jid 测 → Empty reply 说明 handler 执行中抛异常；④ 对照 `self.<helper>` 调用与 `_inject_handler_mixins` 注入白名单；⑤ 用 `dir(Jobs_Mixin)` 逐个核对调用点。
+**解法（根治）**：注入循环改为**所有非 dunder 可调用成员全注入**（`if n.startswith('__') and n.endswith('__'): continue`），不再维护白名单；helper 依旧不能用 `@staticmethod`。另在 `_dispatch` 加 `try/except BaseException` 兜底：任何 handler 异常都写 `webapp/.jobs/_handler_error.log` 并返回 500 JSON，杜绝「连接被切断、服务端无 traceback」。
+**验证**：`python tests/webapp/selftest_gallery_handlers.py`（AST 锁注入循环用 dunder 排除 + 动态核对 4 个视频方法）；`tests/video/selftest_video_regen.py` 24 项。诊断遗留的假任务镜像（`webapp/.jobs/*.json` 里 title 含「诊断/只补缺失视频（87 段）」且 status=running）必须连 JSON 带 SQLite 一起删，否则重启后被当真任务加载。
+**生效**：后端 `.py` 改动需**重启 8765**；前端构建号已 bump 自动重载。
 
 ### 画廊「重出」点了没反应、网关无记录 = 前端取不到 jid（2026-11-18）
 **信号**：角色画廊能打开、重出按钮也在，但点「重出」毫无反应；网关监控无调用记录，`/api/jobs` 里也没有「单项重出」job —— 说明 **POST 根本没发出**。

@@ -2132,7 +2132,23 @@ class Handler(BaseHTTPRequestHandler):
                 hit = False
             if hit:
                 ctx.m = m
-                getattr(self, name)(ctx)
+                try:
+                    getattr(self, name)(ctx)
+                except BaseException as e:
+                    # 兜底：handler 抛任何异常（含 SystemExit）都不能掐断连接，
+                    # 否则浏览器只看到 "Failed to fetch"，服务端还查不到原因。
+                    import traceback as _tb
+                    _s = "".join(_tb.format_exception(type(e), e, e.__traceback__))
+                    try:
+                        with (JOBS_DIR / "_handler_error.log").open("a", encoding="utf-8") as _f:
+                            _f.write("\n=== %s %s ===\n%s\n" % (
+                                getattr(self, "command", "?"), getattr(ctx, "path", "?"), _s))
+                    except BaseException:
+                        pass
+                    try:
+                        self._send_json({"error": "处理异常: %s: %s" % (type(e).__name__, e)}, 500)
+                    except BaseException:
+                        pass
                 return True
         return False
 
@@ -2477,16 +2493,19 @@ def _inject_handler_mixins():
     from handlers_config import Config_Mixin
     from handlers_image_cb import ImageCallback_Mixin
 
-    # 获取所有 mixin 方法（以 _h_ 开头的方法和特殊方法）
-    # ⚠ 必须同时注入 handler 内部的私有 helper（如 _icb_*）：只注入 _h_* 会让
-    #   业务方法里 `self._icb_authed(...)` 抛 AttributeError → 连接被切断（selftest 抓到）。
+    # 注入 mixin 的所有自定义方法（排除 dunder）。
+    # ⚠ 2026-12-03 回归修复：旧版白名单只有 _h_*/_icb_*，新增的内部 helper
+    #   （如 _spawn_video_seg_job，下划线开头但非 _h_/_icb_）不会被注入 →
+    #   handler 里 `self._spawn_video_seg_job(...)` 抛 AttributeError →
+    #   do_POST 无兜底 → 连接被切断 → 前端只看到 "Failed to fetch"（极难定位）。
+    #   改为注入所有非 dunder 可调用成员，任何 helper 都不会再漏。
     for mixin_cls in [Jobs_Mixin, Config_Mixin, ImageCallback_Mixin]:
         for attr_name in dir(mixin_cls):
-            if (attr_name.startswith('_h_') or attr_name.startswith('_icb_')
-                    or attr_name in ('log_message', '_send_json', '_send_file', '_send_html', '_dispatch')):
-                attr = getattr(mixin_cls, attr_name)
-                if callable(attr):
-                    setattr(Handler, attr_name, attr)
+            if attr_name.startswith('__') and attr_name.endswith('__'):
+                continue
+            attr = getattr(mixin_cls, attr_name)
+            if callable(attr):
+                setattr(Handler, attr_name, attr)
 
 # 立即注入 mixin
 # 注意：在 main() 中调用，避免模块加载时循环导入
