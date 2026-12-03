@@ -35,7 +35,32 @@
 **看门狗自己绝不能死**（它死了就没人判「线程没了」，任务永远挂 running）。
 排查：`py-spy dump --pid`（`pip install py-spy -i https://pypi.tuna.tsinghua.edu.cn/simple`）
 + 查 `%TEMP%/codebuddy-safe-delete-bulk/<sha256(sessionId)>/state.json` 的分桶计数。
-回归：`python tests/webapp/selftest_safe_delete_guard.py`（15 项）。
+回归：`python tests/webapp/selftest_safe_delete_guard.py`（24 项，含 2026-12-03 补齐的
+重启续跑 / 单项重出 / 视频补跑三个 worker 的 `SystemExit` 终态断言）。
+
+**2026-12-03 续修**：旧版只给主流水线 worker 加了 `except SystemExit`，另外三条后台路径
+仍会静默死：`server._restart_run()`（🔄重启续跑）、`handlers_jobs._run_regen()`（单项资产重出）、
+`_spawn_video_seg_job._worker()`（➕只补缺失视频）。现统一用 `job_runtime.system_exit_message()`
+生成错误文案并显式写 `error` 终态；看门狗「线程已死」分支也补上 `_cancel_job_runtime()` +
+`_clear_active_procs()`（旧版只写 error，子进程和 run 锁要等 45 分钟后的卡死分支才清）。
+回归：`python tests/webapp/selftest_watchdog_cleanup.py`（9 项）。
+
+### 关桌面端窗口 → 外部 8765 服务和任务全被杀（2026-12-03）
+**信号**：用 `start-webapp.bat` 独立启动的服务，打开一次桌面端（复用已有 8765）再关窗，
+服务直接消失、正在跑的任务全部停在 running、产物半写。
+**根因**：`webapp/electron/main.js` 在复用模式下记下外部服务 PID，`before-quit` 里连同
+自己 spawn 的进程一起 `taskkill /pid <pid> /T /F` —— 外部服务不是桌面端启动的，
+上面挂着的是浏览器端的任务树。
+**解法**：`pidsToKill()`（独立 `webapp/electron/cleanup.cjs`，纯函数）只返回自己 spawn 的
+`serverProc.pid`；复用模式的 `reusedServerPid` 只进排障日志，永不进清理清单。
+回归：`node tests/webapp/selftest_electron_cleanup.mjs`（16 项）。
+
+### 详情弹窗错误文本是 HTML 注入点（2026-12-03）
+**信号**：任务失败详情里如果 stderr 含 `<img onerror=...>` 之类标签，打开详情即执行。
+**根因**：`jobs.js` 错误区用 `job.errors.join('<br>')` 直插 innerHTML，而紧邻的告警区
+用了 `esc()`；错误文本来自子进程 stderr，属存储型 XSS。
+**解法**：统一 `job.errors.map(esc).join('<br>')`；回归在
+`node tests/webapp/selftest_detail_stop.mjs` 的 `[5b]` 段。
 
 ### 自测内联拷贝 = 假的失败（2026-11-17）
 **信号**：自测报「合并失败 / 行为不对」，但**手工在同一个模块里跑同样的输入却是对的**。
@@ -108,6 +133,28 @@
 ### server.py 大类外新加端点
 新增端点要同时挂进 `_GET_ROUTES` / `_POST_ROUTES` / `_DELETE_ROUTES`，并确认 `_dispatch` 能匹配（regex / exact 两种形态）。
 
+### 长任务每一步都卡住列表/详情（2026-12-03）
+**信号**：任务在跑时，列表/概览/详情刷新明显卡顿，HTTP 请求排队。
+**根因**：`_save_job` 几乎都在 `jobs_lock` 内调用，而整份任务 JSON 序列化 + `os.replace` 也在锁内；长任务每走一步就持全局锁做一次磁盘 I/O。
+**解法**：新增 `webapp/job_mirror.py::MirrorWriter`——`_save_job` 只把快照入队（O(1)，不触盘），磁盘写由单后台线程串行做；同 jid 只留最新快照（不会倒退），`BaseException` 全兜住（含 safe-delete 的 `SystemExit`），`atexit` 收尾 flush。SQLite 仍同步写、是权威源，故不引入一致性风险。自测 `tests/webapp/selftest_job_mirror.py`（15 项）。
+
+### SQLite 写失败用户却看不到原因（2026-12-03）
+**信号**：磁盘满 / 库锁定时，界面只显示「没有任务」，无任何错误提示。
+**解法**：`jobdb.py::_log_db_error(op, sql, exc)` 限流 30s 追加到 `.jobs/jobdb-error.log`；init/_exec/_query/delete_job/upsert_task 五个静默吞点都接线。原有「DB 故障降级、不向调用方抛异常」语义不变。自测 `selftest_jobdb_error_log.py`（14 项）。
+
+### 配置保存被塞进运行期私有键 / 超大并发（2026-12-03）
+**信号**：`POST /api/config` 可把 `stage_plan`、`output_dir`、超大 `llm_concurrency` 写进 config.json。
+**解法**：`handlers_config.py::sanitize_config_update()` 剔除 `_` 开头键与运行期私有键（stage_plan/mode/job_id/steps…），对已知数值键钳制上下限（并发 1–32、tries 1–10、fallback 1–50…）。不做严格白名单——前端回传整份配置，新字段必须能存。自测 `selftest_config_sanitize.py`（29 项）。
+
+### 兜底守护空转数小时（2026-12-03）
+**信号**：上游持续故障时，开了兜底守护的任务反复自动重启、一直打付费网关。
+**解法**：`FALLBACK_MAX_RESTARTS` 默认 100 → 5（`config.json` 仍可显式覆盖），抽 `server.py::fallback_max_restarts(cfg)` 统一解析空/0/非法值回落默认；本地 `webapp/config.json` 里的旧值 100 同步改成 5。自测 `selftest_fallback_limit.py`（12 项）。
+
+### 别重跑 `_split_handler_mixin.py`（2026-12-03）
+**信号**：有人按文件头注释「由脚本生成」去重跑 `scripts/_split_handler_mixin.py`，`handlers_jobs.py` 里生成后的修复（SystemExit 兜底、视频补跑/重出、产出目录防护）整包消失。
+**根因**：那是一次性迁移脚本，AST 校验的基线是 `webapp.bak-handler-split/server.py` 旧快照（2026-11-22），不是当前代码；`main()` 会**直接覆写**两个 mixin 和 server.py。
+**解法**：两个 mixin 头部已改为「生成于 2026-11-22、此后手工演进、禁止重跑」；脚本 `main()` 加令牌门槛，未设 `SHUOHAO_ALLOW_HANDLER_REGEN=1` 直接返回 2（脚本末尾 `sys.exit(main())`，退出码可被测）。要改 mixin 直接编辑源文件；server.py 新增顶层函数时同步 `from server import` 列表。自测 `selftest_safe_delete_guard.py::[5]`。
+
 ---
 
 ## 流水线与质检类
@@ -170,6 +217,10 @@
 ---
 
 ## 前端类
+
+### 后台标签页 5~6 路轮询打后端（2026-12-03）
+**信号**：浏览器切到别的标签页后，后端仍在被列表/概览/详情/日志/向导/画廊高频请求。
+**解法**：`core.js::pollingAllowed()` 统一判断 `document.hidden`，六处轮询回调开头都加守卫；日志轮询在后台时**保留调度链**（`scheduleLogPoll(delay)` 重排但不 fetch），否则会永久停更。`gallery.js::_pollRegenDone` 另加 `btn.isConnected` 检查——重出按钮脱离 DOM（关弹窗/画廊重绘）即清 interval，旧版只有 1800 次（30 分钟）兜底。切回前台后下一轮自动恢复，无需手动刷新。自测 `tests/webapp/selftest_polling_guard.mjs`（23 项）。
 
 ### 详情弹窗刷新须自持定时器
 **信号**：切页后弹窗停止刷新。
@@ -361,6 +412,10 @@ curl -sS -o /dev/null -w '%{http_code}' --connect-to github.com:443:<IP>:443 htt
 ---
 
 ## 环境路径类
+
+### 产出目录参数越界（2026-12-03）
+**信号**：前端/任务记录里的 `output_dir` 是绝对路径时，旧代码直接 `.resolve()` 就拿来建目录写文件；相对路径口径也不统一（有的按 CWD 拼 → 多拼一层 `webapp/`）。
+**解法**：统一 `server.py::resolve_output_dir(raw, must_exist=False)`：相对路径按 `PROJECT_ROOT` 拼；绝对路径也必须用路径语义 `_is_within` 落在项目内；拒绝项目根本身（任务必须落在 `output/` 之类子目录）；`must_exist=True` 时额外校验目录存在。四个入口已接线：`_handle_regen_episode`、`_h_post_regen_asset`、`_h_post_run`、`_spawn_video_seg_job`（后者返回 `(False, err, 400)`）。`_h_post_run` 的校验放在加 `-<jid>` 后缀之前，防误覆盖逻辑不变。自测 `tests/webapp/selftest_output_dir_guard.py`（23 项：纯函数 + 四入口 AST 接线 + 旧裸 resolve 口径已移除）。
 
 ### 关键帧「重出」点了任务成功但图片不换、网关监控无调用 = 网关响应缓存命中（2026-11-18）
 **信号**：点关键帧「重出」，任务历史里显示 `重出关键帧 E06-03:1 status=ok`、stdout 有 `✓ ... 2s 939327 bytes`，但**网关监控无调用记录、图片像素不变**；进一步发现两个不同镜头的图 md5 完全相同（如 E06-03-c1 与 E06-07-c1 都是 `4c06dbb0...`），耗时恒 2-3 秒、字节数恒定。

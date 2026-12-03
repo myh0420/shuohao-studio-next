@@ -47,6 +47,7 @@ from server import (
     _regen_keyframes_for_scene,
     _render_run_reports,
     _resolve_parent,
+    resolve_output_dir,
     _run_conflicts,
     _save_job,
     _scan_thumb_items,
@@ -683,11 +684,11 @@ class Jobs_Mixin:
             self._send_json({"error": "需要 id（场景/道具 id、角色名、或 镜头 id）"}, 400)
             return
 
-        # 相对路径按 PROJECT_ROOT 拼（8765 进程 CWD 是 webapp/，裸 resolve 会多拼一层）
-        _out = Path(output_dir)
-        out_dir = (_out if _out.is_absolute() else Path(PROJECT_ROOT) / _out).resolve()
-        if not out_dir.is_dir():
-            self._send_json({"error": "产出目录不存在"}, 400)
+        # 相对路径按 PROJECT_ROOT 拼（8765 进程 CWD 是 webapp/，裸 resolve 会多拼一层）；
+        # 绝对路径也必须落在项目内，避免借前端参数越界写文件。
+        out_dir, _dir_err = resolve_output_dir(output_dir, must_exist=True)
+        if _dir_err:
+            self._send_json({"error": _dir_err}, 400)
             return
 
         art_file = out_dir / "art" / "art.json"
@@ -870,8 +871,9 @@ class Jobs_Mixin:
         「只补缺失」与「单段重出」共用本方法，区别只在传入的 segs 列表。
         成功返回 (True, jid, affected_eps)；失败返回 (False, error_msg, http_status)。
         """
-        _out = Path(output_dir)
-        out_path = (_out if _out.is_absolute() else Path(PROJECT_ROOT) / _out).resolve()
+        out_path, _dir_err = resolve_output_dir(output_dir)
+        if _dir_err:
+            return False, _dir_err, 400
         out_dir = str(out_path)
         board_file = out_path / "storyboard" / "board.json"
         script_file = out_path / "script" / "script.json"
@@ -1250,6 +1252,13 @@ class Jobs_Mixin:
             output_dir = str(PROJECT_ROOT / "output" /
                              ("run-%d-%s" % (int(time.time()), jid)))
         else:
+            # ★ 越界防护：前端传来的绝对路径只允许落在项目内（相对路径按 PROJECT_ROOT 拼）。
+            #   放在加 jid 后缀之前校验，后缀逻辑仍然只作用于合法的项目内目录。
+            _resolved, _dir_err = resolve_output_dir(output_dir)
+            if _dir_err:
+                self._send_json({"error": _dir_err}, 400)
+                return
+            output_dir = str(_resolved)
             # ★ 加固：用户手填了「某已完成任务」的目录（里面有别的 jid 的 .jobid），
             #   且不是续跑/阶段运行（resume 或 stage_plan 都是有意的复用）→ 自动
             #   加 -<jid> 后缀另起目录，杜绝误覆盖旧任务成果，保证各任务各用各的。
