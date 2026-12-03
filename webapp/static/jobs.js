@@ -499,6 +499,40 @@ let _detailStatusHtml = null, _detailTreeHtml = null, _detailCountCache = null;
 // false 翻成 true；以前这两个区块只在 showJobDetail 首帧渲染一次，于是出现
 // 「步骤列表已显示 ✓报告: staging-report.html，旁边按钮却还写着（未生成）」的自相矛盾。
 let _detailStgInlineHtml = null, _detailOutLinksHtml = null;
+// 操作区（停止 / 重启）也走同样的缓存：任务从 running 翻到 cancelled 时，
+// 停止按钮要就地消失、重启按钮要就地出现，不能要求用户关弹窗重开。
+let _detailStopHtml = null, _detailRestartHtml = null;
+
+// 详情弹窗的停止入口：任务仍在跑（含步骤级假停止）才显示。
+// 与列表卡片共用 requestStopJob → 同一个 DELETE 语义，不会出现两处行为不一致。
+function detailStopHtml(job) {
+  if (!job) return '';
+  const live = job.status === 'running' || jobHasLiveStep(job);
+  if (!live) return '';
+  const fake = job.status !== 'running' && jobHasLiveStep(job);
+  const label = fake ? '⏹ 强制停止' : '⏹ 停止本任务';
+  const tip = fake
+    ? '任务已标记取消但后台步骤仍在跑，点此强制终止'
+    : '立即终止当前步骤；已完成产物保留，之后可「重启续跑」从断点接着跑';
+  return `<div style="margin:0 0 12px;display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
+    <button class="btn btn-danger btn-sm" data-fake="${fake ? '1' : '0'}" title="${esc(tip)}" onclick="stopJobFromDetail('${job.id}', this)">${label}</button>
+    <span style="color:var(--text2);font-size:11px;">${esc(tip)}</span>
+  </div>`;
+}
+
+// 终态才给「🔄 重启续跑」。原来只在 showJobDetail 首帧渲染，弹窗里点了停止
+// 之后不会出现重启入口；抽成纯函数后由 refreshDetail 定点更新。
+function detailRestartHtml(job) {
+  if (!job || (job.status !== 'error' && job.status !== 'cancelled')) return '';
+  const plan = job.stage_plan || [];
+  const scope = (job.run_kind === 'stage' && plan.length)
+    ? `这是分步子任务：重启只重跑「${plan.map(s => STAGE_LABEL[s] || s).join('、')}」，其余阶段沿用目录已有产物。`
+    : '任务失败/已取消，可从断点重启续跑：全流水线 ①~⑪，已完成阶段会自动跳过。';
+  return `<div style="margin-top:12px;padding:12px;background:rgba(80,170,255,.1);border-radius:6px;">
+    <div style="font-size:13px;color:var(--text2);margin-bottom:8px;">${esc(scope)}</div>
+    <button class="btn btn-primary btn-sm" onclick="restartJob('${job.id}', this)">🔄 重启续跑</button>
+  </div>`;
+}
 
 // 站位报告入口只在「本阶段/历史步骤真的产出过」时该可点。文件在跑完后才出现，
 // 所以要能被 refreshDetail 反复重算，不能固化在首帧 HTML 里。
@@ -522,7 +556,7 @@ function detailOutLinksHtml(job) {
 }
 function refreshDetail(job) {
   const box = document.getElementById('detailStepsBox');
-  if (box && box !== _detailStepsBoxRef) { _detailStatusHtml = null; _detailTreeHtml = null; _detailCountCache = null; _detailStgInlineHtml = null; _detailOutLinksHtml = null; }
+  if (box && box !== _detailStepsBoxRef) { _detailStatusHtml = null; _detailTreeHtml = null; _detailCountCache = null; _detailStgInlineHtml = null; _detailOutLinksHtml = null; _detailStopHtml = null; _detailRestartHtml = null; }
   // 仅当「当前打开的详情恰好是向导正在盯的阶段任务、且其看板定时器 _wizWatch 还在跑」
   // 时才冻结本函数对步骤列表的刷新——此时由 _wizWatch 独占实时刷新，避免页面级轮询
   // 用旧步骤覆盖它。注意：必须是 _detailJid === _wizStageJob 的精确匹配，不能用全局
@@ -561,6 +595,18 @@ function refreshDetail(job) {
   if (outLk) {
     const h = detailOutLinksHtml(job);
     if (h !== _detailOutLinksHtml) { outLk.innerHTML = h; _detailOutLinksHtml = h; }
+  }
+  // 停止 / 重启入口随状态就地切换：只在 HTML 真的变了时才写，避免每 2s 重建按钮
+  // （重建会打断正在按下的点击、丢掉 title 和焦点）。
+  const stopSlot = document.getElementById('detailStopSlot');
+  if (stopSlot) {
+    const h = detailStopHtml(job);
+    if (h !== _detailStopHtml) { stopSlot.innerHTML = h; _detailStopHtml = h; }
+  }
+  const restartSlot = document.getElementById('detailRestartSlot');
+  if (restartSlot) {
+    const h = detailRestartHtml(job);
+    if (h !== _detailRestartHtml) { restartSlot.innerHTML = h; _detailRestartHtml = h; }
   }
 }
 
@@ -643,17 +689,57 @@ async function toggleFallback(jid, enabled) {
 }
 
 // ── 停止运行中的任务 ───────────────────────────────────
-async function stopJob(jid) {
-  if (!confirm('确定要停止任务 ' + jid + ' 吗？')) return;
+// 「是否还在跑」的统一判据：status=running，或 status 已被写成 cancelled
+// 但步骤里还有 running（⑨ 视频循环没退干净的假停止，允许再 DELETE 一次强制停）。
+function jobHasLiveStep(job) {
+  return !!job && (job.steps || []).some(s => s && s.status === 'running');
+}
+
+// 停止的实际请求：先 GET 再 DELETE。DELETE 对「已结束」任务的语义是**删除记录**，
+// 弹窗常开、列表 2s 才刷一次，用户点停止时任务可能刚好跑完 —— 不先查状态就会
+// 把一条成功记录直接删掉。返回 true 表示确实发出了停止请求。
+async function requestStopJob(jid, btn, label) {
+  const orig = label || '⏹ 停止本任务';
+  if (btn) { btn.disabled = true; btn.textContent = '⏹ 停止中...'; }
   try {
+    const r = await fetch(API + '/api/job/' + jid);
+    const j = await r.json();
+    if (!r.ok || j.error) throw new Error(j.error || '查询任务状态失败');
+    if (j.status !== 'running' && !jobHasLiveStep(j)) {
+      toast('任务已结束，无需停止');
+      if (btn) btn.style.display = 'none';
+      return false;
+    }
     const res = await fetch(API + '/api/job/' + jid, { method: 'DELETE' });
     const d = await res.json();
     if (!res.ok) throw new Error(d.error || '停止失败');
-    toast(d.action === 'cancelled' ? '任务已停止' : '操作成功');
-    refreshJobs();
+    toast(d.action === 'cancelled'
+      ? '已请求停止：正在终止当前步骤，已完成产物保留，可「重启续跑」接着跑'
+      : '操作成功', 'ok');
+    if (btn) btn.style.display = 'none';   // 轮询随后会把按钮区整体换成「重启续跑」
+    return true;
   } catch (e) {
     toast('停止失败: ' + e.message, 'error');
+    if (btn) { btn.disabled = false; btn.textContent = orig; }
+    return false;
   }
+}
+
+// 任务列表卡片上的「⏹ 停止」（签名保持不变，供 index.html 内联 onclick 调用）
+async function stopJob(jid) {
+  if (!confirm('确定要停止任务 ' + jid + ' 吗？')) return;
+  if (await requestStopJob(jid, null)) refreshJobs();
+}
+
+// 详情弹窗里的「⏹ 停止本任务」：与列表走同一个后端 DELETE，不必关弹窗回列表找按钮。
+async function stopJobFromDetail(jid, btn) {
+  const fake = btn && btn.dataset && btn.dataset.fake === '1';
+  const msg = fake
+    ? `任务 ${jid} 标记为已取消，但后台仍有步骤在跑。确定强制停止吗？`
+    : `确定要停止任务 ${jid} 吗？\n当前步骤会被立即终止，已完成产物保留；稍后可在详情里「🔄 重启续跑」从断点接着跑。`;
+  if (!confirm(msg)) return;
+  await requestStopJob(jid, btn, fake ? '⏹ 强制停止' : '⏹ 停止本任务');
+  refreshJobs();
 }
 
 // ── 停止「🚀 开始制作」主流程任务（进度卡上的 ⏹ 按钮）─────────────
@@ -805,6 +891,7 @@ function closeJobDetail() {
   stopDetailPolling();
   _detailJid = null;
   _detailStgInlineHtml = null; _detailOutLinksHtml = null;   // 换任务后重新按新 job 的首帧取值
+  _detailStopHtml = null; _detailRestartHtml = null;         // 操作区同样按新任务重算
   setActiveQcProgress(null);   // 关弹窗即清 ⑩ 进度缓存，下次打开不留上个任务的假进度
   // 阶段进度轮询随弹窗一起停（阶段任务本身在后台继续跑，任务列表仍能看到）
   if (typeof _wizTimer !== 'undefined' && _wizTimer) { clearInterval(_wizTimer); _wizTimer = null; }
@@ -980,11 +1067,8 @@ async function showJobDetail(jid) {
     // 否则用户看到的永远是 index.html 里的静态默认值（120 秒），会以为自己的 90 秒
     // 没生效；续跑时也会把被重置后的默认值当成新参数提交。
     syncFormFromJobCfg(job.config);
-    // 重启范围按本任务类型写明：分步子任务只重跑点名阶段，主任务/续跑是全量断点续跑
-    const _plan = job.stage_plan || [];
-    const restartScope = (job.run_kind === 'stage' && _plan.length)
-      ? `这是分步子任务：重启只重跑「${_plan.map(s => STAGE_LABEL[s] || s).join('、')}」，其余阶段沿用目录已有产物。`
-      : '任务失败/已取消，可从断点重启续跑：全流水线 ①~⑪，已完成阶段会自动跳过。';
+    // 重启范围由 detailRestartHtml(job) 按本任务类型实时算（分步子任务只重跑点名阶段，
+    // 主任务/续跑全量断点续跑），这样弹窗里停止后不必重开就能看到重启入口。
 
     const overlay = document.createElement('div');
     overlay.id = 'jobDetailModal';
@@ -999,6 +1083,7 @@ async function showJobDetail(jid) {
           <div><span style="color:var(--text2)">结束时间：</span>${job.finished_at || '—'}</div>
           <div><span style="color:var(--text2)">产出目录：</span>${job.output || '—'}</div>
         </div>
+        <div id="detailStopSlot">${detailStopHtml(job)}</div>
         <div id="detailQcSlot"></div>
         ${usageBlock(job)}
         <div id="detailTreeBox">${jobTreeBlock(job)}</div>
@@ -1015,7 +1100,7 @@ async function showJobDetail(jid) {
           <button class="btn btn-secondary btn-sm" onclick="toggleFallback('${job.id}', ${job.fallback_enabled ? 'false' : 'true'})">${job.fallback_enabled ? '关闭' : '开启'}</button>
           <span style="color:var(--text2);font-size:11px;">（开启后任务失败会自动续跑）</span>
         </div>
-        ${(job.status === 'error' || job.status === 'cancelled') ? `<div style="margin-top:12px;padding:12px;background:rgba(80,170,255,.1);border-radius:6px;"><div style="font-size:13px;color:var(--text2);margin-bottom:8px;">${esc(restartScope)}</div><button class="btn btn-primary btn-sm" onclick="restartJob('${job.id}', this)">🔄 重启续跑</button></div>` : ''}
+        <div id="detailRestartSlot">${detailRestartHtml(job)}</div>
         <div id="epRegenBox" style="margin-top:16px;padding-top:16px;border-top:1px solid var(--border);"></div>
         <div style="margin-top:16px;padding-top:16px;border-top:1px solid var(--border);">
           <div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap;margin-bottom:10px;">
@@ -1066,6 +1151,8 @@ async function showJobDetail(jid) {
     // 首帧 HTML 已按当前 ready 渲染好，登记缓存，避免第一轮轮询把它整块重设一次
     _detailStgInlineHtml = detailStgInlineHtml(job);
     _detailOutLinksHtml = detailOutLinksHtml(job);
+    _detailStopHtml = detailStopHtml(job);
+    _detailRestartHtml = detailRestartHtml(job);
     await loadEpRegen(job);
     renderWizard(job);
     _detailModal = overlay;
