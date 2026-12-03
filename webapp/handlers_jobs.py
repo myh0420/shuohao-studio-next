@@ -1,5 +1,10 @@
-"""handlers_jobs.py — Handler 拆分 mixin, 由 scripts/_split_handler_mixin.py 生成。
-方法体逐 AST 节点等价于原 server.py::Handler, 零业务改动。
+"""handlers_jobs.py — Handler 拆分 mixin（生成于 2026-11-22，此后持续手工演进）。
+
+⚠ 禁止重跑 scripts/_split_handler_mixin.py：那是一次性迁移脚本，读的是
+webapp.bak-handler-split/ 的旧快照基线，重跑会把生成后新增的业务（视频补跑/
+单段重出、SystemExit 兜底、产出目录越界防护等）整包覆盖。要改直接编辑本文件；
+在 server.py 新增顶层函数时，记得同步加入下面的 from server import 列表。
+
 依赖: from server import (零副作用, P6 已处理)。
 """
 from server import (
@@ -18,6 +23,7 @@ from server import (
     _char_desc_apply,
     _char_desc_describe,
     _clear_active_procs,
+    system_exit_message,
     compute_writeback_impact,
     concatenate_episode_videos,
     _copy_scene_to_frames,
@@ -826,6 +832,11 @@ class Jobs_Mixin:
                 elif kind == "keyframe":
                     _regen_keyframe(jid, out_dir, board_file, cast_dir, scenes_dir,
                                     target_id, env, steps, cfg)
+            except SystemExit as e:
+                # SystemExit 不是 Exception：safe-delete 守卫触发时 worker 会静默退出，
+                # 这条任务永远挂 running。写一条 error 步骤让 finally 把它判成失败。
+                steps.append({"name": "重出%s %s" % (label, target_id), "status": "error",
+                              "stderr": system_exit_message(e, "单项重出")})
             except Exception as e:
                 steps.append({"name": "重出%s %s" % (label, target_id), "status": "error",
                               "stderr": str(e)[:400]})
@@ -958,6 +969,18 @@ class Jobs_Mixin:
                         job["errors"] = ["用户已取消"]
                     else:
                         job["status"] = "done"
+                    job["finished_at"] = time.strftime("%Y-%m-%d %H:%M:%S")
+                    job["last_update"] = time.time()
+                    _save_job(jid, job)
+            except SystemExit as e:
+                # SystemExit 不属于 Exception（safe-delete 守卫靠它表达「需要确认」）。
+                # 漏掉时视频补跑线程静默消失、任务永远 running；必须显式落终态。
+                _sys_msg = system_exit_message(e, "视频补跑")
+                with jobs_lock:
+                    if jid not in jobs:
+                        return
+                    job["status"] = "error"
+                    job["errors"] = [_sys_msg]
                     job["finished_at"] = time.strftime("%Y-%m-%d %H:%M:%S")
                     job["last_update"] = time.time()
                     _save_job(jid, job)

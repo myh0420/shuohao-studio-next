@@ -31,6 +31,7 @@ import base64
 import hashlib
 import random
 import copy
+import atexit
 import threading
 from collections.abc import MutableMapping
 from http.server import HTTPServer, ThreadingHTTPServer, BaseHTTPRequestHandler
@@ -125,11 +126,12 @@ from runlock import (  # noqa: E402
 )
 
 # ── P4 领域模块：业务实现与 HTTP / 编排解耦（三者都不 import server）──────
+from job_mirror import MirrorWriter  # noqa: E402
 from job_runtime import (  # noqa: E402
     _ACTIVE_PROCS, _ACTIVE_PROCS_LOCK, _PipelineCancelled, _TLS, _cancel_job_runtime,
     _check_cancelled, _clear_active_procs, _current_job_id, _job_cancelled, _job_gate_log_dir,
     _job_worker_alive, _kill_proc_tree, _register_proc, _set_current_job, _unregister_proc,
-    bind_jobs, run_checked
+    bind_jobs, run_checked, system_exit_message
 )
 from creative import (  # noqa: E402
     _DETAIL_PARTS, _DETAIL_SLOTS, _GENDER_FEMALE_WORDS, _GENDER_MALE_WORDS, _MAX_DETAILS,
@@ -182,6 +184,31 @@ def _is_within(child, parent):
         c = str(Path(child).resolve())
         p = str(Path(parent).resolve())
         return c == p or c.startswith(p + os.sep)
+
+
+def resolve_output_dir(raw, *, must_exist=False):
+    """把前端传来的产出目录收敛成 PROJECT_ROOT 内的绝对路径。
+
+    返回 (Path, None) 成功，或 (None, 错误文案) 拒绝。相对路径按 PROJECT_ROOT
+    拼（8765 的 CWD 是 webapp/，裸 resolve 会多拼一层 webapp）；绝对路径也
+    必须落在项目内，否则可越界建目录/写文件。项目根本身不接受——任务必须
+    落在 output/ 之类的子目录里，否则会污染整个仓库。
+    """
+    s = str(raw or "").strip()
+    if not s:
+        return None, "需要 output_dir"
+    try:
+        p = Path(s)
+        p = (p if p.is_absolute() else Path(PROJECT_ROOT) / p).resolve()
+    except Exception:
+        return None, "产出目录路径无效"
+    if not _is_within(p, PROJECT_ROOT):
+        return None, "产出目录必须在项目目录内（%s）" % PROJECT_ROOT
+    if p == Path(PROJECT_ROOT).resolve():
+        return None, "产出目录不能是项目根目录"
+    if must_exist and not p.is_dir():
+        return None, "产出目录不存在"
+    return p, None
 
 
 # ── 任务存储：SQLite 主 + JSON 镜像双保险（2026-11-07 起）─────────────
@@ -422,6 +449,13 @@ def _mirror_job_json(jid, job):
         return False
 
 
+# _save_job 在 jobs_lock 内被调用：这里只入队快照，磁盘写挪到后台线程，
+# 避免每一步都持全局锁做 os.replace。SQLite 仍同步写，是权威数据源。
+_mirror_writer = MirrorWriter(_mirror_job_json)
+_mirror_writer.start()
+atexit.register(_mirror_writer.stop)
+
+
 def _maybe_attach_usage(job):
     """任务进入终态时，从 <run>/.usage.jsonl 汇总 token/调用次数挂到 job['usage']。
 
@@ -460,12 +494,13 @@ def _save_job(jid, job):
         # safe-delete 守卫的 SystemExit：写库链路里任何一步都不能把调用方线程带走。
         print("   ⚠ 任务 %s SQLite 写被守卫中断：%s" % (jid, str(e)[:160]))
     try:
-        json_ok = _mirror_job_json(jid, job)
+        # 只入队，不触盘：同 jid 的连续快照由 MirrorWriter 合并为最新一条。
+        json_ok = _mirror_writer.submit(jid, job)
     except SystemExit as e:
-        print("   ⚠ 任务 %s JSON 镜像写被守卫中断：%s" % (jid, str(e)[:160]))
+        print("   ⚠ 任务 %s JSON 镜像入队被守卫中断：%s" % (jid, str(e)[:160]))
         json_ok = False
     if not db_ok and json_ok:
-        print("   ⓘ 任务 %s 已落 JSON 镜像（SQLite 不可用时可恢复）" % jid)
+        print("   ⓘ 任务 %s 已排入 JSON 镜像（SQLite 不可用时可恢复）" % jid)
     return db_ok or json_ok
 
 
@@ -1094,8 +1129,19 @@ def _load_jobs():
 # ── 看门狗：防止任务永久卡在「运行中」 ──────────────────
 WATCHDOG_INTERVAL = 60          # 巡检周期（秒）
 WATCHDOG_STALL_SEC = 45 * 60    # 连续多久没有进度更新就判定卡死
-FALLBACK_MAX_RESTARTS = 100      # 兜底守护单次任务最多自动续跑次数（防死循环）
+FALLBACK_MAX_RESTARTS = 5        # 兜底守护单次任务最多自动续跑次数（防死循环）；原 100 次 × 15s 会空转数小时烧付费网关
 FALLBACK_COOLDOWN_SEC = 15       # 失败转 error 后至少冷却 N 秒再自动续跑（避免快速失败空转）
+
+
+def fallback_max_restarts(cfg):
+    """兜底守护的自动重启上限：config.json 的 fallback_max_restarts 可覆盖默认值。
+
+    空值 / 0 / 非法值一律回落默认，避免手滑写成 0 反而把守护关掉却看不出原因。
+    """
+    try:
+        return int((cfg or {}).get("fallback_max_restarts") or FALLBACK_MAX_RESTARTS)
+    except Exception:
+        return FALLBACK_MAX_RESTARTS
 
 
 def _watchdog_loop():
@@ -1120,6 +1166,12 @@ def _watchdog_loop():
                                 "任务线程已退出但没有写入结果（可能被异常终止），已标记失败"]
                             job["finished_at"] = time.strftime("%Y-%m-%d %H:%M:%S")
                             job["last_update"] = now
+                            # 线程没了不代表子进程也没了：SystemExit 漏出的场景里
+                            # provider_gen 派生的 ffmpeg/网关子进程仍在烧钱、run 目录
+                            # 锁也没释放。必须与下面的「卡死」分支一样做完整收尾，
+                            # 否则其它任务会一直 409，直到 45 分钟后才被卡死分支扫到。
+                            _cancel_job_runtime(jid, job)
+                            _clear_active_procs(jid)
                             _save_job(jid, job)
                             continue
                         last = float(job.get("last_update") or 0)
@@ -1143,12 +1195,8 @@ def _watchdog_loop():
                     # 的任务绝不被看门狗复活 —— 否则「取消」会被自动续跑悄悄推翻，造成
                     # 「我没取消却一直在跳/重跑」的错觉。手动 🔄重启仍允许 cancelled（见 _do_restart）。
                     # 重启上限可配置（webapp/config.json 的 fallback_max_restarts）：
-                    # 上游持续故障时，默认 100 次 × 每次几分钟 = 几小时假死循环。
-                    try:
-                        _max_restarts = int(load_config().get("fallback_max_restarts")
-                                            or FALLBACK_MAX_RESTARTS)
-                    except Exception:
-                        _max_restarts = FALLBACK_MAX_RESTARTS
+                    # 上游持续故障时，默认 5 次即停；需要更多请显式配置。
+                    _max_restarts = fallback_max_restarts(load_config())
                     # 确定性质检阻断（如美术 10 道门修补后仍有未过项）不该被兜底守护复活：
                     # 同一份输入重启多少次结果都一样，只会空转到上限。用户改好数据后手动
                     # 重启仍然可用（不落任何持久开关，错误文本变了就自动恢复续跑）。
@@ -1308,6 +1356,19 @@ def _do_restart_locked(jid):
                 else:
                     job["status"] = "done"
                 job["result"] = result
+                job["finished_at"] = time.strftime("%Y-%m-%d %H:%M:%S")
+                job["last_update"] = time.time()
+                _save_job(jid, job)
+        except SystemExit as e:
+            # SystemExit 不是 Exception 子类：safe-delete 守卫触发时线程会静默消失，
+            # 任务永远挂 running、前端无限轮询。必须显式写 error 终态（finally 仍会
+            # 清子进程句柄和目录占用）。
+            _sys_msg = system_exit_message(e, "重启续跑")
+            with jobs_lock:
+                if jid not in jobs:
+                    return
+                job["status"] = "error"
+                job["errors"] = [_sys_msg]
                 job["finished_at"] = time.strftime("%Y-%m-%d %H:%M:%S")
                 job["last_update"] = time.time()
                 _save_job(jid, job)

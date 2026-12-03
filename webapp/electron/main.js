@@ -11,6 +11,7 @@ const { spawn } = require('child_process');
 const http = require('http');
 const path = require('path');
 const fs = require('fs');
+const { pidsToKill } = require('./cleanup.cjs');
 
 // ── 实例标识：区分「多个 Electron 同时跑」时谁是谁 ──
 // PROJECT=项目目录名；PID=主进程 id；SID=本次随机会话号。每条日志都带此 tag，跨多个桌面/浏览器实例也能一眼分清。
@@ -84,7 +85,7 @@ const WEBAPP_DIR = path.resolve(__dirname, '..');
 
 let win = null;
 let serverProc = null;
-let reusedServerPid = null; // 复用模式下被复用服务的 PID：Electron 没 spawn 它，但退出时也一并清理
+let reusedServerPid = null; // 复用模式下被复用服务的 PID：仅用于日志展示，退出时绝不清理（外部服务可能有正在跑的任务）
 let serverLogTail = []; // 服务启动日志尾部（出错时展示）
 
 function checkHealth(timeoutMs = 1500) {
@@ -168,11 +169,9 @@ function startServer() {
 }
 
 function killServer() {
-  // 退出时清理两类进程：① 自己 spawn 的 serverProc；② 复用模式下接管的外部服务 reusedServerPid
-  const pids = [];
-  if (serverProc && !serverProc.killed && serverProc.pid) pids.push(serverProc.pid);
-  if (reusedServerPid) pids.push(reusedServerPid);
-  const uniq = [...new Set(pids)];
+  // 只清理自己 spawn 的 serverProc。外部 8765（复用模式）不是我们启动的，
+  // 上面可能挂着浏览器端正在跑的任务 —— taskkill /T /F 会把任务子树一起杀掉。
+  const uniq = pidsToKill(serverProc, reusedServerPid);
   if (uniq.length === 0) return;
   uniq.forEach((pid) => {
     if (process.platform === 'win32') {
@@ -327,8 +326,8 @@ async function bootstrap() {
     }
     logChan('MAIN', '8765 健康检查通过，服务就绪');
   } else {
-    logChan('REUSE', '复用已有 8765 服务（不新建进程）');
-    // 记下被复用服务的 PID，退出时一并 taskkill，避免旧进程残留导致下次又复用旧代码
+    logChan('REUSE', '复用已有 8765 服务（不新建进程，退出时不清理它）');
+    // 只记 PID 用于排障日志；外部服务由它自己的启动者负责停止。
     reusedServerPid = await findListenerPid(PORT);
     logChan('REUSE', '被复用服务 PID =', reusedServerPid || '(未知)');
   }

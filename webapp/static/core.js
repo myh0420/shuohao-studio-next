@@ -11,6 +11,12 @@ let jobsTimer = null;     // 任务列表页轮询（只负责列表卡片，不
 let _detailTimer = null;
 let _detailJid = null;    // 当前打开详情弹窗的任务 id（用于实时刷新步骤）
 
+// 页面不可见时暂停所有轮询：后台标签页同时挂着列表/概览/详情/日志/向导/画廊
+// 5~6 路请求，人看不见却一直打后端。切回前台后下一轮自动恢复（最多 2~5s）。
+function pollingAllowed() {
+  return typeof document === 'undefined' || !document.hidden;
+}
+
 // ── 导航 ───────────────────────────────────────────
 document.querySelectorAll('.nav-item').forEach(el => {
   el.addEventListener('click', () => switchPage(el.dataset.page));
@@ -200,7 +206,7 @@ function previewScript() {
 // 改了 index.html 后，已打开的页面不必手动 Ctrl+F5：轮询里定期比对 app-build.json，
 // 版本不一致且页面空闲时自动静默重载一次并恢复当前页签。这只在「代码升级」时发生，
 // 与进度更新无关 —— 进度永远是增量 patch，不刷新页面。
-const APP_BUILD = '20261203-3';
+const APP_BUILD = '20261203-5';
 let _lastBuildCheck = 0;
 async function checkAppBuild() {
   if (Date.now() - _lastBuildCheck < 30000) return;   // 30s 节流，不给轮询加负担
@@ -248,7 +254,7 @@ async function refreshJobs() {
 // 不再依赖本定时器，避免概览页/向导打开时弹窗「开着不更新、重开才更新」。
 function startJobsPolling() {
   if (jobsTimer) return;
-  jobsTimer = setInterval(pollJobsPage, 2000);
+  jobsTimer = setInterval(() => { if (pollingAllowed()) pollJobsPage(); }, 2000);
 }
 function stopJobsPolling() {
   if (jobsTimer) { clearInterval(jobsTimer); jobsTimer = null; }

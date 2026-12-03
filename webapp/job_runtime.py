@@ -33,6 +33,16 @@ def bind_jobs(store, lock):
     jobs_lock = lock
 
 
+def system_exit_message(e, label="任务"):
+    """把 safe-delete 守卫抛出的 SystemExit 转成可展示的终态文案（纯函数，可直测）。
+
+    SystemExit 不是 Exception 的子类，worker 里只写 `except Exception` 会漏掉它，
+    线程静默消失、任务永远挂 running。三处 worker 统一用本函数生成错误文案，
+    文案口径一致，也便于断言「确实写进了 errors」而不只是源码里有分支。
+    """
+    return "%s被安全守卫中断（SystemExit）: %s" % (label, str(e)[:200])
+
+
 def _clear_active_procs(job_id):
     """任务收尾：清掉已退出子进程的句柄，避免重启后新旧两路进程混在同一集合。"""
     if not job_id:

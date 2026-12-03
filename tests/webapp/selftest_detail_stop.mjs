@@ -194,6 +194,22 @@ console.log('\n[5] 弹窗首帧确实带停止入口');
   sandbox.closeJobDetail();
 }
 
+console.log('\n[5b] 错误文本必须转义（存储型 XSS）');
+{
+  const overlay = { id: '', style: { cssText: '' }, innerHTML: '' };
+  sandbox.document.createElement = () => overlay;
+  reset();
+  const evil = '<img src=x onerror=alert(1)>';
+  fetchImpl = async () => ({ ok: true, json: async () =>
+    Object.assign(job('error'), { errors: [evil, '第二条<div>bad</div>'] }) });
+  await sandbox.showJobDetail('j1');
+  ok(!overlay.innerHTML.includes('<img src=x onerror'), 'stderr 里的 img 标签没有被原样注入');
+  ok(!overlay.innerHTML.includes('<div>bad</div>'), '第二条错误里的 div 也被转义');
+  ok(overlay.innerHTML.includes('&lt;img src=x onerror'), '错误文本以实体形式展示');
+  ok(overlay.innerHTML.includes('<br>'), '多条错误之间仍用 <br> 分隔（可读）');
+  sandbox.closeJobDetail();
+}
+
 console.log('\n[6] 构建号两处一致（不硬编码具体值）');
 {
   const core = fs.readFileSync(path.join(STATIC, 'core.js'), 'utf8');

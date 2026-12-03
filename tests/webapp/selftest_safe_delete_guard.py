@@ -143,6 +143,50 @@ def main():
         why = _f + ": " + _why
     check("run_job（worker）接住 SystemExit", ok, why)
 
+    # ── [3b] P0-3 补齐的三处 worker 也要接住 SystemExit ──────────────
+    # 这三处曾在 safe-delete 守卫触发时静默退出：任务永远 running、无 traceback。
+    print("\n[3b] 重启续跑 / 单项重出 / 视频补跑 worker 的 SystemExit 终态")
+    checks = [
+        (srv, "_restart_run", "重启续跑 worker"),
+        (read(WEBAPP / "handlers_jobs.py"), "_run_regen", "单项重出 worker"),
+        (read(WEBAPP / "handlers_jobs.py"), "_spawn_video_seg_job", "视频补跑 worker"),
+    ]
+    for _src, _marker, _label in checks:
+        _ok, _why = has_except_systemexit(_src, _marker)
+        check("%s 接住 SystemExit" % _label, _ok, _why)
+        # 不能只是空 except：分支里必须真的落 error 终态。
+        try:
+            _tree = ast.parse(_src)
+        except SyntaxError:
+            _tree = None
+        _found = False
+        if _tree is not None:
+            for _node in ast.walk(_tree):
+                if isinstance(_node, (ast.FunctionDef, ast.AsyncFunctionDef)) \
+                        and _marker in _node.name:
+                    for _h in ast.walk(_node):
+                        if not isinstance(_h, ast.ExceptHandler):
+                            continue
+                        _t = _h.type
+                        if not (isinstance(_t, ast.Name) and _t.id == "SystemExit"):
+                            continue
+                        _seg = ast.dump(ast.Module(body=_h.body, type_ignores=[]))
+                        if ("status" in _seg and "error" in _seg) or "error" in _seg:
+                            _found = True
+                    break
+        check("%s 的 SystemExit 分支写了 error 终态" % _label, _found)
+
+    # 公共文案函数：三处口径一致、截断生效、不修改入参
+    import job_runtime
+    check("job_runtime.system_exit_message 存在",
+          hasattr(job_runtime, "system_exit_message"))
+    if hasattr(job_runtime, "system_exit_message"):
+        _m = job_runtime.system_exit_message(SystemExit("需要确认"), "重启续跑")
+        check("SystemExit 文案含标签与原因",
+              "重启续跑" in _m and "需要确认" in _m and "SystemExit" in _m, _m)
+        _long = job_runtime.system_exit_message(SystemExit("x" * 500))
+        check("超长原因截断到 200 字符", len(_long) < 300, "长度 %d" % len(_long))
+
     # ── [4] 运行期模块不得再有裸 unlink ──────────────────────────────
     print("\n[4] webapp 运行期模块不再有裸 .unlink()")
     runtime_modules = ["server.py", "runlock.py", "board.py",
@@ -175,6 +219,21 @@ def main():
             bare = [ln for ln in bare if ln not in safe_fn_lines]
         check("%s 无裸 unlink（%d 处）" % (fnm, len(bare)),
               not bare, ("行 " + ",".join(map(str, bare))) if bare else "")
+
+    # ── [5] 生成脚本不得用旧快照覆盖 mixin 的手工修复 ─────────────────
+    print("\n[5] handler mixin 防旧脚本覆盖")
+    regen = ROOT / "scripts" / "_split_handler_mixin.py"
+    if regen.exists():
+        src = read(regen)
+        check("生成脚本有显式令牌门槛", "SHUOHAO_ALLOW_HANDLER_REGEN" in src)
+        check("令牌门槛在 main() 内", "def main():" in src and
+              src.index("SHUOHAO_ALLOW_HANDLER_REGEN") > src.index("def main():"))
+    else:
+        check("生成脚本已移除（一次性迁移完成）", True)
+    for fnm in ("handlers_jobs.py", "handlers_config.py"):
+        head = read(WEBAPP / fnm)[:600]
+        check("%s 头部注明禁止重跑生成脚本" % fnm,
+              "禁止重跑" in head and "_split_handler_mixin.py" in head)
 
     print("\n" + "=" * 62)
     if FAILS:

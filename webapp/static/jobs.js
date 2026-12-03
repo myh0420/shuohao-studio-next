@@ -870,6 +870,7 @@ function startDetailPolling() {
     const modal = document.getElementById('jobDetailModal');
     const jid = _detailJid;
     if (!modal || !jid) { stopDetailPolling(); return; }
+    if (!pollingAllowed()) return;   // 后台标签不拉详情，切回前台下一轮自动恢复
     try {
       const res = await fetch(API + '/api/job/' + jid);
       const job = await res.json();
@@ -918,7 +919,11 @@ function stopLogPolling() {
 // 弹窗是本页唯一浮层，计时器不能挂在页签轮询上（切页即停的老坑）。
 function scheduleLogPoll(delay) {
   stopLogPolling();
-  _logTimer = setTimeout(async () => { await pollJobLogOnce(); }, delay);
+  _logTimer = setTimeout(async () => {
+    // 后台标签不拉日志，但保留调度链（不重排就会永久停更）；弹窗关闭由 closeJobLog 清 timer
+    if (!pollingAllowed()) { scheduleLogPoll(delay); return; }
+    await pollJobLogOnce();
+  }, delay);
 }
 
 function closeJobLog() {
@@ -1088,7 +1093,7 @@ async function showJobDetail(jid) {
         ${usageBlock(job)}
         <div id="detailTreeBox">${jobTreeBlock(job)}</div>
         ${job.config ? jobConfigBlock(job.config) : ''}
-        ${job.errors && job.errors.length ? `<div style="margin-bottom:16px;padding:10px;background:rgba(255,118,117,.1);border-radius:6px;font-size:13px;color:var(--danger);"><b>错误（致命，任务已失败）：</b>${job.errors.join('<br>')}</div>` : ''}
+        ${job.errors && job.errors.length ? `<div style="margin-bottom:16px;padding:10px;background:rgba(255,118,117,.1);border-radius:6px;font-size:13px;color:var(--danger);"><b>错误（致命，任务已失败）：</b>${job.errors.map(esc).join('<br>')}</div>` : ''}
         ${job.warnings && job.warnings.length ? `<div style="margin-bottom:16px;padding:10px;background:rgba(255,196,0,.1);border-radius:6px;font-size:13px;color:var(--warn,#e6a700);"><b>告警（${job.warnings.length} 条，不影响任务完成）：</b><br>${job.warnings.map(esc).join('<br>')}</div>` : ''}
         <div style="font-size:13px;color:var(--text2);margin-bottom:8px;">步骤 (<span id="detailStepsCount">${job.steps?.length || 0}</span>) · <b style="color:var(--text1);">仅本任务本次执行</b>
           <div style="font-size:11px;margin-top:2px;">重启会清空并重写这里的步骤；下方节点圆点是同一 run 目录下所有任务合并后的完成度。</div>
