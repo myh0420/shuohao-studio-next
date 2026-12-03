@@ -2287,9 +2287,11 @@ class Handler(BaseHTTPRequestHandler):
         # 前端传来的是相对 output_rel（如 output/run-xxx），而 8765 进程 CWD 是
         # webapp/（start-webapp.bat 里 cd /d "%~dp0"），裸 Path().resolve() 会多拼
         # 一层 webapp → board.json 找不到 → 单集重跑在预检就 400、没建任务没调网关。
-        # 与全项目其它 handler 统一口径：相对路径按 PROJECT_ROOT 拼，绝对路径保持原样。
-        _out = Path(output_dir)
-        output_path = (_out if _out.is_absolute() else Path(PROJECT_ROOT) / _out).resolve()
+        # 统一走 resolve_output_dir：相对按 PROJECT_ROOT 拼，绝对也只准落在项目内。
+        output_path, _dir_err = resolve_output_dir(output_dir)
+        if _dir_err:
+            self._send_json({"error": _dir_err}, 400)
+            return
         board_file = output_path / "storyboard" / "board.json"
         staging_file = output_path / "staging" / "staging.json"
         if not board_file.exists():

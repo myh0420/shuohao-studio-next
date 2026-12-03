@@ -289,7 +289,11 @@ function _pollRegenDone(jid, btn) {
   let tries = 0;
   const t = setInterval(async () => {
     tries += 1;
+    // 触发按钮已不在 DOM（关弹窗 / 画廊重绘）→ 立刻停表。旧版只有 1800 次
+    // （30 分钟）兜底，关弹窗后仍每 2s 拉一次任务，最多残留 30 分钟。
+    if (!btn || !btn.isConnected) { clearInterval(t); return; }
     if (tries > 1800) { clearInterval(t); return; }   // 30 分钟兜底
+    if (!pollingAllowed()) return;   // 后台标签不拉；按钮回到前台仍可继续
     try {
       const d = await (await fetch(API + '/api/job/' + jid)).json();
       if (d && (d.status === 'done' || d.status === 'error' || d.status === 'cancelled')) {
@@ -508,7 +512,9 @@ async function regenMissingVideos(jid, btn) {
     if (d.submitted && typeof refreshJobs === 'function') refreshJobs();
     // 补跑后刷新已打开的视频画廊（若可见）
     const vg = document.getElementById('videoGallery');
-    if (vg && vg.style.display !== 'none') setTimeout(() => loadVideoGallery(jid), 1500);
+    if (vg && vg.style.display !== 'none') setTimeout(() => {
+      if (pollingAllowed()) loadVideoGallery(jid);
+    }, 1500);
   } catch (e) {
     if (msg) { msg.textContent = '补跑失败: ' + e.message; msg.style.color = 'var(--danger,#ff6b6b)'; }
     toast('补跑失败: ' + e.message, 'error');

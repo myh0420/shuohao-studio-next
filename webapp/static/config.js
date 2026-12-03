@@ -280,8 +280,8 @@ function renderRecentJobs(jobs, force = false) {
 function startDashboardPolling() {
   if (dashboardTimer) return;
   dashboardTimer = setInterval(() => {
-    // 只在概览页可见时轮询：离开后停掉，避免和任务列表页的 2s 轮询抢刷新
-    if (document.getElementById('page-dashboard')?.classList.contains('active')) loadDashboard(false);
+    // 只在概览页可见、且浏览器标签在前台时轮询：离开后停掉，避免和任务列表页的 2s 轮询抢刷新
+    if (pollingAllowed() && document.getElementById('page-dashboard')?.classList.contains('active')) loadDashboard(false);
   }, 5000);
 }
 function stopDashboardPolling() {

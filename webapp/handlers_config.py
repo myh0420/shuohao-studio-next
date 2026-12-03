@@ -1,5 +1,9 @@
-"""handlers_config.py — Handler 拆分 mixin, 由 scripts/_split_handler_mixin.py 生成。
-方法体逐 AST 节点等价于原 server.py::Handler, 零业务改动。
+"""handlers_config.py — Handler 拆分 mixin（生成于 2026-11-22，此后持续手工演进）。
+
+⚠ 禁止重跑 scripts/_split_handler_mixin.py：那是一次性迁移脚本，读的是
+webapp.bak-handler-split/ 的旧快照基线，重跑会把生成后的改动整包覆盖。
+要改直接编辑本文件；server.py 新增顶层函数时记得同步 from server import 列表。
+
 依赖: from server import (零副作用, P6 已处理)。
 """
 from server import (
@@ -34,6 +38,52 @@ from server import (
     urllib,
     visible_creds,
 )
+
+# 配置保存的边界：/api/config 收到的是前端回传的「整份 config」，不能做严格
+# 白名单（否则新增配置项永远存不进去）。这里只做两件防御：①剔除运行期私有键
+# （它们属于 job/流水线，不该污染 config.json）；②钳制已知数值键的上下限，
+# 避免手改请求注入超大并发把网关打爆。
+_RUNTIME_CFG_KEYS = frozenset({
+    "stage_plan", "regen_outline", "output_dir", "mode", "job_id", "parent_jid",
+    "steps", "status", "errors", "warnings", "result", "config", "episode",
+})
+_CFG_NUM_RANGES = {
+    "llm_concurrency": (1, 32),
+    "keyframe_concurrency": (1, 32),
+    "drift_qc_concurrency": (1, 32),
+    "tenview_concurrency": (1, 32),
+    "cast_persona_batch": (1, 64),
+    "llm_tries": (1, 10),
+    "llm_timeout": (1, 3600),
+    "llm_total_budget": (1, 86400),
+    "llm_long_timeout": (1, 7200),
+    "drift_qc_per_check_timeout": (1, 3600),
+    "default_episodes": (1, 200),
+    "default_episode_seconds": (1, 3600),
+    "default_duration": (1, 600),
+    "default_duration_seconds": (1, 600),
+    "qc_regen_rounds": (0, 20),
+    "qc_block_max_fails": (0, 1000),
+    "fallback_max_restarts": (1, 50),
+}
+
+
+def sanitize_config_update(incoming):
+    """过滤运行期私有键 + 钳制已知数值键；其余字段原样保留。"""
+    out = {}
+    for k, v in (incoming or {}).items():
+        if not isinstance(k, str) or k.startswith("_") or k in _RUNTIME_CFG_KEYS:
+            continue
+        rng = _CFG_NUM_RANGES.get(k)
+        if rng and not isinstance(v, bool):
+            try:
+                lo, hi = rng
+                v = max(lo, min(hi, int(v)))
+            except (TypeError, ValueError):
+                pass
+        out[k] = v
+    return out
+
 
 class Config_Mixin:
     """Config_Mixin handler 方法集(多继承到 server.Handler)"""
@@ -181,7 +231,7 @@ class Config_Mixin:
         path, qs, data, body, content_type, m = ctx.path, ctx.qs, ctx.data, ctx.body, ctx.content_type, ctx.m
         try:
             cfg = load_config()
-            cfg.update(data)
+            cfg.update(sanitize_config_update(data))
             save_config(cfg)
             # 代理可达性随保存一并回报：填了「不在运行的代理」立刻能看见，
             # 不用等下一次出图才以「模型超时」的形式暴露问题。

@@ -136,6 +136,37 @@ def _now():
     return time.time()
 
 
+# SQLite 故障日志：30 秒限流，避免磁盘满/库锁定时每条 SQL 都写一行把日志撑爆。
+# 只追加、不抛出——原有「DB 故障降级、不中断流水线」的语义保持不变。
+_DB_LOG_LAST = 0.0
+_DB_LOG_MIN_GAP = 30.0
+
+
+def _log_db_error(op, sql, exc, *, now=None, log_path=None):
+    """把 SQLite 异常落到 .jobs/jobdb-error.log；失败静默，绝不向上抛。
+
+    ``now`` / ``log_path`` 仅供自测注入，生产调用一律用默认值。
+    返回是否真的写了一条（限流期内返回 False）。
+    """
+    global _DB_LOG_LAST
+    t = time.monotonic() if now is None else now
+    if t - _DB_LOG_LAST < _DB_LOG_MIN_GAP:
+        return False
+    _DB_LOG_LAST = t
+    try:
+        if log_path is None:
+            d = os.path.join(os.path.dirname(os.path.abspath(__file__)), ".jobs")
+            os.makedirs(d, exist_ok=True)
+            log_path = os.path.join(d, "jobdb-error.log")
+        with open(log_path, "a", encoding="utf-8") as f:
+            f.write("%s [%s] %s: %s\n" % (
+                time.strftime("%Y-%m-%d %H:%M:%S"), op,
+                str(sql)[:160].replace("\n", " "), str(exc)[:240]))
+        return True
+    except Exception:
+        return False
+
+
 class JobDB:
     """轻量 SQLite 封装。失败静默（不中断流水线）。"""
 
@@ -181,6 +212,7 @@ class JobDB:
             self._conn = None
             self.ok = False
             self._last_error = str(e)[:200]
+            _log_db_error("init", _SCHEMA[:120], e)
 
     # ── 底层 ──────────────────────────────────────────────
     def _exec(self, sql, params=()):
@@ -193,6 +225,7 @@ class JobDB:
                 return True
             except Exception as e:
                 self._last_error = str(e)[:200]
+                _log_db_error("exec", sql, e)
                 try:
                     self._conn.rollback()
                 except Exception:
@@ -209,6 +242,7 @@ class JobDB:
                 return [dict(zip(cols, row)) for row in cur.fetchall()]
             except Exception as e:
                 self._last_error = str(e)[:200]
+                _log_db_error("query", sql, e)
                 return []
 
     def close(self):
@@ -379,6 +413,7 @@ class JobDB:
                 return True
             except Exception as e:
                 self._last_error = str(e)[:200]
+                _log_db_error("delete_job jid=%s" % jid, "DELETE FROM jobs", e)
                 try:
                     self._conn.rollback()
                 except Exception:
@@ -474,6 +509,8 @@ class JobDB:
                 return True
             except Exception as e:
                 self._last_error = str(e)[:200]
+                _log_db_error("upsert_task %s/%s" % (job_id, shot_key),
+                              "UPSERT tasks", e)
                 try:
                     self._conn.rollback()
                 except Exception:

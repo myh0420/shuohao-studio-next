@@ -514,6 +514,7 @@ function _wizWatch(jobId, stage) {
   const panel = document.getElementById('wizProgress');
   if (panel) panel.style.display = 'block';
   const tick = async () => {
+    if (!pollingAllowed()) return;   // 后台标签不拉阶段进度，切回前台下一轮自动恢复
     let job = null;
     try {
       const r = await fetch(API + '/api/job/' + jobId);
