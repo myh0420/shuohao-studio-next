@@ -170,7 +170,7 @@ class _PipelineCancelled(Exception):
 
 # ── 通用子进程取消层（2026-11-05）──────────────────────────────────────
 # 旧行为：DELETE /api/job 只置 job["_cancel"]=True 并 terminate job["_proc"]，
-# 而 job["_proc"] 只在 run_pipeline 内层 run() 里挂过。⑨视频 / ⑨关键帧 / ⑧报告等
+# 而 job["_proc"] 只在 run_pipeline 内层 run() 里挂过。⑨视频 / ⑧关键帧 / ⑧报告等
 # 模块级函数各自用 subprocess.run 起子进程，既不登记句柄、循环里也不查取消标记，
 # 于是「任务已取消」后视频仍一段接一段生成（每段还卡满 300s 超时），能继续烧几小时。
 # 现在所有耗时子进程统一走 run_checked：①启动前查取消 ②句柄登记到全局表

@@ -11,6 +11,39 @@ function _isStepJob(job) {
 }
 
 // ── 提交任务 ───────────────────────────────────────
+// P3-4.1：新建任务页的来源下拉。只列“已完成且至少有一类资产”的 run；
+// 值用 output 相对路径（后端会在 output/ 下解析并校验），不传绝对系统路径。
+async function loadReuseCandidates() {
+  const sel = document.getElementById('reuseFromRun');
+  if (!sel) return;
+  const keep = sel.value;
+  try {
+    const res = await fetch(API + '/api/jobs');
+    if (!res.ok) return;
+    const jobs = await res.json();
+    const rows = (Array.isArray(jobs) ? jobs : [])
+      .filter(j => j && j.status === 'done' && j.output && (j.cast_ready || j.art_ready))
+      .sort((a, b) => String(b.started_at || '').localeCompare(String(a.started_at || '')))
+      .slice(0, 30);
+    sel.textContent = '';
+    const none = new Option('不复用：按本轮大纲全部重新生成', '');
+    sel.add(none);
+    for (const j of rows) {
+      const badge = [j.cast_ready ? '角色' : '', j.art_ready ? '场景' : ''].filter(Boolean).join('/');
+      const title = j.novel_title || j.id;
+      sel.add(new Option(`${title} · ${j.output}（${badge}）`, j.output));
+    }
+    if (keep) sel.value = keep;
+    if (!rows.length) {
+      const empty = new Option('暂无可复用任务（先完成一轮带角色/场景的 run）', '');
+      empty.disabled = true;
+      sel.add(empty);
+    }
+  } catch (e) {
+    // 下拉失败不影响主流程：保持“不复用”即可，不弹错打断新建任务。
+  }
+}
+
 async function submitJob() {
   if (getMode() === 'step') return submitStepJob();
   // 切回全自动时清掉步进内存标记，避免后面打开的任务详情被误判成步进
@@ -1110,6 +1143,7 @@ async function showJobDetail(jid) {
         <div style="margin-top:16px;padding-top:16px;border-top:1px solid var(--border);">
           <div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap;margin-bottom:10px;">
             <button class="btn btn-warning btn-sm" onclick="retryFailedShots('${job.id}', this)">✂ 重试失败镜头</button>
+            ${job.output ? `<button class="btn btn-secondary btn-sm" onclick="openDocEditor('${esc(job.output)}', 'outline')">📝 编辑大纲</button><button class="btn btn-secondary btn-sm" onclick="openDocEditor('${esc(job.output)}', 'script')">📝 编辑剧本</button>` : ''}
             <span id="detailStgInline" style="display:contents;">${detailStgInlineHtml(job)}</span>
             <button class="btn btn-secondary btn-sm" onclick="loadKeyframeGallery('${job.id}', this)">🖼 关键帧画廊</button>
             <button class="btn btn-secondary btn-sm" onclick="loadVideoGallery('${job.id}', this)">🎞 视频画廊</button>
@@ -1179,16 +1213,36 @@ async function loadEpRegen(job) {
     const br = await fetch(API + outputHref(job.output, '/storyboard/board.json'));
     if (br.ok) board = await br.json();
   } catch (_) {}
-  const eps = (board && board.episodes && board.episodes.length) ? board.episodes : [];
+  let eps = (board && board.episodes && board.episodes.length) ? board.episodes : [];
+  const hasBoard = !!eps.length;
   if (!eps.length) {
-    box.innerHTML = '<div style="color:var(--text2);font-size:13px;">board.json 未提供 episode 列表，无法显示本集重跑按钮。</div>';
+    // 还没有 board（比如 ⑤ 失败/还没跑 ⑦）时，仍允许只重生剧本；下游按钮不出现。
+    try {
+      const sr = await fetch(API + outputHref(job.output, '/script/script.json'));
+      if (sr.ok) {
+        const script = await sr.json();
+        eps = (script && script.episodes) || [];
+      }
+    } catch (_) {}
+  }
+  if (!eps.length) {
+    box.innerHTML = '<div style="color:var(--text2);font-size:13px;">未提供 episode 列表（board/script 均不可读），无法显示单集按钮。</div>';
     return;
   }
-  box.innerHTML = '<div style="font-size:13px;color:var(--text2);margin-bottom:8px;">单集重跑视频（改完占位后重切 + 重出该集，不碰其他集）：</div>'
+  const caption = hasBoard
+    ? '单集重跑（⑦重切 + ⑧关键帧 + ⑨视频 + ⑪合集，不碰其他集）：'
+    : '当前还没有 board.json：只能先重生本集剧本（⑤）；完成后再按需重切。';
+  box.innerHTML = '<div style="font-size:13px;color:var(--text2);margin-bottom:8px;">' + caption + '</div>'
+    + (hasBoard ? '<label style="display:inline-flex;align-items:center;gap:6px;font-size:13px;color:var(--text2);margin-bottom:8px;cursor:pointer;">'
+    + '<input type="checkbox" id="epRegenFromScript"> 同时重写本集剧本（⑤，只改本集；不勾=只重切）</label>' : '')
     + '<div style="display:flex;flex-wrap:wrap;gap:6px;">'
     + eps.map(e => {
-        const ep = e.ep;
-        return `<button class="btn btn-secondary btn-sm" onclick="regenEp('${outRelClean(job.output)}', ${ep}, this, '${job.id}')" style="min-width:90px;">▶ 第${ep}集</button>`;
+        const ep = Number(e.ep);
+        const videoBtn = hasBoard
+          ? `<button class="btn btn-secondary btn-sm" onclick="regenEp('${outRelClean(job.output)}', ${ep}, this, '${job.id}', document.getElementById('epRegenFromScript')?.checked)" style="min-width:90px;">▶ 第${ep}集</button>`
+          : '';
+        return videoBtn
+          + `<button class="btn btn-secondary btn-sm" onclick="regenScriptEp('${outRelClean(job.output)}', ${ep}, this, '${job.id}')" style="min-width:90px;">✍ 第${ep}集剧本</button>`;
       }).join('')
     + '</div>';
 }

@@ -415,6 +415,8 @@ def generate_videos_for_board(board_file, frames_dir, script_file, cast_dir, cfg
         except Exception:
             _qc_state = {}
     _ff_used, _ff_skipped = 0, 0
+    _ff_skipped_segs = []  # 回退文生视频的段 ID：终态 warn 里点名，不再只留一个计数
+    _empty_prompt_segs = []  # prompt 为空、根本没提交生成的段：不能静默消失
 
     # only_segs 优先（精确到段，用于只补未生成 / 单段重出）；否则 only_eps 按集过滤。
     # 两者都不传时 allowed=None → 全量。
@@ -570,15 +572,23 @@ def generate_videos_for_board(board_file, frames_dir, script_file, cast_dir, cfg
                             if _scp.exists():
                                 _ref_args = ["--ref-image", str(_scp)]
                     elif _vff_mode in ("keyframe", "qc_passed"):
-                        _strict = _vff_mode == "qc_passed" or bool(_qc_state)
-                        _kfp = pick_first_frame(frames_dir, seg_id,
-                                                _qc_state if _strict else None,
-                                                require_pass=_strict)
+                        if _vff_mode == "qc_passed":
+                            # 严格模式：没有 QC 结果或该段帧未通过，就不给首帧。
+                            _kfp = pick_first_frame(frames_dir, seg_id, _qc_state,
+                                                    require_pass=True, allow_unknown=False)
+                        else:
+                            # keyframe 模式：有 QC 结果时跳过明确 fail/error 的帧，
+                            # 但“还没检过”的新帧要放行——单集重切后新段没跑 ⑩，
+                            # 不能因为不在旧 qc-results.json 里就退化成纯文生视频。
+                            _kfp = pick_first_frame(frames_dir, seg_id, _qc_state or None,
+                                                    require_pass=bool(_qc_state),
+                                                    allow_unknown=True)
                         if _kfp:
                             _ref_args = ["--ref-image", _kfp]
                             _ff_used += 1
                         else:
                             _ff_skipped += 1
+                            _ff_skipped_segs.append(str(seg_id))
                 # H3 的 h3Prompt 用 <Picture k> 对齐每段各 cut；按 cut 序号把该段
                 # 所有关键帧按序传入，让对齐指令有实际图片可指。仅在 ref_field
                 # 已配置（provider 真支持多图）时才传，否则上面已记「不可用」告警。
@@ -658,6 +668,12 @@ def generate_videos_for_board(board_file, frames_dir, script_file, cast_dir, cfg
                 # 同场景下一段作首帧。抽不出静默回落，不影响出片。
                 if _tail_frame_on and _vstat == "ok":
                     _extract_tail_frame(frames_dir, seg_id, out_video)
+            else:
+                # prompt 为空不是“已完成”：不提交生成、不占视频预算，但必须留痕。
+                _empty_prompt_segs.append(str(seg_id))
+                steps.append({"name": "⑨视频·空提示词", "status": "warn",
+                              "stderr": "%s 的提示词为空，已跳过（未提交视频生成）" % seg_id})
+                _notify()
         if _failed_segs:
             steps.append({
                 "name": "⑨视频·未完成段",
@@ -674,14 +690,46 @@ def generate_videos_for_board(board_file, frames_dir, script_file, cast_dir, cfg
                                 job_id=job_id, grade_one=_grade_one,
                                 tail_frame_on=_tail_frame_on)
         if _vff_mode != "off":
-            steps.append({"name": "⑨首帧模式", "status": "ok",
+            steps.append({"name": "⑨首帧模式",
+                          "status": "warn" if _ff_skipped_segs else "ok",
                           "stdout": (f"video_first_frame={_vff_mode}：{_ff_used} 段使用首帧参考图，"
-                                     f"{_ff_skipped} 段回退文生视频；⑩ 结论覆盖 {len(_qc_state)} 帧")})
+                                     f"{_ff_skipped} 段回退文生视频；⑩ 结论覆盖 {len(_qc_state)} 帧"),
+                          **({"stderr": "以下段无可用首帧，已回退文生视频：" + "、".join(_ff_skipped_segs[:30])}
+                             if _ff_skipped_segs else {})})
             _notify()
         if _tail_frame_on:
             steps.append({"name": "⑨尾帧续接", "status": "ok",
                           "stdout": (f"video_tail_frame=on：{_tail_used} 段以同场景上段尾帧作首帧"
                                      f"（比场景图/关键帧连贯）；其余段回落 {_vff_mode or '纯文'}")})
+            _notify()
+
+        # 交付完整度：状态仍可以是 done，但详情必须明确写“缺 N 段”，不能只靠日志。
+        _expected_ids = [str(_s.get("segment")) for _s in manifest
+                         if _s.get("segment") and (allowed is None or _s.get("segment") in allowed)]
+        _produced_set = set()
+        for _sid in _expected_ids:
+            _vp = frames_dir / f"{_sid}.mp4"
+            try:
+                if _vp.exists() and _vp.stat().st_size > 0:
+                    _produced_set.add(_sid)
+            except Exception:
+                pass
+        _missing_ids = [_sid for _sid in _expected_ids if _sid not in _produced_set]
+        if _expected_ids:
+            _stderr_parts = []
+            if _missing_ids:
+                _stderr_parts.append("缺 %d 段：%s" % (len(_missing_ids), "、".join(_missing_ids[:30])))
+            if _empty_prompt_segs:
+                _stderr_parts.append("空提示词 %d 段：%s"
+                                     % (len(_empty_prompt_segs), "、".join(_empty_prompt_segs[:30])))
+            steps.append({
+                "name": "⑨视频·交付完整性",
+                "status": "warn" if (_missing_ids or _empty_prompt_segs) else "ok",
+                "stdout": ("预期 %d 段，已产出 %d 段，缺 %d 段；空提示词 %d 段"
+                           % (len(_expected_ids), len(_produced_set), len(_missing_ids),
+                              len(_empty_prompt_segs))),
+                **({"stderr": "；".join(_stderr_parts)} if _stderr_parts else {}),
+            })
             _notify()
     except _PipelineCancelled:
         steps.append({"name": "⑨视频生成", "status": "cancelled", "stderr": "任务已取消"})

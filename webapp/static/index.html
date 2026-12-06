@@ -115,6 +115,17 @@
         </div>
 
         <div class="card">
+          <div class="card-title">♻️ 复用已有资产（可选）</div>
+          <div class="form-group">
+            <label class="form-label">从上一轮任务复制角色/场景/道具</label>
+            <select class="form-select" id="reuseFromRun">
+              <option value="">不复用：按本轮大纲全部重新生成</option>
+            </select>
+            <div class="form-hint">只复制 cast/、art/、scene-props/ 到新 run，新 run 拥有独立副本；②角色、④美术默认跳过，①大纲/⑤剧本/⑦分镜/⑨视频仍按本轮内容生成。建议同一部小说/同一套角色续作使用；新增大纲角色不会自动并入，需在向导里显式跑「资产」阶段。要重做资产，删除 run 根目录的 cast.lock.json / art.lock.json。</div>
+          </div>
+        </div>
+
+        <div class="card">
           <div class="card-title">⚙️ 制作参数</div>
           <div class="form-row">
             <div class="form-group">
@@ -482,6 +493,11 @@
             <input type="number" class="form-input" id="cfgTenviewConcurrency" value="3" min="1" max="8" step="1">
             <div class="form-hint">仅「生成方式 = 代码拼接」生效：分格（表情/左区/微距等）并行出图数，坏一格只重出一格。默认 3，上限 8；「直接生成」整卡串行不受此项影响。</div>
           </div>
+          <div class="form-group">
+            <label class="form-label">同时运行的主任务数</label>
+            <input type="number" class="form-input" id="cfgMaxConcurrentJobs" value="1" min="0" max="8" step="1">
+            <div class="form-hint">默认 1：一次只跑一个 run，避免两个任务抢网关与 CPU。设 0 关闭闸门、允许并行；分步/续跑任务同样受此限制。</div>
+          </div>
           <div class="form-hint" style="margin-top:4px">⚠ 并发越高越省墙钟时间，但会同时占用更多上游 API 配额；若网关/模型限流，出现 503/queue full 可适当调低。改动仅影响之后新提交的任务，正在跑的不变。</div>
           <button class="btn btn-primary" onclick="saveConfig()">💾 保存配置</button>
         </div>
@@ -553,6 +569,7 @@
 
 <script src="/static/core.js"></script>
 <script src="/static/jobs.js"></script>
+<script src="/static/editor.js"></script>
 <script src="/static/wizard.js"></script>
 <script src="/static/models.js"></script>
 <script src="/static/gallery.js"></script>

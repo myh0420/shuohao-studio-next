@@ -65,6 +65,7 @@ _CFG_NUM_RANGES = {
     "qc_regen_rounds": (0, 20),
     "qc_block_max_fails": (0, 1000),
     "fallback_max_restarts": (1, 50),
+    "max_concurrent_jobs": (0, 8),
 }
 
 

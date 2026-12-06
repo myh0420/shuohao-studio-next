@@ -443,12 +443,15 @@ def _generate_outline_agnes(novel_text, cfg, outline_file, spec=None):
     return False, last_err[:200]
 
 
-def _generate_script_agnes(outline_file, script_file, cfg, spec, should_stop=None):
+def _generate_script_agnes(outline_file, script_file, cfg, spec, should_stop=None, only_eps=None):
     """用 LLM（模型配置里的「对话模型」）从 outline.json 生成完整剧本（填充 scenes/beats）。
 
     逐集生成（每集一次调用）。之前是一次性让模型吐全部集的 JSON，
     集数一多必然撞 max_tokens 被截断（实测 10 集时输出停在 `"ep`），整份剧本作废。
     现在按集循环：单集失败重试 3 次，仍失败只把那一集换成骨架，其余集照常产出。
+
+    only_eps：只重生指定集（P3-4.3 单集 ⑤）。其它集从现有 script.json 原样保留，
+    不会被重新调用、也不会被改写。
     """
     if not spec:
         return False, "未配置可用的对话模型（LLM）"
@@ -536,6 +539,20 @@ def _generate_script_agnes(outline_file, script_file, cfg, spec, should_stop=Non
             continue
     if not ep_numbers:
         ep_numbers = sorted(out_eps) or [1]
+    _only = None
+    if only_eps is not None:
+        try:
+            _only = {int(x) for x in only_eps}
+        except (TypeError, ValueError):
+            return False, "only_eps 必须是整数集号列表"
+        _missing = sorted(_only - set(ep_numbers))
+        if _missing:
+            return False, "第 %s 集不在当前剧本里" % "、".join(map(str, _missing))
+        if not _only:
+            return False, "only_eps 不能为空"
+        _target_numbers = [e for e in ep_numbers if e in _only]
+    else:
+        _target_numbers = list(ep_numbers)
     total = len(ep_numbers)
 
     def _build_prompt(ep_no, eo):
@@ -958,8 +975,9 @@ def _generate_script_agnes(outline_file, script_file, cfg, spec, should_stop=Non
             _log(f"[script-gen] 第 {ep_no} 集结构体检始终不合格，保留最后一版可解析剧本（不用骨架顶替）")
         return ep_obj, last_err
 
-    _log(f"[script-gen] 并发路数={_conc}，共 {total} 集")
-    _res = parallel_map(ep_numbers, _gen_one, _conc, should_stop=should_stop)
+    _log(f"[script-gen] 并发路数={_conc}，共 {total} 集"
+         + (f"，本次只重生第 {'、'.join(map(str, _target_numbers))} 集" if _only else ""))
+    _res = parallel_map(_target_numbers, _gen_one, _conc, should_stop=should_stop)
     # 用户点「停止」：批间已停止提交新集，这里统一抛取消。已发出的 HTTP 请求
     # 无法中断，最多多跑当前这一批，不会像旧版那样继续把剩余集全部生成完。
     if should_stop and should_stop():
@@ -970,7 +988,7 @@ def _generate_script_agnes(outline_file, script_file, cfg, spec, should_stop=Non
     last_err = ""
     fail_reasons = []          # 每集失败的真实原因（原来只有一句「生成失败」，查不到为什么）
     _results = {}
-    for ep_no, r in zip(ep_numbers, _res):
+    for ep_no, r in zip(_target_numbers, _res):
         if r is None:
             ep_obj, err = None, "并发调度异常（worker 抛错或取消未提交）"
         else:
@@ -987,7 +1005,7 @@ def _generate_script_agnes(outline_file, script_file, cfg, spec, should_stop=Non
     #      候选池里 out_max<16384 的可用模型整批筛掉（P14/P6 预筛）。
     #   ③ 追加「只输出 JSON」的硬约束：模型有时先写一段说明再写 JSON，
     #      或只输出 reasoning 文本 → 前面都判「JSON 不可用」。
-    _still_bad = [e for e in ep_numbers if not (_results.get(e) or (None, ""))[0]]
+    _still_bad = [e for e in _target_numbers if not (_results.get(e) or (None, ""))[0]]
     if _still_bad:
         _log(f"[script-gen] 抢救轮：{len(_still_bad)} 集主轮失败，放宽节拍下限 + 加大输出预算再试")
         _rescue_note = ("【输出要求】只输出一个 JSON 对象，不要任何解释、前言、注释或 Markdown 围栏。"
@@ -1002,7 +1020,19 @@ def _generate_script_agnes(outline_file, script_file, cfg, spec, should_stop=Non
                 _results[ep_no] = (r[0], r[1])
                 _log(f"[script-gen] 第 {ep_no}/{total} 集 ✓（抢救轮成功，{len(r[0]['scenes'])} 场）")
 
+    _old_eps = {}
+    for _e in skel_eps:
+        try:
+            _old_eps[int(_e.get("ep"))] = _e
+        except (TypeError, ValueError):
+            continue
     for ep_no in ep_numbers:
+        if ep_no not in _target_numbers:
+            # 单集重生：非目标集原样搬回，绝不因为本次生成而丢内容。
+            old_ep = _old_eps.get(ep_no)
+            episodes_out.append(old_ep if old_ep is not None else _fallback_episode(
+                out_eps.get(ep_no) or {}, ep_no))
+            continue
         ep_obj, err = _results.get(ep_no) or (None, "")
         if ep_obj:
             episodes_out.append(ep_obj)
@@ -1027,8 +1057,8 @@ def _generate_script_agnes(outline_file, script_file, cfg, spec, should_stop=Non
     sf.parent.mkdir(parents=True, exist_ok=True)
     sf.write_text(json.dumps(script, ensure_ascii=False, indent=2), encoding="utf-8")
 
-    if failed and len(failed) == total:
-        return False, f"全部 {total} 集 LLM 生成失败：{last_err}"
+    if failed and len(failed) == len(_target_numbers):
+        return False, f"本次 {len(_target_numbers)} 集 LLM 生成全部失败：{last_err}"
     if failed:
         # 带上每集的真实失败原因：原来只说「生成失败，已用骨架顶替」，
         # 事后完全查不到是超时、截断还是 JSON 不可用。

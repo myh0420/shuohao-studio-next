@@ -340,6 +340,7 @@ async function loadConfig() {
     fillNum('cfgKeyframeConcurrency', 'keyframe_concurrency', 4, 1, 8);
     fillNum('cfgDriftConcurrency', 'drift_qc_concurrency', 3, 1, 8);
     fillNum('cfgTenviewConcurrency', 'tenview_concurrency', 3, 1, 8);
+    fillNum('cfgMaxConcurrentJobs', 'max_concurrent_jobs', 1, 0, 8);
     // 镜头配方开关回填：以后端 config 为准（后端缺省 1=开），找不到下拉时静默跳过。
     const raSel = document.getElementById('cfgRecipeAssign');
     if (raSel) raSel.value = (Number(cfg.recipe_assign ?? 1) === 0) ? '0' : '1';
@@ -373,6 +374,7 @@ async function saveConfig() {
     ['keyframe_concurrency', numOf('cfgKeyframeConcurrency', 4, 1, 8)],
     ['drift_qc_concurrency', numOf('cfgDriftConcurrency', 3, 1, 8)],
     ['tenview_concurrency', numOf('cfgTenviewConcurrency', 3, 1, 8)],
+    ['max_concurrent_jobs', numOf('cfgMaxConcurrentJobs', 1, 0, 8)],
   ];
   for (const [k, v] of concPairs) if (v !== null) cfg[k] = v;
   if (raVal !== null) cfg.recipe_assign = raVal;

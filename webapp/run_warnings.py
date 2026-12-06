@@ -125,6 +125,41 @@ def build_payload(steps, extra=None):
     }
 
 
+def append_warning(output_dir, name, detail, status="warn"):
+    """把一条非流水线告警并入 sidecar，供报告顶部立即显示。
+
+    场景：用户在任务详情里手动保存了 script.json / outline.json。保存接口只写回
+    文件并打过期标记，不自动重跑；但报告页的告警面板必须马上能看到「下游可能过期」。
+    同名告警按最新一次覆盖，避免反复保存堆成几十条。
+    """
+    try:
+        d = Path(output_dir)
+        if not d.is_dir():
+            return None
+        f = d / SIDECAR_NAME
+        old = {}
+        try:
+            old = json.loads(f.read_text(encoding="utf-8"))
+        except Exception:
+            old = {}
+        warnings = [w for w in (old.get("warnings") or []) if isinstance(w, dict)]
+        warnings = [w for w in warnings if str(w.get("name") or "") != str(name)]
+        warnings.insert(0, {"name": str(name), "status": str(status or "warn"),
+                            "detail": str(detail or "")[:_DETAIL_MAX]})
+        payload = {
+            "generated_at": time.strftime("%Y-%m-%d %H:%M:%S"),
+            "count": len(warnings),
+            "warnings": warnings,
+        }
+        tmp = d / (SIDECAR_NAME + ".edit.tmp")
+        tmp.write_text(json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8")
+        os.replace(str(tmp), str(f))
+        _LAST_WRITTEN[str(f)] = warnings
+        return f
+    except Exception:
+        return None
+
+
 def write_run_warnings(output_dir, steps, extra=None, force=False):
     """把告警写到 <run>/run-warnings.json（原子替换）。
 

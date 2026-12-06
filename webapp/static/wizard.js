@@ -85,7 +85,7 @@ const STEP_NODES = [
   { key: 'script',         label: '⑤ 剧本',   match: s => /^⑤/.test(s.name) },
   { key: 'storyboard_pre', label: '⑥ 站位',   match: s => /^⑥站位/.test(s.name) },
   { key: 'storyboard',     label: '⑦ 分镜',   match: s => /^⑦/.test(s.name) },
-  { key: 'keyframes',      label: '⑨ 关键帧', match: s => /^(⑧关键帧|⑨关键帧)/.test(s.name) },
+  { key: 'keyframes',      label: '⑧ 关键帧', match: s => /^(⑧关键帧|⑨关键帧)/.test(s.name) },
   { key: 'qc',             label: '⑩ 漂移',   match: s => /^⑩/.test(s.name) },
   { key: 'videos',         label: '⑨ 视频',   match: s => /^⑨视频/.test(s.name) },
   { key: 'concat',         label: '⑪ 合集',   match: s => /^⑪/.test(s.name) },
@@ -749,7 +749,9 @@ function openLightbox(url) {
   document.body.appendChild(ov);
 }
 
-async function regenEp(output, episode, btn, parentJid) {
+async function regenEp(output, episode, btn, parentJid, fromScript) {
+  if (fromScript && !confirm('将重生第 ' + episode + ' 集剧本（只改本集，旧稿会备份），再重切/重出该集视频。\n' +
+                             '会调用对话模型与视频模型，确认继续？')) return;
   btn.disabled = true;
   const orig = btn.textContent;
   try {
@@ -757,6 +759,7 @@ async function regenEp(output, episode, btn, parentJid) {
       method: 'POST',
       headers: {'Content-Type': 'application/json'},
       body: JSON.stringify({output_dir: output, episode: episode, parent_jid: parentJid || '',
+                            from_script: !!fromScript,
                             video_grade: document.getElementById('videoGrade')?.checked ?? true,
                             episode_grade: document.getElementById('episodeGrade')?.checked ?? true})
     });
@@ -766,7 +769,7 @@ async function regenEp(output, episode, btn, parentJid) {
     // 后台任务已提交：按钮复位，进度去任务列表看（轮询会把它挂到父任务下并实时刷步骤）
     btn.disabled = false;
     btn.textContent = orig;
-    toast('第' + episode + '集已提交后台重跑（任务 ' + (d.id || '') + '），进度见任务列表', 'ok');
+    toast('第' + episode + '集已提交后台重跑' + (fromScript ? '（含剧本重生）' : '') + '（任务 ' + (d.id || '') + '），进度见任务列表', 'ok');
     if (typeof refreshJobs === 'function') refreshJobs();
   } catch (e) {
     toast('重跑失败: ' + e.message, 'error');
@@ -776,6 +779,32 @@ async function regenEp(output, episode, btn, parentJid) {
 }
 
 document.addEventListener('keydown', (e) => { if (e.key === 'Escape') closeJobDetail(); });
+
+async function regenScriptEp(output, episode, btn, parentJid) {
+  if (!confirm('只重生第 ' + episode + ' 集剧本（不重切、不出视频）。\n' +
+               '旧稿会备份；生成失败整份回滚，不会用骨架覆盖。确认继续？')) return;
+  btn.disabled = true;
+  const orig = btn.textContent;
+  try {
+    const res = await fetch(API + '/api/regen-episode', {
+      method: 'POST',
+      headers: {'Content-Type': 'application/json'},
+      body: JSON.stringify({output_dir: output, episode: episode, parent_jid: parentJid || '',
+                            script_only: true})
+    });
+    const d = await res.json();
+    if (!res.ok) throw new Error(d.error || '请求失败');
+    if (d.error) throw new Error(d.error);
+    btn.disabled = false;
+    btn.textContent = orig;
+    toast('第' + episode + '集剧本已提交后台重生（任务 ' + (d.id || '') + '），进度见任务列表', 'ok');
+    if (typeof refreshJobs === 'function') refreshJobs();
+  } catch (e) {
+    toast('剧本重生失败: ' + e.message, 'error');
+    btn.disabled = false;
+    btn.textContent = orig;
+  }
+}
 
 async function deleteJob(jid) {
   // 卡片上的 🗑 与「删除选中」走同一套级联语义：删主任务会连带删掉它的分步/续跑子任务。

@@ -187,11 +187,13 @@ def merge_results(base_path, recheck_path):
     return rows
 
 
-def pick_first_frame(frames_dir, seg_id, qc_state=None, require_pass=True):
+def pick_first_frame(frames_dir, seg_id, qc_state=None, require_pass=True, allow_unknown=False):
     """⑨ 视频首帧：找该段的第一张关键帧。
 
     require_pass=True 且给了 qc_state 时，只接受 ⑩ 结论为 pass/warn/undetermined 的帧；
     undetermined = 两图都无可比对锚点、不判漂移，与 pass/warn 一样不阻断 ⑨；
+    allow_unknown=True 时，qc_state 里没有记录的帧按“未检”放行（单集重切/新帧还没跑 ⑩
+    的常见情况）；显式 fail/error 仍跳过。
     整段都不合格就返回 None（调用方回退文生视频，不拿漂移帧去生成视频）。
     """
     info = frame_to_cut(f"{seg_id}-c1.png")
@@ -207,7 +209,11 @@ def pick_first_frame(frames_dir, seg_id, qc_state=None, require_pass=True):
         if not require_pass:
             return str(p)
         state = (qc_state or {}).get(p.name)
-        if state and state.get("level") in ("pass", "warn", "undetermined"):
+        if state:
+            if state.get("level") in ("pass", "warn", "undetermined"):
+                return str(p)
+            continue
+        if allow_unknown:
             return str(p)
     return None
 

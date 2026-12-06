@@ -15,7 +15,9 @@ from creds import (
     load_models, resolve_profile_keys, get_fallback_chain, _proxy_alive,
 )
 from text_utils import _extract_llm_content
-from job_runtime import _current_run_dir
+from job_runtime import (
+    _current_job_id, _current_run_dir, _set_current_job, _set_current_run_dir,
+)
 
 # ── usage 记账（P0-3）───────────────────────────────
     # 与 provider_gen 共用 usage_ledger；run 目录从线程本地上下文取（不写进程级 env，
@@ -584,7 +586,19 @@ def parallel_map(items, worker, concurrency=1, should_stop=None):
             except Exception as e:
                 sys.stderr.write("[llm-parallel] 任务异常: %s\n" % str(e)[:200])
         return out
-    with ThreadPoolExecutor(max_workers=min(concurrency, n)) as ex:
+    # 线程池 worker 不会自动继承主线程的 thread-local：run_dir 空了 usage 不记账，
+    # job_id 空了 run.log 写不进去。提交前快照，initializer 在每条 worker 线程启动时恢复。
+    _ctx_run_dir = _current_run_dir()
+    _ctx_job_id = _current_job_id()
+
+    def _inherit_context():
+        if _ctx_run_dir:
+            _set_current_run_dir(_ctx_run_dir)
+        if _ctx_job_id:
+            _set_current_job(_ctx_job_id)
+
+    with ThreadPoolExecutor(max_workers=min(concurrency, n),
+                            initializer=_inherit_context) as ex:
         it = iter(enumerate(items))
         pending = {}
 

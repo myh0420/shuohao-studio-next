@@ -1133,6 +1133,25 @@ def _build_h3_zh(seg, line_beats, names=None):
     return f"{head}\n\n整体视听描述：\n{desc}\n\n整体音景：{sound}\n\n非叙事配乐：{music}"
 
 
+def _failed_eps_from_problems(problems, valid_eps):
+    """从 validate 文本里点名失败集：E01 / E01-01#1 / 第 1 集 都认。
+
+    解析不出来（如 validate 调用异常、全局门）时返回空集，调用方按全量重切兜底。
+    """
+    out = set()
+    valid = {int(x) for x in (valid_eps or []) if str(x).isdigit()}
+    for p in problems or []:
+        s = str(p)
+        for m in re.finditer(r'(?<![A-Za-z])E(\d{1,3})(?=[^0-9]|$)|第\s*(\d{1,3})\s*集', s):
+            try:
+                n = int(m.group(1) or m.group(2))
+            except (TypeError, ValueError):
+                continue
+            if not valid or n in valid:
+                out.add(n)
+    return out
+
+
 def _generate_storyboard_agnes(script_file, outline_file, cast_file, art_file, board_file,
                                cfg, llm_spec, steps, _notify, seg_duration=10, only_ep=None,
                                bible=None):
@@ -1296,30 +1315,50 @@ def _generate_storyboard_agnes(script_file, outline_file, cast_file, art_file, b
         return
 
     _conc = llm_concurrency(cfg)
+    _all_ep_nos = []
+    for _ep in board.get("episodes") or []:
+        try:
+            _all_ep_nos.append(int(_ep.get("ep")))
+        except (TypeError, ValueError):
+            continue
+    retry_eps = None
     for attempt in range(3):
-        all_segments = {}
         # 各集切镜互不依赖（单集 prompt 只吃该集剧本场景 + 静态角色/美术字典），
         # 按 llm_concurrency 并发；结果按集号回填，与旧串行版本顺序一致。
-        # 外层这 3 轮 validate 重试保持不变：不过校验时整批重切。
+        # 第 2/3 轮只重切 validate 点名的失败集；解析不出集号才退回全量重切。
+        if attempt == 0:
+            retry_eps = None
+        else:
+            retry_eps = _failed_eps_from_problems(last_problems or [], _all_ep_nos)
+            if not retry_eps:
+                steps.append({"name": "⑦分镜(切镜)", "status": "warn",
+                              "stderr": "上一轮校验失败但无法定位失败集，退回全量重切"})
+                _notify()
+                retry_eps = None
+            else:
+                steps.append({"name": "⑦分镜(切镜)", "status": "running",
+                              "stdout": "只重切失败集：" + ", ".join(f"E{x:02d}" for x in sorted(retry_eps))})
+                _notify()
+        all_segments = {}
         todo = []
         for ep in board.get("episodes") or []:
             epno = ep.get("ep")
+            all_segments[epno] = ep.get("segments") or []
             sbep = sb.get(epno)
-            if not sbep:
-                all_segments[epno] = ep.get("segments") or []
-            else:
+            if sbep and (retry_eps is None or epno in retry_eps):
                 todo.append((epno, sbep))
         results = parallel_map(todo, lambda pair: _cut_episode(pair[0], pair[1]), _conc)
         cut_errs = []
         for (epno, _sbep), r in zip(todo, results):
             if r is None:
-                all_segments[epno] = None
+                if retry_eps is None:
+                    all_segments[epno] = None
                 cut_errs.append(f"E{epno:02d} 并发调度异常")
             else:
                 all_segments[epno] = r[0]
                 if r[1]:
                     cut_errs.append(str(r[1])[:160])
-        # 汇总告警只由主线程写 steps / 调 _notify
+        # 汇总告警只由主线程写 steps / 调 _notify（保留非目标集上一轮 segments）
         if cut_errs:
             steps.append({"name": "⑦分镜(切镜)", "status": "warn",
                           "stderr": "；".join(cut_errs[:4])})
@@ -1362,7 +1401,7 @@ def _generate_keyframes(board_file, cast_dir, scene_props_dir, frames_dir, cfg, 
     """
     kf = SKILLS_DIR / "character-refs" / "scripts" / "agnes_keyframes.py"
     if not kf.exists():
-        steps.append({"name": "⑨关键帧", "status": "skip", "stderr": "agnes_keyframes.py 不存在"})
+        steps.append({"name": "⑧关键帧", "status": "skip", "stderr": "agnes_keyframes.py 不存在"})
         _notify()
         return
     frames_dir = Path(frames_dir)
@@ -1374,7 +1413,7 @@ def _generate_keyframes(board_file, cast_dir, scene_props_dir, frames_dir, cfg, 
     for ep in eps:
         if not ep:
             continue
-        _check_cancelled(job_id or _current_job_id(), f"⑨关键帧-E{ep}")
+        _check_cancelled(job_id or _current_job_id(), f"⑧关键帧-E{ep}")
         outdir = frames_dir / f"E{int(ep):02d}"
         args = [sys.executable, str(kf),
                 "--storyboard", str(board_file),
@@ -1422,17 +1461,17 @@ def _generate_keyframes(board_file, cast_dir, scene_props_dir, frames_dir, cfg, 
         try:
             r = run_checked(job_id, args, timeout=1800,
                             cwd=str(PROJECT_ROOT), env=env)
-            steps.append({"name": f"⑨关键帧-E{int(ep):02d}",
+            steps.append({"name": f"⑧关键帧-E{int(ep):02d}",
                           "status": "ok" if r.returncode == 0 else "warn",
                           "stdout": (r.stdout or "")[-600:], "stderr": (r.stderr or "")[-600:]})
         except subprocess.TimeoutExpired:
-            steps.append({"name": f"⑨关键帧-E{int(ep):02d}", "status": "timeout", "stderr": "超过 1800s 未结束"})
+            steps.append({"name": f"⑧关键帧-E{int(ep):02d}", "status": "timeout", "stderr": "超过 1800s 未结束"})
         except _PipelineCancelled:
-            steps.append({"name": f"⑨关键帧-E{int(ep):02d}", "status": "cancelled", "stderr": "任务已取消"})
+            steps.append({"name": f"⑧关键帧-E{int(ep):02d}", "status": "cancelled", "stderr": "任务已取消"})
             _notify()
             raise
         except Exception as e:
-            steps.append({"name": f"⑨关键帧-E{int(ep):02d}", "status": "error", "stderr": str(e)[:300]})
+            steps.append({"name": f"⑧关键帧-E{int(ep):02d}", "status": "error", "stderr": str(e)[:300]})
         _notify()
 
         # ── 异步收口：等本集被 202 的帧落盘，再补一遍缩略图/manifest ──────────
@@ -1448,11 +1487,11 @@ def _generate_keyframes(board_file, cast_dir, scene_props_dir, frames_dir, cfg, 
                         # 补登记用强制同步：收口已结束，若再撞 202 就没人等第二轮回调了。
                         r2 = run_checked(job_id, args + ["--async-mode", "sync"],
                                          timeout=900, cwd=str(PROJECT_ROOT), env=env)
-                        steps.append({"name": f"⑨关键帧-E{int(ep):02d}·补登记",
+                        steps.append({"name": f"⑧关键帧-E{int(ep):02d}·补登记",
                                       "status": "ok" if r2.returncode == 0 else "warn",
                                       "stdout": (r2.stdout or "")[-600:]})
                     except Exception as e:
-                        steps.append({"name": f"⑨关键帧-E{int(ep):02d}·补登记",
+                        steps.append({"name": f"⑧关键帧-E{int(ep):02d}·补登记",
                                       "status": "warn", "stderr": str(e)[:200]})
                     _notify()
 

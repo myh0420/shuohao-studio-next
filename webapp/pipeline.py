@@ -23,6 +23,7 @@ if str(SCRIPTS_DIR) not in sys.path:
     sys.path.insert(0, str(SCRIPTS_DIR))
 
 import copy
+import json
 import os
 import time
 from pathlib import Path
@@ -39,6 +40,56 @@ from job_runtime import (
 )
 # 告警 sidecar：报告页顶部的「执行告警」面板读它（run_warnings 零依赖，不拖重依赖）
 from run_warnings import write_run_warnings
+from artifact_checks import append_run_checks
+
+
+def _usage_totals(path):
+    """读 .usage.jsonl 的累计值；坏行/半行直接跳过，绝不影响主流程。"""
+    total = {"calls": 0, "prompt_tokens": 0, "completion_tokens": 0, "total_tokens": 0}
+    try:
+        with open(path, "r", encoding="utf-8") as f:
+            for line in f:
+                try:
+                    d = json.loads(line)
+                except Exception:
+                    continue
+                if not isinstance(d, dict):
+                    continue
+                total["calls"] += int(d.get("calls") or 0)
+                total["prompt_tokens"] += int(d.get("prompt_tokens") or 0)
+                total["completion_tokens"] += int(d.get("completion_tokens") or 0)
+                total["total_tokens"] += int(d.get("total_tokens") or 0)
+    except Exception:
+        pass
+    return total
+
+
+def _record_step_usage(ctx, step, before):
+    """把一步前后的 usage 差写进 ctx.usage_by_step，并刷新 run.json。
+
+    只做增量：某步没有 LLM/图片/视频调用时不会新增键。异步视频回调可能在
+    下一步才落账，会记到下一步，这是边界采样的已知误差。
+    """
+    try:
+        path = Path(getattr(ctx, "output_path")) / ".usage.jsonl"
+        after = _usage_totals(path)
+        delta = {k: after.get(k, 0) - before.get(k, 0) for k in after}
+        if not any(delta.values()):
+            return
+        label = step.label or step.name
+        book = getattr(ctx, "usage_by_step", None)
+        if not isinstance(book, dict):
+            book = {}
+            ctx.usage_by_step = book
+        cur = book.get(label) or {}
+        book[label] = {k: int(cur.get(k, 0)) + int(delta.get(k, 0)) for k in delta}
+        try:
+            from run_manifest import update_usage
+            update_usage(ctx.output_path, usage_by_step=book)
+        except Exception:
+            pass
+    except Exception:
+        pass
 
 # 六步向导粗粒度阶段 → 细粒度 gate 的别名表。原为 build_context 内的局部字典，
 # 提到模块级供 Runner 判断「本次 stage_plan 点名了哪些门控阶段」时复用，
@@ -139,6 +190,7 @@ class Runner:
                 if self._skip_reachable(self.steps, idx, plan_keys):
                     ctx.stage_skip(step.label, step.gate)
                 continue
+            _usage_before = _usage_totals(Path(getattr(ctx, "output_path")) / ".usage.jsonl")
             try:
                 result = step.run(ctx)
             except Exception as e:
@@ -169,6 +221,8 @@ class Runner:
                 if callable(_notify):
                     _notify()
                 continue
+            finally:
+                _record_step_usage(ctx, step, _usage_before)
             # 步骤主动早退（如 ①大纲 缺失）：原函数在这里直接 return 结果字典，
             # 不经过末尾的 warnings 汇总，行为必须逐字保持。
             if isinstance(result, dict) and "steps" in result:
@@ -191,6 +245,16 @@ def build_context(novel_text, output_dir, cfg, outline_data=None,
     for sub in ("outline", "characters", "art", "script", "staging"):
         (output_path / sub).mkdir(parents=True, exist_ok=True)
 
+    # P3-4.1：跨 run 资产复用。必须在写 run.json 之前做，让 run 身份证把
+    # 导入的 cast/art/scene-props 一起记进 artifacts；复制失败要让任务明确失败，
+    # 不能带着“看似有资产、实际缺失”的目录继续跑 ②/④。
+    _reuse_report = None
+    try:
+        from asset_reuse import import_assets
+        _reuse_report = import_assets(output_path, cfg)
+    except Exception as _e:
+        raise RuntimeError("复用资产失败: %s" % _e) from _e
+
     novel_file = output_path / "input.txt"
     # 续跑且文件已存在时跳过重写：novel_text 为空，重写只会覆盖为空串且无意义，
     # 还会触碰可能被外部进程（如 sandbox-center 句柄泄漏）锁死的路径导致续跑秒退。
@@ -205,6 +269,15 @@ def build_context(novel_text, output_dir, cfg, outline_data=None,
             novel_text = novel_file.read_text(encoding="utf-8")
         except Exception:
             pass
+
+    # P1：run 身份证。只写一次，续跑/阶段重跑沿用第一次快照；
+    # 失败不影响主流程（零副作用）。
+    try:
+        from run_manifest import write_initial_manifest
+        write_initial_manifest(output_path, cfg=cfg, job_id=job_id,
+                               stage_plan=(cfg or {}).get("stage_plan"))
+    except Exception:
+        pass
 
     env = os.environ.copy()
     # 门控日志落到本任务目录，多个任务同时跑时不再混进项目根的 .gates.jsonl。
@@ -311,6 +384,19 @@ def build_context(novel_text, output_dir, cfg, outline_data=None,
     if job_id:
         _jr.runlog_line(job_id, "==== 运行开始 %s ====" % time.strftime("%Y-%m-%d %H:%M:%S"))
 
+    # P3-4.1：导入回执写 run.log，不额外占用 16 个 Step 的时间线位置。
+    if _reuse_report and job_id:
+        _rf = _reuse_report
+        if _rf.get("already"):
+            _jr.runlog_line(job_id, "♻️ 复用资产：已有 reuse.json，沿用既有副本（不重复复制）")
+        else:
+            _jr.runlog_line(
+                job_id,
+                "♻️ 复用资产：来源 %s；目录 %s；文件 %s；跳过已存在 %s；锁 %s"
+                % (_rf.get("source_run", ""), ",".join(_rf.get("dirs") or []) or "-",
+                   _rf.get("files", 0), _rf.get("skipped_existing", 0),
+                   ",".join(_rf.get("locks") or []) or "-"))
+
     # 包住 progress_callback：所有 _notify()/内层 run() 的状态推送都会经过这里，
     # 把新增的状态变化补写进日志；原来的写 job["steps"] 回调一字不改地继续调用。
     _orig_progress_cb = progress_callback
@@ -341,9 +427,8 @@ def build_context(novel_text, output_dir, cfg, outline_data=None,
         # 告警 sidecar：报告页顶部的「执行告警」面板读它。
         # 每次步骤状态变化就刷新一次——报告渲染后产生的告警（⑪合集 / ⑫成片）
         # 也能在报告被打开时看到。
-        # extra=warnings：自由文本告警（ctx.warnings）一并并进来——
-        # 其中一部分步骤根本没有条目（如「LLM 生成 intake 失败」被 continue 掉了），
-        # 只看 steps 会漏。
+        # 先补下游过期提示（只读 mtime，不触发重跑），再落 sidecar。
+        append_run_checks(steps, output_path, include_delivery=False)
         write_run_warnings(output_path, steps, extra=warnings)
 
     def _is_cancelled():
@@ -531,6 +616,21 @@ def _finish(ctx):
     output_path = ctx.output_path
     steps = ctx.steps
     warnings = ctx.warnings
+    # 终态把账本汇总写回 run.json；分步 usage 已由 Runner 在每步边界更新。
+    try:
+        from run_manifest import update_artifacts, update_usage
+        update_artifacts(output_path)
+        update_usage(output_path,
+                     usage=_usage_totals(output_path / ".usage.jsonl"),
+                     usage_by_step=getattr(ctx, "usage_by_step", None))
+    except Exception:
+        pass
+    # 终态补一次交付完整度（只写 steps/告警，不改任务状态、不清产物）。
+    # 只跑到 project/script/storyboard 的阶段任务不算交付，避免“缺 5 集”误报。
+    _plan = set((getattr(ctx, "cfg", {}) or {}).get("stage_plan") or [])
+    _want_delivery = (not _plan) or bool(
+        _plan & {"generate", "videos", "assembly", "concat", "finalize"})
+    append_run_checks(steps, output_path, include_delivery=_want_delivery)
     # 把「非致命但需要人看」的步骤统一汇总成 warnings：
     # 前端以前只显示「完成/失败」，warn 步骤要展开长列表才能发现，等于没有。
     _seen = set(warnings)

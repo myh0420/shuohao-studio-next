@@ -836,6 +836,48 @@ def make_thumb(src, dst, max_w=400):
         return False
 
 
+def keyframe_refs_fingerprint(paths):
+    """参考图的轻量指纹：文件名 + 大小 + mtime_ns。
+
+    不读图内容：跳过判断在 base64 之前，读 200+ 张 0.6MB 的图只为算 hash 不划算。
+    参考图被替换时大小/mtime 会变；同大小同 mtime 的极端情况留给 --force。
+    """
+    h = hashlib.sha256()
+    for p in paths or []:
+        try:
+            st = os.stat(p)
+            h.update(os.path.basename(str(p)).encode("utf-8", "replace"))
+            h.update(b"\0")
+            h.update(str(st.st_size).encode("ascii"))
+            h.update(b"\0")
+            h.update(str(st.st_mtime_ns).encode("ascii"))
+        except Exception:
+            h.update(os.path.basename(str(p)).encode("utf-8", "replace"))
+        h.update(b"\n")
+    return h.hexdigest()
+
+
+def keyframe_cut_changed(prev, prompt, prompt_sha, refs_sha):
+    """已存在的帧还能不能复用。
+
+    新 manifest 有 promptSha/refsSha → 严格比指纹。
+    旧 manifest 只有 prompt → 直接比当次拼出来的 prompt（能抓住 frame/shot/镜头参数变化），
+    比不到才判“变了”；宁可多出一张，不拿旧帧冒充新分镜。
+    """
+    if not isinstance(prev, dict):
+        return True
+    old_prompt_sha = str(prev.get("promptSha") or "")
+    if old_prompt_sha:
+        if old_prompt_sha != prompt_sha:
+            return True
+        old_refs_sha = str(prev.get("refsSha") or "")
+        return bool(old_refs_sha) and old_refs_sha != refs_sha
+    old_prompt = prev.get("prompt")
+    if isinstance(old_prompt, str):
+        return old_prompt != prompt
+    return True
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--storyboard", required=True)
@@ -989,6 +1031,7 @@ def main():
     total, done, skipped, failed = 0, 0, 0, 0
     submitted = 0          # 网关 202 已受理、等回调的帧数（不是失败）
     tasks = []
+    need_salt = False      # 有已存在的帧因分镜/参考图变化要重出 → 需绕网关缓存
     _print_lock = threading.Lock()
 
     def log(msg):
@@ -1021,7 +1064,7 @@ def main():
             return (key, True, "", time.time() - t0, os.path.getsize(t["out_png"]), False)
         except AsyncSubmitted as a:
             # 已受理 ≠ 失败：图还没出来，由回调写入 out_png。父进程等回调后再跑一遍
-            # 本集（已存在的帧会 skip，只补缩略图/manifest），所以这里不记 failed。
+            # 本集（未变化的帧会 skip，只补缩略图/manifest；变了的帧会重出），所以这里不记 failed。
             # ★ 必须先落记录：8765 回调靠记录里的 dest 才知道写到 frames/E##/s##/f##.png；
             #   没有记录时它会退化到 scene-props/<asset_id>.png（真机测试踩到过）。
             try:
@@ -1195,16 +1238,54 @@ def main():
                         bits.append("「%s」以参考图里的第 %d 张面孔为主（共 %d 张各异面孔，编号见参考图）"
                                     % (nm, f + 1, nn))
                     prompt += "；" + "，".join(bits)
-            # 参考图转 base64（provider 按引擎决定放 extra_body.image 还是顶层 image）
-            # 【跳过判断放在 base64 之前】续跑时大部分帧已存在，此时读盘+base64
-            # 全是白做（271 帧 × 0.6-0.8MB）。而缺参考图统计只依赖「路径是否存在」，
-            # 已在上面完成，故此处跳过不会漏报。
-            if os.path.exists(out_png) and not args.force:
+            # 先算当前帧的提示词/参考图指纹，再决定这张已存在的图能不能复用。
+            # 旧逻辑只看“文件在不在”，改完 board 重跑 ⑧ 会全部跳过。
+            _prompt_sha = hashlib.sha256(prompt.encode("utf-8")).hexdigest()
+            _refs_sha = keyframe_refs_fingerprint(ref_imgs)
+            entry = {
+                "key": key,
+                "seg": seg["id"],
+                "cut": ci,
+                "sceneId": scene_id,
+                "sceneName": scene_name,
+                "lighting": lighting,
+                "size": cut.get("size"),
+                "camera": cut.get("camera"),
+                "lens": cut.get("lens"),
+                "cameraPosition": cut.get("cameraPosition"),
+                "composition": cut.get("composition"),
+                "focus": cut.get("focus"),
+                "characters": [m["name"] for m in chars],
+                # ⑩ 专用：只含分镜声明/@注入的在场角色，不含文本补人
+                "onScreenCharacters": [meta[c]["name"] for c in declared_ids],
+                # 点名段留档：⑩ L3 连续性按相邻帧人数变化做确定性预检
+                "rollCall": roll_call_text(cut, chars),
+                "frame": cut.get("frame"),
+                "shot": cut.get("shot"),
+                "bears": cut.get("beats"),
+                "refs": [os.path.relpath(p, args.outdir).replace("\\", "/") for p in ref_imgs],
+                # 超预算被截掉的在场角色（不在 refs 里，只靠提示词描述）；无截断时不写
+                **({"refDropped": dropped_ref_chars} if dropped_ref_chars else {}),
+                "file": os.path.basename(out_png),
+                "prompt": prompt,
+                "promptSha": _prompt_sha,
+                "refsSha": _refs_sha,
+                "seconds": cut.get("seconds"),
+            }
+            _prev = manifest.get(key) or {}
+            _changed = keyframe_cut_changed(_prev, prompt, _prompt_sha, _refs_sha)
+            if os.path.exists(out_png) and not args.force and not _changed:
                 skipped += 1
+                manifest[key] = entry  # 旧 manifest 顺手补指纹，下次判断更准
                 rec.record(key, "keyframe_gen", "success", output_path=out_png)
                 make_thumb(out_png, out_png[:-4] + "_thumb.webp")
-                print("· 跳过已存在 %s" % key, flush=True)
+                print("· 跳过未变化 %s" % key, flush=True)
                 continue
+            # 已存在的旧图因分镜/参考图变化要重出：必须绕网关按 prompt 做的响应缓存，
+            # 否则同一 prompt 直接返回旧图，等于没重出。文件缺失但指纹变了的也加 salt，
+            # 避免网关缓存把旧图又吐回来。
+            if not args.force and (os.path.exists(out_png) or _prev) and (_changed or not _prev):
+                need_salt = True
 
             refs_b64 = [b64_file(p) for p in ref_imgs] if ref_imgs else []
             # 复用 refs_b64 中同一张定妆图（字符串引用，不复制、不重新读盘）
@@ -1220,35 +1301,17 @@ def main():
                 "head": "→ %s [%s/%s] %s chars=%s refs=%d" % (
                     key, seg["id"], cut.get("size"), cut.get("shot", "")[:40],
                     ",".join(m["name"] for m in chars) or "空镜", len(ref_imgs)),
-                "entry": {
-                    "key": key,
-                    "seg": seg["id"],
-                    "cut": ci,
-                    "sceneId": scene_id,
-                    "sceneName": scene_name,
-                    "lighting": lighting,
-                    "size": cut.get("size"),
-                    "camera": cut.get("camera"),
-                    "lens": cut.get("lens"),
-                    "cameraPosition": cut.get("cameraPosition"),
-                    "composition": cut.get("composition"),
-                    "focus": cut.get("focus"),
-                    "characters": [m["name"] for m in chars],
-                    # ⑩ 专用：只含分镜声明/@注入的在场角色，不含文本补人
-                    "onScreenCharacters": [meta[c]["name"] for c in declared_ids],
-                    # 点名段留档：⑩ L3 连续性按相邻帧人数变化做确定性预检
-                    "rollCall": roll_call_text(cut, chars),
-                    "frame": cut.get("frame"),
-                    "shot": cut.get("shot"),
-                    "bears": cut.get("beats"),
-                    "refs": [os.path.relpath(p, args.outdir).replace("\\", "/") for p in ref_imgs],
-                    # 超预算被截掉的在场角色（不在 refs 里，只靠提示词描述）；无截断时不写
-                    **({"refDropped": dropped_ref_chars} if dropped_ref_chars else {}),
-                    "file": os.path.basename(out_png),
-                    "prompt": prompt,
-                    "seconds": cut.get("seconds"),
-                },
+                "entry": entry,
             })
+
+    # 有旧图因分镜/参考图变化要重出：给本集所有出图请求加一次 salt，强制网关 miss。
+    # 未变化的帧已在上面 continue，不会因为 salt 被重烧。
+    if need_salt and not args.force:
+        try:
+            import uuid as _uuid
+            os.environ["SHUOHAO_IMG_CACHE_SALT"] = "%d-%s" % (int(time.time() * 1000), _uuid.uuid4().hex[:8])
+        except Exception:
+            pass
 
     if tasks:
         log("\n=== 本集待出图 %d 张，并发 %d ===" % (len(tasks), args.concurrency))
@@ -1261,6 +1324,14 @@ def main():
                 futs = {ex.submit(run_one, t): t for t in tasks}
                 for fu in as_completed(futs):
                     finish_one(futs[fu], *fu.result())
+
+    # 只有 skipped 时 finish_one 不会落盘，这里补一次，把旧 manifest 的指纹写进去。
+    if skipped:
+        try:
+            with open(manifest_path, "w", encoding="utf-8") as f:
+                json.dump(manifest, f, ensure_ascii=False, indent=2)
+        except Exception as e:
+            print("· manifest 指纹补写失败：%s" % e, flush=True)
 
     rec.close()
     print("\n=== 完成：成功 %d，跳过 %d，异步排队 %d，失败 %d（共 %d）==="

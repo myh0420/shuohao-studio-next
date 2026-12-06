@@ -29,6 +29,9 @@ import subprocess
 import shutil
 import base64
 import hashlib
+import hmac
+import ipaddress
+import secrets
 import random
 import copy
 import atexit
@@ -40,7 +43,7 @@ from http.server import HTTPServer, ThreadingHTTPServer, BaseHTTPRequestHandler
 # 其它函数会 NameError（曾导致 ⑤剧本 trimming 直接崩）。这里统一绑定。
 import urllib.request
 import urllib.error
-from urllib.parse import urlparse, parse_qs
+from urllib.parse import urlparse, parse_qs, quote
 # 模型「协议族」注册表：新增模型时按族自动填默认端点 + 提示词模版格式；
 # 同时给每个 profile 标注底层 engine（provider），build_provider 据此选适配代码。
 import model_families as _mf
@@ -380,6 +383,8 @@ _PIPELINE_CFG_KEYS = [
     "cast_persona_batch",
     # ⑦切镜按镜头配方卡构图（默认开；0=不引用配方，行为等价旧版）
     "recipe_assign",
+    # P3-4.1：跨 run 资产复用来源（相对/绝对 output/ 下目录）；只影响 build_context 的复制
+    "reuse_from",
 ]
 
 
@@ -469,6 +474,11 @@ def _maybe_attach_usage(job):
         s = _usage_summary(_os.path.join(str(od), ".usage.jsonl"))
         if isinstance(s, dict) and (s.get("calls") or s.get("total_tokens")):
             job["usage"] = s
+            try:
+                from run_manifest import update_usage
+                update_usage(od, usage=s)
+            except Exception:
+                pass
     except Exception:
         pass
 
@@ -796,7 +806,7 @@ def _job_output_flags(rel):
     """
     out = {"output_name": "", "report_ready": False,
            "storyboard_report_ready": False, "staging_report_ready": False,
-           "episodes_ready": False}
+           "episodes_ready": False, "cast_ready": False, "art_ready": False}
     if not rel:
         return out
     try:
@@ -808,6 +818,11 @@ def _job_output_flags(rel):
         out["storyboard_report_ready"] = (base / "storyboard" / "storyboard-report.html").is_file()
         out["staging_report_ready"] = (base / "staging" / "staging-report.html").is_file()
         out["episodes_ready"] = (base / "frames" / "episodes.html").is_file()
+        # P3-4.1：新建任务页的「复用已有资产」下拉据此过滤，不把空资产 run 当来源。
+        # cast 以元数据 cast.json 为判据：只有目录没有 cast.json 时 ② 仍需重建，
+        # 不应在 UI 上显示成“角色可复用”。
+        out["cast_ready"] = (base / "characters" / "cast.json").is_file()
+        out["art_ready"] = (base / "art" / "art.json").is_file()
     except Exception:
         pass
     return out
@@ -1517,7 +1532,10 @@ DEFAULT_CONFIG = {
     # 环境变量 SHUOHAO_RECIPE_ASSIGN 可覆盖；卡库没装时两边都自动回落为关。
     "recipe_assign": 1,
     # 兜底守护单任务自动续跑次数上限（防上游持续故障时的无限重启循环）
-    "fallback_max_restarts": 100,
+    "fallback_max_restarts": 5,
+    # 同时允许运行的主任务数。1=一次只跑一个（默认，避免两个 run 抢网关/CPU）；
+    # 0=关闭闸门，保持旧版“可以同时起多个 run”的行为。分步/续跑任务同样受限。
+    "max_concurrent_jobs": 1,
 }
 
 # ── agnes API Key：密文存储 + 多 key 随机分配 ──────────
@@ -2019,6 +2037,7 @@ _GET_ROUTES = [
     ('regex', '^/api/job/([^/]+)/characters/([^/]+)/description$', '_h_get_char_description'),
     ('regex', '^/api/job/([^/]+)/props$', '_h_get_job_props'),
     ('regex', '^/api/output/(.+)$', '_h_get_output'),
+    ('exact', '/api/doc', '_h_get_doc'),
     ('regex', '^/api/image-task/([^/]+)$', '_h_get_image_task'),
 ]
 
@@ -2030,6 +2049,7 @@ _POST_ROUTES = [
     ('exact', '/api/image-callback', '_h_post_image_callback'),
     ('exact', '/api/staging/save', '_h_post_staging_save'),
     ('exact', '/api/storyboard/save', '_h_post_storyboard_save'),
+    ('exact', '/api/doc/save', '_h_post_doc_save'),
     ('exact', '/api/reconcat', '_h_post_reconcat'),
     ('exact', '/api/config', '_h_post_config'),
     ('exact', '/api/models/default', '_h_post_model_default'),
@@ -2087,12 +2107,85 @@ def _load_html_page():
 
 # ── HTTP Handler ──────────────────────────────────────
 
+# 访问令牌：只有 --host 非 loopback 时才启用；默认 127.0.0.1 行为完全不变。
+# 回调端点走自己的 HMAC，不在这里拦（否则 0.0.0.0 绑定后子进程回调会被 401）。
+_ACCESS_TOKEN = ""
+_AUTH_EXEMPT_PATHS = ("/api/image-callback",)
+_ACCESS_COOKIE = "shuohao_token"
+
+
+def _is_loopback_host(host):
+    h = str(host or "").strip().strip("[]")
+    if h in ("", "localhost"):
+        return True
+    try:
+        return ipaddress.ip_address(h).is_loopback
+    except Exception:
+        return False
+
+
+def _resolve_access_token(host):
+    """非 loopback 时返回令牌：优先 SHUOHAO_ACCESS_TOKEN，否则生成一次性令牌。"""
+    if _is_loopback_host(host):
+        return ""
+    tok = (os.environ.get("SHUOHAO_ACCESS_TOKEN") or "").strip()
+    if not tok:
+        tok = secrets.token_urlsafe(24)
+        os.environ["SHUOHAO_ACCESS_TOKEN"] = tok
+    return tok
+
+
 class Handler(BaseHTTPRequestHandler):
     """简单 REST API handler。Mixin 方法将在模块加载后动态注入。"""
 
     def log_message(self, format, *args):
         # 静默日志，避免控制台刷屏
         pass
+
+    def _send_auth_cookie(self):
+        """首次用 ?token= 打开页面后种 HttpOnly Cookie，后续 fetch 自动带。"""
+        if not getattr(self, "_set_token_cookie", False):
+            return
+        self._set_token_cookie = False
+        self.send_header(
+            "Set-Cookie",
+            "%s=%s; Path=/; HttpOnly; SameSite=Lax" % (_ACCESS_COOKIE, _ACCESS_TOKEN))
+
+    def _request_token(self):
+        qs = parse_qs(urlparse(self.path).query)
+        return (qs.get("token") or [""])[0] or \
+               (self.headers.get("X-Auth-Token") or "") or \
+               (self.headers.get("Authorization") or "").replace("Bearer ", "", 1).strip() or \
+               self._cookie_token()
+
+    def _cookie_token(self):
+        raw = self.headers.get("Cookie") or ""
+        for part in raw.split(";"):
+            if "=" not in part:
+                continue
+            k, v = part.split("=", 1)
+            if k.strip() == _ACCESS_COOKIE:
+                return v.strip().strip('"')
+        return ""
+
+    def _check_access(self):
+        """非 loopback 绑定才鉴权；默认 127.0.0.1 完全不变。"""
+        if not _ACCESS_TOKEN:
+            return True
+        path = urlparse(self.path).path.rstrip("/") or "/"
+        if path in _AUTH_EXEMPT_PATHS:
+            return True
+        tok = self._request_token()
+        if tok and hmac.compare_digest(str(tok), str(_ACCESS_TOKEN)):
+            qs = parse_qs(urlparse(self.path).query)
+            if qs.get("token") and self.command == "GET":
+                self._set_token_cookie = True
+            return True
+        self._send_json({
+            "error": "unauthorized",
+            "hint": "非 loopback 绑定需要访问令牌：用 /?token=<SHUOHAO_ACCESS_TOKEN> 打开一次，或带 X-Auth-Token 头",
+        }, 401)
+        return False
 
     def _send_json(self, data, status=200):
         # default=str 兜底：将来再有不可序列化对象混进响应，降级成字符串而不是整个接口 500
@@ -2107,6 +2200,7 @@ class Handler(BaseHTTPRequestHandler):
         if origin and _is_local_origin(origin):
             self.send_header("Access-Control-Allow-Origin", origin)
             self.send_header("Vary", "Origin")
+        self._send_auth_cookie()
         self.end_headers()
         self.wfile.write(body)
 
@@ -2119,22 +2213,109 @@ class Handler(BaseHTTPRequestHandler):
         self.send_response(204)
         self.send_header("Access-Control-Allow-Origin", origin)
         self.send_header("Access-Control-Allow-Methods", "POST, OPTIONS")
-        self.send_header("Access-Control-Allow-Headers", "Content-Type")
+        self.send_header("Access-Control-Allow-Headers", "Content-Type, X-Auth-Token")
         self.send_header("Access-Control-Max-Age", "86400")
         self.send_header("Vary", "Origin")
         self.end_headers()
 
+    @staticmethod
+    def _parse_byte_range(header, size):
+        """解析单段 Range；返回 (start, end)，非法返回 False，无 Range 返回 None。"""
+        h = (header or "").strip()
+        if not h:
+            return None
+        m = re.match(r"^bytes=(\d*)-(\d*)$", h)
+        if not m:
+            return False
+        a, b = m.groups()
+        if not a and not b:
+            return False
+        try:
+            if a:
+                start = int(a)
+                end = int(b) if b else size - 1
+                if start > end or start >= size:
+                    return False
+                end = min(end, size - 1)
+            else:
+                suffix = int(b)
+                if suffix <= 0:
+                    return False
+                start = max(0, size - suffix)
+                end = size - 1
+        except Exception:
+            return False
+        return (start, end)
+
     def _send_file(self, path, mime="application/octet-stream"):
-        if not path.exists():
+        if not path.exists() or not path.is_file():
             self._send_json({"error": "文件不存在"}, 404)
             return
-        data = path.read_bytes()
-        self.send_response(200)
+        st = path.stat()
+        size = st.st_size
+        etag = '"%x-%x"' % (st.st_mtime_ns, size)
+        cache = "private, max-age=0, must-revalidate"
+
+        inm = (self.headers.get("If-None-Match") or "").strip()
+        if inm and (inm == "*" or etag in [x.strip() for x in inm.split(",")]):
+            self.send_response(304)
+            self.send_header("ETag", etag)
+            self.send_header("Cache-Control", cache)
+            self.send_header("Accept-Ranges", "bytes")
+            self.send_header("Content-Length", "0")
+            self._send_auth_cookie()
+            self.end_headers()
+            return
+
+        range_header = (self.headers.get("Range") or "").strip()
+        if range_header:
+            if_range = (self.headers.get("If-Range") or "").strip()
+            if if_range and if_range != etag:
+                range_header = ""  # 文件已变，按完整文件返回
+        byte_range = self._parse_byte_range(range_header, size) if range_header else None
+        if byte_range is False:
+            self.send_response(416)
+            self.send_header("Content-Range", "bytes */%d" % size)
+            self.send_header("Content-Type", "text/plain; charset=utf-8")
+            self.send_header("Content-Length", "0")
+            self.send_header("Accept-Ranges", "bytes")
+            self.send_header("ETag", etag)
+            self._send_auth_cookie()
+            self.end_headers()
+            return
+
+        if byte_range:
+            start, end = byte_range
+            length = end - start + 1
+            self.send_response(206)
+            self.send_header("Content-Range", "bytes %d-%d/%d" % (start, end, size))
+        else:
+            start, length = 0, size
+            self.send_response(200)
         self.send_header("Content-Type", mime)
-        self.send_header("Content-Length", str(len(data)))
-        self.send_header("Cache-Control", "no-cache")
+        self.send_header("Content-Length", str(length))
+        self.send_header("Accept-Ranges", "bytes")
+        self.send_header("ETag", etag)
+        self.send_header("Cache-Control", cache)
+        self._send_auth_cookie()
         self.end_headers()
-        self.wfile.write(data)
+        if not length:
+            return
+        try:
+            with open(path, "rb") as f:
+                f.seek(start)
+                remain = length
+                while remain > 0:
+                    chunk = f.read(min(65536, remain))
+                    if not chunk:
+                        break
+                    self.wfile.write(chunk)
+                    remain -= len(chunk)
+                if remain > 0:
+                    # 文件在发送途中被截断：宁可断开，也不让 keep-alive 客户端等满 Content-Length。
+                    self.close_connection = True
+        except (BrokenPipeError, ConnectionResetError, ConnectionAbortedError):
+            return
 
     def _send_html(self, html):
         # Inject runtime values into the HTML template
@@ -2145,6 +2326,7 @@ class Handler(BaseHTTPRequestHandler):
         self.send_header("Content-Length", str(len(body)))
         self.send_header("Cache-Control", "no-store, no-cache, must-revalidate")
         self.send_header("Pragma", "no-cache")
+        self._send_auth_cookie()
         self.end_headers()
         self.wfile.write(body)
 
@@ -2209,6 +2391,8 @@ class Handler(BaseHTTPRequestHandler):
         return False
 
     def do_GET(self):
+        if not self._check_access():
+            return
         parsed = urlparse(self.path)
         path = parsed.path.rstrip("/") or "/"
         qs = parse_qs(parsed.query)
@@ -2243,11 +2427,32 @@ class Handler(BaseHTTPRequestHandler):
 
 
     def do_POST(self):
+        if not self._check_access():
+            return
         parsed = urlparse(self.path)
         path = parsed.path.rstrip("/")
-        length = int(self.headers.get("Content-Length", 0))
-        body = self.rfile.read(length) if length > 0 else b"{}"
         content_type = self.headers.get("Content-Type", "")
+        raw_len = self.headers.get("Content-Length")
+        if raw_len in (None, ""):
+            length = 0
+        else:
+            try:
+                length = int(raw_len)
+            except (TypeError, ValueError):
+                self._send_json({"error": "非法 Content-Length"}, 400)
+                return
+        if length < 0:
+            self._send_json({"error": "非法 Content-Length"}, 400)
+            return
+        limit = 64 * 1024 * 1024 if content_type.startswith("multipart/form-data") else 8 * 1024 * 1024
+        if length > limit:
+            # 不读 body：连接上还有未消费的字节，必须丢弃，避免被当成下一个请求解析。
+            self.close_connection = True
+            self._send_json({
+                "error": "请求体过大（%d 字节，上限 %d）" % (length, limit),
+            }, 413)
+            return
+        body = self.rfile.read(length) if length > 0 else b"{}"
         try:
             data = json.loads(body.decode("utf-8"))
         except Exception:
@@ -2261,11 +2466,14 @@ class Handler(BaseHTTPRequestHandler):
         """单集重切共用处理：POST /api/regen-episode（前端现行）与旧 DELETE 语义都走这里。
 
         改为后台任务：同步做必要预检（缺文件/缺模型立即 400），随后登记一条 job 记录并在
-        后台线程跑「⑦重切 + ⑨重出该集视频 + ⑪重拼合集 + ⑧补报告」，期间 steps 实时落库，
-        前端任务列表/详情即可看到进度（不再卡在按钮上无反馈）。HTTP 立即返回 job id。
+        后台线程跑「⑦重切 + ⑧重出该集关键帧 + ⑨重出该集视频 + ⑪重拼合集 + ⑧补报告」，
+        期间 steps 实时落库，前端任务列表/详情即可看到进度（不再卡在按钮上无反馈）。
+        HTTP 立即返回 job id。
         """
         output_dir = data.get("output_dir")
         parent_jid = data.get("parent_jid") or ""
+        script_only = data.get("script_only") in (True, 1, "1", "true", "True")
+        from_script = script_only or data.get("from_script") in (True, 1, "1", "true", "True")
         try:
             episode = int(data.get("episode"))
         except (TypeError, ValueError):
@@ -2289,24 +2497,36 @@ class Handler(BaseHTTPRequestHandler):
             return
         board_file = output_path / "storyboard" / "board.json"
         staging_file = output_path / "staging" / "staging.json"
-        if not board_file.exists():
-            self._send_json({"error": "未找到 board.json，请先完整跑一次流水线"}, 400)
-            return
-        if not staging_file.exists():
-            self._send_json({"error": "未找到 staging.json"}, 400)
-            return
+        # script_only 只重生 ⑤ 剧本，不依赖 board/staging；其余单集重跑仍要求完整产物。
+        if not script_only:
+            if not board_file.exists():
+                self._send_json({"error": "未找到 board.json，请先完整跑一次流水线"}, 400)
+                return
+            if not staging_file.exists():
+                self._send_json({"error": "未找到 staging.json"}, 400)
+                return
         script_file = output_path / "script" / "script.json"
         outline_file = output_path / "outline" / "outline.json"
         cast_file = output_path / "characters" / "cast.json"
         art_file = output_path / "art" / "art.json"
         cast_dir = output_path / "cast"
-        for f in (script_file, outline_file, cast_file, art_file):
-            if not f.exists():
-                self._send_json({"error": "缺少 %s，无法重切" % f.name}, 400)
-                return
+        if from_script and not script_file.exists():
+            self._send_json({"error": "缺少 script/script.json，无法重生本集剧本"}, 400)
+            return
+        if script_only:
+            for f in (script_file, outline_file):
+                if not f.exists():
+                    self._send_json({"error": "缺少 %s，无法重生本集剧本" % f.name}, 400)
+                    return
+        else:
+            for f in (script_file, outline_file, cast_file, art_file):
+                if not f.exists():
+                    self._send_json({"error": "缺少 %s，无法重切" % f.name}, 400)
+                    return
         llm_spec = _llm_spec()
         if not llm_spec:
-            self._send_json({"error": "需要先配置对话模型(llm_profile)才能重切分镜"}, 400)
+            self._send_json({"error": "需要先配置对话模型(llm_profile)才能%s" %
+                             ("重生本集剧本" if script_only else "重切分镜")}, 400)
             return
         try:
             output_rel = str(output_path.relative_to(PROJECT_ROOT))
@@ -2322,6 +2542,9 @@ class Handler(BaseHTTPRequestHandler):
         vid_chain = get_fallback_chain("video", models_cfg)
         vid_fb = ",".join([p for p in vid_chain
                            if p and p != vid_profile and profile_usable(p, "video", models_cfg)])
+        # 单集重跑的 ⑧ 关键帧：与主流水线同口径，优先 agnes 官方 key 池；
+        # 没有时由 _generate_keyframes 回退进程环境里的 AGNES_API_KEY / 本地网关。
+        agnes_pool = resolve_profile_keys("agnes")
 
         # 登记后台任务（挂到发起它的任务下，便于在列表里看进度）
         jid = _new_job_id()
@@ -2341,8 +2564,11 @@ class Handler(BaseHTTPRequestHandler):
             "_cancel": False,
             "fallback_enabled": False,
             "fallback_restarts": 0,
-            "stage_plan": ["⑦分镜(切镜)", "⑨视频生成", "⑪合集视频"],
-            "title": "单集重跑 E%02d" % episode,
+            "stage_plan": (["⑤剧本(单集)"] if script_only else
+                           ((["⑤剧本(单集)"] if from_script else [])
+                            + ["⑦分镜(切镜)", "⑧关键帧", "⑨视频生成", "⑪合集视频"])),
+            "title": (("单集剧本重生 E%02d" % episode) if script_only else
+                      (("单集重跑 E%02d + 剧本" % episode) if from_script else ("单集重跑 E%02d" % episode))),
         }
         conflict_msg = ""
         with jobs_lock:
@@ -2351,7 +2577,8 @@ class Handler(BaseHTTPRequestHandler):
             if _conf:
                 conflict_msg = "产出目录正被任务 %s 占用，单集重跑需等它结束" % _conf
             else:
-                _ok, _msg = acquire_run(str(output_path), jid, "单集重跑 E%02d" % episode)
+                _ok, _msg = acquire_run(str(output_path), jid,
+                                        ("单集剧本重生 E%02d" % episode) if script_only else ("单集重跑 E%02d" % episode))
                 if not _ok:
                     conflict_msg = _msg
                 else:
@@ -2388,6 +2615,23 @@ class Handler(BaseHTTPRequestHandler):
                     env["HTTP_PROXY"] = _proxy2
                 # P1 失败感知 key 账本：与主流程同口径落本任务目录，⑨ 视频子进程共享冷却记忆。
                 env["SHUOHAO_KEYPOOL_STATE"] = str(output_path / ".keypool-state.json")
+                if agnes_pool:
+                    env["AGNES_API_KEY"] = agnes_pool.pick()
+                # 第一次显式要求时才重生本集剧本；默认 False，保持既有“只重切不碰剧本”语义。
+                if from_script:
+                    from script_regen import regen_episode
+                    regen_episode(output_path, episode, cfg, llm_spec, steps, _notify,
+                                  should_stop=lambda: bool(job.get("_cancel") or job.get("_stalled")))
+                if script_only:
+                    # 只重生剧本：不碰 ⑦/⑧/⑨；用户随后可自己按需重切或走完整单集重跑。
+                    with jobs_lock:
+                        if jid not in jobs:
+                            return
+                        job["status"] = "done"
+                        job["finished_at"] = time.strftime("%Y-%m-%d %H:%M:%S")
+                        job["last_update"] = time.time()
+                        _save_job(jid, job)
+                    return
                 # 先用当前 staging 刷新 board 的走位句（保留 segments 不动）
                 _refresh_board_blocking_from_staging(str(board_file), str(staging_file), str(script_file),
                                                      str(outline_file), str(art_file), str(cast_file),
@@ -2398,6 +2642,12 @@ class Handler(BaseHTTPRequestHandler):
                 _generate_storyboard_agnes(str(script_file), str(outline_file), str(cast_file), str(art_file),
                                            str(board_file), cfg, llm_spec, steps, _notify,
                                            seg_duration=seg_duration, only_ep=episode)
+                # ⑧ 仅重出该集关键帧：⑦ 重切会重排 segment ID，旧帧可能错配；
+                # 不补这一步，⑨ 会拿旧帧或直接退化文生视频。关键帧脚本自己按
+                # promptSha/refsSha 只重出变了的 cut，未变化的帧仍然跳过。
+                _generate_keyframes(str(board_file), cast_dir, output_path / "scene-props",
+                                    output_path / "frames", cfg, agnes_pool, env, steps, _notify,
+                                    only_eps=[episode], job_id=jid)
                 # ⑨ 仅重出该集视频
                 generate_videos_for_board(str(board_file), output_path / "frames", str(script_file),
                                           cast_dir, cfg, vid_profile, env, steps, _notify,
@@ -2462,6 +2712,7 @@ class Handler(BaseHTTPRequestHandler):
             return
         _th.start()
         self._send_json({"ok": True, "id": jid, "episode": episode,
+                         "from_script": from_script, "script_only": script_only,
                          "msg": "已提交后台重跑，可在任务列表查看进度"})
         return
 
@@ -2469,9 +2720,23 @@ class Handler(BaseHTTPRequestHandler):
 
 
     def do_DELETE(self):
+        if not self._check_access():
+            return
         parsed = urlparse(self.path)
         path = parsed.path.rstrip("/")
-        _len = int(self.headers.get("Content-Length", 0) or 0)
+        raw_len = self.headers.get("Content-Length")
+        try:
+            _len = int(raw_len) if raw_len not in (None, "") else 0
+        except (TypeError, ValueError):
+            self._send_json({"error": "非法 Content-Length"}, 400)
+            return
+        if _len < 0:
+            self._send_json({"error": "非法 Content-Length"}, 400)
+            return
+        if _len > 8 * 1024 * 1024:
+            self.close_connection = True
+            self._send_json({"error": "请求体过大"}, 413)
+            return
         try:
             data = json.loads(self.rfile.read(_len).decode("utf-8")) if _len > 0 else {}
         except Exception:
@@ -2486,6 +2751,7 @@ class Handler(BaseHTTPRequestHandler):
 # ── 主函数 ──────────────────────────────────────────
 
 def main():
+    global _ACCESS_TOKEN
     import argparse
     ap = argparse.ArgumentParser(description='短剧制作流水线 Web 服务器')
     ap.add_argument('--port', type=int, default=8765, help='监听端口（默认 8765）')
@@ -2503,6 +2769,9 @@ def main():
     else:
         os.environ.setdefault("SHUOHAO_WEBAPP_HOST", "127.0.0.1")
 
+    # 非 loopback 绑定才启用访问令牌；127.0.0.1 / ::1 / localhost 完全不变。
+    _ACCESS_TOKEN = _resolve_access_token(args.host)
+
     # P6：运行时资源在此显式组装（import 时零副作用）。init_runtime() 内部
     # 先取单实例锁再打开 jobs.db；取锁失败直接退出，连库都不碰。
     if not init_runtime():
@@ -2519,6 +2788,11 @@ def main():
     server = ThreadingHTTPServer((args.host, args.port), Handler)
     print("🎬 短剧制作流水线 Web UI")
     print(f"   地址: http://{args.host}:{args.port}")
+    if _ACCESS_TOKEN:
+        print("   ⚠ 非 loopback 绑定已启用访问令牌（回调端点仍走原 HMAC，不受影响）")
+        print(f"   令牌: {_ACCESS_TOKEN}")
+        print(f"   首次打开: http://127.0.0.1:{args.port}/?token={quote(_ACCESS_TOKEN)}")
+        print("   也可用环境变量 SHUOHAO_ACCESS_TOKEN 固定令牌，或用 X-Auth-Token 头调用 API")
     print(f"   已加载 {len(jobs)} 个任务（唯一数据源：{JOBDB.db_path}）")
     print("   按 Ctrl+C 停止\n")
     try:

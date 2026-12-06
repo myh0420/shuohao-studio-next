@@ -81,6 +81,33 @@ from server import (
     uuid,
 )
 
+import doc_editor
+from doc_editor import DocError, DocValidationError
+
+
+def _q1(qs, key, default=""):
+    """parse_qs 的取值：单值取第一个，取不到用默认值。"""
+    try:
+        v = (qs or {}).get(key)
+        if isinstance(v, list):
+            return str(v[0]) if v else default
+        return str(v) if v is not None else default
+    except Exception:
+        return default
+
+
+def _resolve_doc_base(rel):
+    rel = str(rel or "").strip().replace("\\", "/")
+    if not rel:
+        raise DocError("需要 output_rel", 400)
+    if ".." in rel.split("/") or rel.startswith("/"):
+        raise DocError("非法路径", 400)
+    base = (Path(PROJECT_ROOT) / rel).resolve()
+    if not _is_within(base, Path(PROJECT_ROOT)) or not base.is_dir():
+        raise DocError("产出目录不存在或越权", 403)
+    return rel, base
+
+
 class Jobs_Mixin:
     """Jobs_Mixin handler 方法集(多继承到 server.Handler)"""
 
@@ -1288,9 +1315,18 @@ class Jobs_Mixin:
                    "video_first_frame", "video_tail_frame", "video_submit_mode",
                    "video_max_inflight",
                    "qc_regen_rounds", "qc_fail_action",
-                   "qc_block_max_fails"]:
+                   "qc_block_max_fails", "reuse_from"]:
             if k in data:
                 cfg[k] = data[k]
+        # P3-4.1：来源在起任务前就校验，避免“任务已创建、跑到 build_context 才炸”。
+        if (str(cfg.get("reuse_from") or "").strip()
+                and not (Path(output_dir) / "reuse.json").is_file()):
+            try:
+                from asset_reuse import validate_reuse_source
+                validate_reuse_source(cfg["reuse_from"], output_dir)
+            except Exception as _e:
+                self._send_json({"error": "复用来源不可用: %s" % _e}, 400)
+                return
         if stage_plan:
             cfg["stage_plan"] = stage_plan
             # 阶段运行必须续跑模式：沿用 outline/cast/board 等既有产物，只重跑目标阶段
@@ -1320,6 +1356,7 @@ class Jobs_Mixin:
             "mode": mode,
         }
         conflict_msg = ""
+        conflict_status = 409
         with jobs_lock:
             # ★ 目录独占：不同 jid 一律拒绝，包括「显式传入一个正在跑的
             #   output_dir」「六步向导在主任务没结束时又发起单步重跑」。
@@ -1329,25 +1366,41 @@ class Jobs_Mixin:
                 conflict_msg = ("产出目录正被任务 %s 占用，请等它结束或改用新目录"
                                 % _conf)
             else:
-                _ok, _msg = acquire_run(output_dir, jid,
-                                        "全链路" if not stage_plan else "六步向导单步")
-                if not _ok:
-                    conflict_msg = _msg
-                else:
-                    # 沿用已有产出目录 = 分步任务/续跑任务，挂到该目录的主任务下；
-                    # 全新目录才是主任务。必须在锁内判定，避免两次启动互相抢主。
-                    parent_id, run_kind = _resolve_parent(output_rel, stage_plan)
-                    job["parent_id"] = parent_id
-                    job["run_kind"] = run_kind if parent_id else "main"
-                    # 同一 run 的各阶段必须用同一套参数（尤其单集时长）：表单被页面
-                    # 刷新重置后静默回落成全局默认值，会把 90 秒的任务改成 120 秒。
-                    # 在这里以主任务实际用的参数为基线纠正（job["config"] 是 cfg 的
-                    # 同一份引用，随后 _save_job 会把纠正后的值落盘）。
-                    _inherit_run_params(cfg, data, parent_id, _glob_cfg)
-                    jobs[jid] = job
-                    _save_job(jid, job)
+                # 全局并发闸门：默认 1，避免两个 run 同时抢网关/CPU；0=关闭。
+                try:
+                    _max_jobs = int(cfg.get("max_concurrent_jobs") or 0)
+                except (TypeError, ValueError):
+                    _max_jobs = 0
+                if _max_jobs > 0:
+                    _running = sum(
+                        1 for _j in jobs.values()
+                        if _j.get("status") == "running"
+                        and (_j.get("_thread") is None or _job_worker_alive(_j)))
+                    if _running >= _max_jobs:
+                        conflict_msg = ("当前已有 %d 个任务在跑（上限 %d），请等它结束再开新任务；"
+                                        "可在配置页把 max_concurrent_jobs 设为 0 关闭闸门"
+                                        % (_running, _max_jobs))
+                        conflict_status = 429
+                if not conflict_msg:
+                    _ok, _msg = acquire_run(output_dir, jid,
+                                            "全链路" if not stage_plan else "六步向导单步")
+                    if not _ok:
+                        conflict_msg = _msg
+                    else:
+                        # 沿用已有产出目录 = 分步任务/续跑任务，挂到该目录的主任务下；
+                        # 全新目录才是主任务。必须在锁内判定，避免两次启动互相抢主。
+                        parent_id, run_kind = _resolve_parent(output_rel, stage_plan)
+                        job["parent_id"] = parent_id
+                        job["run_kind"] = run_kind if parent_id else "main"
+                        # 同一 run 的各阶段必须用同一套参数（尤其单集时长）：表单被页面
+                        # 刷新重置后静默回落成全局默认值，会把 90 秒的任务改成 120 秒。
+                        # 在这里以主任务实际用的参数为基线纠正（job["config"] 是 cfg 的
+                        # 同一份引用，随后 _save_job 会把纠正后的值落盘）。
+                        _inherit_run_params(cfg, data, parent_id, _glob_cfg)
+                        jobs[jid] = job
+                        _save_job(jid, job)
         if conflict_msg:
-            self._send_json({"error": conflict_msg, "conflict": True}, 409)
+            self._send_json({"error": conflict_msg, "conflict": True}, conflict_status)
             return
 
         # 异步执行
@@ -1468,6 +1521,63 @@ class Jobs_Mixin:
         # 每个任务会被跑两遍（双倍 LLM 调用、两路同时写同一 output 目录、进度互相覆盖）。
         self._send_json({"id": jid, "status": "running"})
         return
+
+    def _h_get_doc(self, ctx):
+        """读取 run 内的大纲/剧本原文，给编辑器弹窗用。
+
+        GET /api/doc?output_rel=output/run-xxx&kind=script|outline
+        只读；不做任何自动改写。
+        """
+        kind = _q1(ctx.qs, "kind", "script")
+        try:
+            _rel, base = _resolve_doc_base(_q1(ctx.qs, "output_rel"))
+            result = doc_editor.read_doc(base, kind)
+            result["output_rel"] = _rel
+        except DocError as e:
+            self._send_json({"error": str(e)}, e.status)
+            return
+        except Exception as e:
+            self._send_json({"error": "读取失败: %s" % str(e)[:200]}, 500)
+            return
+        self._send_json(result)
+
+    def _h_post_doc_save(self, ctx):
+        """保存大纲/剧本：备份旧稿 → 可选过质量门 → 原子写回 → 只打过期标记。
+
+        POST /api/doc/save
+          { output_rel: "output/run-xxx", kind: "script"|"outline",
+            content: "<完整 JSON 文本>", force: false }
+        不自动重跑任何步骤；force=true 仅在用户明确接受「质量门未过」时使用。
+        """
+        data = ctx.data or {}
+        kind = str(data.get("kind") or "script")
+        content = data.get("content")
+        force = bool(data.get("force"))
+        try:
+            rel, base = _resolve_doc_base(data.get("output_rel"))
+            if not isinstance(content, str):
+                raise DocError("content 必须是字符串", 400)
+            with jobs_lock:
+                busy = any(j.get("output_rel") == rel and j.get("status") == "running"
+                           for j in jobs.values())
+            if busy:
+                raise DocError("该 run 正在生成中，请等任务结束后再保存", 409)
+            result = doc_editor.save_doc(base, kind, content, force=force)
+            result["output_rel"] = rel
+        except DocValidationError as e:
+            self._send_json({"error": str(e), "validation": e.detail,
+                             "need_force": True}, e.status)
+            return
+        except DocError as e:
+            self._send_json({"error": str(e)}, e.status)
+            return
+        except SystemExit:
+            self._send_json({"error": "写回被系统守卫拦截，原文件未改动"}, 500)
+            return
+        except Exception as e:
+            self._send_json({"error": "保存失败: %s" % str(e)[:240]}, 500)
+            return
+        self._send_json(result)
 
     def _h_post_staging_save(self, ctx):
         """站位报告里的「保存到任务」：把页面拖拽后的 staging.json 写回 run 目录。

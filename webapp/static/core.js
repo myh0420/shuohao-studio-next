@@ -48,6 +48,7 @@ function switchPage(page) {
   else stopDashboardPolling();
   if (page === 'jobs') { refreshJobs(); startJobsPolling(); }
   else { stopJobsPolling(); }
+  if (page === 'newjob' && typeof loadReuseCandidates === 'function') loadReuseCandidates();
   if (page === 'config') { loadConfig(); loadMasterKeyStatus(); }
   if (page === 'skills') loadSkillList();
 }
@@ -139,6 +140,17 @@ function collectRunParams(opts) {
       base.default_episodes = eps;
       base._cfg_override = 1;
     }
+    // 秒是唯一真相源：旧任务/裁剪过的 job.config 可能只有秒没有分钟（或相反）。
+    // 这里在返回前补齐 legacy 字段，避免续跑把 undefined 传给 CLI 预览/旧调用方。
+    const _baseSec = Number(base.default_episode_seconds);
+    if (Number.isFinite(_baseSec) && _baseSec > 0) {
+      base.default_duration = Math.round(_baseSec / 60 * 100) / 100;
+    } else {
+      const _baseMin = Number(base.default_duration);
+      if (Number.isFinite(_baseMin) && _baseMin > 0) {
+        base.default_episode_seconds = Math.round(_baseMin * 60);
+      }
+    }
     // 若用户手动点过任意开关 → 用 DOM 当前值覆盖对应 key
     const SWITCH_IDS = ['skipSceneProps','skipVideo','skipQC','videoTailFrame','videoGrade','episodeGrade'];
     for (const id of SWITCH_IDS) {
@@ -152,6 +164,7 @@ function collectRunParams(opts) {
     return base;
   }
   // 新建 / 非续跑：从表单读默认值（行为不变）
+  const _reuse = document.getElementById('reuseFromRun')?.value || '';
   return {
     default_episodes: eps,
     default_episode_seconds: epSec,
@@ -168,6 +181,7 @@ function collectRunParams(opts) {
     video_max_inflight: Math.max(0, parseInt(document.getElementById('videoMaxInflight')?.value || '0', 10) || 0),
     video_grade: document.getElementById('videoGrade').checked,
     episode_grade: document.getElementById('episodeGrade').checked,
+    reuse_from: _reuse,
   };
 }
 

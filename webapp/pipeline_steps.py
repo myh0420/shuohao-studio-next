@@ -435,6 +435,17 @@ def _S5_characters(ctx):
     output_path = ctx.output_path
     run = ctx.run
     steps = ctx.steps
+
+    # P3-4.1：导入资产带 cast.lock.json 时，普通全量/续跑不再 seed 覆盖；
+    # 只有 stage_plan 明确点名 characters 才按“用户要求重做角色”处理。
+    if ((output_path / "cast.lock.json").exists() and cast_file.is_file()
+            and not ctx.stage_requested("characters")):
+        steps.append({"name": "②角色(复用导入)", "status": "skip",
+                      "stderr": "本 run 使用导入的 cast；显式 stage_plan=characters 或删除 cast.lock.json 才会重做"})
+        _notify()
+        ctx.cast_file = cast_file
+        return
+
     if _stage_on("characters"):
         # ② characters：seed 直接产出 cast.json 骨架（完整填充需 LLM，见 novel-characters 技能）
         # 先纠正大纲里被模型输出成字符串的数组字段（如 characters[].from），避免 seed 崩溃
@@ -649,6 +660,17 @@ def _S6_art(ctx):
     output_path = ctx.output_path
     run = ctx.run
     steps = ctx.steps
+
+    # P3-4.1：导入资产带 art.lock.json 时，普通全量/续跑不再 seed + 全量重出；
+    # 场景/道具图已随 art/ 与 scene-props/ 一起复制，直接进入后续步骤。
+    if ((output_path / "art.lock.json").exists() and art_file.is_file()
+            and not ctx.stage_requested("art")):
+        steps.append({"name": "④美术(复用导入)", "status": "skip",
+                      "stderr": "本 run 使用导入的 art；显式 stage_plan=art 或删除 art.lock.json 才会重做"})
+        _notify()
+        ctx.art_file = art_file
+        return
+
     if _stage_on("art"):
         # ③ art：seed 直接产出 art.json 骨架
         art_file = output_path / "art" / "art.json"
@@ -1201,18 +1223,30 @@ def _S9_cast(ctx):
                         break
                     # 重启续跑：该角色十视图拼贴已完成（ten-view.v1.png 存在即拼贴成功）则跳过整段，
                     # 避免重做出图 —— Agnes 常 503，重跑既耗时又易再次中断
+                    # 跨 run 复用（cast.lock.json）同样跳过：复制来的十视图视为已完成，
+                    # 否则新 run 首次全量跑 ③ 会把导入图全部重出，复用就失去了意义。
+                    # 群体角色只出 front-full 群像、没有 ten-view，完成标记要按 is_group 换，
+                    # 否则复用来的群体角色会被整段重出。
                     # 阶段重跑（六步向导点名 assets）时不跳过：用户明确要重出角色卡
-                    if (resume and not _stage_requested("assets_chars")
-                            and (cast_dir / _safe_name(char_name) / "default" / "ten-view.v1.png").exists()):
+                    is_group = bool(ch.get("isGroup")) or _looks_group_char(char_name)
+                    _done_view = "front-full" if is_group else "ten-view"
+                    _done_dir = cast_dir / _safe_name(char_name) / "default"
+                    _done_ok = (_done_dir / f"{_done_view}.v1.png").exists()
+                    if is_group:
+                        # 兼容旧群像目录：历史上也可能留下 ten-view，存在即可视为已完成。
+                        _done_ok = _done_ok or (_done_dir / "ten-view.v1.png").exists()
+                    _assets_reused = ((output_path / "cast.lock.json").exists()
+                                     and cast_file.is_file())
+                    if ((resume or _assets_reused) and not _stage_requested("assets_chars")
+                            and _done_ok):
                         steps.append({"name": f"③ten-view-{char_name}", "status": "skip",
-                                      "stdout": "已完成（重启续跑跳过）"})
+                                      "stdout": "已完成（复用/续跑跳过）"})
                         _notify()
                         continue
                     intake_file = cast_dir / f"{char_name}-intake.json"
                     # 群体角色（「宗门众弟子」「黑衣人群」）：十视图对一群人没有意义，
                     # 硬按单人画会得到「一个穿弟子服的年轻人」，与分镜里的「一群弟子」对不上。
                     # 策略：intake 改写为群体描述 + 只出 front-full 群像，跳过十视图（省 15 张图）。
-                    is_group = bool(ch.get("isGroup")) or _looks_group_char(char_name)
 
                     # 造型设定优先级：用户权威设定 > 本次已有的 intake > LLM 推断。
                     # 必须保留这个顺序——LLM 会凭空造配饰，一旦覆盖就再也回不到设定。
@@ -1598,7 +1632,7 @@ def _S11_keyframes(ctx):
     output_path = ctx.output_path
     steps = ctx.steps
     if _stage_on("keyframes"):
-        # ⑨关键帧（图片）：独立于视频，skip_video 也生成（分镜参考图，非成片）
+        # ⑧关键帧（图片）：独立于视频，skip_video 也生成（分镜参考图，非成片）
         if has_agnes:
             _generate_keyframes(str(board_file), cast_dir, output_path / "scene-props",
                                 output_path / "frames", cfg, agnes_pool, env, steps, _notify, job_id=job_id)
