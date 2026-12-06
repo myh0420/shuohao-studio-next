@@ -14,7 +14,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from _paths import WEBAPP  # noqa: E402
 sys.path.insert(0, str(WEBAPP))
 
-from server import FALLBACK_MAX_RESTARTS, fallback_max_restarts  # noqa: E402
+from server import DEFAULT_CONFIG, FALLBACK_MAX_RESTARTS, fallback_max_restarts  # noqa: E402
 
 FAILS = []
 OKS = []
@@ -35,6 +35,9 @@ def main():
     print("=" * 62)
 
     check("默认上限为 5", FALLBACK_MAX_RESTARTS == 5, str(FALLBACK_MAX_RESTARTS))
+    check("DEFAULT_CONFIG 默认也是 5",
+          DEFAULT_CONFIG.get("fallback_max_restarts") == 5,
+          str(DEFAULT_CONFIG.get("fallback_max_restarts")))
     check("无配置回落默认", fallback_max_restarts({}) == 5)
     check("None 配置不抛异常", fallback_max_restarts(None) == 5)
     check("空字符串回落默认", fallback_max_restarts({"fallback_max_restarts": ""}) == 5)

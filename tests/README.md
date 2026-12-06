@@ -6,7 +6,7 @@
 ## 一键跑
 
 ```bash
-python tests/run_all.py                  # 全跑（56 项，约 1.5 分钟）
+python tests/run_all.py                  # 全跑（80 项，约 1.6 分钟）
 python tests/run_all.py --only video     # 只跑一类（可逗号分隔：video,image）
 python tests/run_all.py --list           # 只看清单
 python tests/run_all.py --skip-skills    # 跳过 skills/ 内自测
@@ -23,11 +23,11 @@ python tests/run_all.py --timeout 900    # 单个测试超时秒数（默认 600
 | `pipeline/` | 步骤顺序、前后端顺序一致性 | ①–⑫ 编排 |
 | `script/` | 剧本告警、时长闭环、台词切分、未定义变量、坏 JSON 抢救 | ⑤剧本 / ⑦分镜 |
 | `stage/` | 站位报告的展示 / 可操作 / 写回链路 | ⑥站位 |
-| `image/` | 图片异步兜底、参考图预算、重出缓存、角色描述双路线 | ③圣经卡 / ④美术 / ⑧关键帧 |
-| `video/` | 视频异步回调、端到端、P1 三开关、协议族、冷却重试、走位连贯、H3 脱敏、只补缺失/单段重出纯函数 | ⑨视频 |
+| `image/` | 图片异步兜底、参考图预算、重出缓存、角色描述双路线、关键帧按内容跳过 | ③圣经卡 / ④美术 / ⑧关键帧 |
+| `video/` | 视频异步回调、端到端、P1 三开关、协议族、冷却重试、走位连贯、H3 脱敏、只补缺失/单段重出纯函数、首帧未检/失败区分、空 prompt 留痕/交付完整 | ⑨视频 |
 | `finalize/` | 成片 AIGC 隐式标识 | ⑫成片 |
 | `model/` | 模型 Manifest 合同、用量记账 | 配置中心 / 记账 |
-| `webapp/` | handler AST 检查、续跑参数继承、安全删除守卫、前端增量刷新、单项资产重出 | 服务端 / 前端 |
+| `webapp/` | handler AST 检查、续跑参数继承、安全删除守卫、前端增量刷新、单项资产重出、并发线程上下文继承、单集重跑 ⑧ 顺序、run.json 身份证、下游过期/交付完整度、runs gc 纯函数、Range/鉴权/body 上限/并发闸门、跨 run 资产复用、大纲/剧本编辑器、单集 ⑤ 剧本重生与 ⑦ 失败集定位 | 服务端 / 前端 |
 | `canvas/` | 画布 `canvas-core` 单测 + 只读服务 HTTP 测 | 画布 app |
 | `skills/` | **只有 README**：说明技能内自测的位置与调用方式 | 技能包 |
 | `legacy/` | **只有 README**：历史一次性脚本仍然放在 `output/_tests/`（已 gitignore） | — |
@@ -36,7 +36,7 @@ python tests/run_all.py --timeout 900    # 单个测试超时秒数（默认 600
 
 - `_paths.py` —— 统一路径锚点（`ROOT` / `SCRIPTS` / `WEBAPP` / `SKILLS` / `STATIC`）。
 - `run_all.py` —— 统一入口。
-- `known_failures.json` —— 已知失败白名单（照跑照报，不计入失败、不染红套件）。修好后请删条目。
+- `known_failures.json` —— 已知失败白名单（照跑照报，不计入失败、不染红套件）。修好后请删条目；当前无条目。
 
 ## 新增一个测试
 
