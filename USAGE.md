@@ -774,6 +774,56 @@ python scripts/check_parity.py --json     # 机器可读
 
 ---
 
+## 运行可回溯与磁盘清理（2026-12-06）
+
+### `run.json`：run 的身份证
+
+每个 `output/run-*/run.json` 在**第一次开跑时写一次**，续跑/阶段重跑不覆盖首次快照。里面只放复现所需信息，不放明文密钥：
+
+- git commit / branch / dirty / 改动文件数；
+- Python、Pillow、ffmpeg、Node 版本；
+- 五类 profile 名、能力与 model id；
+- 脱敏后的 config、`stage_plan`、seed；
+- `input.txt` / `outline.json` / `script.json` / `board.json` 的 sha256、size、mtime；
+- 各 Skill 目录的聚合 hash；
+- 收尾回写的 `usage` 与 `usage_by_step`。
+
+分步 usage 在 Runner 每个 Step 边界采样 `.usage.jsonl` 的增量。异步视频回调可能落到下一步，这是边界采样的已知误差。
+
+### 下游过期检查
+
+只读 mtime，不改产物、不自动重跑：
+
+- `script.json` 比 `board.json` 新 → 分镜可能过期；
+- `board.json` 比 `frames/E*/manifest.json` 新 → 关键帧可能过期；
+- `board.json` 比 `frames/<seg>.mp4` 新 → 视频可能过期。
+
+命中时任务详情和报告顶部会出现 `下游过期检查` warn；产物更新后自动消失。
+
+### 交付完整度
+
+终态按 `board.json` 的预期集/段，统计实际关键帧、段视频、合集，缺项写成 `交付完整度` warn。任务状态仍是 `done`，但详情会明确写“缺 N 集 / N 段”。
+
+### `scripts/runs_gc.py`
+
+```bash
+python scripts/runs_gc.py list --kind runs
+python scripts/runs_gc.py list --kind all
+python scripts/runs_gc.py plan --keep 5 --older-than 30d
+python scripts/runs_gc.py delete --keep 5 --older-than 30d --yes
+```
+
+`plan` 只打印，不删；`delete` 必须显式 `--yes`。默认跳过 `webapp/.jobs/jobs.db` 里被任务引用的 run，避免任务卡链接变成 404；`output/_tests` 不混进正式 run 的清理计划。
+
+### HTTP 运行层加固（2026-12-06）
+
+- **Range / ETag**：`/api/output` 与 `/static/` 返回 `Accept-Ranges: bytes` 和 `ETag`；视频支持单段 `Range`（206 + `Content-Range`，可拖进度条），`If-None-Match` 命中返回 304。非法 Range 返回 416，不再整文件读进内存。
+- **请求体上限**：JSON 8MB、multipart 64MB；超限 413 且不读 body，非法 `Content-Length` 返回 400。
+- **非 loopback 鉴权**：默认 `127.0.0.1` 不变；`--host 0.0.0.0` / 局域网绑定才启用。优先读 `SHUOHAO_ACCESS_TOKEN`，否则启动时生成并打印。首次用 `/?token=...` 打开会种 HttpOnly Cookie，也支持 `X-Auth-Token` 与 `Authorization: Bearer`；`/api/image-callback` 继续走原 HMAC。
+- **并发闸门**：`max_concurrent_jobs` 默认 1，超限返回 429；配置页“并发设置”可改为 0 关闭，或 2–8 允许并行。概览页已有“运行中”计数。
+
+---
+
 ## 各技能详细说明
 
 ### ① novel-outline（改编大纲）
@@ -1224,7 +1274,7 @@ IP-Adapter 是「事前」锁身份：给扩散模型加一条独立的图像特
     - **角色改描述（2026-11-18）**：角色「重出」会先弹一个可编辑文本框（预填当前英文描述，按【身份】【面容】【发型】【上身】【下身与鞋】【鞋履细节】等分行）。改完保存 → `description` 随重出提交，后端 `webapp/char_desc.py` 把它**同时写回** `resolvedDescription`（composite 路线读）与 `layers`/`outfits`（direct 路线读）对应字段，两条生成路线都吃到；取消则用原描述直接重出。只认【】后的英文（出图吃英文），中文 `.text` 不动；`hash` 会失效清空（无代码消费）
     - **修复（Failed to fetch）**：角色画廊加载曾因 `_h_get_job_characters` 漏解包 `ctx.m` 抛 NameError → `Failed to fetch`（`tests/webapp/selftest_gallery_handlers.py` AST 锁）
     - **修复（点了没反应）**：重出按钮原先取 jid 漏了 `charGallery`、又依赖打开旧任务详情时不会更新的 `currentJobId` → 请求根本没发。现按钮自带 `data-jid`，`regenAsset` 优先读它（`tests/webapp/selftest_gallery_regen.mjs` 25 项）
-  - **单集重跑视频（后台任务，2026-11-06 修复）**：任务详情（👁 详情）底部有各集「▶ 第N集」按钮，改完走位占位后只重切（⑦分镜）+ 重出该集（⑨视频）+ 重新合集（⑪），`POST /api/regen-episode`（入参 `output_dir`/`episode`/`parent_jid`），不碰其他集；重切依赖已配置的对话模型
+  - **单集重跑视频（后台任务，2026-11-06 修复，2026-12-06 扩展）**：任务详情（👁 详情）底部有各集「▶ 第N集」按钮，改完走位占位后只重切（⑦分镜）+ 重出该集关键帧（⑧）+ 重出该集视频（⑨）+ 重新合集（⑪），`POST /api/regen-episode`（入参 `output_dir`/`episode`/`parent_jid`；可选 `from_script=true` 先重生本集剧本⑤；`script_only=true` 只重生剧本、不依赖 board/staging），不碰其他集；重切依赖已配置的对话模型。`from_script` 默认 false，只改目标集、旧稿先备份，生成失败整份回滚。任务详情每集另有「✍ 第N集剧本」独立入口。
   - **只补缺失视频（2026-12-03 新增）**：视频生成到一半停掉/失败后，详情里点「➕ 只补缺失视频」，后端按 `board.json` 的全部段比对 `frames/<段id>.mp4`——**文件不存在或为 0 字节才算缺失**，已出片的段一律跳过不重烧时间；只跑缺失段（`generate_videos_for_board(only_segs=[...])`）+ 只重拼受影响集（保留其它集清单）+ 补报告。`POST /api/job/<jid>/regen-missing-videos`，返回 `submitted`/`skipped`/`affectedEps`；全部已出片时 submitted=0、提示无需补跑。前置门与「停止本阶段」一致：目录被别的任务占用返回 409
   - **视频画廊 · 单段重出（2026-12-03 新增）**：详情底部「🎞 视频画廊」列出每段（✓已出片/○未生成 + 大小），点文件名直接打开 mp4，点每段「↻ 重出」只重出这一段（`POST /api/job/<jid>/regen-video-seg` `{seg:"E01-03"}`），不碰其它段、不重切分镜；重出后只重拼该段所属集。数据源 `GET /api/job/<jid>/videos`（段 id 必须来自 board）
   - **画廊固定高度滚动（2026-12-03 新增）**：关键帧/场景/道具/角色/视频画廊的内容网格统一加 `.rp-gallery-scroll`（`max-height:360px; overflow-y:auto`），标题行固定不滚；段/图再多也只在盒子内滚动，不会把详情弹窗和页面撑变形
@@ -1647,6 +1697,7 @@ docker compose exec studio python scripts/runtime_deps.py check   # 进容器先
 | `drift_qc_concurrency`                                  | 3                               | ⑩漂移检测并行比对组数（1=串行，上限 8）。配置页可填                                                                                                     |
 | `tenview_concurrency`                                   | 3                               | ③十视图 `composite` 分格并发出图数（1=串行，上限 8），仅代码拼接模式生效；direct 整卡不受影响。配置页可填                                                                |
 | `https_proxy`                                           | 空（直连）                           | 出站代理。**只在代理此刻真的在跑时才填**——保存时后端会探测，不通会自动改直连并告警                                                                                     |
+| `max_concurrent_jobs`                                   | 1                               | 同时允许运行的主任务数（0=关闭闸门）。默认 1，避免两个 run 同时抢网关与 CPU；分步/续跑任务同样受此限制                                                              |
 
 ### 成片 AIGC 隐式标识（2026-11-26，国标 GB 45438-2025）
 
@@ -1660,7 +1711,7 @@ docker compose exec studio python scripts/runtime_deps.py check   # 进容器先
 
 **并发（多线程）设置（配置页「⚙️ 并发设置 · 多线程数量」卡片 / config.json，2026-11-11）**
 
-四个并发旋钮统一在配置页暴露、存进 `config.json`，全部保持历史默认值 → **改动前已在跑的任务、已有产物零扰动**，只影响之后新提交的任务。越高越省墙钟时间，但会同时占用更多上游 API 配额；网关限流（503 / queue full）时适当调低。
+四个并发旋钮统一在配置页暴露、存进 `config.json`，全部保持历史默认值 → **改动前已在跑的任务、已有产物零扰动**，只影响之后新提交的任务。越高越省墙钟时间，但会同时占用更多上游 API 配额；网关限流（503 / queue full）时适当调低。另有 `max_concurrent_jobs`（默认 1）控制“同时跑几个 run”，与下面四个线程旋钮不是一回事。
 
 | 旋钮                     | 默认 / 范围 | 作用于                     | 透传链路                                                                                                                                        |
 | ---------------------- | ------- | ----------------------- | ------------------------------------------------------------------------------------------------------------------------------------------- |
@@ -1691,7 +1742,7 @@ docker compose exec studio python scripts/runtime_deps.py check   # 进容器先
 | `llm_total_budget`      | 900 | 整条故障转移链的**总预算**秒数；耗尽即放弃剩余模型（防「N 模型 × M 重试 × 单次超时」把步骤拖成几十分钟假死）                                                                |
 | `llm_concurrency`       | 3   | ⑤剧本 / ⑦分镜切镜的逐集 LLM **并发**路数（1=串行，上限 6）。降墙钟时间，不减请求数；受上游网关并发配额约束                                                               |
 | `cast_persona_batch`    | 4   | ②角色档案的**分批合并**大小 K：每 K 个角色一次 LLM 调用，请求数 N→⌈N/K⌉（1=旧「每角色一次」，上限 8）。减请求数、不增并发；批失败/漏吐自动降级为逐角色重试，补全率不降；单批 `max_tokens=K×1600+400` |
-| `fallback_max_restarts` | 100 | 兜底守护单任务自动续跑次数上限（上游持续故障时防无限重启循环）                                                                                              |
+| `fallback_max_restarts` | 5   | 兜底守护单任务自动续跑次数上限（上游持续故障时防无限重启循环）                                                                                              |
 
 #### LLM 输出预算按实际产出去虚高（2026-11-26，无需配置）
 
