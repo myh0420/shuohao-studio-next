@@ -331,6 +331,23 @@ def video_post_timeout():
     return 300
 
 
+def video_task_wait():
+    """告诉 8799「这个任务我愿意等多久」(秒)，网关据此判定任务超时。
+
+    网关全局 `task_max_wait_sec` 是 900s，而这里收片只轮询 100×8s ≈ 800s：网关比我们
+    多等两分钟，等于出一段没人接的片子。给 780 让它略早收手 —— 失败由网关明确回报
+    （status=failed + 原因），而不是我们这边先超时、把任务丢在网关后台。
+    `SHUOHAO_VIDEO_TASK_WAIT` 可调；只对 8799 传，直连上游不认这个字段。
+    """
+    try:
+        n = int(str(os.environ.get("SHUOHAO_VIDEO_TASK_WAIT") or "").strip())
+        if n > 0:
+            return n
+    except Exception:
+        pass
+    return 780
+
+
 
 class AsyncSubmitted(Exception):
     """网关回了 202：图还在排队，稍后由网关回调落盘。**不是失败**，
@@ -1610,16 +1627,19 @@ class MediaGatewayVideoProvider(VideoProvider):
             # 显式传 mode 会走另一分支、反而把 image 丢掉。
             payload["image"] = self.ref_image
         headers = self._auth_headers(key)
-        # 【提交必须快】异步模式下最怕「网关替我们等」：上游队满时 8799 会按
-        # queue_full_retry 每 30s 重试一次（默认 4 次 = 2 分钟+），我方 60s 超时后
-        # 再重试还会**再造一个重复任务**（实测留下 status=processing 的僵尸任务）。
-        # 带上 wait=1 把网关的队满重试压到 1 次：拿不到就立刻回 503，让调用方决定重试。
-        # wait 只被网关内部用作「愿意等多久」的上限，不会透传给上游（normalize 白名单）。
+        # 【提交要快，但不用再怕队满】wait=1 现在只表示「提交成功后别替我干等到出片」：
+        # 网关拿到上游受理就回 202，真正的等待由我们的轮询/回调承担。队满等待自
+        # 2026-12-07 起由网关 queue_full_budget_sec 单独控制，不再受 wait 约束，
+        # 所以这里给 1 不会再把队满重试压成一次。
         _async_on = async_allowed_for_url(url)
         if _async_on and "wait" not in payload:
             # 老网关（还不认 delivery）靠这个 1s 预算快速回 202；P11 网关在
             # delivery=async 时**忽略 wait**（§3.1），所以两种网关下都安全。
             payload["wait"] = 1
+        if _async_on:
+            # 网关侧收片上限，写进任务的 timeout_sec。我们这边轮询约 800s，给 780
+            # 让它略早判失败，避免「网关还在出、我们早就不要了」。
+            payload.setdefault("max_wait_sec", video_task_wait())
         # P11 §2.4/§7：提交阶段可能被上游排队拖长（queue_full_retry 3×30s、
         # submit_timeout_sec 240s），POST 超时必须给足，否则拿不到 id。
         # 提交失败的重试现在**安全**：网关以 task_id 做 24h 幂等键，同参数重提只会
