@@ -162,6 +162,32 @@ with tempfile.TemporaryDirectory() as td:
     check("concat=n=2:v=1:a=0" in fc, "合集：归一化后再 concat")
     check(not _grading_temps(td), "合集：临时文件已清理")
 
+# 调用方传入全剧统一 target 时，必须覆盖本组自动探测的规格
+with tempfile.TemporaryDirectory() as td:
+    p1 = Path(td) / "a.mp4"
+    p2 = Path(td) / "b.mp4"
+    out = Path(td) / "ep.mp4"
+    p1.write_bytes(b"a")
+    p2.write_bytes(b"b")
+    captured = {}
+
+    def fake_run(ffmpeg_bin, args, steps=None, name="ffmpeg"):
+        captured["args"] = list(args)
+        Path(args[-1]).write_bytes(b"concat")
+        return True
+
+    orig_run = g._ffmpeg_run
+    g._ffmpeg_run = fake_run
+    try:
+        ok = g._encode_episode_graded("ffmpeg", [p1, p2], out, steps=[], name="⑪test",
+                                      grade=True, target=(1920, 1080, "25/1"))
+    finally:
+        g._ffmpeg_run = orig_run
+    fc = captured.get("args", [])
+    fc = fc[fc.index("-filter_complex") + 1] if "-filter_complex" in fc else ""
+    check(ok and fc.count("scale=1920:1080") == 2,
+          "显式 target：全剧统一规格覆盖自动探测", fc[:160])
+
 
 # ── [4] 真实 ffmpeg 小样：64x64 + 96x64 混合分辨率 ───────────────
 print("\n== 真实 ffmpeg 混合分辨率 ==")

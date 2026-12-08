@@ -300,20 +300,27 @@ def _normalize_filter(width, height, fps):
     )
 
 
-def _encode_episode_graded(ffmpeg, inputs, out_path, steps=None, name="concat", grade=True):
+def _encode_episode_graded(ffmpeg, inputs, out_path, steps=None, name="concat", grade=True,
+                           target=None):
     """多段拼接 +（可选）电影质感，带降级阶梯保证出片：
     完整 _GRADE → 去 noise 层 → 纯拼接。返回 True/False。
 
     不同来源的视频宽高/SAR/帧率可能不同，而 concat 要求这些参数一致；
-    因此先按本集素材的主流规格逐路归一化，再做 concat。
+    因此先按目标规格逐路归一化，再做 concat。target=(w,h,fps) 由调用方
+    按整个 board 统一传入，保证同一部剧各集分辨率一致；不传则按本组输入
+    的主流规格自动选择。
     """
     if steps is None:
         steps = []
     inputs = [Path(p) for p in inputs]
     if not inputs:
         return False
-    ffprobe = _find_ffprobe()
-    width, height, fps = _choose_concat_target(ffprobe, inputs, steps, name)
+    if target:
+        width, height, fps = target
+        width, height, fps = _even(width), _even(height), _valid_fps(fps)
+    else:
+        ffprobe = _find_ffprobe()
+        width, height, fps = _choose_concat_target(ffprobe, inputs, steps, name)
     norm = _normalize_filter(width, height, fps)
     ins = []
     for p in inputs:
@@ -400,7 +407,26 @@ def concatenate_episode_videos(board_file, frames_dir, cfg=None, steps=None, _no
             _notify()
         return
 
-    eps = sorted(board.get("episodes") or [], key=lambda e: e.get("ep", 0))
+    all_eps = sorted(board.get("episodes") or [], key=lambda e: e.get("ep", 0))
+
+    # 合集目标规格按整个 board 统一算一次，而不是每集各算各的：
+    # 否则 E02 多数是 1260x720、E03 多数是 1280x720 时，同一部剧会产出两种分辨率。
+    target = None
+    if any(len([s for s in (ep.get("segments") or []) if s.get("id")]) > 1
+           for ep in all_eps):
+        all_inputs = []
+        for ep in all_eps:
+            for s in ep.get("segments") or []:
+                sid = s.get("id")
+                if not sid:
+                    continue
+                p = Path(str(frames_dir / f"{sid}.mp4").replace(chr(92), "/"))
+                if p.exists():
+                    all_inputs.append(p)
+        if len(all_inputs) >= 2:
+            target = _choose_concat_target(_find_ffprobe(), all_inputs, steps, "⑪合集归一化")
+
+    eps = all_eps
     if only_eps:
         _only = set(only_eps)
         eps = [e for e in eps if e.get("ep") in _only]
@@ -425,7 +451,8 @@ def concatenate_episode_videos(board_file, frames_dir, cfg=None, steps=None, _no
                 ok = _grade_single_clip(ffmpeg, existing[0], out_path, steps, f"⑪ffmpeg-E{epno:02d}", grade)
                 note = "（单段，已加电影质感）" if grade else "（单段，直接复制）"
             else:
-                ok = _encode_episode_graded(ffmpeg, existing, out_path, steps, f"⑪ffmpeg-E{epno:02d}", grade)
+                ok = _encode_episode_graded(ffmpeg, existing, out_path, steps,
+                                            f"⑪ffmpeg-E{epno:02d}", grade, target=target)
                 note = f"（{len(existing)} 段拼接" + ("，已加电影质感 _GRADE" if grade else "") + "）"
             if ok and out_path.exists():
                 if missing:
