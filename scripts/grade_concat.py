@@ -25,6 +25,8 @@ import json
 import shutil
 import subprocess
 import sys
+import tempfile
+from collections import Counter
 from pathlib import Path
 
 # 仓库根目录（本文件位于 <root>/scripts/），用于定位仓库内 tools/ffmpeg 等本地依赖。
@@ -133,39 +135,193 @@ video{{width:100%;max-width:880px;border-radius:8px;margin-top:8px;background:#0
     (Path(frames_dir) / "episodes.html").write_text(html, encoding="utf-8")
 
 
+def _same_path(a, b):
+    """判断两个路径是否指向同一个文件（Windows 大小写/相对路径都要兼容）。"""
+    try:
+        return Path(a).resolve() == Path(b).resolve()
+    except OSError:
+        return os.path.abspath(str(a)) == os.path.abspath(str(b))
+
+
+def _temp_output(out_path):
+    """在目标文件同目录建唯一临时文件，保证 os.replace 是同卷原子替换。"""
+    out_path = Path(out_path)
+    out_path.parent.mkdir(parents=True, exist_ok=True)
+    suffix = out_path.suffix or ".mp4"
+    fd, tmp = tempfile.mkstemp(prefix=".%s.grading-" % out_path.stem,
+                               suffix=suffix, dir=str(out_path.parent))
+    os.close(fd)
+    return Path(tmp)
+
+
 def _grade_single_clip(ffmpeg, src, out_path, steps=None, name="grade", grade=True):
-    """单段：直接复制（不调色）或重编码加电影质感（带降级阶梯）。返回 True/False。"""
+    """单段：直接复制（不调色）或重编码加电影质感（带降级阶梯）。返回 True/False。
+
+    关键约束：ffmpeg 不支持输入和输出是同一个文件。所有写入都先落到同目录
+    临时文件，成功后再 os.replace 原子替换目标；失败时原文件保持不变。
+    """
     if steps is None:
         steps = []
     src = Path(src)
     out_path = Path(out_path)
+    if not src.is_file():
+        steps.append({"name": name, "status": "error", "stderr": "源视频不存在: %s" % src})
+        return False
+    out_path.parent.mkdir(parents=True, exist_ok=True)
+    same = _same_path(src, out_path)
+
     if not grade:
-        shutil.copy2(src, out_path)
-        return True
+        if same:
+            return True
+        tmp = _temp_output(out_path)
+        try:
+            shutil.copy2(src, tmp)
+            os.replace(tmp, out_path)
+            return True
+        except Exception as e:
+            steps.append({"name": name, "status": "error", "stderr": str(e)[:300]})
+            return False
+        finally:
+            try:
+                if tmp.exists():
+                    tmp.unlink()
+            except OSError:
+                pass
+
+    tmp = _temp_output(out_path)
     ladder = [
         ["-y", "-i", str(src), "-vf", _GRADE_FULL, "-c:v", "libx264",
-         "-pix_fmt", "yuv420p", "-movflags", "+faststart", str(out_path)],
+         "-pix_fmt", "yuv420p", "-movflags", "+faststart", str(tmp)],
         ["-y", "-i", str(src), "-vf", _GRADE_NOISELESS, "-c:v", "libx264",
-         "-pix_fmt", "yuv420p", "-movflags", "+faststart", str(out_path)],
+         "-pix_fmt", "yuv420p", "-movflags", "+faststart", str(tmp)],
         ["-y", "-i", str(src), "-c:v", "libx264", "-pix_fmt", "yuv420p",
-         "-movflags", "+faststart", str(out_path)],
+         "-movflags", "+faststart", str(tmp)],
     ]
-    for args in ladder:
-        if _ffmpeg_run(ffmpeg, args, steps, name):
-            return True
-    return False
+    try:
+        for args in ladder:
+            if _ffmpeg_run(ffmpeg, args, steps, name):
+                if not tmp.exists() or tmp.stat().st_size <= 0:
+                    steps.append({"name": name, "status": "error",
+                                  "stderr": "ffmpeg 返回成功但临时文件为空: %s" % tmp})
+                    return False
+                os.replace(tmp, out_path)
+                return True
+        return False
+    except Exception as e:
+        steps.append({"name": name, "status": "error", "stderr": str(e)[:300]})
+        return False
+    finally:
+        try:
+            if tmp.exists():
+                tmp.unlink()
+        except OSError:
+            pass
+
+
+def _even(n):
+    """libx264 + yuv420p 要求宽高为偶数。"""
+    n = int(n)
+    if n < 2:
+        return 2
+    return n if n % 2 == 0 else n - 1
+
+
+def _valid_fps(token):
+    """校验 ffprobe 的 r_frame_rate/avg_frame_rate，返回可用于 fps= 的串。"""
+    token = str(token or "").strip()
+    try:
+        if "/" in token:
+            num, den = token.split("/", 1)
+            if int(num) > 0 and int(den) > 0:
+                return token
+        elif float(token) > 0:
+            return token
+    except (TypeError, ValueError, ZeroDivisionError):
+        pass
+    return "24"
+
+
+def _probe_video_params(ffprobe, path):
+    """读取单路视频的 width/height/fps；读不到返回 None。"""
+    if not ffprobe:
+        return None
+    try:
+        r = subprocess.run(
+            [ffprobe, "-v", "error", "-select_streams", "v:0",
+             "-show_entries", "stream=width,height,r_frame_rate,avg_frame_rate",
+             "-of", "json", str(path)],
+            capture_output=True, text=True, encoding="utf-8",
+            errors="replace", timeout=20)
+        if r.returncode != 0:
+            return None
+        streams = (json.loads(r.stdout or "{}").get("streams") or [])
+        if not streams:
+            return None
+        st = streams[0]
+        w, h = int(st.get("width") or 0), int(st.get("height") or 0)
+        if w <= 0 or h <= 0:
+            return None
+        fps = _valid_fps(st.get("r_frame_rate") or st.get("avg_frame_rate"))
+        return _even(w), _even(h), fps
+    except Exception:
+        return None
+
+
+def _choose_concat_target(ffprobe, inputs, steps=None, name="concat"):
+    """选合集归一化目标：出现次数最多的分辨率；并列时选像素面积更大的。
+
+    fps 同样取出现次数最多的。这样不绑定具体集号、不绑定横屏 1280x720，
+    竖屏项目、4K 素材或混合来源都按素材自身的主流规格收敛。
+    """
+    params = []
+    for p in inputs:
+        one = _probe_video_params(ffprobe, p)
+        if one:
+            params.append(one)
+    if not params:
+        if steps is not None:
+            steps.append({"name": name, "status": "warn",
+                          "stderr": "ffprobe 不可用，合集按 1280x720@24 归一化"})
+        return 1280, 720, "24"
+    dims = Counter((w, h) for w, h, _ in params)
+    (tw, th), _ = max(dims.items(), key=lambda kv: (kv[1], kv[0][0] * kv[0][1]))
+    fps_counts = Counter(f for _, _, f in params)
+    tfps, _ = max(fps_counts.items(), key=lambda kv: kv[1])
+    return _even(tw), _even(th), tfps
+
+
+def _normalize_filter(width, height, fps):
+    """把任意输入统一到同一尺寸/像素格式/SAR/帧率，再交给 concat。"""
+    return (
+        "scale=%d:%d:force_original_aspect_ratio=decrease,"
+        "pad=%d:%d:(ow-iw)/2:(oh-ih)/2:color=black,"
+        "setsar=1,fps=%s,format=yuv420p"
+        % (width, height, width, height, fps)
+    )
 
 
 def _encode_episode_graded(ffmpeg, inputs, out_path, steps=None, name="concat", grade=True):
     """多段拼接 +（可选）电影质感，带降级阶梯保证出片：
-    完整 _GRADE → 去 noise 层 → 纯拼接。返回 True/False。"""
+    完整 _GRADE → 去 noise 层 → 纯拼接。返回 True/False。
+
+    不同来源的视频宽高/SAR/帧率可能不同，而 concat 要求这些参数一致；
+    因此先按本集素材的主流规格逐路归一化，再做 concat。
+    """
     if steps is None:
         steps = []
+    inputs = [Path(p) for p in inputs]
+    if not inputs:
+        return False
+    ffprobe = _find_ffprobe()
+    width, height, fps = _choose_concat_target(ffprobe, inputs, steps, name)
+    norm = _normalize_filter(width, height, fps)
     ins = []
     for p in inputs:
         ins += ["-i", str(p)]
     n = len(inputs)
-    base = "".join(f"[{i}:v]" for i in range(n)) + f"concat=n={n}:v=1:a=0[v]"
+    parts = ["[%d:v]%s[v%d]" % (i, norm, i) for i in range(n)]
+    base = ";".join(parts) + ";" + "".join("[v%d]" % i for i in range(n)) + \
+        "concat=n=%d:v=1:a=0[v]" % n
     if grade:
         ladder = [
             (base + f";[v]{_GRADE_FULL}[vout]", "[vout]"),
@@ -174,13 +330,29 @@ def _encode_episode_graded(ffmpeg, inputs, out_path, steps=None, name="concat", 
         ]
     else:
         ladder = [(base, "[v]")]
-    for fc, mp in ladder:
-        args = (["-y"] + ins + ["-filter_complex", fc, "-map", mp,
-                 "-c:v", "libx264", "-pix_fmt", "yuv420p",
-                 "-movflags", "+faststart", str(out_path)])
-        if _ffmpeg_run(ffmpeg, args, steps, name):
-            return True
-    return False
+    tmp = _temp_output(out_path)
+    try:
+        for fc, mp in ladder:
+            args = (["-y"] + ins + ["-filter_complex", fc, "-map", mp,
+                     "-c:v", "libx264", "-pix_fmt", "yuv420p",
+                     "-movflags", "+faststart", str(tmp)])
+            if _ffmpeg_run(ffmpeg, args, steps, name):
+                if not tmp.exists() or tmp.stat().st_size <= 0:
+                    steps.append({"name": name, "status": "error",
+                                  "stderr": "ffmpeg 返回成功但临时文件为空: %s" % tmp})
+                    return False
+                os.replace(tmp, out_path)
+                return True
+        return False
+    except Exception as e:
+        steps.append({"name": name, "status": "error", "stderr": str(e)[:300]})
+        return False
+    finally:
+        try:
+            if tmp.exists():
+                tmp.unlink()
+        except OSError:
+            pass
 
 
 def concatenate_episode_videos(board_file, frames_dir, cfg=None, steps=None, _notify=None,

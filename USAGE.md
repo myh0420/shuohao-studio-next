@@ -690,6 +690,8 @@ PY
 
 > 提示：`video_grade` 与 `episode_grade` 是两个独立开关，可分别控制。两者都开时单段带质感、合集再叠一层"最后一道保险"。
 > 这两个开关的**唯一实现**在 `scripts/grade_concat.py`（电影质感滤镜串 + ffmpeg 拼接/重编码 + 降级阶梯），Web 端（webapp/server.py）与 CLI 流水线（ps1/sh）都 import/调用它，单一事实来源，不会各写一份导致不一致。
+>
+> 2026-12-09 修复：`grade-clip` 输入=输出时不再让 ffmpeg 原地覆盖，而是同目录临时文件 + `os.replace` 原子替换；`concat` 先逐路 `scale/pad/setsar/fps/format` 归一化到本集素材的主流规格，再进 `concat`，避免混合分辨率（如 1260×720 与 1280×720）触发 `Input link parameters do not match`。
 
 ---
 

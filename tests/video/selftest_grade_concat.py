@@ -1,0 +1,199 @@
+# -*- coding: utf-8 -*-
+"""⑨质感 / ⑪合集 的通用 ffmpeg 回归。
+
+锁两件事，均与具体小说、集号、分辨率无关：
+  [1] 单段质感不能原地写：输入=输出时必须先写同目录临时文件，再原子替换；
+      失败时原视频必须保持不变，临时文件必须清理。
+  [2] 合集拼接前必须逐路归一化：不同宽高/SAR/帧率的素材，先 scale+pad+setsar+fps
+      到本集主流规格，再进 concat；否则 ffmpeg 会直接报 Input link parameters
+      do not match。
+
+用法：python tests/video/selftest_grade_concat.py
+"""
+import json
+import subprocess
+import sys
+import tempfile
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+from _paths import ROOT  # noqa: E402
+
+sys.path.insert(0, str(ROOT / "scripts"))
+import grade_concat as g  # noqa: E402
+
+passed = 0
+failures = []
+
+
+def check(cond, label, detail=""):
+    global passed
+    if cond:
+        passed += 1
+        print("  ✓ " + label)
+    else:
+        failures.append(label)
+        print("  ✗ " + label + (("  ← " + detail) if detail else ""))
+
+
+def _fake_success(payload=b"new-video"):
+    """模拟 ffmpeg 成功：把 payload 写到 argv 最后一个路径。"""
+    def run(ffmpeg_bin, args, steps=None, name="ffmpeg"):
+        Path(args[-1]).write_bytes(payload)
+        return True
+    return run
+
+
+def _grading_temps(folder):
+    return [p for p in Path(folder).iterdir() if ".grading-" in p.name]
+
+
+# ── [1] 单段质感：同路径必须临时文件 + 原子替换 ─────────────────
+print("\n== 单段质感 ==")
+with tempfile.TemporaryDirectory() as td:
+    src = Path(td) / "clip.mp4"
+    src.write_bytes(b"original")
+    orig = g._ffmpeg_run
+    g._ffmpeg_run = _fake_success(b"graded")
+    try:
+        ok = g._grade_single_clip("ffmpeg", src, src, steps=[], name="⑨质感-test", grade=True)
+    finally:
+        g._ffmpeg_run = orig
+    check(ok, "同路径：返回成功")
+    check(src.read_bytes() == b"graded", "同路径：原文件被原子替换为成片")
+    check(not _grading_temps(td), "同路径：临时文件已清理")
+
+with tempfile.TemporaryDirectory() as td:
+    src = Path(td) / "clip.mp4"
+    src.write_bytes(b"original")
+    orig = g._ffmpeg_run
+    g._ffmpeg_run = lambda *a, **k: False
+    try:
+        ok = g._grade_single_clip("ffmpeg", src, src, steps=[], name="⑨质感-test", grade=True)
+    finally:
+        g._ffmpeg_run = orig
+    check(not ok, "失败：返回 False")
+    check(src.read_bytes() == b"original", "失败：原视频保持不变")
+    check(not _grading_temps(td), "失败：临时文件已清理")
+
+with tempfile.TemporaryDirectory() as td:
+    src = Path(td) / "clip.mp4"
+    out = Path(td) / "out.mp4"
+    src.write_bytes(b"original")
+    orig = g._ffmpeg_run
+    g._ffmpeg_run = _fake_success(b"graded")
+    try:
+        ok = g._grade_single_clip("ffmpeg", src, out, steps=[], name="⑨质感-test", grade=True)
+    finally:
+        g._ffmpeg_run = orig
+    check(ok and out.read_bytes() == b"graded", "异路径：输出写入新文件")
+    check(src.read_bytes() == b"original", "异路径：源文件不变")
+
+with tempfile.TemporaryDirectory() as td:
+    src = Path(td) / "clip.mp4"
+    src.write_bytes(b"original")
+    ok = g._grade_single_clip("ffmpeg", src, src, steps=[], name="test", grade=False)
+    check(ok and src.read_bytes() == b"original", "grade=False 同路径：直接成功，不做复制")
+
+
+# ── [2] 目标规格：主流分辨率优先，并列取更大面积 ────────────────
+print("\n== 合集目标规格 ==")
+orig_probe = g._probe_video_params
+try:
+    g._probe_video_params = lambda ffprobe, p: {
+        "a": (1260, 720, "24/1"),
+        "b": (1260, 720, "24/1"),
+        "c": (1280, 720, "24/1"),
+    }.get(Path(p).name)
+    w, h, fps = g._choose_concat_target("ffprobe", ["a", "b", "c"], steps=[], name="test")
+    check((w, h, fps) == (1260, 720, "24/1"),
+          "主流分辨率优先：2×1260 胜过 1×1280", "%sx%s@%s" % (w, h, fps))
+
+    g._probe_video_params = lambda ffprobe, p: {
+        "a": (1260, 720, "24/1"),
+        "b": (1280, 720, "24/1"),
+    }.get(Path(p).name)
+    w, h, fps = g._choose_concat_target("ffprobe", ["a", "b"], steps=[], name="test")
+    check((w, h, fps) == (1280, 720, "24/1"),
+          "并列时取面积更大的 1280x720", "%sx%s@%s" % (w, h, fps))
+finally:
+    g._probe_video_params = orig_probe
+
+check("scale=" in g._normalize_filter(640, 360, "24/1")
+      and "pad=640:360" in g._normalize_filter(640, 360, "24/1")
+      and "setsar=1" in g._normalize_filter(640, 360, "24/1")
+      and "fps=24/1" in g._normalize_filter(640, 360, "24/1")
+      and "format=yuv420p" in g._normalize_filter(640, 360, "24/1"),
+      "归一化滤镜包含 scale/pad/setsar/fps/format")
+
+
+# ── [3] 合集：每路输入都走归一化，输出走临时文件 ────────────────
+print("\n== 合集滤镜 ==")
+with tempfile.TemporaryDirectory() as td:
+    p1 = Path(td) / "a.mp4"
+    p2 = Path(td) / "b.mp4"
+    out = Path(td) / "ep.mp4"
+    p1.write_bytes(b"a")
+    p2.write_bytes(b"b")
+    out.write_bytes(b"old")
+    captured = {}
+
+    def fake_run(ffmpeg_bin, args, steps=None, name="ffmpeg"):
+        captured["args"] = list(args)
+        Path(args[-1]).write_bytes(b"concat")
+        return True
+
+    orig_probe = g._probe_video_params
+    orig_run = g._ffmpeg_run
+    g._probe_video_params = lambda ffprobe, p: (640, 360, "24/1")
+    g._ffmpeg_run = fake_run
+    try:
+        ok = g._encode_episode_graded("ffmpeg", [p1, p2], out, steps=[], name="⑪test", grade=True)
+    finally:
+        g._probe_video_params = orig_probe
+        g._ffmpeg_run = orig_run
+
+    fc = captured.get("args", [])
+    fc = fc[fc.index("-filter_complex") + 1] if "-filter_complex" in fc else ""
+    check(ok and out.read_bytes() == b"concat", "合集：输出原子替换成功")
+    check(fc.count("[0:v]") == 1 and fc.count("[1:v]") == 1, "合集：两路输入都进入滤镜图")
+    check(fc.count("scale=640:360") == 2, "合集：每路输入都做 scale 归一化")
+    check(fc.count("pad=640:360") == 2, "合集：每路输入都做 pad 归一化")
+    check("concat=n=2:v=1:a=0" in fc, "合集：归一化后再 concat")
+    check(not _grading_temps(td), "合集：临时文件已清理")
+
+
+# ── [4] 真实 ffmpeg 小样：64x64 + 96x64 混合分辨率 ───────────────
+print("\n== 真实 ffmpeg 混合分辨率 ==")
+ff = g._find_ffmpeg()
+if not ff:
+    print("  - 跳过：未找到 ffmpeg")
+else:
+    with tempfile.TemporaryDirectory() as td:
+        p1 = Path(td) / "64.mp4"
+        p2 = Path(td) / "96.mp4"
+        out = Path(td) / "out.mp4"
+        made = True
+        for p, size in ((p1, "64x64"), (p2, "96x64")):
+            r = subprocess.run(
+                [ff, "-y", "-f", "lavfi", "-i", "testsrc2=size=%s:rate=24" % size,
+                 "-t", "0.5", "-pix_fmt", "yuv420p", str(p)],
+                capture_output=True, text=True, encoding="utf-8", errors="replace")
+            made = made and r.returncode == 0 and p.exists()
+        if not made:
+            print("  - 跳过：ffmpeg 无法生成测试素材")
+        else:
+            steps = []
+            ok = g._encode_episode_graded(ff, [p1, p2], out, steps=steps, name="⑪real", grade=True)
+            check(ok and out.exists() and out.stat().st_size > 0,
+                  "真实 ffmpeg：64x64 + 96x64 能拼成非空 mp4",
+                  "steps=%s" % [(s.get("status"), s.get("stderr", "")[-120:]) for s in steps])
+
+
+print("\n" + "=" * 60)
+if failures:
+    print("FAILED %d / %d" % (len(failures), passed + len(failures)))
+    for f_ in failures:
+        print("  - " + f_)
+    sys.exit(1)
+print("ALL PASS：%d 项" % passed)
