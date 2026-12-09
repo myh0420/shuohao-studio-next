@@ -219,6 +219,23 @@ export const SEEDANCE_FORBIDDEN = [
 export const SEEDANCE_NO_SUBTITLES = '保持无字幕，避免生成任何文字或字幕';
 export const SEEDANCE_NO_TWINS = '视频全程禁止出现外形、着装、配饰完全一致的人物';
 
+/** 画外音标记：与 board.py::_is_offscreen_line / convert-to-agnes.py 同口径。 */
+export const OFFSCREEN_HINT = '以画外音说，画面人物唇形完全闭合、嘴部不动';
+
+/**
+ * 说话人是否不在画面里（画外音/电话那头）。口径三协议一致：
+ * speaker 空 → false；VO/画外/旁白/心声 → true；
+ * 有 speaker 但不在画面角色里 → true；画面角色缺失 → false（保守不标）。
+ */
+export function isOffscreenLine(speaker, onScreenChars) {
+  const sp = String(speaker ?? '').trim();
+  if (!sp) return false;
+  if (['VO', 'O.S', 'OS'].includes(sp.toUpperCase()) || /画外|旁白|心声|画外音/.test(sp)) return true;
+  const chars = new Set((onScreenChars ?? []).map((x) => String(x ?? '').trim()).filter(Boolean));
+  if (chars.size === 0) return false;
+  return !chars.has(sp);
+}
+
 /**
  * 附件两条路：这一段每切都有分镜图 → 分镜路径，只挂分镜图；否则 → 参考图路径，
  * 挂场景、人物、道具的设定图，已有的分镜图接在后面并在对应镜头注明构图参考。
@@ -284,8 +301,9 @@ export function seedancePrompt(seg, { scene = null, names = {}, image = null, co
     const spoken = scene && Number.isInteger(from) && Number.isInteger(to)
       ? scene.beats.slice(from - 1, to).filter((b) => b.kind === 'line')
       : [];
-    // 台词逐字进 {}；身份与语气由镜头正文交代，画外音按官方写法标在 {} 外面
-    out.push(`台词：${spoken.length ? spoken.map((b) => `${b.speaker === 'VO' ? '以画外音说' : ''}{${b.text}}`).join(' ') : '{}'}`);
+    // 台词逐字进 {}；画外音按官方写法标在 {} 外面。判定按「说话人在不在画面角色里」，
+    // 不只认 speaker==='VO'——电话那头/画外音在剧本里通常带真实角色 id（如 C04），画面是另一人（C01）。
+    out.push(`台词：${spoken.length ? spoken.map((b) => `${isOffscreenLine(b.speaker, cut?.characters) ? `${OFFSCREEN_HINT}，` : ''}{${b.text}}`).join(' ') : '{}'}`);
     line('视线落点', cut?.eyeline);
     line('焦点', cut?.focus);
     line('稳定性', STABILITY[cut?.stability] ?? cut?.stability);

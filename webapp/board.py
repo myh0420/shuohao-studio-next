@@ -206,7 +206,12 @@ def _roll_call_assign_enabled(cfg=None):
 
 
 def _script_line_beats(script_file):
-    """返回 {(ep, sceneIndex): [(beatNo, text), ...]} 的台词拍，用于 h3Prompt 的 <d> 块。"""
+    """返回 {(ep, sceneIndex): [(beatNo, text, speaker), ...]}，用于 h3Prompt 的 <d> 块。
+
+    speaker 必须带出来：画外音/电话那头的人台词若照样让画面人物开口，
+    口型就会和配音对不上（配音按 script 的 speaker 取音色）。speaker 为空
+    时仍返回空串，_build_h3_zh 按「说不清是谁 → 当画内」保守处理，零扰动。
+    """
     try:
         s = json.loads(Path(script_file).read_text(encoding="utf-8"))
     except Exception:
@@ -217,10 +222,30 @@ def _script_line_beats(script_file):
             lbs = []
             for j, b in enumerate(sc.get("flow", [])):
                 if isinstance(b, dict) and isinstance(b.get("line"), str):
-                    lbs.append((j + 1, b["line"]))
+                    lbs.append((j + 1, b["line"], str(b.get("speaker") or "")))
             if lbs:
                 out[(ep.get("ep"), i + 1)] = lbs
     return out
+
+
+def _is_offscreen_line(speaker, on_screen_chars):
+    """判断一句台词是否为「画面里的人没在说」：说话人不在画面角色里。
+
+    - speaker 为空 → False（说不清，按画内处理，不误伤老 run）
+    - VO / 画外 / 旁白等标记 → True
+    - 有 speaker 但该镜头画面角色里没有这个人 → True（电话那头 / 画外音）
+    - 画面角色信息缺失（空列表）→ False（没把握，保守不标）
+    """
+    sp = str(speaker or "").strip()
+    if not sp:
+        return False
+    if sp.upper() in ("VO", "O.S", "OS") or any(
+            k in sp for k in ("画外", "旁白", "心声", "画外音")):
+        return True
+    chars = {str(x).strip() for x in (on_screen_chars or []) if str(x).strip()}
+    if not chars:
+        return False
+    return sp not in chars
 
 
 def _shot_recipes_dir():
@@ -1110,15 +1135,23 @@ def _build_h3_zh(seg, line_beats, names=None):
         else:
             marker = f"[镜头 {i+1}] 于 {_h3_time(starts[i])}，"
         dlg = ""
+        cue_hint = ""  # 画外音/电话那头的台词：提示视频模型画面人物唇形闭合
         frm, to = _as_int_pair(c.get("beats"))
-        for (bn, txt) in line_beats:
+        for entry in line_beats:
+            bn, txt = entry[0], entry[1]
+            sp = entry[2] if len(entry) > 2 else ""
             if frm <= bn <= to:
                 dlg += f" <d>[Chinese] {txt}</d>"
+                # 说话人不在画面里（画外音/电话）却让画面人物开口，口型就会
+                # 和「按 script speaker 配音」对不上。规范写法：唇形完全闭合。
+                # 标记放在 <d> 外，保证 finalize._dialogue_tags 抽出的仍是纯台词。
+                if _is_offscreen_line(sp, c.get("characters")):
+                    cue_hint += "；以画外音说，画面人物唇形完全闭合、嘴部不动"
         # shot 描述也脱敏，避免自由叙述段出现角色名
         shot_text = (c.get('shot') or '')
         if names:
             shot_text = _sanitize_shot_names(shot_text, names)
-        blocks.append(f"{marker}{cam}，{shot_text}{dlg}")
+        blocks.append(f"{marker}{cam}，{shot_text}{cue_hint}{dlg}")
         if i > 0:
             blocks.append("【镜头连续性】" + CUT_CONTINUITY_LINE)
     desc = "\n".join(blocks)

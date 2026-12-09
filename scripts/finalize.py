@@ -25,7 +25,7 @@ finalize.py — 把静音短片拼成「有声成片」。
   python finalize.py --board <board.json> --script <script.json> \
       --frames <run/frames> --out <run/final> --tts edge-tts \
       [--voice ...] [--tts-key ...] [--tts-model ...] [--gateway-base ...] \
-      [--no-audio] [--no-aigc-label] [--aigc-producer ...]
+      [--no-audio] [--no-aigc-label] [--aigc-producer ...] [--lipsync none|musetalk]
 """
 import argparse
 import glob
@@ -43,6 +43,11 @@ import uuid
 LOG = []
 # 由 main() 填充；配置页「模型选择 → TTS 模型」的 model_id 经 --tts-model 传进来。
 ARGS = None
+
+# ── 本地口型（MuseTalk）────────────────────────────────────────────
+# 默认关闭；--lipsync musetalk 才启用。路径可用环境变量覆盖，不写死到业务代码里。
+_MUSETALK_ROOT = os.environ.get("MUSETALK_ROOT", r"E:\mayuh\AI\MuseTalk")
+_MUSETALK_PYTHON = os.environ.get("MUSETALK_PYTHON", r"E:\mayuh\AI\lipsync-env\python.exe")
 
 # ── AIGC 隐式标识（P0-4）───────────────────────────────────────────
 # 依据《人工智能生成合成内容标识办法》第五条 + GB 45438-2025 附录 E：
@@ -234,6 +239,92 @@ def _line_pitch(text, base_pitch):
     if "……" in t or "..." in t:
         d -= 3
     return _shift_pitch(base_pitch, d)
+
+
+def split_tts_clauses(text, max_chars=18):
+    """把一句长台词按标点切成短句，交给 TTS 逐段读。
+
+    Edge/Kokoro 一次吞一整句时会自己“匀速念完”，标点停顿很短；切成 6–18 字的
+    短语再拼接，能在逗号/分号处得到真实停顿，听感更接近对话而不是播音。
+    不切人名、不切省略号；切完仍然太长的片段按 max_chars 硬切，避免一口气读 30 字。
+    """
+    t = re.sub(r"\s+", "", str(text or "").strip())
+    if not t:
+        return []
+    raw = re.split(r"(?<=[，,、；;：:])", t)
+    parts = []
+    for seg in raw:
+        seg = seg.strip()
+        if not seg:
+            continue
+        # 太短的片段并到上一段，避免“嗯，/好。”这种碎片化
+        if parts and len(seg) < 5 and len(parts[-1]) + len(seg) <= max_chars:
+            parts[-1] += seg
+            continue
+        while len(seg) > max_chars:
+            cut = max(seg.rfind(p, 0, max_chars) for p in "，,、；;：:")
+            if cut < 6:
+                cut = max_chars - 1
+            parts.append(seg[:cut + 1])
+            seg = seg[cut + 1:]
+        if seg:
+            parts.append(seg)
+    return parts or [t]
+
+
+def _concat_clause_audio(paths, out_path, gap=0.18):
+    """把逐段合成的 mp3 用短静音拼回一条，保留每段尾音。"""
+    if not paths:
+        return False
+    if len(paths) == 1:
+        shutil.copyfile(paths[0], out_path)
+        return True
+    cmd = ["ffmpeg", "-y"]
+    for p in paths:
+        cmd += ["-i", p]
+    fs = []
+    for i in range(len(paths)):
+        fs.append("[%d:a]aresample=44100,aformat=sample_fmts=fltp:channel_layouts=mono,"
+                  "apad=pad_dur=%.2f[a%d]" % (i, gap, i))
+    fs.append("".join("[a%d]" % i for i in range(len(paths))) +
+              "concat=n=%d:v=0:a=1[out]" % len(paths))
+    cmd += ["-filter_complex", ";".join(fs), "-map", "[out]",
+            "-c:a", "libmp3lame", "-q:a", "4", out_path]
+    r = subprocess.run(cmd, capture_output=True, text=True, timeout=120)
+    if r.returncode != 0:
+        log("  断句拼接失败，回退整句：%s" % (r.stderr or "")[-200:])
+        return False
+    return os.path.exists(out_path) and os.path.getsize(out_path) > 0
+
+
+def synth_cue(text, out_path, engine, voice, api_key, gateway_base, pitch="", rate="", volume=""):
+    """按短句合成后拼回一句；失败回退整句，保证不会因为断句把台词弄丢。"""
+    if engine != "edge-tts":
+        return synth_line(text, out_path, engine, voice, api_key, gateway_base, pitch, rate, volume)
+    parts = split_tts_clauses(text)
+    if len(parts) <= 1:
+        return synth_line(text, out_path, engine, voice, api_key, gateway_base, pitch, rate, volume)
+    tmp_parts = []
+    for j, part in enumerate(parts):
+        p = out_path + ".p%02d.mp3" % j
+        ok = synth_line(part, p, engine, voice, api_key, gateway_base, pitch, rate, volume)
+        if not ok or not os.path.exists(p) or os.path.getsize(p) <= 0:
+            for q in tmp_parts:
+                try:
+                    os.remove(q)
+                except OSError:
+                    pass
+            return synth_line(text, out_path, engine, voice, api_key, gateway_base, pitch, rate, volume)
+        tmp_parts.append(p)
+    ok = _concat_clause_audio(tmp_parts, out_path)
+    for q in tmp_parts:
+        try:
+            os.remove(q)
+        except OSError:
+            pass
+    if not ok:
+        return synth_line(text, out_path, engine, voice, api_key, gateway_base, pitch, rate, volume)
+    return True
 _DEFAULT_TTS_BASE = "http://127.0.0.1:8880"
 
 
@@ -363,9 +454,16 @@ def attach_timings(cues, board_ep, duration, seg_durations=None):
             seg_dur = 0.0
         tags = _dialogue_tags(seg)
         if tags:
-            n = len(tags)
-            for j in range(n):
-                starts.append(cursor + seg_dur * j / n)
+            # 段内多句按字数比例分配起点，不再平分：一句 4 字「嗯？我知道」
+            # 和一句 30 字长台词占同样时长，会让短句声音等半天、长句被 atempo
+            # 逼到 1.4x。字数与配音时长近似成正比（charsPerSecond 口径），
+            # 分配后 plan_clip_timings 再按真实 TTS 时长微调 end。
+            weights = [max(1, len(re.sub(r"\s+", "", str(t)))) for t in tags]
+            wsum = float(sum(weights)) or 1.0
+            acc = 0.0
+            for j in range(len(tags)):
+                starts.append(cursor + seg_dur * acc / wsum)
+                acc += weights[j]
         cursor += seg_dur
         total += seg_dur
     if len(starts) != len(cues) or total <= 0:
@@ -574,6 +672,10 @@ def build_audio(cues, engine, voice, api_key, gateway_base, tmp, voice_map=None)
 
     每个 cue 按 speaker 取角色音色；没有映射时回落到 --voice。Kokoro 引擎下
     非 zf_/zm_ 的旧 voice（如 zh-CN-XiaoxiaoNeural）会由服务端自动映射到默认中文音色。
+
+    不变量：speaker 只能来自 script 的 flow[].speaker（extract_cues → _collect_cues），
+    绝不能用分镜画面的 characters —— 画外音/电话那头说话时画面是另一个人，
+    用画面角色取音色就会让「声音、画面人物、字幕」三者看着全对不上。
     """
     if engine in (None, "none", "off"):
         return []
@@ -603,7 +705,7 @@ def build_audio(cues, engine, voice, api_key, gateway_base, tmp, voice_map=None)
             seen.add(sp)
             log("  音色：%s → %s（%s %s %s）" % (sp, info.get("name") or sp, v or "默认", pitch or "", rate or ""))
         p = os.path.join(tmp, "tts_%03d.mp3" % i)
-        ok = synth_line(c["text"], p, engine, v, api_key, gateway_base, pitch, rate, volume)
+        ok = synth_cue(c["text"], p, engine, v, api_key, gateway_base, pitch, rate, volume)
         if ok and os.path.exists(p) and os.path.getsize(p) > 0:
             clips.append((p, c))
         else:
@@ -615,7 +717,7 @@ def build_audio(cues, engine, voice, api_key, gateway_base, tmp, voice_map=None)
         time.sleep(2.5)
         for i, c, p, v in failed:
             info = voice_map.get(str(c.get("speaker") or "")) or {}
-            ok = synth_line(c["text"], p, engine, v, api_key, gateway_base,
+            ok = synth_cue(c["text"], p, engine, v, api_key, gateway_base,
                             _line_pitch(c["text"], info.get("pitch") or ""),
                             _line_rate(c["text"], info.get("rate") or "+0%"),
                             "+4%" if str(c["text"]).rstrip().endswith(("！", "!")) else "+0%")
@@ -700,6 +802,28 @@ def mix_audio(clips, out_wav, target_dur):
     return os.path.exists(out_wav) and os.path.getsize(out_wav) > 0
 
 
+def _wrap_ass_text(text, max_chars=18, max_lines=3):
+    """按标点/长度给字幕换行，避免 35 字长句在 36px 字号下横向溢出。"""
+    t = str(text or "").strip()
+    if len(t) <= max_chars:
+        return t
+    lines, rest = [], t
+    while rest and len(lines) < max_lines:
+        if len(rest) <= max_chars:
+            lines.append(rest)
+            rest = ""
+            break
+        cut = max(rest.rfind(p, 0, max_chars) for p in "，,、；;：:。！？!?")
+        if cut < 6:
+            cut = max_chars - 1
+        lines.append(rest[:cut + 1])
+        rest = rest[cut + 1:]
+    if rest:
+        # 超过三行的剩余部分并到末行，宁可末行略长也不丢字
+        lines[-1] += rest
+    return "\n".join(lines)
+
+
 def build_ass(cues, duration):
     if not cues or duration <= 0:
         return None
@@ -718,8 +842,96 @@ def build_ass(cues, duration):
         start = max(0.0, min(float(duration), start))
         end = max(start + 0.2, min(float(duration), end))
         events.append("Dialogue: %s,%s,%s" % (ass_time(start), ass_time(end),
-                                               esc_ass(c["text"])))
+                                               esc_ass(_wrap_ass_text(c["text"]))))
     return "\n".join(events) + "\n"
+
+
+def lip_sync_episode(ep_mp4, frames_dir, base, audio_wav, tmp):
+    """用本地 MuseTalk 按镜头重做口型，返回新视频路径；不可用时返回 None。
+
+    MuseTalk 一次进程只加载一次模型，配置里可以放多个 task，所以按分镜切成
+    E01-01… 后一次性批处理，避免每个镜头都重新加载 3GB 权重。
+    只替换画面，音轨仍用 finalize 的整集混音，保证口型与台词时间轴同源。
+    """
+    if not os.path.isfile(_MUSETALK_PYTHON):
+        log("  [口型] 未找到 MuseTalk 解释器：%s（跳过口型，保留原画面）" % _MUSETALK_PYTHON)
+        return None
+    shots = sorted(glob.glob(os.path.join(frames_dir, base + "-*.mp4")))
+    if len(shots) < 1:
+        log("  [口型] 未找到分镜 %s-*.mp4（跳过口型）" % base)
+        return None
+    ep_dur = ffprobe_duration(ep_mp4)
+    durs = [ffprobe_duration(s) for s in shots]
+    total = sum(d for d in durs if d > 0)
+    if ep_dur <= 0 or total <= 0:
+        log("  [口型] 分镜/合集时长不可读（跳过口型）")
+        return None
+    scale = ep_dur / total
+    work = os.path.join(tmp, "lipsync")
+    res_dir = os.path.join(work, "results")
+    os.makedirs(res_dir, exist_ok=True)
+
+    tasks = {}
+    cursor = 0.0
+    for i, (shot, d) in enumerate(zip(shots, durs)):
+        if d <= 0:
+            continue
+        seg = d * scale
+        a = os.path.join(work, "%s-%02d.wav" % (base, i + 1))
+        r = subprocess.run(
+            ["ffmpeg", "-y", "-v", "error", "-ss", "%.3f" % cursor, "-t", "%.3f" % seg,
+             "-i", audio_wav, "-ar", "16000", "-ac", "1", a],
+            capture_output=True, text=True, timeout=120)
+        cursor += seg
+        if r.returncode != 0 or not os.path.exists(a):
+            log("  [口型] 切分镜音频失败 %s：%s" % (os.path.basename(shot), (r.stderr or "")[-160:]))
+            return None
+        tasks["s%02d" % (i + 1)] = {"video_path": os.path.abspath(shot),
+                                     "audio_path": os.path.abspath(a), "bbox_shift": 0}
+    if not tasks:
+        return None
+    cfg = os.path.join(work, "tasks.json")
+    open(cfg, "w", encoding="utf-8").write(json.dumps(tasks, ensure_ascii=False, indent=2))
+
+    log("  [口型] MuseTalk 批处理 %d 个镜头（模型只加载一次，预计 10–20 分钟）…" % len(tasks))
+    t0 = time.time()
+    r = subprocess.run(
+        [_MUSETALK_PYTHON, "-m", "scripts.inference", "--inference_config", cfg,
+         "--result_dir", res_dir, "--batch_size", "4"],
+        cwd=_MUSETALK_ROOT, capture_output=True, text=True, timeout=3600)
+    if r.returncode != 0:
+        log("  [口型] MuseTalk 失败（保留原画面）：%s" % (r.stderr or r.stdout or "")[-400:])
+        return None
+
+    # 按镜头顺序收集结果；没检测到脸的镜头（输出缺失/过小）回退原片。
+    seq = []
+    for i, shot in enumerate(shots):
+        sb = os.path.splitext(os.path.basename(shot))[0]
+        out = os.path.join(res_dir, "%s_%s-%02d.mp4" % (sb, base, i + 1))
+        if os.path.exists(out) and os.path.getsize(out) > 10240:
+            seq.append(out)
+        else:
+            log("  [口型] %s 未产出（可能无正脸），回退原镜头" % sb)
+            seq.append(shot)
+    if len(seq) != len(shots):
+        return None
+    list_file = os.path.join(work, "concat.txt")
+    with open(list_file, "w", encoding="utf-8") as f:
+        for p in seq:
+            f.write("file '%s'\n" % os.path.abspath(p).replace("\\", "/"))
+    merged = os.path.join(work, base + "_lipsync.mp4")
+    r = subprocess.run(
+        ["ffmpeg", "-y", "-v", "error", "-f", "concat", "-safe", "0", "-i", list_file,
+         "-an", "-c:v", "libx264", "-crf", "18", "-preset", "fast",
+         "-pix_fmt", "yuv420p", "-r", "24",
+         "-vf", "scale=1280:720:force_original_aspect_ratio=decrease,"
+                "pad=1280:720:(ow-iw)/2:(oh-ih)/2", merged],
+        capture_output=True, text=True, timeout=1800)
+    if r.returncode != 0 or not os.path.exists(merged):
+        log("  [口型] 合并失败（保留原画面）：%s" % (r.stderr or "")[-300:])
+        return None
+    log("  [口型] 完成 %.1f 分钟：%s" % ((time.time() - t0) / 60.0, merged))
+    return merged
 
 
 def finalize_episode(ep_mp4, cues, out_path, engine, voice, api_key, gateway_base, tmp,
@@ -742,8 +954,13 @@ def finalize_episode(ep_mp4, cues, out_path, engine, voice, api_key, gateway_bas
             sub_file = os.path.join(tmp, "sub.ass")
             open(sub_file, "w", encoding="utf-8").write(ass)
     has_audio = mix_audio(clips, audio_wav, dur) if (clips and not ARGS.no_audio) else False
+    if has_audio and getattr(ARGS, "lipsync", "none") == "musetalk":
+        ls = lip_sync_episode(ep_mp4, os.path.dirname(os.path.dirname(ep_mp4)), os.path.basename(ep_mp4)[:-4],
+                              audio_wav, tmp)
+        if ls:
+            ep_mp4 = ls
 
-    vf = []
+    sub_path = ""
     if sub_file:
         # 用相对路径（去掉 Windows 盘符冒号，避免 ffmpeg filtergraph 把冒号当成选项分隔符，
         # 否则绝对路径 E:/... 必现 original_size 解析错误）；跨盘时退化为绝对路径（单引号包裹）
@@ -751,22 +968,25 @@ def finalize_episode(ep_mp4, cues, out_path, engine, voice, api_key, gateway_bas
             sub_path = os.path.relpath(sub_file, os.getcwd()).replace("\\", "/")
         except ValueError:
             sub_path = sub_file.replace("\\", "/").replace("'", "'\\''")
-        vf.append("subtitles=filename='%s'" % sub_path)
     cmd = ["ffmpeg", "-y", "-i", str(ep_mp4)]
     if has_audio:
         cmd += ["-i", audio_wav]
-    if vf:
-        cmd += ["-vf", ",".join(vf)]
-    cmd += ["-map", "0:v:0"]
-    if has_audio:
-        # 仅映射滤波后的音频 [a]，避免与原始 1:a:0 重复成两条音轨
-        cmd += ["-filter_complex",
-                # 统一响度：Edge/Kokoro 原始音量偏低，手机外放容易听不清；
-                # -16 LUFS 是短视频常用目标，TP=-2.0 给 AAC 编码留余量防削波。
-                "[1:a]loudnorm=I=-16:TP=-2.0:LRA=11,apad,atrim=0:%f[a]" % dur,
-                "-map", "[a]", "-c:a", "aac"]
+    fc = []
+    if sub_path:
+        fc.append("[0:v]subtitles=filename='%s'[v]" % sub_path)
     else:
-        cmd += ["-c:a", "copy"]
+        fc.append("[0:v]null[v]")
+    if has_audio:
+        # 统一响度：Edge 原始音量偏低，手机外放听不清。-14 LUFS 接近短视频平台口径，
+        # 先压缩收窄动态（对白更实、不“板正”），再 loudnorm，最后 alimiter 防 AAC 削波。
+        fc.append(
+            "[1:a]aresample=48000,aformat=sample_fmts=fltp:channel_layouts=stereo,"
+            "acompressor=threshold=0.1:ratio=2.5:attack=8:release=200:makeup=1.4,"
+            "loudnorm=I=-14:TP=-1.5:LRA=9,alimiter=limit=0.84,apad,atrim=0:%.3f[a]" % dur)
+        cmd += ["-filter_complex", ";".join(fc), "-map", "[v]", "-map", "[a]",
+                "-c:a", "aac", "-b:a", "192k", "-ar", "48000"]
+    else:
+        cmd += ["-filter_complex", ";".join(fc), "-map", "[v]", "-c:a", "copy"]
     # AIGC 隐式标识（P0-4）：默认写入；--no-aigc-label 关闭。
     # 写入失败不阻断成片：若带标识的命令失败，原样去掉标识参数重试一次。
     aigc_on = not getattr(ARGS, "no_aigc_label", False)
@@ -816,6 +1036,8 @@ def main():
     ap.add_argument("--gateway-base", default="", help="兼容旧参数：gateway 模式的 8796 地址")
     ap.add_argument("--no-audio", action="store_true", help="只烧字幕不出声")
     ap.add_argument("--ep", default="", help="只重出指定集，逗号分隔：E10 或 E01,E02（默认全部）")
+    ap.add_argument("--lipsync", default="none", choices=["none", "musetalk"],
+                    help="口型：none=保留原画面（默认）；musetalk=用本地 MuseTalk 按镜头重做口型")
     ap.add_argument("--no-aigc-label", action="store_true",
                     help="不写入 AIGC 隐式标识元数据（默认按国标 GB 45438-2025 写入）")
     ap.add_argument("--aigc-producer", default=_AIGC_PRODUCER_DEFAULT,

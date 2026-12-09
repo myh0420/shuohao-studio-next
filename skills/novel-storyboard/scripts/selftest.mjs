@@ -37,6 +37,8 @@ import {
   renderMarkdown,
   SEEDANCE_NO_SUBTITLES,
   SEEDANCE_NO_TWINS,
+  OFFSCREEN_HINT,
+  isOffscreenLine,
   seedancePrompt,
   seedFromScript,
   segSeconds,
@@ -884,8 +886,18 @@ eq(GATE_LOG, '.gates.jsonl', '日志文件名固定');
   ok(e06.prompt.endsWith(`【约束】\n1. ${SEEDANCE_NO_SUBTITLES}\n2. ${SEEDANCE_NO_TWINS}`), '约束编号：无字幕；多人同框加禁双胞胎');
   ok(!/视觉风格|画风|cinematic/i.test(e06.prompt), '不写画风——视觉风格由调用方附加');
 
-  // 画外音：{} 外面标「以画外音说」
-  ok(build('E01-10').prompt.includes('台词：以画外音说{谁都别碰它。到了县城，它就是我全部的话。}'), '画外音按官方写法标在 {} 外');
+  // 画外音：{} 外面标「以画外音说」+ 唇形闭合提示（与 H3/Agnes 同口径）
+  ok(build('E01-10').prompt.includes(`台词：${OFFSCREEN_HINT}，{谁都别碰它。到了县城，它就是我全部的话。}`), '画外音按官方写法标在 {} 外');
+  // 真实剧本里画外音的 speaker 是角色 id（不是 'VO'）：说话人不在 cut.characters 里就要标。
+  {
+    const lineC04 = { beats: [1, 1], characters: ['C01'], shot: '男子侧耳倾听', size: '近景', camera: 'Static Shot' };
+    const sc = { beats: [{ n: 1, kind: 'line', speaker: 'C04', text: '陆沉！林玥失联了' }] };
+    const off = seedancePrompt({ cuts: [lineC04] }, { scene: sc });
+    ok(off.prompt.includes(`台词：${OFFSCREEN_HINT}，{陆沉！林玥失联了}`), '角色 id 画外音（C04 说话、画面 C01）标在 {} 外');
+    const on = seedancePrompt({ cuts: [{ ...lineC04, characters: ['C04'] }] }, { scene: sc });
+    ok(on.prompt.includes('台词：{陆沉！林玥失联了}') && !on.prompt.includes(OFFSCREEN_HINT), '说话人出镜时不误标画外音');
+    eq(isOffscreenLine('C04', []), false, '画面角色缺失时保守不标');
+  }
   // 配乐套（）
   ok(build('E01-09').prompt.includes(`（${segOf('E01-09').music}）`), '段级配乐套（）');
   // 单人段不加禁双胞胎；调用方约束排在前面、不重复

@@ -73,6 +73,21 @@ def main():
           "%s/%s" % (cues[1]["start"], cues[2]["start"]))
     check("最后一条到片尾", abs(cues[2]["end"] - 18.0) < 0.01, str(cues[2]["end"]))
 
+    # 段内字数不等时按字数比例分起点，不再平分（短句不空等、长句不挤爆）
+    board_w = {"segments": [
+        {"cuts": [{"seconds": 4}], "h3Prompt": "无台词"},
+        {"cuts": [{"seconds": 10}], "h3Prompt": "<d>[Chinese] 嗯？</d><d>[Chinese] 这是一句特别特别长的台词，占了整段的大部分字数，理应分到更多时间。</d>"},
+    ]}
+    cues_w = [{"text": "嗯？", "speaker": "C01"},
+              {"text": "这是一句特别特别长的台词，占了整段的大部分字数，理应分到更多时间。", "speaker": "C02"}]
+    finalize.attach_timings(cues_w, board_w, 14.0)
+    check("段内按字数分配：短句贴段首", abs(cues_w[0]["start"] - 4.0) < 0.01,
+          str(cues_w[0]["start"]))
+    # 平分会让长句等到 9.0s；按字数（短句 2 字 / 长句约 35 字）长句应紧跟在
+    # 短句之后约 4.5s 就开始，不再空等——这才是"字幕配音对得上"的改进点。
+    check("段内按字数分配：长句紧跟短句而非空等", 4.0 < cues_w[1]["start"] < 7.0,
+          str(cues_w[1]["start"]))
+
     ass = finalize.build_ass(cues, 18.0)
     check("字幕不写 [C01] 角色 ID", "[C01]" not in ass and "【C01】" not in ass)
     check("字幕文本保留台词", "第一句" in ass and "第三句" in ass)

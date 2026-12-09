@@ -32,6 +32,28 @@ CUT_CONTINUITY_LINE = (
 )
 
 
+# 画外音标记：与 webapp/board.py::_is_offscreen_line 同口径。视频模型看到这句，
+# 就知道台词是画外音、画面人物嘴部不动——否则电话那头的台词会被画到出镜人物嘴上，
+# 与「按 script speaker 配音」的音色/口型全对不上。
+OFFSCREEN_HINT = "以画外音说，画面人物唇形完全闭合、嘴部不动"
+
+
+def _is_offscreen_line(speaker, on_screen_chars):
+    """说话人是否不在画面里（画外音/电话那头）。口径与 board.py 完全一致：
+    speaker 空 → False；VO/画外/旁白/心声 → True；
+    有 speaker 但不在画面角色里 → True；画面角色缺失 → False（保守不标）。"""
+    sp = str(speaker or "").strip()
+    if not sp:
+        return False
+    if sp.upper() in ("VO", "O.S", "OS") or any(
+            k in sp for k in ("画外", "旁白", "心声", "画外音")):
+        return True
+    chars = {str(x).strip() for x in (on_screen_chars or []) if str(x).strip()}
+    if not chars:
+        return False
+    return sp not in chars
+
+
 def parse_seedance(raw):
     """解析 Seedance 提示词文本，返回结构化数据。"""
     lines = raw.strip().split('\n')
@@ -212,10 +234,21 @@ def to_agnes_prompt(parsed, segment_id='', style=None):
         if frame:
             shot_parts.append(frame)
 
-        # 台词
-        dialogue = fields.get('台词', '').strip('{}')
-        if dialogue and dialogue != '{}':
-            shot_parts.append(f"台词：「{dialogue}」")
+        # 台词。`台词：` 字段值形如 '{原话}' 或 '以画外音说…，{原话}'——
+        # 用正则剥掉那对 {} 只留原话，前缀（画外音标记）保留在括号外。
+        # 旧写法 .strip('{}') 遇到前缀会留下半个括号（首尾不是 {} 剥不掉），
+        # 导致 agnesPrompt 里出现「以画外音说…{原话」这种半截括号。
+        dlg_field = fields.get('台词', '')
+        m_dlg = re.search(r'\{(.*)\}', dlg_field, re.S)
+        if m_dlg:
+            cue = dlg_field[:m_dlg.start()].strip('，, ')
+            dialogue = m_dlg.group(1)
+            rendered = ((cue + '，' if cue else '') + f"「{dialogue}」") if dialogue.strip() else ''
+        else:
+            dialogue = dlg_field.strip('{}')
+            rendered = f"「{dialogue}」" if dialogue and dialogue != '{}' else ''
+        if rendered:
+            shot_parts.append(f"台词：{rendered}")
 
         # 镜头语言
         lens = fields.get('焦距', '')
@@ -317,7 +350,13 @@ def build_seedance_markdown(seg, scene=None):
             spoken = [beats_by_index[b] for b in range(frm, to + 1) if b in beats_by_index]
             spoken = [b for b in spoken if b.get('kind') == 'line']
             if spoken:
-                dlg = ' '.join((('以画外音说' if b.get('speaker') == 'VO' else '') + '{' + (b.get('text') or '') + '}') for b in spoken)
+                # 画外音判定按「说话人在不在画面角色里」，不是只认 speaker=='VO'——
+                # 电话那头/画外音在剧本里通常带真实角色 id（如 C04），画面是另一人（C01）。
+                on_screen = cut.get('characters')
+                dlg = ' '.join(
+                    ((OFFSCREEN_HINT + '，' if _is_offscreen_line(b.get('speaker'), on_screen) else '')
+                     + '{' + (b.get('text') or '') + '}')
+                    for b in spoken)
         out.append(f'台词：{dlg}')
         line('视线落点', cut.get('eyeline'))
         line('焦点', cut.get('focus'))
