@@ -2020,6 +2020,22 @@ def _tts_profile_settings():
         return {}
 
 
+def _kokoro_ready(base="http://127.0.0.1:8880"):
+    """本机 Kokoro 是否可用。用于 ⑫ 优先走「按角色选音色」的 TTS。"""
+    try:
+        import urllib.request
+        with urllib.request.urlopen(base.rstrip("/") + "/v1/audio/voices", timeout=2) as r:
+            return getattr(r, "status", 200) < 500
+    except Exception:
+        return False
+
+
+def _edge_ready():
+    """edge-tts 是否已安装。它比 Kokoro 中文小模型清晰，默认优先。"""
+    import importlib.util
+    return importlib.util.find_spec("edge_tts") is not None
+
+
 def _S16_finalize(ctx):
     _notify = ctx.notify
     _stage_on = ctx.stage_on
@@ -2031,6 +2047,7 @@ def _S16_finalize(ctx):
     run = ctx.run
     script_file = ctx.script_file
     steps = ctx.steps
+    job_id = ctx.job_id
     if _stage_on("finalize"):
         # ⑫ 成片(finalize)：TTS 配音 + 字幕烧录 + 音轨混流 → 有声成片。
         # 放在所有视觉步骤之后；无 TTS 引擎时自动降级为「仅字幕烧录」静默成片。
@@ -2038,11 +2055,26 @@ def _S16_finalize(ctx):
         # 旧 cfg.tts_engine / tts_voice / tts_key 仍作单任务级显式覆盖，优先级更高。
         _tts = _tts_profile_settings()
         _engine = str(cfg.get("tts_engine") or "") or (_tts.get("engine") or "edge-tts")
+        if _engine in ("tts-gateway",):
+            _engine = "gateway"
+        _tts_base = ""
+        # ① edge-tts 最清晰，装了就用；② 没装 edge 时，8796 网关首选 bosonai
+        # 且 omit_voice=true，所有台词会同一个音色念完 → 本机 Kokoro 在跑就切 Kokoro。
+        if _engine in ("gateway", "tts-gateway", "edge-tts") and _edge_ready():
+            _engine = "edge-tts"
+        elif _engine == "gateway" and _kokoro_ready():
+            _engine = "kokoro"
+            _tts_base = "http://127.0.0.1:8880"
+        _cast_file = output_path / "characters" / "cast.json"
         _fin_args = [sys.executable, str(SCRIPTS_DIR / "finalize.py"),
                      "--board", str(board_file), "--script", str(script_file),
                      "--frames", str(output_path / "frames"),
                      "--out", str(output_path / "final"),
                      "--tts", _engine]
+        if _cast_file.exists():
+            _fin_args += ["--cast", str(_cast_file)]
+        if _tts_base:
+            _fin_args += ["--tts-base", _tts_base]
         _voice = str(cfg.get("tts_voice") or "") or _tts.get("voice") or ""
         if _voice:
             _fin_args += ["--voice", _voice]
@@ -2053,8 +2085,8 @@ def _S16_finalize(ctx):
             _fin_args += ["--gateway-base", _tts["gateway_base"]]
         if _tts.get("model"):
             _fin_args += ["--tts-model", _tts["model"]]
-        _tts_desc = "TTS: %s%s" % (
-            _tts.get("profile") or "cfg.tts_engine",
+        _tts_desc = "TTS: %s（%s）%s" % (
+            _tts.get("profile") or "cfg.tts_engine", _engine,
             " / " + _tts["model"] if _tts.get("model") else "")
         if cfg.get("skip_finalize_audio"):
             _fin_args += ["--no-audio"]
@@ -2095,6 +2127,10 @@ def _S16_finalize(ctx):
                 steps.append({"name": "⑫成片", "status": "warn",
                               "stderr": "已生成 %d 集成品，但仅 %d 集有音轨（TTS 部分失败；%s；详见 final/final.log）" % (_total, _with_audio, _tts_desc)})
             _notify()
+            # ⑫ 结束后补渲染主报告：report.html 的「成片」面板读 final/episodes.json，
+            # 而它在 ⑧报告 渲染时还不存在。失败只留诊断，不影响已经生成的成片。
+            _render_run_reports(output_path, steps, tag="⑧报告·补渲染（成片后）",
+                                env=ctx.env, job_id=job_id)
         else:
             steps.append({"name": "⑫成片(finalize)", "status": "skip",
                           "stderr": "没有可用的合集视频（需先跑 ⑨视频 + ⑪合集），跳过 finalize"})

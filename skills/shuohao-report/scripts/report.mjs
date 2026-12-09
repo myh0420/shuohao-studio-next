@@ -160,6 +160,18 @@ export const PANES = [
     needs: [],
     isVideo: true,
   },
+  {
+    id: 'final',
+    skill: 'final',
+    flag: '--final',
+    dir: 'final',
+    label: '成片',
+    labelEn: 'Final cuts',
+    hint: '配音、字幕与成片',
+    hintEn: 'Voice, subtitles, cuts',
+    needs: [],
+    isFinal: true,
+  },
 ];
 
 /* ------------------------------------------------------------------ */
@@ -824,6 +836,7 @@ const USAGE = `report.mjs —— 把 novel 系列各 skill 的报告合成一张
   --storyboard <f>
   --qc <f>           漂移检测结果（character-qc scan 产出的 results.json），不跑 render
   --video <f>        合集视频清单（⑪ 合集产出的 frames/episodes.json），出「合集视频」面板，不跑 render
+  --final <f>        成片清单（⑫ 成片产出的 final/episodes.json），出「成片」面板，不跑 render
   --out <f>          输出路径，默认 report.html
   --lang zh|en       外壳与各报告的界面语言，默认 zh
   --title <s>        左上角标题，默认取第一份 json 的 source
@@ -850,6 +863,12 @@ function findJson(dir, skill) {
   }
   // 视频面板特判：找 episodes.json（⑪ 合集步骤产出的清单）
   if (skill === 'episodes') {
+    const v = join(dir, 'episodes.json');
+    if (existsSync(v)) return v;
+    return null;
+  }
+  // 成片面板特判：找 final/episodes.json（⑫ 成片产出的清单）
+  if (skill === 'final') {
     const v = join(dir, 'episodes.json');
     if (existsSync(v)) return v;
     return null;
@@ -1080,6 +1099,71 @@ ${body}
 </html>`;
 }
 
+/**
+ * 生成「成片」面板 HTML（直接读 ⑫ 成片步骤产出的 final/episodes.json）。
+ *
+ * 与「合集视频」的区别：合集是 ⑪ 拼出来的无声/无字幕底片；成片是 ⑫ 加了
+ * 角色配音、按分镜台词段对位、烧了字幕的最终 mp4。清单里 `audio` 为 false
+ * 时明确标「静音」，避免再把静音版误当成配好音的成片。
+ */
+export function buildFinalPane(doc, paneMeta, lang) {
+  const t = lang === 'en' ? {
+    title: 'Final cuts',
+    subtitle: 'Voice by character, subtitles aligned to storyboard lines',
+    ep: (n) => `Episode ${n}`,
+    audio: 'Audio', silent: 'Silent', dur: (s) => `${s}s`,
+    empty: 'No final cuts yet',
+  } : {
+    title: '成片',
+    subtitle: '按角色分配音色，字幕按分镜台词段定位',
+    ep: (n) => `第 ${n} 集`,
+    audio: '有声', silent: '静音', dur: (s) => `${s} 秒`,
+    empty: '暂无成片',
+  };
+  const eps = Array.isArray(doc?.episodes) ? doc.episodes : [];
+  const items = eps.map((m) => {
+    const src = m.src || m.url || m.file || '';
+    const rawEp = String(m.ep || String(m.file || '').split('_')[0] || '');
+    const epNo = rawEp.replace(/^[Ee]0*/, '') || rawEp;
+    const label = t.ep(epNo);
+    const dur = Number(m.duration || 0);
+    const hasAudio = m.audio === true;
+    const meta = [
+      dur > 0 ? t.dur(dur.toFixed(1)) : '',
+      `<span class="${hasAudio ? 'ok' : 'warn'}">${esc(hasAudio ? t.audio : t.silent)}</span>`,
+    ].filter(Boolean).join(' · ');
+    if (!src) {
+      return `<li><b>${esc(label)}</b>：<span class="warn">${esc(t.empty)}</span></li>`;
+    }
+    return `<li><b>${esc(label)}</b><span class="meta">${meta}</span>
+      <video controls preload="metadata" src="${esc(src)}"></video></li>`;
+  }).join('');
+  const body = eps.length ? items : `<p class="empty">${esc(t.empty)}</p>`;
+
+  return `<!doctype html>
+<html lang="${lang}">
+<head>
+<meta charset="utf-8">
+<title>${esc(t.title)}</title>
+<style>
+body{font-family:system-ui,'Microsoft YaHei',sans-serif;margin:24px;background:#fafafa;color:#222}
+h2{font-size:16px;margin-bottom:16px}
+ul{list-style:none;padding:0}
+li{background:#fff;border:1px solid #e3e3e6;border-radius:10px;padding:14px;margin-bottom:16px}
+video{width:100%;max-width:880px;border-radius:8px;margin-top:10px;background:#000;display:block}
+.meta{color:#888;font-size:12px;margin-left:6px}
+.ok{color:#128a4a}.warn{color:#b06000}.empty{color:#888}
+</style>
+</head>
+<body>
+<h2>${esc(t.title)} — ${esc(t.subtitle)}</h2>
+<ul>
+${body}
+</ul>
+</body>
+</html>`;
+}
+
 const DRIFT_DIMS = [
   { id: 'face_shape', zh: '脸型骨相' },
   { id: 'features', zh: '五官' },
@@ -1134,6 +1218,15 @@ function main(argv) {
         html = buildVideoPane(doc, p, lang);
       } catch (e) {
         console.error(`⚠️ 视频数据解析失败：${e.message}`);
+        continue;
+      }
+    } else if (p.isFinal) {
+      // 成片面板：直接读 ⑫ 成片步骤的 final/episodes.json 生成 <video> 列表
+      try {
+        const doc = JSON.parse(readFileSync(jsonPath, 'utf8'));
+        html = buildFinalPane(doc, p, lang);
+      } catch (e) {
+        console.error(`⚠️ 成片数据解析失败：${e.message}`);
         continue;
       }
     } else {

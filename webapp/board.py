@@ -1033,6 +1033,9 @@ def _render_run_reports(output_path, steps=None, tag="⑧报告", env=None, job_
         pane_args += ["--storyboard", str(board)]; pane_present = True
     if episodes_json.exists():
         pane_args += ["--video", str(episodes_json)]; pane_present = True
+    final_json = output_path / "final" / "episodes.json"
+    if final_json.exists():
+        pane_args += ["--final", str(final_json)]; pane_present = True
     # 画布连边写回的影响清单：有就挂（顶部常驻面板，提示哪些集要重拼/哪些段要重出）。
     # 清单由 /api/storyboard/save 落盘，/api/reconcat 处理后清空 action，重渲染即消失。
     impact_json = output_path / "storyboard" / "writeback-impact.json"

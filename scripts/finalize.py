@@ -32,10 +32,12 @@ import glob
 import hashlib
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
 import tempfile
+import time
 import uuid
 
 LOG = []
@@ -115,11 +117,13 @@ def ffprobe_duration(path):
 
 
 def ass_time(sec):
-    sec = max(0.0, float(sec))
-    h = int(sec // 3600)
-    m = int((sec % 3600) // 60)
-    s = sec % 60
-    return "%d:%02d:%06.2f" % (h, m, s)
+    # ASS 时间是 H:MM:SS.cc（两位百分秒）。旧写法 "%06.2f" 会输出 004.00，
+    # libass 对三位秒数容错但不同版本行为不一致，这里按总百分秒归一化。
+    cs = max(0, int(round(float(sec) * 100)))
+    h, cs = divmod(cs, 360000)
+    m, cs = divmod(cs, 6000)
+    s, cs = divmod(cs, 100)
+    return "%d:%02d:%02d.%02d" % (h, m, s, cs)
 
 
 def esc_ass(text):
@@ -134,6 +138,215 @@ def esc_ass(text):
 # ── 对白/旁白抽取（对 script.json 结构容忍）────────────────────────────
 _DIALOGUE_KEYS = ("dialogue", "line", "text", "speech", "words", "narration", "content")
 _SPEAKER_KEYS = ("speaker", "char", "character", "role", "who")
+
+# 角色音色：Kokoro-82M v1.1-zh 的 zf_（女）/ zm_（男）音色。
+# 为什么不用 8796 网关：网关引擎链首选 bosonai，而 bosonai 配置了 omit_voice=true，
+# 同一集所有台词会被同一个音色念完，voice 参数实际无效。Kokoro 按请求收 voice，
+# 且本机 8880 就有 103 个中文音色，适合按角色区分。
+_KOKORO_VOICES = {
+    "C01": "zm_009",  # 陆沉：中低音、克制
+    "C02": "zf_002",  # 苏晓：清亮、偏快
+    "C03": "zm_030",  # 陈敬山：低、慢
+    "C04": "zm_014",  # 赵凯：中音、嗓门大
+    "C05": "zf_005",  # 林玥：轻、急
+    "C06": "zm_020",  # 周成：沙哑、疲惫
+    "C07": "zm_034",  # 老吴：低、老派
+    "C08": "zf_017",  # 沈玉：清薄、微哑
+    "C09": "zm_012",  # 执勤警员：平直、中性
+}
+_KOKORO_FEMALE = ["zf_001", "zf_003", "zf_006", "zf_017", "zf_023", "zf_032"]
+_KOKORO_MALE = ["zm_009", "zm_010", "zm_013", "zm_020", "zm_030", "zm_034"]
+_KOKORO_DEFAULT = "zf_001"
+
+# Edge-TTS 中文音色：清晰度明显高于 Kokoro 中文小模型，作为默认引擎。
+# 男声只有 Yunxi/Yunjian/Yunyang 三个成年音色，配角循环复用；女声按角色分。
+_EDGE_VOICES = {
+    "C01": "zh-CN-YunxiNeural",
+    "C02": "zh-CN-XiaoxiaoNeural",
+    "C03": "zh-CN-YunjianNeural",
+    "C04": "zh-CN-YunyangNeural",
+    "C05": "zh-CN-XiaoyiNeural",
+    "C06": "zh-CN-YunxiNeural",
+    "C07": "zh-CN-YunjianNeural",
+    "C08": "zh-CN-XiaoxiaoNeural",
+    "C09": "zh-CN-YunyangNeural",
+}
+_EDGE_FEMALE = ["zh-CN-XiaoxiaoNeural", "zh-CN-XiaoyiNeural"]
+_EDGE_MALE = ["zh-CN-YunxiNeural", "zh-CN-YunjianNeural", "zh-CN-YunyangNeural"]
+_EDGE_DEFAULT = "zh-CN-XiaoxiaoNeural"
+_EDGE_VOICE_CACHE = {}
+_DEFAULT_TTS_BASE = "http://127.0.0.1:8880"
+
+
+def _edge_voice_set():
+    """Edge 云端当前真实可用的 zh-CN 音色集合；取不到就返回 None（不阻断合成）。
+
+    2026-12-09 实测：`zh-CN-XiaochenNeural` 已不在 list_voices 里，强行合成会
+    1007「connection closed before sending any audio」。所以角色表里的音色必须先
+    和线上清单核对，缺失的按性别回落到默认音色，不能等到整集合成时才逐行静音。
+    """
+    if "zh" in _EDGE_VOICE_CACHE:
+        return _EDGE_VOICE_CACHE["zh"]
+    names = None
+    try:
+        import asyncio
+        import edge_tts
+        vs = asyncio.run(edge_tts.list_voices())
+        names = {v.get("ShortName") for v in vs
+                 if str(v.get("Locale") or "").lower().startswith("zh-cn")}
+        if not names:
+            names = None
+    except Exception as e:
+        log("  [tts] 读取 Edge 音色清单失败（不阻断合成）：%s" % e)
+    _EDGE_VOICE_CACHE["zh"] = names
+    return names
+
+
+def load_cast_voices(cast_path, engine="kokoro"):
+    """从 cast.json 建立「角色 id → 音色/姓名」映射。
+
+    没有 cast.json（老 run / 手写任务）时返回空映射，调用方回落到 --voice。
+    角色音色优先用内置表；未知角色按性别轮流取池，保证同剧不同角色不撞音色。
+    engine 决定用 Edge 还是 Kokoro 音色表，不能把 zm_009 传给 Edge。
+    """
+    mapping = {}
+    if not cast_path or not os.path.isfile(cast_path):
+        return mapping
+    use_edge = str(engine or "").lower().startswith("edge")
+    fixed = _EDGE_VOICES if use_edge else _KOKORO_VOICES
+    female_pool = _EDGE_FEMALE if use_edge else _KOKORO_FEMALE
+    male_pool = _EDGE_MALE if use_edge else _KOKORO_MALE
+    try:
+        data = json.load(open(cast_path, encoding="utf-8"))
+    except Exception as e:
+        log("读取 cast.json 失败，角色音色回落单音色: %s" % e)
+        return mapping
+    chars = data.get("characters") if isinstance(data, dict) else None
+    if not isinstance(chars, list):
+        return mapping
+    fi = mi = 0
+    for c in chars:
+        if not isinstance(c, dict):
+            continue
+        cid = str(c.get("id") or "").strip()
+        if not cid:
+            continue
+        persona = c.get("persona") if isinstance(c.get("persona"), dict) else {}
+        gender = str(persona.get("gender") or "").lower()
+        if cid in fixed:
+            voice = fixed[cid]
+        elif gender in ("female", "f", "女"):
+            voice = female_pool[fi % len(female_pool)]
+            fi += 1
+        else:
+            voice = male_pool[mi % len(male_pool)]
+            mi += 1
+        if use_edge:
+            valid = _edge_voice_set()
+            if valid and voice not in valid:
+                fallback = _EDGE_DEFAULT if gender in ("female", "f", "女") else "zh-CN-YunxiNeural"
+                log("  [tts] %s 的音色 %s 当前不可用，回落 %s" % (cid, voice, fallback))
+                voice = fallback
+        mapping[cid] = {"name": str(c.get("name") or cid), "voice": voice,
+                        "gender": gender, "importance": str(c.get("importance") or "")}
+    return mapping
+
+
+def _dialogue_tags(segment):
+    """取一个分镜段里按顺序出现的 <d>…</d> 台词标签。"""
+    text = str((segment or {}).get("h3Prompt") or "")
+    return re.findall(r"<d>\s*(?:\[[^\]]*\]\s*)?(.*?)</d>", text, re.S)
+
+
+def attach_timings(cues, board_ep, duration):
+    """把台词按分镜段里的 <d> 标签顺序落到时间轴。
+
+    分镜段是「这段画面 + 这段台词」的最小单位，段内有多条台词就均分段时长。
+    这样配音从对应镜头开始，而不是从 0 秒把所有台词连续念完；口型仍不是逐帧
+    forced alignment，但不会出现「人物还没开口，声音已经念到下一场」。
+    标签数量与 cues 不一致时退回全集均分，保证不因分镜缺失丢台词。
+    """
+    if not cues:
+        return cues
+    segs = (board_ep or {}).get("segments") if isinstance(board_ep, dict) else None
+    if not isinstance(segs, list) or not segs:
+        return _even_timings(cues, duration)
+    starts = []
+    cursor = 0.0
+    total = 0.0
+    for seg in segs:
+        cuts = seg.get("cuts") if isinstance(seg, dict) else None
+        try:
+            seg_dur = sum(float(c.get("seconds") or 0) for c in (cuts or []))
+        except Exception:
+            seg_dur = 0.0
+        if seg_dur <= 0:
+            seg_dur = 0.0
+        tags = _dialogue_tags(seg)
+        if tags:
+            n = len(tags)
+            for j in range(n):
+                starts.append(cursor + seg_dur * j / n)
+        cursor += seg_dur
+        total += seg_dur
+    if len(starts) != len(cues) or total <= 0:
+        return _even_timings(cues, duration)
+    scale = (float(duration) / total) if duration > 0 else 1.0
+    for i, c in enumerate(cues):
+        c["start"] = max(0.0, min(float(duration or 0), starts[i] * scale))
+        nxt = starts[i + 1] * scale if i + 1 < len(starts) else float(duration or 0)
+        c["end"] = max(c["start"] + 0.2, nxt)
+    return cues
+
+
+def _even_timings(cues, duration):
+    n = len(cues)
+    slot = float(duration or 0) / n if n else 0
+    for i, c in enumerate(cues):
+        c["start"] = i * slot
+        c["end"] = (i + 1) * slot if i < n - 1 else float(duration or 0)
+    return cues
+
+
+def ffprobe_has_audio(path):
+    """成品是否真有 audio 流；探测失败按 False（调用方已另有 probe_ok 口径）。"""
+    try:
+        r = subprocess.run(
+            ["ffprobe", "-v", "error", "-select_streams", "a:0",
+             "-show_entries", "stream=codec_type", "-of", "csv=p=0", str(path)],
+            capture_output=True, text=True, timeout=20)
+        return r.returncode == 0 and "audio" in (r.stdout or "").lower()
+    except Exception:
+        return False
+
+
+def plan_clip_timings(clips, duration):
+    """让字幕结束时间和实际配音长度一致，而不是一直挂到分镜段结束。
+
+    旧版 cue.end 来自分镜段时长：一句 2 秒的台词也占满 7 秒字幕，下一句
+    2 秒又占 10 秒，听感就是「声音和字幕对不上」。这里逐条量 TTS 实际时长：
+      - 比镜头段短 → 字幕到配音结束就消失；
+      - 比镜头段长 → 先 ≤1.4x 加速，仍超长才裁到段尾。
+    同时把 rate/trim 写回 cue，mix_audio 不再重复探测。
+    """
+    for path, cue in clips or []:
+        start = max(0.0, float(cue.get("start") or 0))
+        try:
+            slot = max(0.2, float(cue.get("end") or 0) - start)
+        except Exception:
+            slot = max(0.2, float(duration or 0) - start)
+        clip_dur = ffprobe_duration(path)
+        rate = 1.0
+        trim = 0.0
+        if clip_dur > slot * 1.02:
+            rate = min(1.4, clip_dur / slot)
+            if clip_dur / rate > slot:
+                trim = slot
+        audio_dur = min(slot, clip_dur / rate) if trim else clip_dur / rate
+        cue["_rate"] = rate
+        cue["_trim"] = trim
+        cue["end"] = min(float(duration or 0), start + max(0.2, audio_dur)) if duration else start + max(0.2, audio_dur)
+    return clips
 
 
 def _collect_cues_from_obj(obj, ep_hint=None):
@@ -181,11 +394,28 @@ def extract_cues(script_path):
 # ── TTS 引擎（各自可失败降级）────────────────────────────────────────
 def _tts_edge(text, out_path, voice):
     import edge_tts  # 可能未安装 → ImportError 触发降级
-    asyncio = __import__("asyncio")
+    import asyncio
+    import time
     v = voice or "zh-CN-XiaoxiaoNeural"
-    comm = edge_tts.Communicate(text, v)
-    asyncio.get_event_loop().run_until_complete(comm.save(str(out_path)))
-    return True
+    last = None
+    for attempt in range(4):
+        try:
+            comm = edge_tts.Communicate(text, v)
+            asyncio.run(comm.save(str(out_path)))
+            if os.path.exists(out_path) and os.path.getsize(out_path) > 0:
+                return True
+            last = RuntimeError("Edge-TTS 返回空音频")
+        except Exception as e:
+            last = e
+        if os.path.exists(out_path):
+            try:
+                os.remove(out_path)
+            except OSError:
+                pass
+        # 1007 / 连接被对端关闭通常是云端临时限流，退避后重试，避免整行静音
+        if attempt < 3:
+            time.sleep(1.5 * (attempt + 1))
+    raise last
 
 
 def _tts_http(text, out_path, url, api_key, voice):
@@ -244,8 +474,10 @@ def synth_line(text, out_path, engine, voice, api_key, gateway_base):
             # 历史遗留选项：Agnes 平台只有 chat/image/video，没有 /v1/audio/speech。
             # build_audio() 已在入口明确告警并整集跳过，这里不再对每行发注定 404 的 POST。
             return False
-        if engine in ("gateway",):
-            base = gateway_base or os.environ.get("TTS_GATEWAY", "http://127.0.0.1:8796")
+        if engine in ("gateway", "kokoro", "kokoro-local"):
+            base = gateway_base or os.environ.get("TTS_GATEWAY", _DEFAULT_TTS_BASE)
+            if engine == "gateway":
+                base = gateway_base or os.environ.get("TTS_GATEWAY", "http://127.0.0.1:8796")
             return _tts_http(text, out_path, base.rstrip("/") + "/v1/audio/speech",
                              api_key or "", voice)
         # none / 未知 → 不合成
@@ -255,8 +487,12 @@ def synth_line(text, out_path, engine, voice, api_key, gateway_base):
         return False
 
 
-def build_audio(cues, engine, voice, api_key, gateway_base, tmp):
-    """合成所有对白为音频片段，返回片段路径列表（失败项缺失）。"""
+def build_audio(cues, engine, voice, api_key, gateway_base, tmp, voice_map=None):
+    """合成所有对白为音频片段，返回 [(片段路径, cue)]（失败项缺失）。
+
+    每个 cue 按 speaker 取角色音色；没有映射时回落到 --voice。Kokoro 引擎下
+    非 zf_/zm_ 的旧 voice（如 zh-CN-XiaoxiaoNeural）会由服务端自动映射到默认中文音色。
+    """
     if engine in (None, "none", "off"):
         return []
     if engine == "agnes":
@@ -267,25 +503,50 @@ def build_audio(cues, engine, voice, api_key, gateway_base, tmp):
         log("  [tts] 网关未提供 /v1/audio/speech（GET 404），--tts gateway 当前不可用；"
             "已跳过配音，请改用 --tts edge-tts（默认）或检查 8796 TTS 网关")
         return []
+    voice_map = voice_map or {}
     clips = []
+    failed = []
+    seen = set()
     for i, c in enumerate(cues):
+        sp = str(c.get("speaker") or "")
+        v = (voice_map.get(sp) or {}).get("voice") or voice
+        if engine in ("kokoro", "kokoro-local") and not str(v or "").lower().startswith(("zf_", "zm_")):
+            v = _KOKORO_DEFAULT
+        # 同一角色同一音色只记一次，日志里能看到实际分配，不刷几十行。
+        if sp and sp not in seen:
+            seen.add(sp)
+            log("  音色：%s → %s（%s）" % (sp, (voice_map.get(sp) or {}).get("name") or sp, v or "默认"))
         p = os.path.join(tmp, "tts_%03d.mp3" % i)
-        ok = synth_line(c["text"], p, engine, voice, api_key, gateway_base)
+        ok = synth_line(c["text"], p, engine, v, api_key, gateway_base)
         if ok and os.path.exists(p) and os.path.getsize(p) > 0:
-            clips.append(p)
+            clips.append((p, c))
         else:
-            log("  第 %d 行配音跳过：%s" % (i, c["text"][:20]))
+            failed.append((i, c, p, v))
+            log("  第 %d 行首次配音失败：%s" % (i, c["text"][:20]))
+    # 整集合成完再补一次失败行：Edge 云端偶发 1007/限流，隔几秒重试通常就过，
+    # 避免某几句永久静音、观众只看到字幕没有声音。
+    if failed and engine == "edge-tts":
+        time.sleep(2.5)
+        for i, c, p, v in failed:
+            ok = synth_line(c["text"], p, engine, v, api_key, gateway_base)
+            if ok and os.path.exists(p) and os.path.getsize(p) > 0:
+                clips.append((p, c))
+                log("  第 %d 行补配成功" % i)
+            else:
+                log("  第 %d 行配音跳过：%s" % (i, c["text"][:20]))
+    clips.sort(key=lambda x: float(x[1].get("start") or 0))
     return clips
 
 
 def concat_audio(clips, out_wav, target_dur):
-    """把多段 mp3 拼成一条 wav，并裁剪/补静音到 target_dur 秒。"""
+    """把多段 mp3 顺序拼成一条 wav，并裁剪/补静音到 target_dur 秒。"""
     if not clips:
         return False
     list_file = os.path.join(os.path.dirname(out_wav), "_ttslist.txt")
     with open(list_file, "w", encoding="utf-8") as f:
         for c in clips:
-            f.write("file '%s'\n" % os.path.abspath(c).replace("\\", "/"))
+            p = c[0] if isinstance(c, (tuple, list)) else c
+            f.write("file '%s'\n" % os.path.abspath(p).replace("\\", "/"))
     # 拼接 + 限速/补静音到目标时长
     cmd = [
         "ffmpeg", "-y", "-f", "concat", "-safe", "0", "-i", list_file,
@@ -302,6 +563,53 @@ def concat_audio(clips, out_wav, target_dur):
     return os.path.exists(out_wav) and os.path.getsize(out_wav) > 0
 
 
+def mix_audio(clips, out_wav, target_dur):
+    """按 cue.start 把每段配音放到时间轴，再混成一条音轨。
+
+    这是「角色音色 + 台词对位」的关键：旧版把 10 段台词从 0 秒连续 concat，
+    画面走到第二场时声音可能已经念到第五场。这里用 anullsrc 铺底、每段 adelay
+    到分镜台词起点，最后 amix。没有 start 的 cue 退回顺序 concat。
+    """
+    timed = []
+    for item in clips or []:
+        if not isinstance(item, (tuple, list)) or len(item) < 2:
+            continue
+        path, cue = item[0], item[1]
+        if "start" in cue:
+            timed.append((path, max(0.0, float(cue.get("start") or 0)), cue))
+    if not timed:
+        return concat_audio(clips, out_wav, target_dur)
+
+    cmd = ["ffmpeg", "-y", "-f", "lavfi", "-i", "anullsrc=r=44100:cl=mono",
+           "-t", "%.3f" % target_dur]
+    for path, _, _ in timed:
+        cmd += ["-i", path]
+    filters = []
+    mix_inputs = ["[0:a]"]
+    for i, (_, start, cue) in enumerate(timed, start=1):
+        ms = int(round(start * 1000))
+        rate = float(cue.get("_rate", 1.0) or 1.0)
+        tempo = "atempo=%.4f," % rate if rate > 1.01 else ""
+        trim = ""
+        trim_s = float(cue.get("_trim", 0) or 0)
+        if trim_s > 0:
+            trim = "atrim=0:%.3f,asetpts=PTS-STARTPTS," % trim_s
+        filters.append(
+            "[%d:a]aresample=44100,aformat=sample_fmts=fltp:channel_layouts=mono,"
+            "%s%sadelay=%d:all=1[a%d]" % (i, tempo, trim, ms, i))
+        mix_inputs.append("[a%d]" % i)
+    filters.append(
+        "%samix=inputs=%d:duration=first:dropout_transition=0:normalize=0,"
+        "apad,atrim=0:%.3f[aout]" % ("".join(mix_inputs), len(timed) + 1, target_dur))
+    cmd += ["-filter_complex", ";".join(filters), "-map", "[aout]",
+            "-ar", "44100", "-ac", "1", out_wav]
+    r = subprocess.run(cmd, capture_output=True, text=True, timeout=600)
+    if r.returncode != 0:
+        log("  音频对位混流失败，退回顺序拼接: " + (r.stderr or "")[-300:])
+        return concat_audio(clips, out_wav, target_dur)
+    return os.path.exists(out_wav) and os.path.getsize(out_wav) > 0
+
+
 def build_ass(cues, duration):
     if not cues or duration <= 0:
         return None
@@ -313,19 +621,29 @@ def build_ass(cues, duration):
               "Style: Default,Microsoft YaHei,36,&H00FFFFFF,&H00000000,&H00000000,0,2,40",
               "", "[Events]", "Format: Start, End, Text"]
     for i, c in enumerate(cues):
-        start = i * slot
-        end = (i + 1) * slot if i < n - 1 else duration
-        prefix = ("【%s】" % c["speaker"]) if c.get("speaker") else ""
+        # 有分镜时间轴就用对应镜头起点；没有就退回均分。
+        # 字幕只写台词，不把 C01 这种内部角色 id 当前缀。
+        start = float(c.get("start", i * slot))
+        end = float(c.get("end", (i + 1) * slot if i < n - 1 else duration))
+        start = max(0.0, min(float(duration), start))
+        end = max(start + 0.2, min(float(duration), end))
         events.append("Dialogue: %s,%s,%s" % (ass_time(start), ass_time(end),
-                                               esc_ass(prefix + c["text"])))
+                                               esc_ass(c["text"])))
     return "\n".join(events) + "\n"
 
 
-def finalize_episode(ep_mp4, cues, out_path, engine, voice, api_key, gateway_base, tmp):
+def finalize_episode(ep_mp4, cues, out_path, engine, voice, api_key, gateway_base, tmp,
+                     voice_map=None, board_ep=None):
     dur = ffprobe_duration(ep_mp4)
     if dur <= 0:
         log("  跳过（无法获取时长）：%s" % ep_mp4)
         return False
+    cues = attach_timings(cues, board_ep, dur)
+    audio_wav = os.path.join(tmp, "audio.wav")
+    clips = build_audio(cues, engine, voice, api_key, gateway_base, tmp, voice_map)
+    if clips and not ARGS.no_audio:
+        # 先量实际配音长度，再生成字幕：字幕结束时间跟着声音走。
+        plan_clip_timings(clips, dur)
     has_sub = bool(cues)
     sub_file = None
     if has_sub:
@@ -333,9 +651,7 @@ def finalize_episode(ep_mp4, cues, out_path, engine, voice, api_key, gateway_bas
         if ass:
             sub_file = os.path.join(tmp, "sub.ass")
             open(sub_file, "w", encoding="utf-8").write(ass)
-    audio_wav = os.path.join(tmp, "audio.wav")
-    clips = build_audio(cues, engine, voice, api_key, gateway_base, tmp)
-    has_audio = concat_audio(clips, audio_wav, dur) if (clips and not ARGS.no_audio) else False
+    has_audio = mix_audio(clips, audio_wav, dur) if (clips and not ARGS.no_audio) else False
 
     vf = []
     if sub_file:
@@ -355,7 +671,10 @@ def finalize_episode(ep_mp4, cues, out_path, engine, voice, api_key, gateway_bas
     if has_audio:
         # 仅映射滤波后的音频 [a]，避免与原始 1:a:0 重复成两条音轨
         cmd += ["-filter_complex",
-                "[1:a]apad,atrim=0:%f[a]" % dur, "-map", "[a]", "-c:a", "aac"]
+                # 统一响度：Edge/Kokoro 原始音量偏低，手机外放容易听不清；
+                # -16 LUFS 是短视频常用目标，TP=-2.0 给 AAC 编码留余量防削波。
+                "[1:a]loudnorm=I=-16:TP=-2.0:LRA=11,apad,atrim=0:%f[a]" % dur,
+                "-map", "[a]", "-c:a", "aac"]
     else:
         cmd += ["-c:a", "copy"]
     # AIGC 隐式标识（P0-4）：默认写入；--no-aigc-label 关闭。
@@ -396,14 +715,17 @@ def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--board", required=True)
     ap.add_argument("--script", required=True)
+    ap.add_argument("--cast", default="", help="角色卡 cast.json（按 speaker id 分配角色音色）")
     ap.add_argument("--frames", required=True, help="frames 目录（内含 episodes/E0x.mp4）")
     ap.add_argument("--out", required=True, help="final 输出目录")
-    ap.add_argument("--tts", default="edge-tts", help="edge-tts / gateway / none（agnes 已停用：无 TTS 端点）")
+    ap.add_argument("--tts", default="edge-tts", help="edge-tts / kokoro / gateway / none（agnes 已停用：无 TTS 端点）")
     ap.add_argument("--voice", default="")
     ap.add_argument("--tts-key", default="")
     ap.add_argument("--tts-model", default="", help="TTS 模型 ID（配置页 tts_profile 的 model_id；缺省 tts-1）")
-    ap.add_argument("--gateway-base", default="")
+    ap.add_argument("--tts-base", default="", help="Kokoro/网关 TTS 的 base URL；缺省 kokoro=8880，gateway=8796")
+    ap.add_argument("--gateway-base", default="", help="兼容旧参数：gateway 模式的 8796 地址")
     ap.add_argument("--no-audio", action="store_true", help="只烧字幕不出声")
+    ap.add_argument("--ep", default="", help="只重出指定集，逗号分隔：E10 或 E01,E02（默认全部）")
     ap.add_argument("--no-aigc-label", action="store_true",
                     help="不写入 AIGC 隐式标识元数据（默认按国标 GB 45438-2025 写入）")
     ap.add_argument("--aigc-producer", default=_AIGC_PRODUCER_DEFAULT,
@@ -422,12 +744,39 @@ def main():
 
     cues_by_ep = extract_cues(apargs.script)
     log("从 script.json 抽取到对白集数：%d" % len(cues_by_ep))
+    voice_map = load_cast_voices(apargs.cast, apargs.tts) if apargs.cast else {}
+    if voice_map:
+        log("角色音色：%d 个角色（cast=%s）" % (len(voice_map), apargs.cast))
+    else:
+        log("角色音色：未提供/未读到 cast.json，回落到 --voice %s" % (apargs.voice or "(默认)"))
+    board_by_ep = {}
+    try:
+        bd = json.load(open(apargs.board, encoding="utf-8"))
+        for e in (bd.get("episodes") or []):
+            key = str(e.get("ep") or e.get("episode") or e.get("id") or "").lstrip("Ee")
+            if key.isdigit():
+                key = str(int(key))
+            if key:
+                board_by_ep[key] = e
+        log("分镜时间轴：%d 集" % len(board_by_ep))
+    except Exception as e:
+        log("读取 board.json 失败，台词退回全集均分：%s" % e)
+    tts_base = apargs.tts_base or (apargs.gateway_base if apargs.tts == "gateway" else _DEFAULT_TTS_BASE)
     if apargs.tts != "none" and not apargs.no_audio:
-        log("TTS 引擎：%s（模型 %s，不可用时自动降级为仅字幕）" % (apargs.tts, apargs.tts_model or "tts-1"))
+        log("TTS 引擎：%s（base=%s，模型 %s，不可用时自动降级为仅字幕）" %
+            (apargs.tts, tts_base, apargs.tts_model or "tts-1"))
     else:
         log("音频：关闭（仅字幕/透传）")
 
     ep_files = sorted(glob.glob(os.path.join(eps_dir, "E*.mp4")))
+    if apargs.ep:
+        def _epkey(v):
+            v = v.strip().lstrip("Ee").split("-")[0]
+            return str(int(v)) if v.isdigit() else v
+        wanted = {_epkey(e) for e in apargs.ep.split(",") if e.strip()}
+        ep_files = [p for p in ep_files
+                    if _epkey(os.path.splitext(os.path.basename(p))[0]) in wanted]
+        log("仅重出：%s" % ", ".join(sorted(wanted)))
     if not ep_files:
         log("合集目录无 E*.mp4：%s" % eps_dir)
         return 1
@@ -441,15 +790,47 @@ def main():
             out_mp4 = os.path.join(out_dir, base + "_final.mp4")
             log("── 处理 %s（对白 %d 行）" % (base, len(cues)))
             if finalize_episode(ep_mp4, cues, out_mp4, apargs.tts, apargs.voice,
-                                apargs.tts_key, apargs.gateway_base, tmp):
+                                apargs.tts_key, tts_base, tmp, voice_map=voice_map,
+                                board_ep=board_by_ep.get(epno) or board_by_ep.get(str(int(epno)) if epno.isdigit() else epno)):
                 done += 1
 
-    # 生成播放页
+    # 生成播放页与清单：主报告的「成片」面板读 episodes.json，独立页也能直接播。
     items = sorted(glob.glob(os.path.join(out_dir, "*_final.mp4")))
-    html = ["<html><head><meta charset='utf-8'><title>成片</title></head><body><h2>成片 final/</h2>"]
+    manifest = []
     for it in items:
-        html.append("<p><a href='%s'>%s</a></p>" % (os.path.basename(it), os.path.basename(it)))
-    html.append("</body></html>")
+        name = os.path.basename(it)
+        manifest.append({
+            "file": name,
+            "url": name,
+            "ep": name.split("_")[0],
+            "duration": round(ffprobe_duration(it), 2),
+            "audio": ffprobe_has_audio(it),
+            "size": os.path.getsize(it) if os.path.exists(it) else 0,
+        })
+    open(os.path.join(out_dir, "episodes.json"), "w", encoding="utf-8").write(
+        json.dumps({"episodes": manifest, "count": len(manifest)}, ensure_ascii=False, indent=2))
+    html = ["<!doctype html><html lang='zh-CN'><head><meta charset='utf-8'>",
+            "<meta name='viewport' content='width=device-width,initial-scale=1'>",
+            "<title>成片播放</title><style>",
+            "body{margin:0;background:#0b1220;color:#e6edf7;font:15px/1.6 system-ui,'Microsoft YaHei'}",
+            ".wrap{max-width:960px;margin:0 auto;padding:24px}",
+            "h1{font-size:22px;margin:0 0 4px}.sub{color:#8fa3bf;margin:0 0 20px}",
+            ".ep{background:#121c2e;border:1px solid #1e2d45;border-radius:12px;padding:14px;margin:14px 0}",
+            ".ep h2{font-size:16px;margin:0 0 10px}.ep video{width:100%;border-radius:8px;background:#000}",
+            ".meta{color:#8fa3bf;font-size:13px;margin-top:8px}",
+            ".warn{color:#ffb86b}.ok{color:#5ee0a0}",
+            "</style></head><body><div class='wrap'><h1>成片 final/</h1>",
+            "<p class='sub'>共 %d 集 · 角色音色按 cast.json 分配 · 字幕按分镜台词段定位</p>" % len(items)]
+    for it in items:
+        name = os.path.basename(it)
+        dur = ffprobe_duration(it)
+        has_a = ffprobe_has_audio(it)
+        html.append("<section class='ep'><h2>%s</h2>" % name)
+        html.append("<video controls preload='metadata' src='%s'></video>" % name)
+        html.append("<div class='meta'>时长 %.1fs · 音轨 <span class='%s'>%s</span></div>" %
+                    (dur, "ok" if has_a else "warn", "有声" if has_a else "静音"))
+        html.append("</section>")
+    html.append("</div></body></html>")
     open(os.path.join(out_dir, "episodes.html"), "w", encoding="utf-8").write("\n".join(html))
 
     log("完成：%d/%d 集合成为片，输出到 %s" % (done, len(ep_files), out_dir))

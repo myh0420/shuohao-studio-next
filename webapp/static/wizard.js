@@ -113,7 +113,7 @@ function stepOutputLinks(key, outputRel) {
     videos:        [['/frames/episodes.html', '合集视频']],
     qc:            [['/qc-report.html', '漂移报告']],
     concat:        [['/frames/episodes.html', '合集视频']],
-    finalize:      [['/final/episodes.html', '成片播放']],
+    finalize:      [['/report.html', '成片报告'], ['/final/episodes.html', '成片播放']],
   };
   const m = map[key] || [];
   return m.map(([p, t]) => outputLink(outputRel, p, t, 'btn btn-secondary btn-sm', true)).join(' ');

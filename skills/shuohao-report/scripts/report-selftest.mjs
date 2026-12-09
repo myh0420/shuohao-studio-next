@@ -9,6 +9,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import {
   PANES,
+  buildFinalPane,
   buildImpactPane,
   buildToolLinks,
   buildQCPane,
@@ -30,10 +31,11 @@ function eq(a, b, msg) { assert.strictEqual(a, b, `${msg} — 期望 ${b}，实�
 
 /* ---------------- 面板定义 ---------------- */
 
-eq(PANES.length, 8, '八段流水线各一个面板（含漂移检测 + 合集视频）');
+eq(PANES.length, 9, '九段面板（含漂移检测 + 合集视频 + 成片）');
 eq(PANES[0].id, 'outline', '大纲排第一——顺序照流程图');
-eq(PANES.at(-1).id, 'video', '合集视频排最后');
+eq(PANES.at(-1).id, 'final', '成片排最后');
 ok(PANES.find((p) => p.id === 'video').isVideo, '视频面板标记 isVideo（走 buildVideoPane，不跑 render）');
+ok(PANES.find((p) => p.id === 'final').isFinal, '成片面板标记 isFinal（走 buildFinalPane，不跑 render）');
 ok(new Set(PANES.map((p) => p.id)).size === PANES.length, '面板 id 不重复');
 ok(new Set(PANES.map((p) => p.flag)).size === PANES.length, '参数名不重复');
 ok(PANES.find((p) => p.id === 'storyboard').needs.includes('--script'), '分镜声明了它对剧本的硬依赖');
@@ -447,6 +449,20 @@ const DOC = `<!doctype html><html lang="zh"><head><meta charset="utf-8">
       ok(buildToolLinks(spaced).includes('orientation-report.html'), '带空格目录也能生成入口');
     } finally { rmSync(spaced, { recursive: true, force: true }); }
   } finally { rmSync(dir, { recursive: true, force: true }); }
+}
+
+/* ---------------- 成片面板 ---------------- */
+{
+  const html = buildFinalPane({
+    episodes: [
+      { file: 'E01_final.mp4', ep: 'E01', duration: 93.5, audio: true },
+      { file: 'E02_final.mp4', ep: 'E02', duration: 90.2, audio: false },
+    ],
+  }, { id: 'final' }, 'zh');
+  ok(html.includes('第 1 集') && html.includes('第 2 集'), '集号去掉 E 前缀');
+  ok(html.includes('src="E01_final.mp4"'), '成片文件进 <video>');
+  ok(html.includes('有声') && html.includes('静音'), '有音轨/静音分别标注');
+  ok(html.includes('93.5 秒'), '时长写进元信息');
 }
 
 console.log(`✓ ${passed} 项自测全部通过`);
