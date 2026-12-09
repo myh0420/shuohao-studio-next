@@ -255,3 +255,40 @@ python scripts/lipsync.py \
 - **本地 MuseTalk 能出可用嘴型，但它是“后期改嘴”，不解决音色和台词表演问题**；
 - **“所有台词像一个人念”根因在 TTS，不在口型**：Edge-TTS 中文男声只有 Yunxi/Yunjian/Yunyang 三个，C01/C06 共用 Yunxi、C03/C07 共用 Yunjian，6 个男角色必然听起来像同一个人；音高偏移只能改调门，改不了音色；
 - 下一步优先级应是：**先换多音色 TTS（GPT-SoVITS 零样本或云端多音色）→ 再按需接 MuseTalk 改嘴**；否则嘴对上了，声音还是同一个人，问题依旧。
+
+## 10. GPT-SoVITS 本地搭建与 C01 A/B（2026-12-09）
+
+### 10.1 落地位置
+
+- 代码：Gitee 镜像 `https://gitee.com/mirrors/GPT-SoVITS.git`，落在 `E:\mayuh\AI\GPT-SoVITS`；
+- 环境：`E:\mayuh\AI\gptsovits-env`（Python 3.10.11，torch 2.5.1+cu121，FP32）；
+- 权重：`GPT_SoVITS\pretrained_models` 下 v2 的 hubert、roberta、s1、s2G 齐全；
+- 辅助模型：`GPT_SoVITS\pretrained_models\fast_langdetect\lid.176.bin`、根目录 `G2PWModel`（g2pW.onnx 约 635MB）；
+- 推理脚本：`E:\mayuh\AI\GPT-SoVITS\tools\gsv_tts.py`，支持 `--text-file`、`--ref`、`--prompt-text`、`--config`。
+
+### 10.2 搭建中实际踩到的坑
+
+1. **`setuptools` 被复制坏**：`gptsovits-env` 从 `lipsync-env` 复制时 `backports.tarfile.compat.py38` 缺失，`pyopenjtalk` 导入失败；强制重装 `setuptools==71.1.0` 修复。
+2. **`jieba_fast` 在 Windows 无轮子、源码编译失败**：直接把 `site-packages\jieba` 复制为 `jieba_fast`（API 兼容）绕开编译。
+3. **`transformers>=4.56` 拒绝在 torch<2.6 上 `torch.load(.bin)`**：本地权重是 `.bin`，在推理脚本里把 `check_torch_load_is_safe` 置空后再导入 GPT-SoVITS。
+4. **`fast_langdetect` 缺模型会直接抛目录不存在**：手动下载 `lid.176.bin` 到 `GPT_SoVITS\pretrained_models\fast_langdetect`。
+5. **中文前端缺 `onnxruntime`、`opencc`**：补 `onnxruntime==1.16.3`（1.23 在 Python 3.10 + numpy 1.23 下不稳）和 `opencc-python-reimplemented`；`G2PWModel` 从 ModelScope 预下载解压，避免运行时下载 561MB。
+6. **GTX 1060 上 CUDA `torch.stft` 直接访问违例（0xC0000005）**：崩在 `_get_ref_spec()` 的 `spectrogram_torch()`。改为 **参考音频频谱在 CPU 计算，再 `.to(cuda)`**；其余 VITS 推理仍在 GPU。这是本机 cuFFT/驱动组合问题，不是 GPT-SoVITS 逻辑问题。
+7. **模型加载慢**：E 盘机械盘读 BERT/HuBERT/G2PW 约 5–7 分钟；必须单进程加载一次、批量合成，不能每句起进程。
+
+### 10.3 C01 A/B 结果
+
+- 台词：E01 中 C01 的 4 句（“最后联系什么时候？”“人怎么发现的？”“这邀请函，林玥没跟我提过。”“……归档经手人，是我？”）；
+- A：Edge-TTS `zh-CN-YunxiNeural`，`+8%` 语速、`+4Hz` 音高；归一化前 `mean_volume -26.1 dB`、`max_volume -4.6 dB`；
+- B：GPT-SoVITS v2 零样本，参考音 `E:\mayuh\AI\MuseTalk\data\audio\yongen.wav`，`prompt_text=""` 走 v2 无参考文本模式；归一化前 `mean_volume -18.3 dB`、`max_volume -1.0 dB`；
+- 两条都做 `loudnorm I=-16 LUFS` 后再对比，避免“B 只是更响”造成误判；
+- 时长：A 12.02s，B 12.14s；B 每句推理约 26–34 秒（不含加载）；
+- 客观指标：A 基频均值 159.9Hz、标准差 47.1Hz；B 基频均值 105.3Hz、标准差 34.9Hz。两者音高起伏量级接近，B 的音色更低沉，**“板正”主要来自 Edge 的播音腔与断句，不是单纯音高不够**。
+
+### 10.4 结论与边界
+
+- **GPT-SoVITS 本地链路已跑通**，能按参考音合成指定台词，单句 26–34 秒，6GB 显存可承受；
+- 当前参考音是 MuseTalk 官方 demo（`yongen.wav`），**只能做内部技术 A/B，不能作为商业交付音色**；
+- 要真正解决“所有角色一个人”，需要 **每个角色一段 5–10 秒、同一麦克风、干声、无背景音乐的口语参考**；参考音决定音色，GPT-SoVITS 不能凭空造角色声线；
+- 参考文本为空时 v2 可用，但音质和稳定性不如“参考音 + 精确参考文本”；正式接入应让参考文本与音频逐字对齐；
+- 尚未接入 `finalize.py`：先由用户试听 A/B 决定是否全量替换；接入时应 **一次加载模型、按角色批量合成**，并把输出响度统一到 `-16 LUFS`、峰值 `-1.5 dBTP`。
