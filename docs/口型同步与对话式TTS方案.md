@@ -8,8 +8,8 @@
 - **forced alignment 单独不能解决口型**。它只告诉你每个字/音素在音频里的时间，不会改变画面里人物的嘴；它适合做逐字字幕、精确切音，不是口型方案。
 - **要改嘴，只有两条路**：对现有视频做 lip-sync（Wav2Lip / MuseTalk / LatentSync 等），或者按台词重新生成视频/用云端对口型。
 - **本机是 GTX 1060 Max-Q 6GB + 16GB 内存 + E 盘约 97GB 空闲**。这条配置下：
-  - Wav2Lip + GFPGAN 最稳，能做，但嘴部是 96×96，清晰度有限；
-  - MuseTalk 质量更好，但 6GB 很可能要降分辨率/降 batch，存在 OOM 风险；
+  - **MuseTalk 1.0 已实测可跑**，FP32、batch_size=1，约 0.48 秒/帧（2.4 fps），6GB 显存占用约 5.8–6.0GB；模型加载约 7 分钟（E 盘机械盘读 3.17GB 权重），加载后单进程连续跑才划算；
+  - Wav2Lip + GFPGAN 更稳，但官方许可证仅限个人/研究/非商用，商业短剧不应采用；
   - LatentSync、VideoReTalking 这类 512/高显存方案不建议在本机硬上；
   - SadTalker 本机已经有一套（`E:\mayuh\AI\sadtalker-env`），但它生成的是“说话头”，不适合保留原全景/半身镜头，只适合特写。
 - **TTS 商用不要用 ChatTTS**：它是 CC BY-NC 4.0，非商用。你要做可变现短剧，直接排除。
@@ -213,3 +213,45 @@ python scripts/lipsync.py \
 2. 如果接受本地：先装 Wav2Lip + GFPGAN，拿 E01 两个镜头试点；同时准备 1 个角色的 5 秒口语参考音，试 GPT-SoVITS 零样本。
 3. 如果试点 Wav2Lip 画质不够：保留本地 TTS，口型转云端；不要在 1060 上继续堆 LatentSync。
 4. 试点通过后再改 `finalize.py` 挂载，默认 `lip_sync.enabled=false`，按任务开启。
+
+## 9. 2026-12-09 本机实测（MuseTalk 1.0）
+
+### 9.1 做了什么
+
+- 代码：Gitee 镜像 `https://gitee.com/TF-boy/MuseTalk.git`，落在 `E:\mayuh\AI\MuseTalk`；
+- 环境：`E:\mayuh\AI\lipsync-env`（Python 3.10.11，torch 2.5.1+cu121，FP32）；
+- 权重：`models\musetalk\pytorch_model.bin`（3.17GB）、`sd-vae-ft-mse`、`whisper\tiny.pt`、`face-parse-bisent`；
+- 试点素材：`output\run-1795759960-e4fe72ca\frames\E01-02.mp4` 的前 2 秒，配合同段成片音轨；
+- 结果：`E:\mayuh\AI\MuseTalk\pilot\E01-02_lipsync_2s.mp4`（1280×720，24fps，2.08s，带原声）。
+
+### 9.2 三个卡点与处理
+
+1. **S3FD 逐帧检测 2.1 秒/帧**：官方 `get_detections_for_batch()` 在 720p 上会遍历大量 anchor，48 帧要 8–10 分钟。
+   - 处理：改为 **Haar 级联 + 每 25 帧采样 + 线性插值**，检测从分钟级降到秒级；生成镜头机位和人物位置基本不动，插值框足够稳。
+   - 代码位置：`musetalk\utils\preprocessing.py` 的 `_haar_bbox()`、`_detect_face_bboxes()`。
+2. **FP16 反而更慢**：GTX 1060（Pascal）FP16 吞吐很低，`--use_float16` 跑了 18 分钟还没出片；改回 FP32 后 50 帧推理 24 秒。
+   - 命令不要加 `--use_float16`。
+3. **模型加载 7 分钟**：E 盘读 3.17GB 权重是固定成本。必须 **一个进程加载一次，批量跑完所有镜头**，不能每个镜头起一次进程。
+
+### 9.3 实测数字
+
+| 环节 | 耗时 |
+|---|---|
+| 模型加载（E 盘） | 约 7 分钟 |
+| 人脸检测（Haar + 25 帧采样） | < 1 秒 |
+| 推理（FP32，batch=1） | 0.48 秒/帧，约 2.4 fps |
+| 回贴 + PNG 落盘 + ffmpeg 编码（2 秒片） | 约 2–3 分钟 |
+
+按 0.48 秒/帧估算：一集 90 秒、25fps 约 2250 帧，纯推理约 18 分钟；10 集约 3 小时，加上加载与编码，**一个通宵可以跑完**。前提是单进程批处理，不能逐镜头重启。
+
+### 9.4 质量观察
+
+- 2 秒样片里，0.2 秒张嘴、1.0 秒闭合，嘴部跟音频有动，边缘没有明显崩，身份保持正常；
+- 嘴部区域来自 256×256 裁剪再放回 720p，近看仍有一点软；手机竖屏尺寸可接受，大屏特写需要超分/GFPGAN 后处理；
+- 当前只验证了 **单人正脸半身镜头**。多人同框、侧脸、遮挡、快速运动尚未验证，接入时应默认跳过。
+
+### 9.5 结论
+
+- **本地 MuseTalk 能出可用嘴型，但它是“后期改嘴”，不解决音色和台词表演问题**；
+- **“所有台词像一个人念”根因在 TTS，不在口型**：Edge-TTS 中文男声只有 Yunxi/Yunjian/Yunyang 三个，C01/C06 共用 Yunxi、C03/C07 共用 Yunjian，6 个男角色必然听起来像同一个人；音高偏移只能改调门，改不了音色；
+- 下一步优先级应是：**先换多音色 TTS（GPT-SoVITS 零样本或云端多音色）→ 再按需接 MuseTalk 改嘴**；否则嘴对上了，声音还是同一个人，问题依旧。
