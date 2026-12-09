@@ -465,6 +465,10 @@ def build_context(novel_text, output_dir, cfg, outline_data=None,
         steps.append({"name": name, "status": "running",
                       "started_at": time.strftime("%Y-%m-%d %H:%M:%S")})
         _step_log(name, "running")   # 日志里立刻记一行「步骤开始」，不等本步结束
+        # 长步骤（尤其 ⑫ 成片，10 集 ffmpeg 可能跑数分钟）在子进程结束前也要让前端
+        # 看到「running」。否则任务库仍停在上一步，界面看起来像卡死/漏步。
+        if progress_callback:
+            progress_callback(copy.deepcopy(steps))
         try:
             # run_checked：启动前查取消、句柄登记到全局表、运行期间每 0.3s 查取消，
             # 命中即杀整个进程树。旧版这里用裸 Popen + communicate(timeout)，

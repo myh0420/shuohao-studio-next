@@ -1450,6 +1450,7 @@ assert server.init_runtime(jobs_dir=<临时目录>) is True
 - **优先级与已知错配**：任务 `config.json` 显式写的 `tts_engine` / `tts_voice` / `tts_key` > 配置中心 `tts_profile` > 代码默认 `edge-tts`；但 `--tts-model` 只从配置中心取，若任务级覆盖了 `tts_engine`，会出现「A 引擎 + B 模型 ID」的组合（本地 edge-tts 下 model 无效、网关下也只是占位）。旧版只认 `config.json` 的做法保留为兼容路径。另：网关远端引擎偶发慢响应（实测一次 60s 超时、重试 2.4s 成功），`_tts_http` 单行 `timeout=60` 且失败只跳该行，可能出现个别对白缺声。
 - 其余配置项：`skip_finalize_audio`（只出字幕版）。2026-11-15 实测 8796 网关 `--tts gateway --tts-model zh-CN-XiaoxiaoNeural` 真实出 15,500 字节 MP3。
 - 字幕按集时长均分、从 `script.json` 抽取对白自动生成 ASS；任意环节失败均**优雅降级**（无 TTS→仅字幕；无对白→透传；单集失败→跳过该集），不会让整片作废。
+- **状态与音轨校验（2026-12-09）**：⑫ 启动时立即把 `running` 写回任务库，不再等 10 集 ffmpeg 全部结束后才出现记录；结束后用 `ffprobe` 按 `E0x_final.mp4` 逐集检查音轨。全部有音轨才记 `ok`；无音轨或部分缺音轨记 `warn`，并明确写“字幕版/未检测到音轨”，不再把静音成片误报成“带字幕/配音”。`skip_finalize_audio` 显式跳过配音时仍记 `ok`。
 
 ### 主任务 / 子任务层级 与 任务存储（2026-11-06）
 

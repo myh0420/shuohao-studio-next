@@ -21,6 +21,7 @@ if str(SCRIPTS_DIR) not in sys.path:
 
 import json
 import os
+import subprocess
 import sys
 import time
 from pathlib import Path
@@ -1941,6 +1942,47 @@ def _S15_qc(ctx):
         _stage_skip("⑩漂移检测", "qc")
 
 
+def _final_audio_stats(expected_stems, final_dir):
+    """统计 final/ 下预期成片中有音轨的集数。
+
+    返回 ``(total, with_audio, probe_ok)``：
+    - total：预期集数（不是目录里所有 mp4，避免旧文件冒充本次结果）
+    - with_audio：ffprobe 确认为 audio 流的集数
+    - probe_ok：ffprobe 是否可用且所有探测都成功；False 时不能把「无音轨」当结论
+    """
+    stems = [str(s) for s in expected_stems if str(s)]
+    if not stems:
+        return 0, 0, True
+    try:
+        from runtime_deps import find_ffprobe
+        probe = find_ffprobe()
+    except Exception:
+        probe = None
+    if not probe:
+        return len(stems), 0, False
+
+    with_audio = 0
+    probe_ok = True
+    for stem in stems:
+        path = Path(final_dir) / (stem + "_final.mp4")
+        if not path.exists():
+            probe_ok = False
+            continue
+        try:
+            r = subprocess.run(
+                [probe, "-v", "error", "-select_streams", "a:0",
+                 "-show_entries", "stream=codec_type", "-of", "csv=p=0", str(path)],
+                capture_output=True, text=True, encoding="utf-8",
+                errors="replace", timeout=20)
+            if r.returncode == 0 and "audio" in (r.stdout or "").lower():
+                with_audio += 1
+            elif r.returncode != 0:
+                probe_ok = False
+        except Exception:
+            probe_ok = False
+    return len(stems), with_audio, probe_ok
+
+
 def _tts_profile_settings():
     """⑫ 从配置中心 defaults.tts_profile 解析 finalize.py 所需参数。
 
@@ -2024,15 +2066,35 @@ def _S16_finalize(ctx):
         _eps_dir = output_path / "frames" / "episodes"
         _have_eps = list(_eps_dir.glob("E*.mp4")) if _eps_dir.exists() else []
         if has_vid and _have_eps:
-            run("⑫成片(finalize)", _fin_args, timeout=1800)
-            if (output_path / "final").exists() and any((output_path / "final").glob("*.mp4")):
-                steps.append({"name": "⑫成片", "status": "ok",
-                              "stdout": "已生成带字幕/配音的成品到 final/（%s；详见 final/final.log）" % _tts_desc})
-                _notify()
-            else:
+            _fin_res = run("⑫成片(finalize)", _fin_args, timeout=1800)
+            if _fin_res is None:
+                return
+            _final_dir = output_path / "final"
+            _stems = sorted(p.stem for p in _have_eps)
+            _present = [p for p in _stems if (_final_dir / (p + "_final.mp4")).exists()]
+            if not _present:
                 steps.append({"name": "⑫成片(finalize)", "status": "warn",
                               "stderr": "finalize.py 未产出 mp4（%s；可能 TTS/字幕均不可用，已降级跳过音频）" % _tts_desc})
                 _notify()
+                return
+            _total, _with_audio, _probe_ok = _final_audio_stats(_stems, _final_dir)
+            _skip_audio = bool(cfg.get("skip_finalize_audio"))
+            if _skip_audio:
+                steps.append({"name": "⑫成片", "status": "ok",
+                              "stdout": "已生成仅字幕成品到 final/（配置已跳过配音，共 %d 集；详见 final/final.log）" % _total})
+            elif not _probe_ok:
+                steps.append({"name": "⑫成片", "status": "warn",
+                              "stderr": "已生成成品，但 ffprobe 不可用或部分文件缺失，无法确认配音（%s；详见 final/final.log）" % _tts_desc})
+            elif _with_audio >= _total:
+                steps.append({"name": "⑫成片", "status": "ok",
+                              "stdout": "已生成带字幕/配音的成品到 final/（%d/%d 集有音轨；%s；详见 final/final.log）" % (_with_audio, _total, _tts_desc)})
+            elif _with_audio == 0:
+                steps.append({"name": "⑫成片", "status": "warn",
+                              "stderr": "已生成 %d 集字幕版成品，但未检测到音轨（TTS 未成功；%s；详见 final/final.log）" % (_total, _tts_desc)})
+            else:
+                steps.append({"name": "⑫成片", "status": "warn",
+                              "stderr": "已生成 %d 集成品，但仅 %d 集有音轨（TTS 部分失败；%s；详见 final/final.log）" % (_total, _with_audio, _tts_desc)})
+            _notify()
         else:
             steps.append({"name": "⑫成片(finalize)", "status": "skip",
                           "stderr": "没有可用的合集视频（需先跑 ⑨视频 + ⑪合集），跳过 finalize"})
