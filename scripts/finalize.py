@@ -174,6 +174,18 @@ _EDGE_VOICES = {
 _EDGE_FEMALE = ["zh-CN-XiaoxiaoNeural", "zh-CN-XiaoyiNeural"]
 _EDGE_MALE = ["zh-CN-YunxiNeural", "zh-CN-YunjianNeural", "zh-CN-YunyangNeural"]
 _EDGE_DEFAULT = "zh-CN-XiaoxiaoNeural"
+# Edge 只有 8 个 zh-CN 音色，9 个角色必然复用；用轻微音高偏移把同音色的配角区分开。
+_EDGE_PITCH = {
+    "C01": "+0Hz",
+    "C02": "+0Hz",
+    "C03": "-8Hz",
+    "C04": "+0Hz",
+    "C05": "+8Hz",
+    "C06": "+18Hz",
+    "C07": "-18Hz",
+    "C08": "+22Hz",
+    "C09": "+10Hz",
+}
 _EDGE_VOICE_CACHE = {}
 _DEFAULT_TTS_BASE = "http://127.0.0.1:8880"
 
@@ -248,7 +260,8 @@ def load_cast_voices(cast_path, engine="kokoro"):
                 log("  [tts] %s 的音色 %s 当前不可用，回落 %s" % (cid, voice, fallback))
                 voice = fallback
         mapping[cid] = {"name": str(c.get("name") or cid), "voice": voice,
-                        "gender": gender, "importance": str(c.get("importance") or "")}
+                        "gender": gender, "importance": str(c.get("importance") or ""),
+                        "pitch": (_EDGE_PITCH.get(cid, "+0Hz") if use_edge else "")}
     return mapping
 
 
@@ -392,15 +405,16 @@ def extract_cues(script_path):
 
 
 # ── TTS 引擎（各自可失败降级）────────────────────────────────────────
-def _tts_edge(text, out_path, voice):
+def _tts_edge(text, out_path, voice, pitch=""):
     import edge_tts  # 可能未安装 → ImportError 触发降级
     import asyncio
     import time
     v = voice or "zh-CN-XiaoxiaoNeural"
+    p = pitch or "+0Hz"
     last = None
     for attempt in range(4):
         try:
-            comm = edge_tts.Communicate(text, v)
+            comm = edge_tts.Communicate(text, v, pitch=p)
             asyncio.run(comm.save(str(out_path)))
             if os.path.exists(out_path) and os.path.getsize(out_path) > 0:
                 return True
@@ -466,10 +480,10 @@ def gateway_tts_supported(gateway_base=None):
     return ok
 
 
-def synth_line(text, out_path, engine, voice, api_key, gateway_base):
+def synth_line(text, out_path, engine, voice, api_key, gateway_base, pitch=""):
     try:
         if engine == "edge-tts":
-            return _tts_edge(text, out_path, voice)
+            return _tts_edge(text, out_path, voice, pitch)
         if engine in ("agnes",):
             # 历史遗留选项：Agnes 平台只有 chat/image/video，没有 /v1/audio/speech。
             # build_audio() 已在入口明确告警并整集跳过，这里不再对每行发注定 404 的 POST。
@@ -509,15 +523,17 @@ def build_audio(cues, engine, voice, api_key, gateway_base, tmp, voice_map=None)
     seen = set()
     for i, c in enumerate(cues):
         sp = str(c.get("speaker") or "")
-        v = (voice_map.get(sp) or {}).get("voice") or voice
+        info = voice_map.get(sp) or {}
+        v = info.get("voice") or voice
+        pitch = info.get("pitch") or ""
         if engine in ("kokoro", "kokoro-local") and not str(v or "").lower().startswith(("zf_", "zm_")):
             v = _KOKORO_DEFAULT
         # 同一角色同一音色只记一次，日志里能看到实际分配，不刷几十行。
         if sp and sp not in seen:
             seen.add(sp)
-            log("  音色：%s → %s（%s）" % (sp, (voice_map.get(sp) or {}).get("name") or sp, v or "默认"))
+            log("  音色：%s → %s（%s %s）" % (sp, info.get("name") or sp, v or "默认", pitch or ""))
         p = os.path.join(tmp, "tts_%03d.mp3" % i)
-        ok = synth_line(c["text"], p, engine, v, api_key, gateway_base)
+        ok = synth_line(c["text"], p, engine, v, api_key, gateway_base, pitch)
         if ok and os.path.exists(p) and os.path.getsize(p) > 0:
             clips.append((p, c))
         else:
@@ -528,7 +544,8 @@ def build_audio(cues, engine, voice, api_key, gateway_base, tmp, voice_map=None)
     if failed and engine == "edge-tts":
         time.sleep(2.5)
         for i, c, p, v in failed:
-            ok = synth_line(c["text"], p, engine, v, api_key, gateway_base)
+            ok = synth_line(c["text"], p, engine, v, api_key, gateway_base,
+                            (voice_map.get(str(c.get("speaker") or "")) or {}).get("pitch") or "")
             if ok and os.path.exists(p) and os.path.getsize(p) > 0:
                 clips.append((p, c))
                 log("  第 %d 行补配成功" % i)

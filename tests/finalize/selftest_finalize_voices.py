@@ -42,6 +42,9 @@ def main():
         if valid_edge:
             bad = [v for v in set(finalize._EDGE_VOICES.values()) if v not in valid_edge]
             check("角色表音色都在 Edge 线上清单", not bad, str(bad))
+        check("同音色角色有音高区分",
+              len({m.get("pitch") for m in edge.values()}) > 1,
+              str({m.get("pitch") for m in edge.values()}))
 
     board_ep = {
         "ep": 1,
