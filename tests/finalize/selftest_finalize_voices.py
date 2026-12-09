@@ -45,6 +45,12 @@ def main():
         check("同音色角色有音高区分",
               len({m.get("pitch") for m in edge.values()}) > 1,
               str({m.get("pitch") for m in edge.values()}))
+        check("问句语速略快", finalize._line_rate("最后联系什么时候？", "+0%") == "+4%",
+              finalize._line_rate("最后联系什么时候？", "+0%"))
+        check("省略号放慢", finalize._line_rate("我说了没人信……", "+0%") == "-6%",
+              finalize._line_rate("我说了没人信……", "+0%"))
+        check("问句音高上扬", finalize._line_pitch("最后联系什么时候？", "+0Hz") == "+4Hz",
+              finalize._line_pitch("最后联系什么时候？", "+0Hz"))
 
     board_ep = {
         "ep": 1,

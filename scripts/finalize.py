@@ -187,6 +187,53 @@ _EDGE_PITCH = {
     "C09": "+10Hz",
 }
 _EDGE_VOICE_CACHE = {}
+# 每个角色的基础语速：主角别太播音腔，老人放慢，年轻配角略快。
+_EDGE_RATE = {
+    "C01": "+4%", "C02": "+6%", "C03": "-2%", "C04": "+5%", "C05": "+7%",
+    "C06": "+7%", "C07": "-4%", "C08": "+8%", "C09": "+4%",
+}
+
+
+def _pct_value(v):
+    try:
+        return int(str(v or "0").replace("%", "").replace("+", ""))
+    except Exception:
+        return 0
+
+
+def _line_rate(text, base_rate):
+    """按句尾/停顿给单句加一点语速变化，避免整集一个匀速播音腔。"""
+    n = _pct_value(base_rate)
+    t = str(text or "")
+    if t.rstrip().endswith(("？", "?")):
+        n += 4
+    elif t.rstrip().endswith(("！", "!")):
+        n += 6
+    if "……" in t or "..." in t:
+        n -= 6
+    if t.count("，") + t.count(",") >= 2:
+        n -= 2
+    if len(t) >= 28:
+        n -= 3
+    n = max(-12, min(12, n))
+    return "%+d%%" % n
+
+
+def _shift_pitch(pitch, delta):
+    try:
+        n = int(str(pitch or "+0Hz").replace("Hz", "").replace("+", ""))
+    except Exception:
+        n = 0
+    return "%+dHz" % max(-30, min(40, n + delta))
+
+
+def _line_pitch(text, base_pitch):
+    """问句略上扬、感叹句略抬、省略号略压，给 TTS 一点“说话”的起伏。"""
+    t = str(text or "").rstrip()
+    d = 4 if t.endswith(("？", "?")) else (2 if t.endswith(("！", "!")) else 0)
+    if "……" in t or "..." in t:
+        d -= 3
+    return _shift_pitch(base_pitch, d)
 _DEFAULT_TTS_BASE = "http://127.0.0.1:8880"
 
 
@@ -261,7 +308,8 @@ def load_cast_voices(cast_path, engine="kokoro"):
                 voice = fallback
         mapping[cid] = {"name": str(c.get("name") or cid), "voice": voice,
                         "gender": gender, "importance": str(c.get("importance") or ""),
-                        "pitch": (_EDGE_PITCH.get(cid, "+0Hz") if use_edge else "")}
+                        "pitch": (_EDGE_PITCH.get(cid, "+0Hz") if use_edge else ""),
+                        "rate": (_EDGE_RATE.get(cid, "+0%") if use_edge else "")}
     return mapping
 
 
@@ -271,7 +319,23 @@ def _dialogue_tags(segment):
     return re.findall(r"<d>\s*(?:\[[^\]]*\]\s*)?(.*?)</d>", text, re.S)
 
 
-def attach_timings(cues, board_ep, duration):
+def frame_segment_durations(frames_dir, base):
+    """按实际落盘的 E01-01.mp4… 顺序量每个分镜段的真实时长。
+
+    board.json 的 cuts[].seconds 是理论值，实际生成的视频段常多 0.3~0.5 秒；
+    整集按理论值缩放会让中后段台词整体漂移，听起来就是「声音比画面慢半拍」。
+    这里优先用真实分段时长，取不到再退回 board。
+    """
+    paths = sorted(glob.glob(os.path.join(frames_dir, base + "-*.mp4")))
+    if not paths:
+        return []
+    durs = [ffprobe_duration(p) for p in paths]
+    if not durs or any(d <= 0 for d in durs):
+        return []
+    return durs
+
+
+def attach_timings(cues, board_ep, duration, seg_durations=None):
     """把台词按分镜段里的 <d> 标签顺序落到时间轴。
 
     分镜段是「这段画面 + 这段台词」的最小单位，段内有多条台词就均分段时长。
@@ -287,12 +351,14 @@ def attach_timings(cues, board_ep, duration):
     starts = []
     cursor = 0.0
     total = 0.0
-    for seg in segs:
+    for idx, seg in enumerate(segs):
         cuts = seg.get("cuts") if isinstance(seg, dict) else None
         try:
             seg_dur = sum(float(c.get("seconds") or 0) for c in (cuts or []))
         except Exception:
             seg_dur = 0.0
+        if seg_durations and idx < len(seg_durations):
+            seg_dur = float(seg_durations[idx])
         if seg_dur <= 0:
             seg_dur = 0.0
         tags = _dialogue_tags(seg)
@@ -405,16 +471,18 @@ def extract_cues(script_path):
 
 
 # ── TTS 引擎（各自可失败降级）────────────────────────────────────────
-def _tts_edge(text, out_path, voice, pitch=""):
+def _tts_edge(text, out_path, voice, pitch="", rate="", volume=""):
     import edge_tts  # 可能未安装 → ImportError 触发降级
     import asyncio
     import time
     v = voice or "zh-CN-XiaoxiaoNeural"
     p = pitch or "+0Hz"
+    r = rate or "+0%"
+    vol = volume or "+0%"
     last = None
     for attempt in range(4):
         try:
-            comm = edge_tts.Communicate(text, v, pitch=p)
+            comm = edge_tts.Communicate(text, v, pitch=p, rate=r, volume=vol)
             asyncio.run(comm.save(str(out_path)))
             if os.path.exists(out_path) and os.path.getsize(out_path) > 0:
                 return True
@@ -480,10 +548,10 @@ def gateway_tts_supported(gateway_base=None):
     return ok
 
 
-def synth_line(text, out_path, engine, voice, api_key, gateway_base, pitch=""):
+def synth_line(text, out_path, engine, voice, api_key, gateway_base, pitch="", rate="", volume=""):
     try:
         if engine == "edge-tts":
-            return _tts_edge(text, out_path, voice, pitch)
+            return _tts_edge(text, out_path, voice, pitch, rate, volume)
         if engine in ("agnes",):
             # 历史遗留选项：Agnes 平台只有 chat/image/video，没有 /v1/audio/speech。
             # build_audio() 已在入口明确告警并整集跳过，这里不再对每行发注定 404 的 POST。
@@ -525,15 +593,17 @@ def build_audio(cues, engine, voice, api_key, gateway_base, tmp, voice_map=None)
         sp = str(c.get("speaker") or "")
         info = voice_map.get(sp) or {}
         v = info.get("voice") or voice
-        pitch = info.get("pitch") or ""
+        pitch = _line_pitch(c["text"], info.get("pitch") or "")
+        rate = _line_rate(c["text"], info.get("rate") or "+0%")
+        volume = "+4%" if str(c["text"]).rstrip().endswith(("！", "!")) else "+0%"
         if engine in ("kokoro", "kokoro-local") and not str(v or "").lower().startswith(("zf_", "zm_")):
             v = _KOKORO_DEFAULT
         # 同一角色同一音色只记一次，日志里能看到实际分配，不刷几十行。
         if sp and sp not in seen:
             seen.add(sp)
-            log("  音色：%s → %s（%s %s）" % (sp, info.get("name") or sp, v or "默认", pitch or ""))
+            log("  音色：%s → %s（%s %s %s）" % (sp, info.get("name") or sp, v or "默认", pitch or "", rate or ""))
         p = os.path.join(tmp, "tts_%03d.mp3" % i)
-        ok = synth_line(c["text"], p, engine, v, api_key, gateway_base, pitch)
+        ok = synth_line(c["text"], p, engine, v, api_key, gateway_base, pitch, rate, volume)
         if ok and os.path.exists(p) and os.path.getsize(p) > 0:
             clips.append((p, c))
         else:
@@ -544,8 +614,11 @@ def build_audio(cues, engine, voice, api_key, gateway_base, tmp, voice_map=None)
     if failed and engine == "edge-tts":
         time.sleep(2.5)
         for i, c, p, v in failed:
+            info = voice_map.get(str(c.get("speaker") or "")) or {}
             ok = synth_line(c["text"], p, engine, v, api_key, gateway_base,
-                            (voice_map.get(str(c.get("speaker") or "")) or {}).get("pitch") or "")
+                            _line_pitch(c["text"], info.get("pitch") or ""),
+                            _line_rate(c["text"], info.get("rate") or "+0%"),
+                            "+4%" if str(c["text"]).rstrip().endswith(("！", "!")) else "+0%")
             if ok and os.path.exists(p) and os.path.getsize(p) > 0:
                 clips.append((p, c))
                 log("  第 %d 行补配成功" % i)
@@ -650,12 +723,12 @@ def build_ass(cues, duration):
 
 
 def finalize_episode(ep_mp4, cues, out_path, engine, voice, api_key, gateway_base, tmp,
-                     voice_map=None, board_ep=None):
+                     voice_map=None, board_ep=None, seg_durations=None):
     dur = ffprobe_duration(ep_mp4)
     if dur <= 0:
         log("  跳过（无法获取时长）：%s" % ep_mp4)
         return False
-    cues = attach_timings(cues, board_ep, dur)
+    cues = attach_timings(cues, board_ep, dur, seg_durations=seg_durations)
     audio_wav = os.path.join(tmp, "audio.wav")
     clips = build_audio(cues, engine, voice, api_key, gateway_base, tmp, voice_map)
     if clips and not ARGS.no_audio:
@@ -805,10 +878,14 @@ def main():
             epno = base.lstrip("E").split("-")[0]
             cues = cues_by_ep.get(epno) or cues_by_ep.get(str(int(epno))) or []
             out_mp4 = os.path.join(out_dir, base + "_final.mp4")
+            seg_durations = frame_segment_durations(frames_dir, base)
+            if seg_durations:
+                log("  分镜段：按实际视频 %d 段计时（不按 board 理论值）" % len(seg_durations))
             log("── 处理 %s（对白 %d 行）" % (base, len(cues)))
             if finalize_episode(ep_mp4, cues, out_mp4, apargs.tts, apargs.voice,
                                 apargs.tts_key, tts_base, tmp, voice_map=voice_map,
-                                board_ep=board_by_ep.get(epno) or board_by_ep.get(str(int(epno)) if epno.isdigit() else epno)):
+                                board_ep=board_by_ep.get(epno) or board_by_ep.get(str(int(epno)) if epno.isdigit() else epno),
+                                seg_durations=seg_durations):
                 done += 1
 
     # 生成播放页与清单：主报告的「成片」面板读 episodes.json，独立页也能直接播。
