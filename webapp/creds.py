@@ -83,17 +83,46 @@ def mask_key(key):
     return key[:6] + "***" + key[-2:]
 
 
+def _key_profile_of(profile):
+    """profile 的 image/video/llm/tts 段可配 key_profile，复用另一个 profile 的密钥。
+
+    典型场景：agnes-reference（多图参考直连）只是工作模式不同的同一家 API，
+    不该再单独存一份密钥；配 `"key_profile": "agnes"` 即可共用 key 池，
+    避免同一把 key 在多处加密维护、改一处漏一处。
+    """
+    try:
+        p = (load_models().get("profiles") or {}).get(profile) or {}
+    except Exception:
+        return ""
+    for seg in ("llm", "image", "video", "tts"):
+        v = p.get(seg)
+        if isinstance(v, dict):
+            kp = str(v.get("key_profile") or "").strip()
+            if kp:
+                return kp
+    return ""
+
+
+def _raw_creds_of(profile):
+    """取某 profile 的原始 key（密文或明文）列表；本 profile 没配时用 key_profile 的。"""
+    creds = load_creds()
+    raw = creds.get(profile)
+    if not raw:
+        src = _key_profile_of(profile)
+        if src and src != profile:
+            raw = creds.get(src)
+    if isinstance(raw, str):
+        return [raw]
+    if isinstance(raw, list):
+        return raw
+    return []
+
+
 def resolve_profile_keys(profile):
     """读取某 profile 的密钥池（支持明文或 enc: 密文，自动解密 + 过滤占位符）。
     返回 KeyPool；多 key 时每次 pick() 随机取一个。"""
-    creds = load_creds()
-    raw = creds.get(profile)
-    if isinstance(raw, str):
-        raw = [raw]
-    if not isinstance(raw, list):
-        return KeyPool([])
     keys = []
-    for r in raw:
+    for r in _raw_creds_of(profile):
         k = resolve_key(r)
         if k and k not in PLACEHOLDER_KEYS:
             keys.append(k)
@@ -102,13 +131,7 @@ def resolve_profile_keys(profile):
 
 def load_creds_raw(profile):
     """返回某 profile 的原始 key 列表（密文或明文），供脱敏展示。"""
-    creds = load_creds()
-    raw = creds.get(profile)
-    if isinstance(raw, str):
-        return [raw]
-    if isinstance(raw, list):
-        return raw
-    return []
+    return _raw_creds_of(profile)
 
 
 def visible_creds(profile):

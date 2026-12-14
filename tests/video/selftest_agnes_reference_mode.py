@@ -178,5 +178,18 @@ check("\"key_profile\"" in _cfg, "agnes-reference 复用 agnes 密钥（key_prof
 _warn = (ROOT / "scripts" / "provider_gen.py").read_text(encoding="utf-8")
 check("多图被忽略" in _warn, "网关无多图字段时明确告警，不静默退化")
 
+# ── H. 凭据复用：webapp 侧也要认 key_profile ─────────────
+sys.path.insert(0, str(ROOT / "webapp"))
+try:
+    import creds  # noqa: E402
+    check(creds._key_profile_of("agnes-reference") == "agnes",
+          "creds 侧 key_profile 指向 agnes")
+    check(creds._key_profile_of("agnes") == "", "普通 profile 不误复用别人的 key")
+    # 配置里不应重复存密钥：agnes-reference 自己的 creds 条目不存在
+    check("agnes-reference" not in (creds.load_creds() or {}),
+          "agnes-reference 不重复存密钥")
+except Exception as e:  # 无 master_key 等环境下不阻断主断言
+    print("[skip] creds 校验：%s" % e)
+
 print("\nagnes reference 模式自测：%d 通过 / %d 失败" % (PASS, FAIL))
 sys.exit(1 if FAIL else 0)

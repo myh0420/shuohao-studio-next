@@ -443,11 +443,12 @@
   },
   "defaults": {
     "image_profile": "media-gateway-image",
-    "video_profile": "media-gateway-video",
+    "video_profile": "agnes-reference",
     "llm_profile": "free-llm-gateway",
     "vision_profile": "free-llm-gateway",
     "tts_profile": "tts-gateway"
   },
+  "video_ref_mode": "reference",
   "credentials": {
     "agnes": "",
     "openai": "",
