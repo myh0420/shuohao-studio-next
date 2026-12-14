@@ -1374,6 +1374,44 @@ export function exportPack(
 /* slug                                                                */
 /* ------------------------------------------------------------------ */
 
+/**
+ * 设定图解析器：把 `<场景>-sheet.png` 解析成磁盘上的真实文件。
+ *
+ * 目录按优先级依次尝试：先直查每个目录下的 `<file>`（标准命名），再按
+ * 「slug 去 -sheet 后缀」建别名表回落。别名表专治一种真实布局：④b 出的场景图
+ * 落在 `frames/scenes/<场景名>.png`（原始命名、无 -sheet 后缀），而投产包按
+ * `<场景名>-sheet.png` 去要 —— 没有回落时每段都缺 ref-1（2026-12-14 实测 96 段全缺）。
+ *
+ * @param {(string|null|undefined)[]} dirs 候选目录，顺序即优先级
+ * @returns {(file: string) => (string|null)} 命中返回绝对/原样路径，找不到返回 null
+ */
+export function sheetResolver(dirs) {
+  const list = (dirs ?? []).filter(Boolean);
+  const alias = new Map();
+  for (const d of list) {
+    let st;
+    try { st = statSync(d); } catch { continue; }
+    if (!st.isDirectory()) continue;
+    let files;
+    try { files = readdirSync(d); } catch { continue; }
+    for (const f of files) {
+      if (!/\.png$/i.test(f)) continue;
+      const key = slug(f.replace(/\.png$/i, '')).replace(/-sheet$/, '');
+      if (key && !alias.has(key)) alias.set(key, join(d, f));
+    }
+  }
+  return (file) => {
+    if (!file) return null;
+    for (const d of list) {
+      const direct = join(d, file);
+      if (existsSync(direct)) return direct;
+    }
+    const key = slug(String(file).replace(/\.png$/i, '')).replace(/-sheet$/, '');
+    const alt = alias.get(key);
+    return alt && existsSync(alt) ? alt : null;
+  };
+}
+
 export function slug(name) {
   const cleaned = String(name)
     .trim()
@@ -2755,11 +2793,19 @@ async function main(argv) {
         }
       }
     }
-    // Seedance 参考图路径要挂设定图：从 --images 指定的目录找，找到就拷进包里
+    // Seedance 参考图路径要挂设定图：从 --images 指定的目录找，找到就拷进包里。
+    // 但设定图不一定都躺在 images/ 里：④b 出的场景图落在 <out>/scenes/<场景名>.png
+    // （原始命名，无 -sheet 后缀）。报告渲染早就做了别名回落，导出却没跟上，
+    // 于是每段都缺 ref-1 —— 2026-12-14 实测 96 段全缺，seedance.md 里全是「（缺）」。
     const sheetsDir = resolve(flag(rest, '--images', 'images'));
+    const sheetSrc = sheetResolver([
+      sheetsDir,
+      resolve(dir, 'scenes'),
+      framesFlag ? resolve(resolve(framesFlag), 'scenes') : null,
+    ]);
     const pack = exportPack(board, ctx.script, {
       imageExists: (rel) => existsSync(resolve(rel)),
-      sheetExists: (file) => existsSync(join(sheetsDir, file)),
+      sheetExists: (file) => !!sheetSrc(file),
       dir,
       protocol,
       names: namer(ctx),
@@ -2772,9 +2818,9 @@ async function main(argv) {
       writeFileSync(resolve(f.path), f.content, 'utf8');
     }
     for (const c of pack.copies) {
-      const srcRoot = c.root ?? sheetsDir;
-      if (!existsSync(join(srcRoot, c.file))) continue;
-      copyFileSync(join(srcRoot, c.file), resolve(c.to));
+      const src = c.root ? join(c.root, c.file) : (sheetSrc(c.file) || join(sheetsDir, c.file));
+      if (!existsSync(src)) continue;
+      copyFileSync(src, resolve(c.to));
     }
     const segN = pack.manifest.length;
     if (protocol === 'seedance') {

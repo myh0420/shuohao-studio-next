@@ -12,10 +12,28 @@ const http = require('http');
 const path = require('path');
 const fs = require('fs');
 const { pidsToKill } = require('./cleanup.cjs');
+const { syncProject } = require('./sync.cjs');
+
+// ── 运行模式与路径根 ──────────────────────────────────────
+// 开发态（npm start）：一切沿用仓库布局，行为与改造前完全一致。
+// 打包态（安装包）：只读资源在 process.resourcesPath 下，布局为
+//   resources/project/   完整项目副本模板（webapp/skills/scripts/config/...）
+//   resources/runtime/   内置 python / node / ffmpeg
+// 运行时把 project 模板同步到 DATA_HOME/project（用户可写），Python 侧
+// 117 处 PROJECT_ROOT 相对路径因此全部保持原样，安装目录只读也不影响写入。
+const IS_PACKAGED = !!app.isPackaged;
+const RES_ROOT = IS_PACKAGED ? process.resourcesPath : path.resolve(__dirname, '..', '..', '..');
+const PROJECT_TEMPLATE_DIR = IS_PACKAGED ? path.join(RES_ROOT, 'project') : null;
+const RUNTIME_DIR = path.join(RES_ROOT, 'runtime');
+const DEFAULT_USER_DATA = app.getPath('userData');
+// 打包态所有可写数据落在系统用户目录（Win %APPDATA%/Shuohao Studio，mac ~/Library/Application Support/...）
+const DATA_HOME = IS_PACKAGED ? DEFAULT_USER_DATA : path.join(RES_ROOT, '.electron-userdata', 'shuohao-studio');
+const RUN_PROJECT_DIR = IS_PACKAGED ? path.join(DATA_HOME, 'project') : path.resolve(__dirname, '..', '..');
+const WEBAPP_DIR = IS_PACKAGED ? path.join(RUN_PROJECT_DIR, 'webapp') : path.resolve(__dirname, '..');
 
 // ── 实例标识：区分「多个 Electron 同时跑」时谁是谁 ──
 // PROJECT=项目目录名；PID=主进程 id；SID=本次随机会话号。每条日志都带此 tag，跨多个桌面/浏览器实例也能一眼分清。
-const PROJECT_NAME = path.basename(path.resolve(__dirname, '..', '..'));
+const PROJECT_NAME = IS_PACKAGED ? 'ShuohaoStudio' : path.basename(RUN_PROJECT_DIR);
 const SESSION_ID = Math.random().toString(36).slice(2, 8);
 const INSTANCE_TAG = `${PROJECT_NAME}@${process.pid}#${SESSION_ID}`;
 
@@ -32,7 +50,7 @@ try {
 } catch { /* 某些开关老版本不支持，忽略 */ }
 
 // ── 启动诊断日志（落在仓库同级的数据目录，不占 C 盘；相对仓库根定位，避免硬编码本机路径）──
-const LOG_DIR = require('path').join(__dirname, '..', '..', '..', '.electron-logs');
+const LOG_DIR = IS_PACKAGED ? path.join(DATA_HOME, 'logs') : path.join(RES_ROOT, '.electron-logs');
 const LOG_FILE = require('path').join(LOG_DIR, `run-${Date.now()}.log`);
 try { require('fs').mkdirSync(LOG_DIR, { recursive: true }); } catch { /* ignore */ }
 // 写 UTF-8 BOM（仅文件首次创建时），让 GBK 默认查看器（记事本/Windows 控制台）也能正确显示中文，
@@ -62,11 +80,11 @@ function showFatal(title, detail) {
 process.on('uncaughtException', (e) => showFatal('未捕获异常 (uncaughtException)', (e && e.stack) || String(e)));
 process.on('unhandledRejection', (e) => showFatal('未处理的 Promise 拒绝', (e && e.stack) || String(e)));
 
-// C 盘零占用：Electron 默认把 userData / Chromium 缓存写到 C:%APPDATA% 与 %LOCALAPPDATA%，
-// 全部重定向到 E 盘。
-// ⚠ 只重定向 userData 不够：Chromium 的 HTTP 缓存（Local\Electron\Cache）仍会落在 C 盘，
-//   实测单次冒烟就写出 1GB。必须同时设 sessionData + disk-cache-dir。
-const ELECTRON_HOME = require('path').join(__dirname, '..', '..', '..', '.electron-userdata', 'shuohao-studio');
+// userData / Chromium 缓存统一落到可写数据目录：
+//   开发态 → 仓库同级 .electron-userdata/shuohao-studio（保持原有「不占 C 盘」行为）
+//   打包态 → 系统用户目录 DATA_HOME（安装包目录可能只读，绝不能往里写缓存）
+// ⚠ 只重定向 userData 不够：Chromium 的 HTTP 缓存仍需 disk-cache-dir 一起钉住。
+const ELECTRON_HOME = DATA_HOME;
 try {
   const fs = require('fs');
   fs.mkdirSync(ELECTRON_HOME, { recursive: true });
@@ -81,7 +99,6 @@ try {
 const PORT = 8765;
 const BASE = `http://127.0.0.1:${PORT}`;
 const SMOKE = process.argv.includes('--smoke');
-const WEBAPP_DIR = path.resolve(__dirname, '..');
 
 let win = null;
 let serverProc = null;
@@ -125,23 +142,39 @@ function findListenerPid(port) {
 }
 
 function startServer() {
-  // 优先用本机已知的可用解释器（与 WorkBuddy 同款的 3.13.12）；PATH 上的 `python` 可能指向
-  // 不兼容的 3.14，导致 server.py 依赖缺失起不来。解释器路径不硬编码：依次读环境变量
-  // SHUOHAO_PYTHON、本地配置 webapp/electron/local-config.json 的 pythonPath；都没有则退回 PATH 的 python/python3。
-  let KNOWN_PY = process.env.SHUOHAO_PYTHON;
-  if (!KNOWN_PY) {
-    try {
-      KNOWN_PY = JSON.parse(require('fs').readFileSync(require('path').join(__dirname, 'local-config.json'), 'utf8')).pythonPath;
-    } catch { /* 无本地配置则用 PATH */ }
+  // 打包态一律使用内置运行时，绝不依赖用户机器上是否装了 Python / Node / ffmpeg。
+  // 开发态沿用原有查找顺序：SHUOHAO_PYTHON → local-config.json → PATH。
+  let py;
+  const childEnv = { ...process.env };
+  if (IS_PACKAGED) {
+    py = path.join(RUNTIME_DIR, 'python', process.platform === 'win32' ? 'python.exe' : 'bin/python3');
+    const nodeDir = path.join(RUNTIME_DIR, 'node');
+    const ffmpegDir = path.join(RUNTIME_DIR, 'ffmpeg');
+    const nodeBin = path.join(nodeDir, process.platform === 'win32' ? 'node.exe' : 'node');
+    const ffmpegBin = path.join(ffmpegDir, process.platform === 'win32' ? 'ffmpeg.exe' : 'ffmpeg');
+    const ffprobeBin = path.join(ffmpegDir, process.platform === 'win32' ? 'ffprobe.exe' : 'ffprobe');
+    // skill（*.mjs）用 process.env.PYTHON 把 Python 当解释器调用，必须给真实解释器路径。
+    childEnv.PYTHON = py;
+    childEnv.SHUOHAO_PYTHON = py;
+    childEnv.NODE = nodeBin;
+    childEnv.FFMPEG_BIN = ffmpegBin;
+    childEnv.FFPROBE_BIN = ffprobeBin;
+    childEnv.PATH = [nodeDir, ffmpegDir, childEnv.PATH || ''].join(path.delimiter);
+  } else {
+    let KNOWN_PY = process.env.SHUOHAO_PYTHON;
+    if (!KNOWN_PY) {
+      try {
+        KNOWN_PY = JSON.parse(fs.readFileSync(path.join(__dirname, 'local-config.json'), 'utf8')).pythonPath;
+      } catch { /* 无本地配置则用 PATH */ }
+    }
+    py = (KNOWN_PY && fs.existsSync(KNOWN_PY)) ? KNOWN_PY : (process.platform === 'win32' ? 'python' : 'python3');
   }
-  const py = (KNOWN_PY && fs.existsSync(KNOWN_PY)) ? KNOWN_PY : (process.platform === 'win32' ? 'python' : 'python3');
   // 子进程环境：强制 Python stdout/stderr 走 utf-8，避免 Windows GBK 管道下
   // server.py 打印 emoji 触发 UnicodeEncodeError 让服务秒退；同时清掉从宿主
   // （如 WorkBuddy）继承的 ELECTRON_RUN_AS_NODE，避免污染 python 派生的 node 子进程。
-  const childEnv = { ...process.env };
   delete childEnv.ELECTRON_RUN_AS_NODE;
   childEnv.PYTHONIOENCODING = 'utf-8';
-  serverProc = spawn(py, ['server.py', '--port', String(PORT)], {
+  serverProc = spawn(py, [path.join(WEBAPP_DIR, 'server.py'), '--port', String(PORT)], {
     cwd: WEBAPP_DIR,
     windowsHide: true,
     stdio: ['ignore', 'pipe', 'pipe'],
@@ -203,7 +236,7 @@ animation:slide 1.4s ease-in-out infinite}
 small{display:block;margin-top:16px;color:#9aa6bd;font-size:12px}
 </style></head><body><div class="card">
 <h1>短剧制作流水线</h1><p>正在启动本地服务，请稍候…<br>窗口已就绪，页面稍后自动切换。</p>
-<div class="bar"><i></i></div><small>日志目录：仓库同级 .electron-logs/</small>
+<div class="bar"><i></i></div><small>日志目录：${LOG_DIR}</small>
 </div></body></html>`;
 const STARTUP_URL = 'data:text/html;charset=utf-8,' + encodeURIComponent(STARTUP_HTML);
 
@@ -301,6 +334,15 @@ function loadApp() {
 
 async function bootstrap() {
   logChan('MAIN', 'bootstrap 启动 | 实例', INSTANCE_TAG, '| cwd', WEBAPP_DIR);
+  if (IS_PACKAGED) {
+    const stats = syncProject({
+      templateDir: PROJECT_TEMPLATE_DIR,
+      targetDir: RUN_PROJECT_DIR,
+      versionFile: path.join(DATA_HOME, 'project.version'),
+      version: app.getVersion(),
+    });
+    logChan('MAIN', '项目模板同步', JSON.stringify(stats), '→', RUN_PROJECT_DIR);
+  }
   // 先把窗口弹出来（启动页），避免「双击之后十几秒没反应」的观感；
   // 服务健康检查在后台继续，就绪后再由 loadApp() 切到主页面。
   createWindow();

@@ -24,6 +24,26 @@ python scripts\runtime_deps.py check
 
 Web 概览页的「🧩 运行环境」卡片是同一份数据（`GET /api/system/deps`），缺什么会直接给修复提示。
 
+## 打包成安装程序（Windows / macOS）
+
+已提供 electron-builder 配置 + 一键脚本，产物是真正可分发的安装包：
+
+```bash
+# Windows（在开发机执行）→ installer-output/Shuohao Studio Setup 1.0.0.exe
+scripts\installer\build-win.bat
+
+# macOS（必须在 Mac 上执行）→ installer-output/Shuohao Studio.dmg
+bash scripts/installer/build-mac.sh
+```
+
+**原理**：安装包内自带 Python 3.13（含 Pillow / edge-tts / python-docx）、Node、ffmpeg，不依赖用户机器装过这些。首次启动时 Electron 把只读的 `resources/project/` 模板同步到系统用户数据目录（Win `%APPDATA%/shuohao-studio-desktop/project`，mac `~/Library/Application Support/shuohao-studio-desktop/project`），之后所有产物、任务库、配置和在线编辑的 SKILL.md 都写在这份可写副本里——所以即使装到 `/Applications` 或只读目录也能正常跑。升级时只覆盖非保护文件，用户数据不会丢。
+
+**使用前注意**：
+- 体积较大：解包约 600 MB，安装包约 160 MB（主要是 ffmpeg 和 Python）。
+- Windows 未做代码签名，首次运行会触发 SmartScreen 提示，点「更多信息 → 仍要运行」即可；macOS 未签名/公证，需右键 → 打开（或 `xattr -d com.apple.quarantine`）。要做正式分发需购买代码签名证书 / Apple 开发者账号，并在 `webapp/electron/package.json` 的 `build.win` / `build.mac` 里配置 `certificate` 与签名后公证。
+- Mac 脚本默认从 python-build-standalone / nodejs.org / evermeet.cx 下载运行时，可用 `PYTHON_STANDALONE_URL`、`NODE_VERSION`、`FFMPEG_SRC` 覆盖；Windows 脚本可用 `SHUOHAO_PYTHON_SRC`、`SHUOHAO_SITE_PACKAGES`、`SHUOHAO_NODE_SRC`、`SHUOHAO_FFMPEG_SRC` 指定本机已有二进制，避免重复下载。
+- 构建中间产物 `webapp/electron/runtime/` 与 `installer-output/` 已在 `.gitignore`，不会入库。
+
 ## 文档索引
 
 | 文档                                             | 内容                                                                                                                                  |

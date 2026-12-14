@@ -42,6 +42,7 @@ import {
   seedancePrompt,
   seedFromScript,
   segSeconds,
+  sheetResolver,
   slug,
   validateStoryboard,
   rollCallEnabledOf,
@@ -1324,6 +1325,35 @@ ok(html.includes('老周'), 'html 里 ID 换成名字');
   eq(rollCallEnabledOf([], { SHUOHAO_ROLL_CALL_ASSIGN: '0' }), false, 'env 关闭时保持零扰动');
   eq(rollCallEnabledOf(['--no-roll-call'], { SHUOHAO_ROLL_CALL_ASSIGN: '1' }), false,
      '显式 --no-roll-call 压过 env');
+}
+
+/* ---------------- sheetResolver：设定图别名回落 ---------------- */
+// 事故：投产包按 <场景>-sheet.png 去要图，而 ④b 的场景图叫 frames/scenes/<场景名>.png，
+// 导出只查 images/ → 96 段全缺 ref-1。报告渲染早有回落，导出没有。
+{
+  const root = mkdtempSync(join(tmpdir(), 'sheet-res-'));
+  const imgDir = join(root, 'images');
+  const scenesDir = join(root, 'frames', 'scenes');
+  mkdirSync(imgDir, { recursive: true });
+  mkdirSync(scenesDir, { recursive: true });
+  writeFileSync(join(imgDir, '标准场景-sheet.png'), 'x');
+  writeFileSync(join(scenesDir, '青阳宗演武台.png'), 'x');
+  writeFileSync(join(scenesDir, '后山思过崖.PNG'), 'x');
+  writeFileSync(join(scenesDir, 'note.txt'), 'x');
+
+  const res = sheetResolver([imgDir, scenesDir]);
+  eq(res('标准场景-sheet.png'), join(imgDir, '标准场景-sheet.png'),
+     '标准命名直查 --images 命中');
+  eq(res('青阳宗演武台-sheet.png'), join(scenesDir, '青阳宗演武台.png'),
+     '无 -sheet 后缀的原始命名靠别名回落命中');
+  eq(res('后山思过崖-sheet.png'), join(scenesDir, '后山思过崖.PNG'),
+     '大写扩展名也认');
+  eq(res('不存在的场景-sheet.png'), null, '找不到返回 null（不编路径）');
+  eq(res(''), null, '空文件名返回 null');
+  eq(sheetResolver([])('任意-sheet.png'), null, '无目录时不炸、返回 null');
+  eq(sheetResolver([join(root, 'nope')])('任意-sheet.png'), null,
+     '目录不存在时静默跳过');
+  rmSync(root, { recursive: true, force: true });
 }
 
 console.log(`✓ ${passed} 项自测全部通过`);

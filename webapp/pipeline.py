@@ -280,6 +280,13 @@ def build_context(novel_text, output_dir, cfg, outline_data=None,
         pass
 
     env = os.environ.copy()
+    # Windows 上 `python3` 在系统 PATH 里只命中 Microsoft Store 的**占位存根**
+    # （%LOCALAPPDATA%\Microsoft\WindowsApps\python3.exe）：它一启动就失败并返回
+    # exit 9009，且 stderr 为空。character-refs（③角色图 / ⑥十视图）里全是
+    # `process.env.PYTHON || 'python3'`，于是所有出图步骤一律 exit 9009 全挂。
+    # 这里把**当前正在运行的解释器**绝对路径注入子进程，保证 skill 拿到的一定可用；
+    # setdefault 保留用户/部署方显式设置的 PYTHON（不抢配置）。
+    env.setdefault("PYTHON", sys.executable)
     # 门控日志落到本任务目录，多个任务同时跑时不再混进项目根的 .gates.jsonl。
     env["SHUOHAO_GATE_LOG_DIR"] = str(output_path)
     # P1 失败感知 key 账本：落本任务目录，让 ④b/⑧/⑨ 各子进程（尤其 ⑨ 每段一个进程）

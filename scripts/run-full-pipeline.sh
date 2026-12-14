@@ -357,6 +357,8 @@ for seg in manifest:
     seedance_md = seg_dir / "seedance.md"
     prompt_json = seg_dir / "agnes-prompt.json"
     if board_agnes.get(seg_id):
+        # 这条 CLI 老路径不挂参考图（下面 generate-video.py 也没传 --ref-image），
+        # 所以 refs 空对象就是实情；8765 流水线会在选定首帧后回填 refs.image。
         prompt_json.write_text(json.dumps(
             {"prompt": board_agnes[seg_id], "refs": {}}, ensure_ascii=False, indent=2),
             encoding="utf-8")

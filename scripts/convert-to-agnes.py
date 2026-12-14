@@ -270,12 +270,18 @@ def to_agnes_prompt(parsed, segment_id='', style=None):
 
 
 def to_agnes_with_refs(parsed, segment_id='', style=None):
-    """转成 Agnes 格式，附带参考图列表（供 generate-video.py 使用）。"""
+    """转成 Agnes 格式，附带参考图声明。
+
+    `refs.declared` 只是 seedance.md 里「@图片N = 某某」的图注，说明每张图代表谁；
+    真正传给引擎的图片路径由流水线在选定首帧后回填成 `refs.image` / `refs.images`。
+    声明与实参分开放，避免把「图上是谁」误当成「传了哪个文件」。
+    """
     prompt = to_agnes_prompt(parsed, segment_id, style=style)
-    refs = parsed['refs']
+    declared = parsed.get('refs') or {}
+    refs = {'declared': declared} if declared else {}
     return {
         'prompt': prompt,
-        'refs': refs,  # {图片N: label}
+        'refs': refs,
     }
 
 

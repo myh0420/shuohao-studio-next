@@ -1288,7 +1288,18 @@ def _S9_cast(ctx):
                     if intake is None:
                         # 用 LLM 从角色基本信息生成 intake（identity/face/hair/outfit），
                         # 注入世界观设定锚：否则模型按"刺客"的现代刻板印象编出露肩皮靴（死士首领事故）
-                        intake = _gen_intake_agnes(ch, char_name, look, cfg, llm_spec, bible=bible)
+                        # 同样是内联 LLM（单角色可达数十秒）：先挂 running 步骤覆盖空窗，
+                        # 否则期间前端只会显示「启动中…」（用户会误判为卡死）。
+                        _gi_step = {"name": f"③intake-{char_name}", "status": "running",
+                                    "started_at": time.strftime("%Y-%m-%d %H:%M:%S")}
+                        steps.append(_gi_step)
+                        _notify()
+                        try:
+                            intake = _gen_intake_agnes(ch, char_name, look, cfg, llm_spec, bible=bible)
+                        finally:
+                            _gi_step["status"] = "ok" if intake else "warn"
+                            _gi_step["finished_at"] = time.strftime("%Y-%m-%d %H:%M:%S")
+                            _notify()
                     if not intake:
                         warnings.append(f"③圣经卡-{char_name}: LLM 生成 intake 失败，已跳过该角色的出图")
                         continue
@@ -1331,15 +1342,24 @@ def _S9_cast(ctx):
                         _notify()
                         break
                     # 服化道闸门：拦现代/西式元素（无袖紧身、系带皮靴、拉链、战术装备…）
+                    # 服化道闸门会调 LLM 改写越界项（单角色常 10–40s）。先挂 running 步骤覆盖这段，
+                    # 否则期间 steps 里没有任何 running 项 → 前端一直显示「启动中…」，
+                    # 用户以为任务卡死（实际后端正在调 LLM 网关）。收尾必须落到 ok/warn，
+                    # 不能留在 running，否则前端会永远显示「正在执行」。
+                    _cs_step = {"name": f"⑥服化道校验-{char_name}", "status": "running",
+                                "started_at": time.strftime("%Y-%m-%d %H:%M:%S")}
+                    steps.append(_cs_step)
+                    _notify()
                     try:
                         _c_ok, _c_note = _repair_intake_costume(intake, bible, cfg, llm_spec, char_name)
-                        if _c_note:
-                            steps.append({"name": f"⑥服化道校验-{char_name}",
-                                          "status": "ok" if _c_ok else "warn", "stdout": _c_note})
-                            _notify()
+                        _cs_step["status"] = "ok" if _c_ok else "warn"
+                        _cs_step["stdout"] = _c_note or "无需改写"
+                        _cs_step["finished_at"] = time.strftime("%Y-%m-%d %H:%M:%S")
+                        _notify()
                     except Exception as e:
-                        steps.append({"name": f"⑥服化道校验-{char_name}", "status": "warn",
-                                      "stderr": str(e)[:160]})
+                        _cs_step["status"] = "warn"
+                        _cs_step["stderr"] = str(e)[:160]
+                        _cs_step["finished_at"] = time.strftime("%Y-%m-%d %H:%M:%S")
                         _notify()
                     _strip_cjk_from_en(intake)  # 兜底：清掉英文穿搭字段残留的中日韩字符，避免③圣经卡 new 校验失败→asset.json 缺失
                     # 清中文会把「本来就是纯中文的 en」清成空串 → new 报「outfit.bottom 缺英文」

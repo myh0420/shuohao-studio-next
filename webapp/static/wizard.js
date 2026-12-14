@@ -685,6 +685,11 @@ function _wizRenderProgress(job, stage, finished) {
   const countsTxt = `✓ ${okN} 完成 · ⊘ ${skipN} 阶段跳过 · ✗ ${badN} 失败（本阶段只跑该步，其余阶段记为跳过）`;
   if (hCounts.textContent !== countsTxt) hCounts.textContent = countsTxt;
 
+  // ⑩ 漂移检测实时进度条：步进模式下进度卡被弹窗挡住，只有这个面板可见。
+  // 复用详情弹窗/进度卡同一套 patchQcProgress（同一个写入方 refreshDetail/_wizWatch 各管一个槽位，
+  // 不会互相抢写）：有 progress 就画，任务结束/无进度自动清空。
+  if (typeof patchQcProgress === 'function') patchQcProgress('wizQcSlot', job, true);
+
   // ── 步骤列表：逐行增量
   const models = steps.map(_wizStepModel);
   const ps = _wizProgState;

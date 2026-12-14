@@ -69,6 +69,129 @@ def _video_cooldown_sec(cfg):
     return VIDEO_COOLDOWN_SEC
 
 
+VIDEO_MAX_WAIT_DEFAULT = 240
+VIDEO_POLL_WAIT_DEFAULT = 900
+
+
+def _seg_wait_budget(cfg):
+    """单段「提交阶段」预算（秒）：cfg.video_max_wait 可覆盖，默认 240，夹在 60~1800。
+
+    这段预算管的是「排队 / 503 退避 / 换备用模型」：队满时它必须短，失败段立刻
+    重排队尾，等冷却后整轮再来，而不是在一段上白等十几分钟。
+
+    千万不要把它当成「出片总时长」——实测（2026-12-10）上游队列有积压时单段出片要
+    4~7 分钟，历史上把它和出片时间挤在同一个 240s 里，结果网关卡上排满「✓ 完成」，
+    本地 0 个 mp4。已提交之后的收片预算见 `_seg_poll_budget`。
+    """
+    try:
+        n = int((cfg or {}).get("video_max_wait") or VIDEO_MAX_WAIT_DEFAULT)
+    except (TypeError, ValueError):
+        n = VIDEO_MAX_WAIT_DEFAULT
+    return max(60, min(1800, n))
+
+
+def _seg_poll_budget(cfg):
+    """单段「已提交后收片」预算（秒）：cfg.video_poll_wait 可覆盖，默认 900。
+
+    任务一旦被上游受理，成品就在路上，此时按提交预算掐断等于白丢成品。900 与网关
+    `task_max_wait_sec=900` 对齐；外层子进程硬超时 = 提交预算 + 收片预算 + 余量。
+    """
+    try:
+        n = int((cfg or {}).get("video_poll_wait") or VIDEO_POLL_WAIT_DEFAULT)
+    except (TypeError, ValueError):
+        n = VIDEO_POLL_WAIT_DEFAULT
+    return max(60, min(3600, n))
+
+
+def _rel_ref_path(p, run_root=None):
+    """参考图路径尽量写成相对 run 根的 posix 路径，便于换机器/搬目录后仍能追溯。
+
+    不在 run 根下面（例如用户手填的绝对路径）就原样保留，不编造相对路径。
+    """
+    s = str(p or "")
+    if not s:
+        return ""
+    if not run_root:
+        return s.replace("\\", "/")
+    try:
+        return Path(s).resolve().relative_to(Path(run_root).resolve()).as_posix()
+    except Exception:
+        return s.replace("\\", "/")
+
+
+def _refs_from_args(ref_args, run_root=None):
+    """把 provider_gen 的参考图参数还原成可追溯的 refs 字典。
+
+    `--ref-image` 单图 → {"image": 路径}；`--ref-images` 多图（H3 按 <Picture k> 顺序）
+    → {"images": [路径, ...]}。没挂参考图返回 {}——不写假数据，`{}` 就是「本次纯文生视频」。
+
+    这两个参数是真正决定引擎行为的入口，所以 refs 只认它们，不认 prompt 文本里的 @图片N。
+    """
+    args = [str(a) for a in (ref_args or [])]
+    single = ""
+    multi = []
+    i = 0
+    while i < len(args):
+        a = args[i]
+        if a == "--ref-image" and i + 1 < len(args):
+            single = args[i + 1]
+            i += 2
+            continue
+        if a == "--ref-images" and i + 1 < len(args):
+            multi = [x for x in args[i + 1].split(",") if x.strip()]
+            i += 2
+            continue
+        i += 1
+    if multi:
+        return {"images": [_rel_ref_path(x.strip(), run_root) for x in multi]}
+    if single:
+        return {"image": _rel_ref_path(single, run_root)}
+    return {}
+
+
+def _merge_refs(existing, actual):
+    """把实际用的参考图路径并进既有 refs，保留 `declared`（seedance.md 的 @图片N 图注）。
+
+    声明归声明（每张图代表谁），实际归实际（这段真传了哪个文件），两者不互相覆盖。
+    """
+    base = {}
+    if isinstance(existing, dict):
+        for k, v in existing.items():
+            if k in ("image", "images"):
+                continue        # 旧值由本次实际结果替换
+            if v:
+                base[k] = v
+    for k, v in (actual or {}).items():
+        if v:
+            base[k] = v
+    return base
+
+
+def _pj_update_refs(path, actual):
+    """把 refs 写回 prompt json（prompt/其它字段一字不动）；返回是否真的写了。
+
+    文件不存在、内容不是对象、或 refs 没变化时都返回 False（不产生无意义写盘）。
+    """
+    p = Path(path)
+    try:
+        if not p.exists():
+            return False
+        data = json.loads(p.read_text(encoding="utf-8"))
+    except Exception:
+        return False
+    if not isinstance(data, dict):
+        return False
+    new_refs = _merge_refs(data.get("refs"), actual)
+    if data.get("refs") == new_refs:
+        return False
+    data["refs"] = new_refs
+    try:
+        p.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
+        return True
+    except Exception:
+        return False
+
+
 def _video_retry_on_result(streak, threshold, ok):
     """纯函数：一段视频结束后的调度决策 → (new_streak, requeue, cooldown)。
 
@@ -223,10 +346,16 @@ def generate_videos_for_board(board_file, frames_dir, script_file, cast_dir, cfg
     only_eps 非空时只重出指定集的视频（用于单集重跑），其余集不动。
     only_segs 非空时只重出指定段 id（如 ['E01-01','E03-02']，用于「只补未生成」/
     单段重出），优先级高于 only_eps；两者都不传才全量。"""
-    # 单段硬超时 vs provider 内部预算：预算留 60s 余量给进程启动/写盘，
-    # provider_gen 会在预算内自行收尾并把机会让给备用模型，硬超时只作兜底。
-    VIDEO_SEG_TIMEOUT = 300
-    VIDEO_MAX_WAIT = 240
+    # 单段硬超时 vs provider 内部预算：硬超时只作兜底，实际收尾由 provider_gen
+    # 在预算内完成（含把机会让给备用模型）。
+    # 两段预算：提交阶段（排队/退避/换模型）+ 已提交后的收片阶段。收片预算通过
+    # 环境变量下发给子进程（provider_gen 的 SHUOHAO_VIDEO_POLL_WAIT），保证
+    # 「子进程愿意等多久」与「父进程什么时候强杀」用同一份口径。
+    VIDEO_MAX_WAIT = _seg_wait_budget(cfg)
+    VIDEO_POLL_WAIT = _seg_poll_budget(cfg)
+    VIDEO_SEG_TIMEOUT = VIDEO_MAX_WAIT + VIDEO_POLL_WAIT + 120
+    env = dict(env or {})
+    env["SHUOHAO_VIDEO_POLL_WAIT"] = str(VIDEO_POLL_WAIT)
     # 上游配额耗尽时「90 段串行逐段空等」曾白烧约 100 分钟、产出 0 个 mp4。
     # 2026-11-26 起不再熔断跳过：失败段重排队，连败 5 段冷却 20 分钟再重试，
     # 直到队列清空。冷却时长可由 cfg.video_fail_cooldown_sec 覆盖，随时可点停止。
@@ -598,6 +727,12 @@ def generate_videos_for_board(board_file, frames_dir, script_file, cast_dir, cfg
                     _seg_frames = sorted(_ep_dir.glob(f"{seg_id}-c*.png"))
                     if len(_seg_frames) > 1:
                         _ref_args += ["--ref-images", ",".join(str(p) for p in _seg_frames)]
+                # 参考图定下来之后再回填 refs：原来这里写死 `refs: {}`，于是
+                # agnes-prompt.json 永远看不出这段到底挂了哪张首帧（用户 2026-12-14 报障）。
+                # 现在 refs 记录真正传给引擎的路径（相对 run 根），纯文生视频才留空 {}。
+                _refs_actual = _refs_from_args(_ref_args, frames_dir.parent)
+                for _pj in (prompt_json, frames_dir / seg_id / "agnes-prompt.json"):
+                    _pj_update_refs(_pj, _refs_actual)
                 _step(f"⑨视频-{seg_id}", [sys.executable, str(SCRIPTS_DIR / "provider_gen.py"), "video",
                                           "--profile", vid_profile, "--prompt", prompt_text,
                                           "--out", str(out_video), "--duration", str(dur),
@@ -866,7 +1001,7 @@ def _settle_video_async(frames_dir, pending, cfg, steps, _notify, job_id=None, g
     pending: [(seg_id, out_path)]，返回 (done, left_seg_ids)。
 
     为什么先提交完再统一等：每段一个子进程、提交只要几秒，真正的耗时在网关出片。
-    旧做法是逐段「请求 + 轮询」，一条连接要挂 5~10 分钟，撞上我方 240s 预算/看门狗
+    旧做法是逐段「请求 + 轮询」，一条连接要挂 5~10 分钟，撞上我方段预算/看门狗
     就被切断，网关却还在出 —— 成品永远送不回来（2026-11-26 现象）。
     现在提交完立刻释放连接，等回调或 `img_cb.wait_pending` 的 poll_url 兜底。
     """

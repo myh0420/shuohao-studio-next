@@ -91,3 +91,7 @@ scripts/历史脚本/
 /scripts/resume_videos.py
 /scripts/resume_watchdog.py
 /scripts/video_finalize_watch.py
+
+# ===== 安装程序构建产物（内置运行时含二进制，体积大，不入库） =====
+webapp/electron/runtime/
+installer-output/

@@ -140,6 +140,29 @@ def _budget_sleep(sec):
     time.sleep(sec)
 
 
+def _begin_poll_phase(sec=None):
+    """已拿到任务号 → 进入「纯等出片」阶段，给一份独立于提交预算的收片预算。
+
+    `--max-wait` 本来是防「在提交上把整段预算烧光、后面 fallback 全走不到」，
+    但任务一旦被上游受理，成品就已经在路上了。此时再按提交预算掐断，等于
+    网关出完、我们早已放弃：2026-12-10 事故——每段总预算 240s，而队列有积压时
+    实测出片要 4~7 分钟，于是网关卡上一排「✓ 完成」，本地 0 个 mp4，全部记 △。
+
+    调用点只放在「提交成功之后、轮询之前」，所以不会放宽提交阶段的快速失败：
+    队满 503 依旧立刻抛错让上层重排/冷却，不在这里空睡。
+    """
+    global _DEADLINE
+    try:
+        n = int(sec if sec is not None else video_poll_wait())
+    except (TypeError, ValueError):
+        n = 0
+    if n <= 0:
+        return
+    target = time.time() + n
+    if _DEADLINE is None or _DEADLINE < target:
+        _DEADLINE = target
+
+
 def _keymaterial(master, salt, length):
     out = b""
     i = 0
@@ -346,6 +369,22 @@ def video_task_wait():
     except Exception:
         pass
     return 780
+
+
+
+def video_poll_wait():
+    """已提交后的收片预算（秒）。默认 900，`SHUOHAO_VIDEO_POLL_WAIT` 可调。
+
+    与网关 `task_max_wait_sec=900` 对齐：实测 agnes 视频在队列积压时排队 4~7 分钟
+    才出片（2026-12-10），旧的 240s 总预算必然在半路掐断，成品白白丢在网关侧。
+    """
+    try:
+        n = int(str(os.environ.get("SHUOHAO_VIDEO_POLL_WAIT") or "").strip())
+        if n > 0:
+            return n
+    except Exception:
+        pass
+    return 900
 
 
 
@@ -1502,6 +1541,7 @@ class AgnesVideoProvider(VideoProvider):
         if not vid:
             raise RuntimeError("agnes 视频无 video_id: %s" % json.dumps(resp)[:300])
         poll = self.api_base + "/agnesapi"
+        _begin_poll_phase()
         for _ in range(60):
             q = urllib.parse.urlencode({"video_id": vid, "model_name": self.model_id})
             r2 = _http("GET", poll + "?" + q, None, headers, timeout=60)
@@ -1539,6 +1579,7 @@ class SeedanceVideoProvider(VideoProvider):
                 return _download(resp["url"], headers)
             status_url = resp.get("status_url") or (resp.get("request_id") and (self.api_base + "/requests/" + resp["request_id"] + "/status"))
             if status_url:
+                _begin_poll_phase()
                 for _ in range(60):
                     r2 = _http("GET", status_url, None, headers, timeout=60)
                     out = (r2.get("output") or r2)
@@ -1588,6 +1629,7 @@ class MinimaxVideoProvider(VideoProvider):
                 return _download(resp.get("video_url") or resp.get("url"), headers)
             raise RuntimeError("minimax 无 task_id: %s" % json.dumps(resp)[:300])
         # 轮询
+        _begin_poll_phase()
         for _ in range(60):
             q = urllib.parse.urlencode({"task_id": task_id})
             r2 = _http("GET", self.api_base.rstrip("/") + "/v1/video/generation/retrieve?" + q, None, headers, timeout=60)
@@ -1674,6 +1716,7 @@ class MediaGatewayVideoProvider(VideoProvider):
                 # _async_record_submitted 单独存，网关重启导致 vt_xxx 404 时用它救。
                 raise AsyncSubmitted(_tid, "%s/v1/videos/%s" % (base, vid), 0, submit, base)
         # 轮询直到完成
+        _begin_poll_phase()
         final = None
         for _ in range(100):
             try:
@@ -1726,6 +1769,7 @@ class ComfyUIVideoProvider(VideoProvider):
         pid = resp.get("prompt_id")
         if not pid:
             raise RuntimeError("ComfyUI 无 prompt_id")
+        _begin_poll_phase()
         for _ in range(60):
             hist = _http("GET", self.api_base.rstrip("/") + "/history/" + pid, None, {}, timeout=30)
             if pid in hist:

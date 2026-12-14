@@ -247,7 +247,7 @@ function _plogRows(job) {
       // 长步骤（⑩ 漂移检测）实时进度：只附到 label 对得上的那一步，避免串台。
       const p = job.progress;
       const tail = (p && job.status === 'running' && p.label && s.name === p.label && Number(p.total) > 0)
-        ? ` · ${p.done}/${p.total} (${p.percent}%) · ${p.eta || ''}` : '';
+        ? ` · ${p.done}/${p.total} (${qcPct(p)}%) · ${p.eta || ''}` : '';
       return { text: `${tstr} ${s.name} 运行中...${tail}`, cls: '' };
     }
     if (s.status === 'fail' || s.status === 'timeout' || s.status === 'error') {
@@ -355,6 +355,17 @@ function _patchStepIndicator(job) {
   _pindState.rows = rows;
 }
 
+// ⑩ 漂移检测百分比：**不要用后端 percent**。
+// 后端是整数截断（done*100//total），漂移检测动辄 400+ 组比对时，前 4 组全算成 0%
+// → 进度条填充宽度 0px，看起来像「根本没有进度条」。这里按 done/total 自己算，
+// 保留 1 位小数，保证第一组跑完就有可读百分比。
+function qcPct(p) {
+  const total = Number(p && p.total) || 0;
+  const done = Number(p && p.done) || 0;
+  if (total <= 0) return 0;
+  return Math.round(Math.max(0, Math.min(100, done * 100 / total)) * 10) / 10;
+}
+
 // ⑩ 漂移检测进度条：文本与宽度拆出来单独算，
 // 这样「就地改文本」和「整块重建 HTML」用同一份口径，不会分叉。
 function qcProgressParts(job) {
@@ -370,7 +381,11 @@ function qcProgressParts(job) {
   const total = Number(p.total) || 0;
   if (total <= 0) return null;
   const done = Number(p.done) || 0;
-  const pct = Math.max(0, Math.min(100, Number(p.percent) || 0));
+  const pct = qcPct(p);
+  // fillPct 只用于填充宽度：pct 极小时给 1.2% 的最小可见宽度，
+  // 否则 0.2% 在 500px 宽的条上是 1px、还会被 1px 边框吃掉 → 视觉上「没进度」。
+  const fillPct = pct > 0 ? Math.max(pct, 1.2) : 0;
+  const pctTxt = Number.isInteger(pct) ? String(pct) : pct.toFixed(1);
   const label = esc(p.label || '检测进度');
   const eta = esc(p.eta || '');
   const elapsed = Number(p.elapsed) || 0;
@@ -378,9 +393,10 @@ function qcProgressParts(job) {
   const elapsedTxt = mm > 0 ? `${mm}分${String(ss).padStart(2, '0')}秒` : `${ss}秒`;
   return {
     pct,
+    fillPct,
     label,
     labelTxt: '⟳ ' + label,
-    statTxt: `${done}/${total} · ${pct}% · 已用 ${elapsedTxt} · ${eta}`,
+    statTxt: `${done}/${total} · ${pctTxt}% · 已用 ${elapsedTxt} · ${eta}`,
   };
 }
 function qcProgressHtml(job, embedded) {
@@ -394,7 +410,7 @@ function qcProgressHtml(job, embedded) {
         <span class="qc-stat" style="color:var(--accent2);font-variant-numeric:tabular-nums;">${c.statTxt}</span>
       </div>
       <div style="height:9px;background:var(--surface2);border:1px solid var(--border);border-radius:5px;overflow:hidden;">
-        <div class="qc-fill" style="height:100%;width:${c.pct}%;background:linear-gradient(90deg,var(--accent),var(--accent2));transition:width .45s ease;"></div>
+        <div class="qc-fill" style="height:100%;width:${c.fillPct}%;background:linear-gradient(90deg,var(--accent),var(--accent2));transition:width .45s ease;"></div>
       </div>
     </div>`;
 }
@@ -413,7 +429,7 @@ function patchQcProgress(slotId, job, embedded) {
   const stt = box.querySelector('.qc-stat');
   if (stt && stt.textContent !== c.statTxt) stt.textContent = c.statTxt;
   const fill = box.querySelector('.qc-fill');
-  if (fill) { const w = c.pct + '%'; if (fill.style.width !== w) fill.style.width = w; }
+  if (fill) { const w = c.fillPct + '%'; if (fill.style.width !== w) fill.style.width = w; }
   if (box.getAttribute('aria-valuenow') !== String(c.pct)) box.setAttribute('aria-valuenow', String(c.pct));
 }
 
@@ -1175,6 +1191,9 @@ async function showJobDetail(jid) {
           <div id="wizMsg" style="font-size:12px;color:var(--text2);margin-top:8px;"></div>
           <div id="wizProgress" style="display:none;margin-top:10px;border:1px solid var(--border);border-radius:8px;padding:10px;background:var(--surface2);">
             <div id="wizProgressHead" style="font-size:12px;"></div>
+            <!-- ⑩ 漂移检测实时进度条：步进模式在向导面板里盯阶段任务时，
+                 进度卡被弹窗挡住，只有这里能看到「N/总数 · 百分比 · ETA」。 -->
+            <div id="wizQcSlot"></div>
             <div id="wizSteps" style="margin-top:8px;max-height:220px;overflow:auto;font-size:12px;line-height:1.7;"></div>
             <div id="wizProgressFoot"></div>
           </div>

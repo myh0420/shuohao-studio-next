@@ -383,7 +383,7 @@ export async function generate(model, job, cfg) {
 // 复用 studio_tenview.py 的 _resolve_image_backend + call_api，参考图协议、size/ratio 字段、
 // 重试逻辑与 gen-studio（十视图）完全一致；白底/比例后处理也在那边做。
 export async function profileGenerate(job, cfg, profileName) {
-  const py = process.env.PYTHON || 'python3';
+  const py = process.env.PYTHON || (process.platform === 'win32' ? 'python' : 'python3');
   const script = join(dirname(fileURLToPath(import.meta.url)), 'studio_tenview.py');
   const root = tmpRoot();
   const pf = join(root, `pr_${Date.now()}_${Math.random().toString(36).slice(2)}.txt`);

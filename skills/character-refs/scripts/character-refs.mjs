@@ -124,7 +124,7 @@ async function genViews(assetPath, viewIds, opts) {
       try {
         const anchorFile = refs.find((r) => r.view === ANCHOR).file;
         const cropOut = join(dir, `.crop-${view}.png`);
-        const rpy = spawnSync(process.env.PYTHON || 'python3',
+        const rpy = spawnSync(process.env.PYTHON || (process.platform === 'win32' ? 'python' : 'python3'),
           [join(dirname(fileURLToPath(import.meta.url)), 'crop_waist.py'), join(dir, anchorFile), pr.part, cropOut],
           { encoding: 'utf8', timeout: 60_000 });
         if (rpy.status === 0) {
@@ -709,7 +709,7 @@ async function main(argv) {
       cells: usable.map((c) => ({ ...c, file: fileOf(c.view) })),
       out: tmpOut,
     }, null, 2), 'utf8');
-    const py = process.env.PYTHON || 'python3';
+    const py = process.env.PYTHON || (process.platform === 'win32' ? 'python' : 'python3');
     const r = spawnSync(py, [join(dirname(fileURLToPath(import.meta.url)), 'compose_ten_view.py'), tmpSpec], { encoding: 'utf8' });
     if (r.status !== 0 || !existsSync(tmpOut)) throw new Error(`拼图失败：${r.stderr || r.stdout || 'python 无输出'}`);
     const rep = JSON.parse(r.stdout.trim().split('\n').pop());
@@ -743,7 +743,7 @@ async function main(argv) {
     const asset = readJson(p);
     const outfit = asset.outfits[oid];
     if (!outfit) throw new Error(`没有造型 ${oid}`);
-    const py = process.env.PYTHON || 'python3';
+    const py = process.env.PYTHON || (process.platform === 'win32' ? 'python' : 'python3');
     const pyArgs = [join(dirname(fileURLToPath(import.meta.url)), 'studio_tenview.py'), p];
     if (rest.includes('--force')) pyArgs.push('--force');
     const conc = flag(rest, '--concurrency');
@@ -776,7 +776,7 @@ async function main(argv) {
     const asset = readJson(p);
     const outfit = asset.outfits[oid];
     if (!outfit) throw new Error(`没有造型 ${oid}`);
-    const py = process.env.PYTHON || 'python3';
+    const py = process.env.PYTHON || (process.platform === 'win32' ? 'python' : 'python3');
     const pyArgs = [join(dirname(fileURLToPath(import.meta.url)), 'studio_direct.py'), p];
     if (rest.includes('--force')) pyArgs.push('--force');
     if (oid) pyArgs.push('--outfit', oid);

@@ -323,6 +323,44 @@ console.log('\n[2] patchQcProgress —— ⑩ 进度条定点更新');
   eq(slot.children.length, 0, '任务结束后进度条自动消失');
 }
 
+// ── 2b. ⑩ 进度条：低百分比可见性 + 向导面板也要有 ─────────────────
+// 两个真实故障：
+//  ①后端 percent 是整数截断（done*100//total），422 组比对时前 4 组都算 0%
+//    → 填充宽度 0px，用户以为「没有进度条」；
+//  ②步进模式在弹窗的向导面板里盯阶段任务时，进度卡被弹窗挡住，而面板里根本没画进度条。
+console.log('\n[2b] ⑩ 进度条 —— 低百分比可见 + 向导面板也有');
+{
+  eq(sandbox.qcPct({ done: 1, total: 422 }), 0.2, 'qcPct 按 done/total 保留 1 位小数（不用截断的 percent）');
+  eq(sandbox.qcPct({ done: 76, total: 422 }), 18, 'qcPct 整除时仍是整数');
+  eq(sandbox.qcPct({ done: 0, total: 422 }), 0, 'qcPct 未开始为 0');
+  eq(sandbox.qcPct({ done: 5, total: 0 }), 0, 'qcPct total=0 不炸');
+
+  const slot = mount('qcProgressSlot', new Element('div'));
+  sandbox.patchQcProgress('qcProgressSlot', {
+    id: 'j3', status: 'running',
+    progress: { label: '⑩漂移检测', done: 1, total: 422, percent: 0, eta: '约 5 小时', elapsed: 40 },
+  }, true);
+  eq(slot.innerHTML.includes('width:1.2%'), true, '1/422 时填充条给最小可见宽度 1.2%（不是 0px）');
+  ok(slot.querySelector('.qc-stat').textContent.includes('0.2%'), '统计文本显示 0.2%（不是截断的 0%）');
+  ok(slot.querySelector('.qc-stat').textContent.includes('1/422'), '统计文本仍带 done/total');
+
+  // 步进模式：弹窗里的向导面板同样要能看到 ⑩ 进度条
+  const wslot = mount('wizQcSlot', new Element('div'));
+  mount('wizProgressHead', new Element('div'));
+  mount('wizSteps', new Element('div'));
+  mount('wizProgressFoot', new Element('div'));
+  sandbox._wizRenderProgress({
+    id: 'j4', status: 'running',
+    steps: [{ name: '⑩漂移检测', status: 'running', stderr: '' }],
+    progress: { label: '⑩漂移检测', done: 61, total: 422, percent: 14, eta: '约 45 分', elapsed: 461 },
+  }, 'qc');
+  ok(!!wslot.querySelector('.qc-progress'), '向导面板里渲染出 ⑩ 进度条');
+  ok(wslot.querySelector('.qc-stat').textContent.includes('61/422'), '向导面板进度条带 61/422');
+  ok(wslot.querySelector('.qc-stat').textContent.includes('14.5%'), '向导面板进度条按 done/total 算百分比');
+  sandbox._wizRenderProgress({ id: 'j4', status: 'done', steps: [] }, 'qc');
+  eq(wslot.children.length, 0, '阶段结束后向导面板进度条自动消失（不留假进度）');
+}
+
 // ── 3. 向导面板步骤列表：增量 + 不抢滚动 ────────────────────────
 console.log('\n[3] _wizRenderProgress —— 向导面板步骤列表增量更新');
 {
