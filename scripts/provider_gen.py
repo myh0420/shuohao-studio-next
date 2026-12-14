@@ -1435,12 +1435,18 @@ class VideoProvider:
         # profile.video.ref_field 可覆盖默认参考图字段名（H3 各聚合网关字段名不一，
         # 留配置项让实际部署按上游契约填，不臆造）。未配置时退回类默认值。
         _opts = opts or {}
+        self.opts = _opts
         self.ref_field = _opts.get("ref_field") or self.ref_image_field
+        # profile.video.ref_mode 可显式切到 reference（多图参考，不锁首帧）；
+        # ref_images_field 覆写 images 数组字段名（默认 images），便于网关适配。
+        if str(_opts.get("ref_mode") or "").lower() in ("reference", "multi", "refs"):
+            self.ref_mode = "reference"
         # 类级默认不支持、但 profile 显式配了 ref_field 时按「部署方已确证契约」放行。
         # 这样 H3 不用改代码就能在确认字段后启用，未配置时仍保持告警。
         if not self.supports_ref_image and self.ref_field:
             self.supports_ref_image = True
-            self.ref_mode = "single"
+            if self.ref_mode == "none":
+                self.ref_mode = "single"
         # 首帧参考图（data URL）。None = 纯文生视频。
         # 用途：把 ④b 出的场景图作为首帧，锁住同一场景在不同分镜里的空间与光比，
         # 否则「同一座演武台」在十段视频里会长出十种样子。
@@ -1521,11 +1527,33 @@ class AgnesVideoProvider(VideoProvider):
     ref_image_field = "first_frame"
     ref_mode = "single"
 
+    def _reference_payload(self, payload):
+        """多图参考模式：文字提示词 + 人物/场景参考图数组，不锁第一帧。
+
+        首帧模式让输出「续拍」输入图，人物一动就崩；reference 模式把图当风格/身份
+        参考，画面按提示词重新生成，人物造型与场景一致性更好。契约取自 Agnes
+        §模式专用参数：mode=reference + images（dataURI 数组）。
+        images 字段名可用 profile.video.ref_images_field 覆盖，便于网关差异适配。
+        """
+        arr = list(getattr(self, "ref_images_data", None) or [])
+        if not arr:
+            return False
+        field = str((self.opts.get("ref_images_field") if isinstance(getattr(self, "opts", None), dict) else None)
+                    or "images")
+        payload["mode"] = "reference"
+        payload[field] = arr
+        # reference 模式画幅由 aspect_ratio 决定（不像 keyframe 跟随输入图）。
+        return True
+
     def _generate_with_key(self, key, prompt, duration, resolution, aspect):
         url = self.api_base + "/v1/videos"
         payload = {"model": self.model_id, "prompt": prompt, "mode": "text",
                    "seconds": str(max(4, min(12, duration))), "size": resolution}
-        if getattr(self, "ref_image", None):
+        # 显式 reference 模式（profile.video.ref_mode=reference + --ref-images）优先于首帧：
+        # 多图当身份/场景参考，不锁首帧。没有多图时回落下面的首帧/纯文逻辑。
+        if getattr(self, "ref_mode", "") == "reference" and self._reference_payload(payload):
+            pass
+        elif getattr(self, "ref_image", None):
             # 首帧模式：输出画幅跟随输入图，**禁止传 aspect_ratio**（上游硬校验 400）。
             # 字段名允许 profile.video.ref_field 覆盖；默认 first_frame。
             payload["mode"] = "keyframe"
@@ -1663,6 +1691,16 @@ class MediaGatewayVideoProvider(VideoProvider):
             "size": resolution or "720P",
             "aspect_ratio": aspect or "16:9",
         }
+        _multi_field = str((self.opts or {}).get("ref_images_field") or "").strip()
+        if getattr(self, "ref_images_data", None) and _multi_field:
+            # 8799 的多图字段要按「上游厂商」填，且必须显式声明：实测 agnes 上游对
+            # reference_images 直接 400「not an allowed request field」，网关又不转发
+            # images，所以不给默认值——只有 profile.video.ref_images_field 明确配置
+            # 了某个厂商真吃的字段时才发，避免把一段视频变成纯文生视频还不知道。
+            payload[_multi_field] = list(self.ref_images_data)
+        elif getattr(self, "ref_images_data", None) and not getattr(self, "ref_image", None):
+            print("[warn] 8799 网关多图参考需 profile.video.ref_images_field 指定上游字段；"
+                  "本次未配置，多图被忽略（将按纯文生视频提交）", file=sys.stderr)
         if getattr(self, "ref_image", None):
             # 8799 入站契约：image / image_url 是 **string**（文档「常用参数速查」）。
             # 刻意**不传 mode**：normalize_video_params() 只在未显式指定 mode 时
@@ -1886,14 +1924,24 @@ def build_provider(profile_name, model_type, models_cfg, pool, explicit=None):
             return cls(base, mid, ep, pool, opts=vopts)
 
 
-def load_pool_for_profile(profile):
+def load_pool_for_profile(profile, models_cfg=None, model_type="video"):
+    """读 key 池。profile 的 model_type 段可配 key_profile 复用另一个 profile 的
+    key（如 agnes-reference 复用 agnes），避免同一把 key 在多处维护/加密。"""
     creds = {}
     if CREDENTIALS_FILE.exists():
         try:
             creds = json.loads(CREDENTIALS_FILE.read_text(encoding="utf-8"))
         except Exception:
             pass
-    raw = creds.get(profile)
+    key_owner = profile
+    try:
+        _p = ((models_cfg or {}).get("profiles") or {}).get(profile) or {}
+        _mc = _p.get(model_type) or {}
+        if isinstance(_mc, dict) and str(_mc.get("key_profile") or "").strip():
+            key_owner = str(_mc["key_profile"]).strip()
+    except Exception:
+        pass
+    raw = creds.get(key_owner)
     if isinstance(raw, str):
         raw = [raw]
     if not isinstance(raw, list):
@@ -2134,7 +2182,6 @@ def main():
         if not args.profile:
             sys.stderr.write("错误：需 --profile 或 --api-key\n")
             sys.exit(2)
-        pool = load_pool_for_profile(args.profile)
         explicit = None
 
     models_cfg = {}
@@ -2143,6 +2190,10 @@ def main():
             models_cfg = json.loads(MODELS_FILE.read_text(encoding="utf-8"))
         except Exception:
             pass
+
+    if not getattr(args, "api_key", None):
+        pool = load_pool_for_profile(args.profile, models_cfg,
+                                     "video" if args.cmd == "video" else "image")
 
     # 免 key 引擎（本地网关/ComfyUI 等）无需外部 key：用占位池通过空池校验，
     # 适配器内部不发 Authorization 头，直接调用本地/内网服务。

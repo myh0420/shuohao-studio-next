@@ -94,7 +94,8 @@ check(_fam("media-gateway-video") == "media-gateway", "gateway profile 族识别
 check(_fam("agnes") == "agnes", "agnes profile 族识别")
 check(_fam("minimax_h3") == "minimax_h3", "H3 profile 族识别")
 check(_fam("seedance") == "seedance", "fal seedance profile 族识别")
-check(_fam("volc") == "volc", "方舟 profile 族识别")
+# 方舟（volc）语义上就是 Ark，共享判定已把 volc 归一成 ark；协议仍走 seedance.md。
+check(_fam("volc") == "ark", "方舟 profile 族识别（volc 归一为 ark）")
 
 _kind = lambda f: board._video_prompt_kind(f)
 check(_kind("agnes") == "agnes", "agnes 用 agnesPrompt")

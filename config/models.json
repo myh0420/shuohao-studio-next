@@ -48,6 +48,35 @@
         "env_key": "AGNES_API_KEY"
       }
     },
+    "agnes-reference": {
+      "label": "Agnes 视频·多图参考（文字+人物/场景图）",
+      "manifest": {
+        "apiVersion": "shuohao/v1",
+        "auth": "bearer",
+        "video": {
+          "delivery": "poll",
+          "response": {
+            "taskId": ["id"],
+            "status": "status",
+            "videos": ["video.url", "url"]
+          }
+        }
+      },
+      "tag": "多图参考",
+      "api_base": "https://apihub.agnes-ai.com",
+      "provider": "agnes",
+      "llm": null,
+      "image": null,
+      "video": {
+        "model_id": "agnes-video-2.5-flash",
+        "endpoint": "/v1/videos",
+        "env_key": "AGNES_API_KEY",
+        "ref_mode": "reference",
+        "ref_images_field": "images",
+        "key_profile": "agnes",
+        "note": "⑨ 多图参考模式：文字提示词 + 出场角色定妆图 + 场景图（images 数组），不锁首帧。需同时把 config.json 的 video_ref_mode 设为 reference。key 复用 agnes profile（key_profile=agnes），不用重复配密钥。仅**直连**生效：8799 网关不转发 images，上游又拒绝 reference_images（实测 400 not an allowed request field），所以走网关请继续用首帧模式。相比首帧，画面按提示词重画而非续拍输入图。"
+      }
+    },
     "openai": {
       "label": "OpenAI (GPT Image)",
       "manifest": {

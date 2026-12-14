@@ -524,6 +524,8 @@ def generate_videos_for_board(board_file, frames_dir, script_file, cast_dir, cfg
 
     # sceneIndex → 场景名：⑨ 可选把场景图作为首帧（config.video_first_frame）
     _scene_name_by_idx = {}
+    # 角色 id → 名字：reference 多图参考模式要用定妆图目录 cast/<名字>/default/
+    _cast_id2name = {}
     try:
         _art = json.loads((Path(frames_dir).parent / "art" / "art.json").read_text(encoding="utf-8"))
         _id2name = {str(s.get("id")): str(s.get("name") or s.get("id"))
@@ -533,6 +535,11 @@ def generate_videos_for_board(board_file, frames_dir, script_file, cast_dir, cfg
             for _sc in _ep.get("scenes", []):
                 if _sc.get("sceneIndex") is not None and _sc.get("sceneId") in _id2name:
                     _scene_name_by_idx[_sc["sceneIndex"]] = _id2name[_sc["sceneId"]]
+        _cast_json = Path(frames_dir).parent / "characters" / "cast.json"
+        if _cast_json.exists():
+            _cdata = json.loads(_cast_json.read_text(encoding="utf-8"))
+            _cast_id2name = {str(c.get("id")): str(c.get("name") or c.get("id"))
+                             for c in (_cdata.get("characters") or []) if c.get("id")}
     except Exception:
         _scene_name_by_idx = {}
 
@@ -546,6 +553,32 @@ def generate_videos_for_board(board_file, frames_dir, script_file, cast_dir, cfg
     _vff_mode = ("scene" if _vff is True or _vff_s in ("true", "scene", "1") else
                  "qc_passed" if _vff_s in ("qc_passed", "qc", "pass") else
                  "keyframe" if _vff_s in ("keyframe", "frame") else "off")
+    # ⑨ 多图参考模式（config.video_ref_mode=reference）：文字提示词 + 人物定妆图 +
+    # 场景图当参考，不锁首帧。首帧模式让输出「续拍」输入图、人物一动就崩；reference
+    # 把图当身份/场景参考，画面按提示词重画，一致性更好。默认 off=零扰动。
+    _ref_mode_s = str(cfg.get("video_ref_mode") or "").strip().lower()
+    # 只有这些族的契约真吃「多图数组」：agnes 直连=images、H3=ref_field。<Picture k>。
+    # 8799 网关要按上游厂商指定字段（实测 agnes 上游拒绝 reference_images、网关又不转发
+    # images），所以网关只有 profile 显式配了 video.ref_images_field 才算支持。
+    # ark/seedance 只吃单图，强开 reference 会让图被静默丢掉、退化成纯文生视频。
+    _ref_multi_fams = ("agnes", "minimax_h3")
+    _ref_multi_ok = _vid_family in _ref_multi_fams
+    if _vid_family == "media-gateway":
+        try:
+            _gwv = ((json.loads((PROJECT_ROOT / "config" / "models.json").read_text(encoding="utf-8"))
+                     .get("profiles") or {}).get(vid_profile) or {}).get("video") or {}
+            _ref_multi_ok = bool(str(_gwv.get("ref_images_field") or "").strip())
+        except Exception:
+            _ref_multi_ok = False
+    _ref_mode_want = _ref_mode_s in ("reference", "multi", "refs")
+    _ref_mode_on = _ref_mode_want and _ref_multi_ok
+    if _ref_mode_want and not _ref_mode_on:
+        steps.append({"name": "⑨多图参考(已关闭)", "status": "warn",
+                      "stderr": ("video_ref_mode=reference 但引擎族 %s 不支持多图参考"
+                                 "（agnes 需直连 profile；8799 网关要配 ref_images_field），"
+                                 "请改用视频首帧模式" % (_vid_family or "(未识别)"))})
+        _notify()
+    _ref_used = 0
     _qc_state = {}
     if _vff_mode in ("keyframe", "qc_passed"):
         try:
@@ -682,10 +715,46 @@ def generate_videos_for_board(board_file, frames_dir, script_file, cast_dir, cfg
                 # 首帧参考图：scene=④b 场景图；keyframe/qc_passed=⑧ 关键帧（⑩ 通过后）。
                 # 部分模型不支持 image 模式，provider_gen 内部会自动回落文生视频。
                 _ref_args = []
+                # reference 多图参考模式：文字提示词 + 出场角色定妆图 + 本段场景图。
+                # 与首帧互斥——开了 reference 就不走下面的 keyframe/scene/尾帧分支。
+                if _ref_mode_on and _ref_ok:
+                    _refs = []
+                    # 该段所有 cut 的出场角色（去重、保序）→ cast/<名字>/default/front-full.v*.png
+                    _seen_chars = []
+                    for _cut in (seg.get("cuts") or []):
+                        for _cid in (_cut.get("characters") or []):
+                            _cname = _cast_id2name.get(str(_cid))
+                            if _cname and _cname not in _seen_chars:
+                                _seen_chars.append(_cname)
+                    for _cname in _seen_chars[:6]:  # 参考图不宜过多，6 张封顶
+                        _cdir = Path(frames_dir).parent / "cast" / _cname / "default"
+                        if not _cdir.is_dir():
+                            _cdir = Path(frames_dir).parent / "cast" / _cname
+                        _full = sorted(_cdir.glob("front-full.v*.png"))
+                        if not _full:
+                            _full = sorted(_cdir.glob("front-full*.png"))
+                        if _full:
+                            _refs.append(str(_full[-1]))  # 取最高版本定妆图
+                    # 本段场景图
+                    _sname = _scene_name_by_idx.get(seg.get("sceneIndex"))
+                    if _sname:
+                        _scp = Path(frames_dir) / "scenes" / f"{_sname}.png"
+                        if _scp.exists():
+                            _refs.append(str(_scp))
+                    if _refs:
+                        _ref_args = ["--ref-images", ",".join(_refs)]
+                        _ref_used += 1
+                    elif not _ref_cap_warned:
+                        steps.append({"name": "⑨多图参考(无可用图)", "status": "warn",
+                                      "stderr": "video_ref_mode=reference 但该段未找到角色定妆图/场景图，回落纯文生视频"})
+                        _ref_cap_warned = True
+                        _notify()
                 # P1-5 尾帧续接：同场景上一段的末帧（若已落盘）优先作首帧，
                 # 比场景图/关键帧更连贯。仅当开关开、引擎支持参考图、尾帧确在才命中。
                 _tail_hit = ""
-                if _tail_frame_on and _ref_ok:
+                if _ref_mode_on and _ref_ok:
+                    pass  # reference 模式已决定参考图，跳过首帧/尾帧分支
+                elif _tail_frame_on and _ref_ok:
                     _prev = _tail_prev.get(seg_id)
                     if _prev:
                         _tp = Path(frames_dir) / _prev / "tail-frame.png"
@@ -693,7 +762,8 @@ def generate_videos_for_board(board_file, frames_dir, script_file, cast_dir, cfg
                             _tail_hit = str(_tp)
                             _ref_args = ["--ref-image", str(_tp)]
                             _tail_used += 1
-                if not _tail_hit:
+                if not _tail_hit and not (_ref_mode_on and _ref_ok):
+                    # reference 模式已用 --ref-images 决定参考图，不再叠加首帧逻辑。
                     if _vff_mode != "off" and not _ref_ok:
                         # 首帧模式开着但引擎不支持：明确记一条，不再假装生效。
                         # provider_gen 也会在 set_ref_image 时打 [warn] 到步骤 stderr；
@@ -730,7 +800,7 @@ def generate_videos_for_board(board_file, frames_dir, script_file, cast_dir, cfg
                 # H3 的 h3Prompt 用 <Picture k> 对齐每段各 cut；按 cut 序号把该段
                 # 所有关键帧按序传入，让对齐指令有实际图片可指。仅在 ref_field
                 # 已配置（provider 真支持多图）时才传，否则上面已记「不可用」告警。
-                if _prompt_kind == "h3" and _ref_ok and _vff_mode in ("keyframe", "qc_passed"):
+                if _prompt_kind == "h3" and _ref_ok and not _ref_mode_on and _vff_mode in ("keyframe", "qc_passed"):
                     # seg_id 形如 E01-01 → 帧在 frames/E01/E01-01-cN.png
                     _ep_dir = Path(frames_dir) / seg_id.split("-")[0] if "-" in seg_id else Path(frames_dir)
                     _seg_frames = sorted(_ep_dir.glob(f"{seg_id}-c*.png"))
