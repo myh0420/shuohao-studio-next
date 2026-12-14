@@ -1443,13 +1443,20 @@ assert server.init_runtime(jobs_dir=<临时目录>) is True
   - 进度卡比对 `job.config` 与当前表单，不一致时列出差异（非 `project` 节点只提示按新参数重跑本阶段，不会指向不存在的按钮）；
   - `project` 节点额外提供「🔄 按新参数重生成大纲」：从 `input.txt` 恢复原文、备份旧 `outline.json`、重新调用对话模型改写剧情（后续步骤需重跑）；失败则恢复原稿、只记 `warn` 不判死。`regen_outline` 只在 `stage_plan` 含 `project` 时生效，并用运行期 cfg 副本注入，不落 `job.config`。
 
-**⑫ 成片（finalize，两种模式共用）**：⑪ 合集做 ffmpeg 拼接（**保留⑨分段的音轨**：⑨ 提示词里带 `台词：「…」`，agnes 直出的 mp4 自带 AAC 人声与环境音，旧版 `concat a=0` 会把对白整条丢掉；任一段缺音轨时回落无声并告警），⑫ 在其后补"配音 + 字幕"产出真正可发布的成片（`<run>/final/E0x_final.mp4` + 播放页 `final/episodes.html`）。注意 ⑫ 现在是**用 TTS 音轨替换**合集自带音轨（只取 `[0:v]` + TTS `[1:a]`），所以成片的人声来自 TTS、而不是模型原声；要改成沿用模型原声需另外调整字幕时间轴对齐。TTS 引擎可插拔、可配置：
+**⑫ 成片（finalize，两种模式共用）**：⑪ 合集做 ffmpeg 拼接（**保留⑨分段的音轨**：⑨ 提示词里带 `台词：「…」`，agnes 直出的 mp4 自带 AAC 人声与环境音，旧版 `concat a=0` 会把对白整条丢掉；任一段缺音轨时回落无声并告警），⑫ 在其后补"字幕 + 音轨"产出真正可发布的成片（`<run>/final/E0x_final.mp4` + 播放页 `final/episodes.html`）。**音轨来源由 `--audio-source` / 任务 cfg `final_audio_source` 决定**（2026-12-14）：
+
+- `auto`（默认）：合集带 ⑨ 模型原声就**沿用原声**（只过一条 `loudnorm=I=-14` 响度链，不跑 TTS）；合集没有音轨（老产物、混合缺轨）才退回 TTS。默认这样是为了避免同一句台词被模型念一遍、TTS 再念一遍，且 TTS 与模型口型时间轴对不上。
+- `model`：强制用合集原声（无音轨时仍退回 TTS，避免产出哑片）。此模式不跑 MuseTalk 口型（口型已由模型出片决定）。
+- `tts`：旧行为，用 TTS 音轨整条替换合集音轨（字幕结束时间按 TTS 实际时长回填）。
+- `none`：只烧字幕、无声（等价旧 `--no-audio` / `skip_finalize_audio`）。
+
+字幕时间轴与音轨来源无关：按分镜 `board.json` 的台词标签顺序 + `frames/E0x-0N.mp4` 实际分段时长排布，再按成片总时长缩放；不是逐帧 forced alignment，所以沿用模型原声时字幕与语音起点可能有零点几秒偏差。TTS 引擎可插拔、可配置：
 
 - `edge-tts`（免费免密钥）、`gateway`（本机 8796 TTS 网关）、`kokoro`（本机 8880，按角色选音色）、`none`（仅烧录字幕、不出声）。Agnes 云端 TTS 不存在（实测 `https://apihub.agnes-ai.com/v1/audio/speech` GET → 404 `Invalid URL`），旧 `--tts agnes` 现会明确告警并整集跳过配音，不再对每行对白发注定失败的请求。
 - **角色音色（2026-12-09）**：⑫ 读 `characters/cast.json`，按 `speaker` 给每个角色分配音色（C01 陆沉 `zh-CN-YunxiNeural`、C02 苏晓 `zh-CN-XiaoxiaoNeural` …；未知角色按性别轮流取池），不再让整集所有台词由同一个音色念完。⑫ 默认优先 `edge-tts`（清晰度明显好于 Kokoro 中文小模型）；未安装 edge-tts 时，配置页选 `tts-gateway` 且本机 `127.0.0.1:8880` Kokoro 在跑，会自动切到 `kokoro`。启动时会用 `edge_tts.list_voices()` 核对线上 zh-CN 音色，角色表里已下线/不可用的音色（如 `zh-CN-XiaochenNeural`）会按性别回落默认音色；同音色复用的角色再叠加轻微 `pitch` 偏移（如老吴 -18Hz、周成 +18Hz），避免两个角色听起来完全一样；按角色基础语速和句尾语气做单句 rate/pitch 微调（问句略快上扬、省略号放慢下压），减少匀速播音腔；单行偶发 1007/限流会退避重试，并在整集合成后再补配一次失败行。因为 8796 网关首选 `bosonai` 且 `omit_voice=true`，会忽略传入的 voice。要强制走网关，可显式在任务 `config.json` 写 `tts_engine: "gateway"` 并停掉 8880（或在网关侧改引擎链）。
 - **配置页「模型选择 → TTS 配音模型」**：写的是 `config/models.json` 的 `defaults.tts_profile`。可选 `tts-edge`（本地 edge-tts，免费免 Key）/ `tts-gateway`（8796 网关）。⑫ 自动把选中 profile 的 `tts.engine` / `voice` / `model_id` 与 profile 的 `api_base` 映射成 `--tts` / `--voice` / `--tts-model` / `--gateway-base`；`--tts-model` 会进 TTS 请求体的 `model` 字段（缺省仍是 `tts-1`）。**`model_id` 不是引擎选择器**：8796 网关 `synthesize()` 按固定引擎链（`bosonai → edge-tts → kokoro`）取首个成功者，`model` 不参与选择；bosonai 的 `model_override=higgs-tts-v3` 会覆盖传入的 model、`omit_voice=true` 会忽略 voice，edge-tts 引擎则忽略 model、用 voice 定音色。
 - **优先级与已知错配**：任务 `config.json` 显式写的 `tts_engine` / `tts_voice` / `tts_key` > 配置中心 `tts_profile` > 代码默认 `edge-tts`；但 `--tts-model` 只从配置中心取，若任务级覆盖了 `tts_engine`，会出现「A 引擎 + B 模型 ID」的组合（本地 edge-tts 下 model 无效、网关下也只是占位）。旧版只认 `config.json` 的做法保留为兼容路径。另：网关远端引擎偶发慢响应（实测一次 60s 超时、重试 2.4s 成功），`_tts_http` 单行 `timeout=60` 且失败只跳该行，可能出现个别对白缺声。
-- 其余配置项：`skip_finalize_audio`（只出字幕版）。
+- 其余配置项：`skip_finalize_audio`（只出字幕版）、`final_audio_source`（`auto`/`model`/`tts`/`none`，见上文音轨来源）。
 - **字幕与时间轴（2026-12-09）**：字幕按分镜 `board.json` 每个 segment 的 `<d>…</d>` 台词标签顺序定位，段内多条台词均分段时长；标签数与剧本 cue 数不一致时才退回全集均分。时间轴优先按 `frames/E0x-01.mp4…` 的**实际分段时长**排，而不是 board 里的理论 `cuts[].seconds`——实际视频段常多 0.3~0.5 秒，用理论值会让中后段台词整体漂移。字幕只写台词，不再把 `【C01】` 这类内部角色 ID 当前缀。单条配音比镜头段长时先做 ≤1.4x 轻度加速塞进本段，仍超长才裁尾，避免串到下一场。注意这不是逐帧口型同步（那需要重生成视频或 forced alignment），但不会再出现“人物还没开口，声音已经念到下一场”。
 - **成片清单与报告（2026-12-09）**：⑫ 产出 `final/episodes.json`（每集时长、是否有音轨、文件大小），`final/episodes.html` 是可播放的成片页；⑫ 结束后会补渲染一次根 `report.html`，主报告新增「成片」面板（读 `final/episodes.json`），与「合集视频」面板区分开。前端 ⑫ 节点同时给「成片报告」和「成片播放」两个入口。单集重出可用 `python scripts/finalize.py ... --ep E10`，只重跑指定集，其余成片保留。
 - **状态与音轨校验（2026-12-09）**：⑫ 启动时立即把 `running` 写回任务库，不再等 10 集 ffmpeg 全部结束后才出现记录；结束后用 `ffprobe` 按 `E0x_final.mp4` 逐集检查音轨。全部有音轨才记 `ok`；无音轨或部分缺音轨记 `warn`，并明确写“字幕版/未检测到音轨”，不再把静音成片误报成“带字幕/配音”。`skip_finalize_audio` 显式跳过配音时仍记 `ok`。

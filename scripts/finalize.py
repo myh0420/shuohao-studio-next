@@ -530,6 +530,32 @@ def ffprobe_has_audio(path):
         return False
 
 
+def resolve_audio_source(pref, ep_has_audio):
+    """⑫ 成片音轨来源：model=沿用合集原声；tts=TTS 重配；none=只烧字幕。
+
+    为什么要 model：⑨ 的提示词里带 `台词：「…」`，模型直出的分段 mp4 自带人声，
+    ⑪ 拼接也已保留该音轨。若 ⑫ 再叠一层 TTS，同一句台词会被念两遍、且 TTS 的
+    时间轴与模型口型对不上。所以有原声时默认沿用原声（auto → model），
+    只有合集确实没音轨时才退回 TTS，保证「不会产出无声成片」。
+    """
+    p = str(pref or "auto").strip().lower()
+    if p in ("none", "off", "mute", "silent"):
+        return "none"
+    if p == "tts":
+        return "tts"
+    # model / auto：合集有音轨就沿用（默认），没有则退回 TTS
+    return "model" if ep_has_audio else "tts"
+
+
+def _audio_pref():
+    """从命令行取音轨来源偏好；旧的 --no-audio 视为 none。"""
+    if ARGS is None:
+        return "auto"
+    if getattr(ARGS, "no_audio", False):
+        return "none"
+    return getattr(ARGS, "audio_source", "auto") or "auto"
+
+
 def plan_clip_timings(clips, duration):
     """让字幕结束时间和实际配音长度一致，而不是一直挂到分镜段结束。
 
@@ -975,8 +1001,15 @@ def finalize_episode(ep_mp4, cues, out_path, engine, voice, api_key, gateway_bas
         return False
     cues = attach_timings(cues, board_ep, dur, seg_durations=seg_durations)
     audio_wav = os.path.join(tmp, "audio.wav")
-    clips = build_audio(cues, engine, voice, api_key, gateway_base, tmp, voice_map)
-    if clips and not ARGS.no_audio:
+    # 音轨来源：合集已带 ⑨ 模型原声（含台词）时默认沿用它，不再叠 TTS；
+    # 只有合集没音轨（老产物/混合缺失）时才退回 TTS。
+    _ep_has_audio = ffprobe_has_audio(ep_mp4)
+    audio_src = resolve_audio_source(_audio_pref(), _ep_has_audio)
+    if str(_audio_pref()).strip().lower() in ("model", "auto") and not _ep_has_audio:
+        log("  合集无音轨 → 退回 TTS 配音（否则会是无声成片）")
+    clips = build_audio(cues, engine, voice, api_key, gateway_base, tmp, voice_map) \
+        if audio_src == "tts" else []
+    if clips:
         # 先量实际配音长度，再生成字幕：字幕结束时间跟着声音走。
         plan_clip_timings(clips, dur)
     has_sub = bool(cues)
@@ -986,12 +1019,14 @@ def finalize_episode(ep_mp4, cues, out_path, engine, voice, api_key, gateway_bas
         if ass:
             sub_file = os.path.join(tmp, "sub.ass")
             open(sub_file, "w", encoding="utf-8").write(ass)
-    has_audio = mix_audio(clips, audio_wav, dur) if (clips and not ARGS.no_audio) else False
-    if has_audio and getattr(ARGS, "lipsync", "none") == "musetalk":
+    has_tts = mix_audio(clips, audio_wav, dur) if clips else False
+    if has_tts and getattr(ARGS, "lipsync", "none") == "musetalk":
         ls = lip_sync_episode(ep_mp4, os.path.dirname(os.path.dirname(ep_mp4)), os.path.basename(ep_mp4)[:-4],
                               audio_wav, tmp)
         if ls:
             ep_mp4 = ls
+    elif audio_src == "model" and getattr(ARGS, "lipsync", "none") == "musetalk":
+        log("  [口型] 沿用合集原声时不跑 MuseTalk（口型已由模型出片时决定）")
 
     sub_path = ""
     if sub_file:
@@ -1002,19 +1037,27 @@ def finalize_episode(ep_mp4, cues, out_path, engine, voice, api_key, gateway_bas
         except ValueError:
             sub_path = sub_file.replace("\\", "/").replace("'", "'\\''")
     cmd = ["ffmpeg", "-y", "-i", str(ep_mp4)]
-    if has_audio:
+    if has_tts:
         cmd += ["-i", audio_wav]
     fc = []
     if sub_path:
         fc.append("[0:v]subtitles=filename='%s'[v]" % sub_path)
     else:
         fc.append("[0:v]null[v]")
-    if has_audio:
+    if has_tts:
         # 统一响度：Edge 原始音量偏低，手机外放听不清。-14 LUFS 接近短视频平台口径，
         # 先压缩收窄动态（对白更实、不“板正”），再 loudnorm，最后 alimiter 防 AAC 削波。
         fc.append(
             "[1:a]aresample=48000,aformat=sample_fmts=fltp:channel_layouts=stereo,"
             "acompressor=threshold=0.1:ratio=2.5:attack=8:release=200:makeup=1.4,"
+            "loudnorm=I=-14:TP=-1.5:LRA=9,alimiter=limit=0.84,apad,atrim=0:%.3f[a]" % dur)
+        cmd += ["-filter_complex", ";".join(fc), "-map", "[v]", "-map", "[a]",
+                "-c:a", "aac", "-b:a", "192k", "-ar", "48000"]
+    elif audio_src == "model":
+        # 沿用合集原声：同样过一遍响度链（模型的输出电平不统一，直接 copy 会忽大忽小），
+        # 但不做 acompressor 以外的重排，保持台词与画面的原始时间关系。
+        fc.append(
+            "[0:a]aresample=48000,aformat=sample_fmts=fltp:channel_layouts=stereo,"
             "loudnorm=I=-14:TP=-1.5:LRA=9,alimiter=limit=0.84,apad,atrim=0:%.3f[a]" % dur)
         cmd += ["-filter_complex", ";".join(fc), "-map", "[v]", "-map", "[a]",
                 "-c:a", "aac", "-b:a", "192k", "-ar", "48000"]
@@ -1049,8 +1092,9 @@ def finalize_episode(ep_mp4, cues, out_path, engine, voice, api_key, gateway_bas
     if r.returncode != 0:
         log("  ffmpeg 合成失败 %s: %s" % (out_path, (r.stderr or "")[-300:]))
         return False
-    log("  ✓ 成片：%s （字幕=%s 配音=%s 时长=%.1fs AIGC标识=%s）" %
-        (out_path, has_sub, has_audio, dur, bool(meta_args)))
+    log("  ✓ 成片：%s （字幕=%s 音轨=%s 时长=%.1fs AIGC标识=%s）" %
+        (out_path, has_sub, ("TTS" if has_tts else ("合集原声" if audio_src == "model" else "无")),
+         dur, bool(meta_args)))
     return True
 
 
@@ -1067,7 +1111,10 @@ def main():
     ap.add_argument("--tts-model", default="", help="TTS 模型 ID（配置页 tts_profile 的 model_id；缺省 tts-1）")
     ap.add_argument("--tts-base", default="", help="Kokoro/网关 TTS 的 base URL；缺省 kokoro=8880，gateway=8796")
     ap.add_argument("--gateway-base", default="", help="兼容旧参数：gateway 模式的 8796 地址")
-    ap.add_argument("--no-audio", action="store_true", help="只烧字幕不出声")
+    ap.add_argument("--no-audio", action="store_true", help="只烧字幕不出声（等价 --audio-source none）")
+    ap.add_argument("--audio-source", default="auto", choices=["auto", "model", "tts", "none"],
+                    help="成片音轨来源：auto=合集有原声就沿用（默认，避免与⑨模型念的台词重叠）/ "
+                         "model=强制沿用合集原声（无音轨时退回 TTS）/ tts=TTS 重配 / none=只烧字幕")
     ap.add_argument("--ep", default="", help="只重出指定集，逗号分隔：E10 或 E01,E02（默认全部）")
     ap.add_argument("--lipsync", default="none", choices=["none", "musetalk"],
                     help="口型：none=保留原画面（默认）；musetalk=用本地 MuseTalk 按镜头重做口型")
@@ -1107,11 +1154,13 @@ def main():
     except Exception as e:
         log("读取 board.json 失败，台词退回全集均分：%s" % e)
     tts_base = apargs.tts_base or (apargs.gateway_base if apargs.tts == "gateway" else _DEFAULT_TTS_BASE)
-    if apargs.tts != "none" and not apargs.no_audio:
+    _src_pref = "none" if apargs.no_audio else (apargs.audio_source or "auto")
+    log("音轨来源：%s（auto/model 优先沿用⑨分段的模型原声，合集无音轨才退回 TTS）" % _src_pref)
+    if _src_pref in ("auto", "tts") and apargs.tts != "none":
         log("TTS 引擎：%s（base=%s，模型 %s，不可用时自动降级为仅字幕）" %
             (apargs.tts, tts_base, apargs.tts_model or "tts-1"))
-    else:
-        log("音频：关闭（仅字幕/透传）")
+    elif _src_pref == "none":
+        log("音频：关闭（仅字幕）")
 
     ep_files = sorted(glob.glob(os.path.join(eps_dir, "E*.mp4")))
     if apargs.ep:

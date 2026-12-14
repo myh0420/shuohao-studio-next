@@ -2125,6 +2125,13 @@ def _S16_finalize(ctx):
             _fin_args += ["--gateway-base", _tts["gateway_base"]]
         if _tts.get("model"):
             _fin_args += ["--tts-model", _tts["model"]]
+        # 音轨来源：auto（默认）=⑪合集带 ⑨ 模型原声就沿用、没音轨才退回 TTS；
+        # model=强制原声；tts=旧行为（TTS 覆盖）。⑨ 提示词里带「台词：…」，
+        # 模型出片时已念过对白，再叠 TTS 会重复且与口型不同步。
+        _audio_src = str(cfg.get("final_audio_source") or "auto").strip().lower()
+        if _audio_src not in ("auto", "model", "tts", "none"):
+            _audio_src = "auto"
+        _fin_args += ["--audio-source", _audio_src]
         _tts_desc = "TTS: %s（%s）%s" % (
             _tts.get("profile") or "cfg.tts_engine", _engine,
             " / " + _tts["model"] if _tts.get("model") else "")

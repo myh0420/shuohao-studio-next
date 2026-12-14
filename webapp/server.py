@@ -374,6 +374,8 @@ _PIPELINE_CFG_KEYS = [
     # ⑫ 成片 TTS：配置中心 defaults.tts_profile 为准；任务级显式覆盖要在续跑时保住。
     # 注意 tts_key 是密钥，绝不在此持久化（沿用上方「密钥由 load_config 重新提供」的约定）。
     "tts_engine", "tts_voice", "skip_finalize_audio",
+    # ⑫ 成片音轨来源：auto（默认，⑪合集带 ⑨ 模型原声就沿用）/ model / tts / none
+    "final_audio_source",
     # ⑩ QC 闭环：自动重出轮数 / 未通过时的门禁策略 / 误报容忍帧数
     "qc_regen_rounds", "qc_fail_action", "qc_block_max_fails",
     # LLM 调用超时/重试/总预算；逐集并发路数（⑤剧本 / ⑦分镜切镜，1=串行）
