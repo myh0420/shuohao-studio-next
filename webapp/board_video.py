@@ -492,9 +492,18 @@ def generate_videos_for_board(board_file, frames_dir, script_file, cast_dir, cfg
                     _board_h3[_sid] = _sg["h3Prompt"]
     except Exception:
         pass
+    # 把「选的模型 → 最终提示词协议」摊开给用户看，便于核对是否跟随选择。
+    try:
+        _vmc = ((json.loads((PROJECT_ROOT / "config" / "models.json").read_text(encoding="utf-8"))
+                 .get("profiles") or {}).get(vid_profile) or {}).get("video") or {}
+        _vmid = _vmc.get("model_id") or "(未配置 model_id)"
+    except Exception:
+        _vmid = "(读取失败)"
     steps.append({"name": "⑨提示词协议", "status": "ok",
-                  "stdout": ("video_profile=%s → provider族=%s → prompt=%s"
-                             % (vid_profile, _vid_family or "(未识别)", _prompt_kind))})
+                  "stdout": ("模型=%s（model_id=%s）→ 引擎族=%s → 提示词=%s；"
+                             "每段按此协议生成，协议文件=frames/<段>/%s-prompt.json"
+                             % (vid_profile, _vmid, _vid_family or "(未识别)",
+                                _prompt_kind, _prompt_kind))})
     _notify()
 
     # P1-5 尾帧续接：cfg.video_tail_frame（默认 False）→ 段 N+1 优先用同场景段 N 的

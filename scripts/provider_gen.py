@@ -54,7 +54,8 @@ CREDENTIALS_FILE = PROJECT_ROOT / "webapp" / "credentials.json"
 from keypool_ledger import (FailureLedger, classify_http, key_from_headers,
                             is_placeholder)
 from model_manifest import (auth_header as _mf_auth_header, manifest_for as _mf_manifest_for,
-                            cap_refs as _mf_cap_refs, put_refs as _mf_put_refs)
+                            cap_refs as _mf_cap_refs, put_refs as _mf_put_refs,
+                            resolve_engine_family as _mf_resolve_engine)
 _LEDGER = FailureLedger(os.environ.get("SHUOHAO_KEYPOOL_STATE") or None)
 
 # ── usage 记账（P0-3）───────────────────────────────
@@ -1849,9 +1850,10 @@ def build_provider(profile_name, model_type, models_cfg, pool, explicit=None):
         # profile.video 的完整配置传给 provider：目前用于 ref_field（H3 等引擎的
         # 参考图字段名由部署方按实际上游确证后填入），不影响既有字段读取。
         vopts = mc
-        # 新增加的 profile 可能以任意名字命名，用 profile 内自带的 provider 字段
-        # 决定底层 engine（agnes/openai/ark/minimax_h3/seedance/comfyui_local）。
-        prov = p.get("provider", profile_name)
+        # 引擎族判定与 ⑨ 提示词协议共用同一口径（model_manifest.resolve_engine_family）：
+        # 显式 provider > profile 名 > model_id/api_base 关键词。老配置逐字等价旧行为，
+        # 自定义名（如 my-h3）不会再「提示词用 H3、引擎却回落到 agnes」。
+        prov = _mf_resolve_engine(profile_name, models_cfg, kind=model_type)
         # 声明式合同：把 manifest 编译进 provider。explicit 分支（CLI 显式传参）
         # 没有 profile 可查，manifest 保持空 → 逐字等价老行为。
         _manifest = _mf_manifest_for(models_cfg, profile_name, model_type)

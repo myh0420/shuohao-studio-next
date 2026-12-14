@@ -41,6 +41,8 @@ from job_runtime import (
 from story_bible import build_bible, generic_look
 from cast_anchor import looks_group as _looks_group_char
 from grade_concat import _find_ffmpeg, _find_ffprobe, _grade_single_clip
+# 引擎族判定：与 provider_gen 共用，确保提示词协议与底层引擎一致
+from model_manifest import resolve_engine_family
 # 告警 sidecar：报告页顶部的「执行告警」面板读它（run_warnings 零依赖）
 from run_warnings import write_run_warnings
 
@@ -125,13 +127,20 @@ def _staging_has_manual_placements(staging_file):
 
 
 def _video_profile_family(profile_name, models_cfg=None):
-    """读 config/models.json 里 profile 的 provider 字段（引擎族名）。
-    读不到时回落到 profile 名本身，行为与旧版一致。"""
+    """解析 profile 的底层引擎族名，与 provider_gen 判引擎共用同一口径。
+
+    优先读显式 provider；老 profile 没写 provider 时用 profile 名；自定义名两者
+    都没有时按 video.model_id / api_base 关键词推断（如 my-h3 → minimax_h3）。
+    判定逻辑在 scripts/model_manifest.py，board 与 provider_gen 都调它，避免
+    「提示词选 A 协议、引擎却用 B 适配器」的漂移。
+    """
     try:
         cfg = models_cfg if models_cfg is not None else json.loads(
             (PROJECT_ROOT / "config" / "models.json").read_text(encoding="utf-8"))
-        p = (cfg.get("profiles") or {}).get(profile_name) or {}
-        return str(p.get("provider") or profile_name or "").strip().lower()
+    except Exception:
+        cfg = {}
+    try:
+        return resolve_engine_family(profile_name, cfg, kind="video")
     except Exception:
         return str(profile_name or "").strip().lower()
 

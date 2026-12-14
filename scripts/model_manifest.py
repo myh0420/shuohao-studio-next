@@ -237,3 +237,61 @@ def normalize_response(kind, resp, m, first=True):
                 out[key] = v[0] if (first and isinstance(v, list) and key != "bytes") else v
                 break
     return out
+
+
+# ── profile → 底层 engine 族（提示词协议与 provider 适配共用同一口径）─────
+# 背景：老 profile（agnes/seedance/ark/minimax_h3…）没有显式 provider 字段，
+# 以前靠 profile 名兜底；用户新建自定义名（如 my-h3）时会双双回落到 agnes，
+# 导致「选了 H3 却发 agnes 提示词 + agnes provider」。这里统一按 provider > 名字
+# > model_id 关键词 的顺序判定，board 与 provider_gen 共用，避免两处口径漂移。
+#
+# 只列「能唯一指向某引擎」的关键词，顺序即优先级；ark 的 doubao-seedance 要先判
+# ark（火山），否则会被 seedance 关键词抢走（seedance 族走 fal.ai，协议不同）。
+_ENGINE_ID_HINTS = (
+    ("minimax", "minimax_h3"), ("h3", "minimax_h3"),
+    ("doubao", "ark"), ("volces", "ark"), ("ark-", "ark"),
+    ("seedance", "seedance"), ("fal.ai", "seedance"), ("fal.run", "seedance"),
+    ("agnes", "agnes"),
+)
+_KNOWN_ENGINES = frozenset({
+    "agnes", "openai", "ark", "volc", "seedance", "minimax_h3",
+    "media-gateway", "comfyui_local", "tts",
+})
+
+
+def _norm_engine(value):
+    v = str(value or "").strip().lower()
+    return {"volc": "ark"}.get(v, v) or ""
+
+
+def resolve_engine_family(profile_name, models_cfg=None, kind="video"):
+    """解析 profile 实际使用的底层引擎族名。
+
+    判定顺序（任一命中即返回）：
+      1. profile.provider 显式声明（新建 profile / 配置页写入）；
+      2. profile 名本身就是已知引擎（老配置 agnes/seedance/ark/minimax_h3… 靠这条）；
+      3. kind 对应的 model_id / api_base 里含引擎关键词（自定义名如 my-h3）。
+
+    对既有内置 profile 逐字等价旧行为；只在 provider 缺失且名字不认识时才靠
+    model_id 推断。返回小写族名，识别不出时返回原 profile 名（让旧 fallback 生效）。
+    """
+    name = str(profile_name or "").strip().lower()
+    try:
+        p = ((models_cfg or {}).get("profiles") or {}).get(profile_name) or {}
+    except Exception:
+        p = {}
+    # 1) 显式 provider
+    explicit = _norm_engine(p.get("provider"))
+    if explicit in _KNOWN_ENGINES:
+        return explicit
+    # 2) profile 名即引擎
+    if name in _KNOWN_ENGINES:
+        return _norm_engine(name)
+    # 3) model_id / api_base 关键词
+    mc = p.get(kind) or {}
+    signals = " ".join(str(x or "") for x in (
+        mc.get("model_id") if isinstance(mc, dict) else "", p.get("api_base", ""))).lower()
+    for kw, fam in _ENGINE_ID_HINTS:
+        if kw in signals:
+            return fam
+    return name
