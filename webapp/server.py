@@ -2658,8 +2658,16 @@ class Handler(BaseHTTPRequestHandler):
                                           cast_dir, cfg, vid_profile, env, steps, _notify,
                                           vid_fb=vid_fb, only_eps=[episode])
                 # ⑪ 仅重拼该集合集视频（frames/episodes/E0x.mp4 + 播放页）
+                # keep_other_manifest=True：否则 episodes.json/html 会被写成「只含本集」，
+                # 其他集的合集入口在画布/播放页整块消失（mp4 还在，只是清单里没了）。
                 concatenate_episode_videos(str(board_file), output_path / "frames", cfg, steps, _notify,
-                                           only_eps=[episode])
+                                           only_eps=[episode], keep_other_manifest=True)
+                # 单集重跑只覆盖 ⑦⑧⑨⑪，⑩漂移检测与⑫成片（字幕/TTS/调色）仍是旧版。
+                # 不自动补：⑫ 没有按集粒度、重跑会把全集 TTS 重做一遍，代价大且可能不是本意。
+                steps.append({"name": "⑩⑫(本次未重跑)", "status": "skip",
+                              "stderr": ("单集重跑只重出该集片段与合集：⑩ 漂移检测结果、"
+                                         "⑫ 成片（字幕/TTS/调色）保持旧版；需要时请单跑 ⑩ / ⑫。")})
+                _notify()
                 # 报告补渲染：把该集新关键帧/视频反映进各报告
                 frames_root = output_path / "frames"
                 if frames_root.exists() and any(frames_root.glob("*/*.png")):
