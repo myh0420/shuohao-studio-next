@@ -1093,6 +1093,7 @@ function jobConfigBlock(cfg) {
     ['跳过视频生成', cfg.skip_video_generation ? '是' : '否'],
     ['跳过漂移检测', cfg.skip_drift_qc ? '是' : '否'],
     ['⑩ 首帧模式', cfg.video_first_frame === true ? '场景图' : (cfg.video_first_frame || '关')],
+    ['⑨ 参考图模式', cfg.video_ref_mode === 'reference' ? '多图参考（人物+场景，直连 agnes 生效）' : (cfg.video_ref_mode || '关')],
     ['⑩ 自动重出轮数', cfg.qc_regen_rounds ?? 1],
     ['⑩ 未通过策略', cfg.qc_fail_action === 'block' ? '阻断 ⑨/⑪' : '仅报告'],
     ['⑨ 单段视频加电影质感', cfg.video_grade ? '是' : '否'],

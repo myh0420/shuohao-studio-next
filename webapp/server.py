@@ -363,6 +363,7 @@ _PIPELINE_CFG_KEYS = [
     "default_resolution", "default_duration_seconds", "skip_scene_props",
     "skip_video_generation", "skip_drift_qc", "force_restage", "video_grade",
     "episode_grade", "video_first_frame", "video_tail_frame", "video_submit_mode",
+    "video_ref_mode",
     "video_max_inflight", "character_full_turn_views",
     "ten_view_refs", "ten_view_mode", "ten_view_direct_priority", "https_proxy",
     # ⑧关键帧的角色参考图来源：classic（默认，face-front/front-full）| tenview（十视图派生的单人参考图）
@@ -1464,6 +1465,10 @@ DEFAULT_CONFIG = {
     # 同场景下一段优先以它作 --ref-image 首帧（比场景图/关键帧更连贯）。
     # 默认 False=完全旧行为；换场景/跨集不链，尾帧缺失自动回落现有首帧逻辑。
     "video_tail_frame": False,
+    # 多图参考模式：reference=文字提示词 + 出场角色定妆图 + 本段场景图（不锁首帧，
+    # 画面按提示词重画）；默认关=沿用首帧/场景图逻辑。仅 agnes 直连 profile 生效，
+    # 8799 网关不转发 images、上游也拒绝 reference_images（见 provider_gen 注释）。
+    "video_ref_mode": "off",
     # 角色卡「转身展示」那一排图（侧面 / 背面）：分镜与视频都不消费它们，
     # 十视图身份圣经卡只依赖 front-full + face-front。默认跳过省 2 次出图；
     # 需要时在 config.json 设 character_full_turn_views: true。
