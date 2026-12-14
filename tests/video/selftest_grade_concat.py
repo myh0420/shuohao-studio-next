@@ -216,6 +216,50 @@ else:
                   "steps=%s" % [(s.get("status"), s.get("stderr", "")[-120:]) for s in steps])
 
 
+# ── [5] 真实 ffmpeg：⑨ 分段的音轨必须保留到合集 ─────────────────
+# 回归背景：旧版 concat 写死 a=0 且只 map [v]，合集整条静音，
+# 模型在 ⑨ 里说的台词（提示词含「台词：「…」」）凭空消失。
+print("\n== 真实 ffmpeg 音轨 ==")
+fp = g._find_ffprobe()
+if not ff:
+    print("  - 跳过：未找到 ffmpeg")
+elif not fp:
+    print("  - 跳过：未找到 ffprobe，无法检测音轨")
+else:
+    with tempfile.TemporaryDirectory() as td:
+        a1, a2 = Path(td) / "a1.mp4", Path(td) / "a2.mp4"
+        made = True
+        for p, freq in ((a1, 440), (a2, 660)):
+            r = subprocess.run(
+                [ff, "-y", "-f", "lavfi", "-i", "testsrc2=size=64x64:rate=24",
+                 "-f", "lavfi", "-i", "sine=frequency=%d:sample_rate=44100" % freq,
+                 "-t", "0.5", "-pix_fmt", "yuv420p", "-c:a", "aac", str(p)],
+                capture_output=True, text=True, encoding="utf-8", errors="replace")
+            made = made and r.returncode == 0 and p.exists()
+        if not made:
+            print("  - 跳过：ffmpeg 无法生成带音频素材")
+        else:
+            out = Path(td) / "withaudio.mp4"
+            steps = []
+            ok = g._encode_episode_graded(ff, [a1, a2], out, steps=steps, name="⑪audio", grade=False)
+            has = g._probe_has_audio(fp, out) if ok else False
+            check(ok and has, "合集保留音轨（⑨ 台词不再丢）",
+                  "steps=%s" % [(s.get("status"), s.get("stderr", "")[-120:]) for s in steps])
+
+            silent = Path(td) / "silent.mp4"
+            subprocess.run([ff, "-y", "-i", str(a1), "-an", "-c:v", "copy", str(silent)],
+                           capture_output=True, text=True, encoding="utf-8", errors="replace")
+            out2 = Path(td) / "mixed.mp4"
+            steps2 = []
+            ok2 = g._encode_episode_graded(ff, [a1, silent], out2, steps=steps2,
+                                           name="⑪mixed", grade=False)
+            has2 = g._probe_has_audio(fp, out2) if ok2 else True
+            warn = any(s.get("status") == "warn" for s in steps2)
+            check(ok2 and not has2 and warn,
+                  "混合音轨（有段缺）回落无声并告警",
+                  "steps=%s" % [(s.get("status"), s.get("stderr", "")[-120:]) for s in steps2])
+
+
 print("\n" + "=" * 60)
 if failures:
     print("FAILED %d / %d" % (len(failures), passed + len(failures)))

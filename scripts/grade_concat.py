@@ -267,6 +267,21 @@ def _probe_video_params(ffprobe, path):
         return None
 
 
+def _probe_has_audio(ffprobe, path):
+    """该文件是否含音频流。⑪ 拼接要靠它决定能不能把音轨一起拼。"""
+    if not ffprobe:
+        return False
+    try:
+        r = subprocess.run(
+            [ffprobe, "-v", "error", "-select_streams", "a:0",
+             "-show_entries", "stream=codec_type", "-of", "csv=p=0", str(path)],
+            capture_output=True, text=True, encoding="utf-8",
+            errors="replace", timeout=20)
+        return r.returncode == 0 and "audio" in (r.stdout or "")
+    except Exception:
+        return False
+
+
 def _choose_concat_target(ffprobe, inputs, steps=None, name="concat"):
     """选合集归一化目标：出现次数最多的分辨率；并列时选像素面积更大的。
 
@@ -309,6 +324,9 @@ def _encode_episode_graded(ffmpeg, inputs, out_path, steps=None, name="concat", 
     因此先按目标规格逐路归一化，再做 concat。target=(w,h,fps) 由调用方
     按整个 board 统一传入，保证同一部剧各集分辨率一致；不传则按本组输入
     的主流规格自动选择。
+
+    音轨：所有输入都有音频时一起拼（重采样到 48k 立体声），保住 ⑨ 分段里
+    模型直出的台词/环境音；有任一段缺音轨则回落无声并记一条 warn。
     """
     if steps is None:
         steps = []
@@ -327,22 +345,41 @@ def _encode_episode_graded(ffmpeg, inputs, out_path, steps=None, name="concat", 
         ins += ["-i", str(p)]
     n = len(inputs)
     parts = ["[%d:v]%s[v%d]" % (i, norm, i) for i in range(n)]
-    base = ";".join(parts) + ";" + "".join("[v%d]" % i for i in range(n)) + \
-        "concat=n=%d:v=1:a=0[v]" % n
+    vlabels = "".join("[v%d]" % i for i in range(n))
+    # 音轨：⑨ 分段是模型直出的成品，agnes 自带 AAC（含台词与人声），旧的 a=0
+    # 会让合集整条静音、对白凭空消失。这里在「所有段都有音轨」时把音频一起拼：
+    # 各段先重采样/统一声道再 concat（采样率或声道数不一致时 concat 会直接失败）。
+    # 有任一段缺音轨时不做半截拼接（会导致后续段时间轴错位），改为无声并明确告警。
+    ffprobe = _find_ffprobe()
+    audio_flags = [_probe_has_audio(ffprobe, p) for p in inputs]
+    audio_ok = bool(n) and all(audio_flags)
+    if audio_ok:
+        aparts = ["[%d:a]aresample=48000,aformat=sample_fmts=fltp:channel_layouts=stereo,"
+                  "asetpts=N/SR/TB[a%d]" % (i, i) for i in range(n)]
+        order = "".join("[v%d][a%d]" % (i, i) for i in range(n))
+        base = ";".join(parts + aparts) + ";" + order + "concat=n=%d:v=1:a=1[v][ac]" % n
+    else:
+        base = ";".join(parts) + ";" + vlabels + "concat=n=%d:v=1:a=0[v]" % n
+        if any(audio_flags):
+            steps.append({"name": name, "status": "warn",
+                          "stderr": ("%d/%d 段有音轨，其余缺失 → 合集按无声拼接，"
+                                     "避免音画时间轴错位" % (sum(audio_flags), n))})
     if grade:
         ladder = [
             (base + f";[v]{_GRADE_FULL}[vout]", "[vout]"),
             (base + f";[v]{_GRADE_NOISELESS}[vout]", "[vout]"),
-            (base, "[v]"),
+            (base, "[v]" if not audio_ok else "[v]"),
         ]
     else:
         ladder = [(base, "[v]")]
     tmp = _temp_output(out_path)
     try:
         for fc, mp in ladder:
-            args = (["-y"] + ins + ["-filter_complex", fc, "-map", mp,
-                     "-c:v", "libx264", "-pix_fmt", "yuv420p",
-                     "-movflags", "+faststart", str(tmp)])
+            args = (["-y"] + ins + ["-filter_complex", fc, "-map", mp])
+            if audio_ok:
+                args += ["-map", "[ac]", "-c:a", "aac", "-b:a", "192k", "-ar", "48000"]
+            args += ["-c:v", "libx264", "-pix_fmt", "yuv420p",
+                     "-movflags", "+faststart", str(tmp)]
             if _ffmpeg_run(ffmpeg, args, steps, name):
                 if not tmp.exists() or tmp.stat().st_size <= 0:
                     steps.append({"name": name, "status": "error",

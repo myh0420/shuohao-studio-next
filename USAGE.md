@@ -1443,7 +1443,7 @@ assert server.init_runtime(jobs_dir=<临时目录>) is True
   - 进度卡比对 `job.config` 与当前表单，不一致时列出差异（非 `project` 节点只提示按新参数重跑本阶段，不会指向不存在的按钮）；
   - `project` 节点额外提供「🔄 按新参数重生成大纲」：从 `input.txt` 恢复原文、备份旧 `outline.json`、重新调用对话模型改写剧情（后续步骤需重跑）；失败则恢复原稿、只记 `warn` 不判死。`regen_outline` 只在 `stage_plan` 含 `project` 时生效，并用运行期 cfg 副本注入，不落 `job.config`。
 
-**⑫ 成片（finalize，两种模式共用）**：⑪ 合集只做无声 ffmpeg 拼接，⑫ 在其后补"配音 + 字幕"产出真正可发布的成片（`<run>/final/E0x_final.mp4` + 播放页 `final/episodes.html`）。TTS 引擎可插拔、可配置：
+**⑫ 成片（finalize，两种模式共用）**：⑪ 合集做 ffmpeg 拼接（**保留⑨分段的音轨**：⑨ 提示词里带 `台词：「…」`，agnes 直出的 mp4 自带 AAC 人声与环境音，旧版 `concat a=0` 会把对白整条丢掉；任一段缺音轨时回落无声并告警），⑫ 在其后补"配音 + 字幕"产出真正可发布的成片（`<run>/final/E0x_final.mp4` + 播放页 `final/episodes.html`）。注意 ⑫ 现在是**用 TTS 音轨替换**合集自带音轨（只取 `[0:v]` + TTS `[1:a]`），所以成片的人声来自 TTS、而不是模型原声；要改成沿用模型原声需另外调整字幕时间轴对齐。TTS 引擎可插拔、可配置：
 
 - `edge-tts`（免费免密钥）、`gateway`（本机 8796 TTS 网关）、`kokoro`（本机 8880，按角色选音色）、`none`（仅烧录字幕、不出声）。Agnes 云端 TTS 不存在（实测 `https://apihub.agnes-ai.com/v1/audio/speech` GET → 404 `Invalid URL`），旧 `--tts agnes` 现会明确告警并整集跳过配音，不再对每行对白发注定失败的请求。
 - **角色音色（2026-12-09）**：⑫ 读 `characters/cast.json`，按 `speaker` 给每个角色分配音色（C01 陆沉 `zh-CN-YunxiNeural`、C02 苏晓 `zh-CN-XiaoxiaoNeural` …；未知角色按性别轮流取池），不再让整集所有台词由同一个音色念完。⑫ 默认优先 `edge-tts`（清晰度明显好于 Kokoro 中文小模型）；未安装 edge-tts 时，配置页选 `tts-gateway` 且本机 `127.0.0.1:8880` Kokoro 在跑，会自动切到 `kokoro`。启动时会用 `edge_tts.list_voices()` 核对线上 zh-CN 音色，角色表里已下线/不可用的音色（如 `zh-CN-XiaochenNeural`）会按性别回落默认音色；同音色复用的角色再叠加轻微 `pitch` 偏移（如老吴 -18Hz、周成 +18Hz），避免两个角色听起来完全一样；按角色基础语速和句尾语气做单句 rate/pitch 微调（问句略快上扬、省略号放慢下压），减少匀速播音腔；单行偶发 1007/限流会退避重试，并在整集合成后再补配一次失败行。因为 8796 网关首选 `bosonai` 且 `omit_voice=true`，会忽略传入的 voice。要强制走网关，可显式在任务 `config.json` 写 `tts_engine: "gateway"` 并停掉 8880（或在网关侧改引擎链）。
