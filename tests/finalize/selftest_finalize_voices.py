@@ -111,6 +111,45 @@ def main():
     key = "01".lstrip("Ee")
     check("E01 → board key 1", str(int(key)) == "1", key)
 
+    # ── 音色扩充 + cast.json 显式音色（离线，不依赖线上清单）──
+    import json as _json
+    import tempfile as _tf
+    valid_edge = set(finalize._EDGE_VOICES.values()) | set(finalize._EDGE_FEMALE) | set(finalize._EDGE_MALE)
+    check("Edge 音色池覆盖线上 8 个 zh-CN", len(valid_edge) == 8,
+          str(sorted(valid_edge)))
+    check("方言音色已进入角色表",
+          "zh-CN-liaoning-XiaobeiNeural" in finalize._EDGE_VOICES.values()
+          and "zh-CN-shaanxi-XiaoniNeural" in finalize._EDGE_VOICES.values())
+    check("主要角色音色尽量不撞",
+          len({finalize._EDGE_VOICES["C0%d" % i] for i in range(1, 8)}) >= 6,
+          str([finalize._EDGE_VOICES["C0%d" % i] for i in range(1, 8)]))
+
+    # cast.json 显式音色优先于固定表；edge/kokoro 分开指定不串音色
+    with _tf.TemporaryDirectory() as td:
+        cp = Path(td) / "cast.json"
+        cp.write_text(_json.dumps({"characters": [
+            {"id": "C01", "name": "甲", "persona": {"gender": "male"},
+             "voice": {"edge": "zh-CN-YunyangNeural", "kokoro": "zm_013"}},
+            {"id": "C02", "name": "乙", "persona": {"gender": "female"},
+             "ttsVoice": "zh-CN-XiaoyiNeural"},
+            {"id": "C10", "name": "丙", "persona": {"gender": "female"}},
+        ]}, ensure_ascii=False), encoding="utf-8")
+        old_set = finalize._edge_voice_set
+        try:
+            finalize._edge_voice_set = lambda: set(valid_edge)
+            em = finalize.load_cast_voices(str(cp), "edge-tts")
+            km = finalize.load_cast_voices(str(cp), "kokoro")
+            check("cast.json voice.edge 覆盖固定表",
+                  em["C01"]["voice"] == "zh-CN-YunyangNeural", em["C01"]["voice"])
+            check("cast.json 顶层 ttsVoice 生效",
+                  em["C02"]["voice"] == "zh-CN-XiaoyiNeural", em["C02"]["voice"])
+            check("cast.json voice.kokoro 与 edge 不串",
+                  km["C01"]["voice"] == "zm_013", km["C01"]["voice"])
+            check("未显式指定的角色仍走内置表",
+                  em["C10"]["voice"] == finalize._EDGE_VOICES.get("C10", em["C10"]["voice"]))
+        finally:
+            finalize._edge_voice_set = old_set
+
     print("FAILED %d 项" % _fail if _fail else "ALL PASS")
     return 1 if _fail else 0
 

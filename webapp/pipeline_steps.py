@@ -2056,6 +2056,34 @@ def _edge_ready():
     return importlib.util.find_spec("edge_tts") is not None
 
 
+def _resolve_tts_engine(cfg, tts_settings, edge_ready=None, kokoro_ready=None):
+    """⑫ 决定 TTS 引擎与 base，返回 (engine, tts_base)。纯函数便于自测。
+
+    规则：
+      - 用户显式选的引擎（任务级 cfg.tts_engine > 配置页 tts_profile.engine）一律尊重；
+        kokoro 设 base=8880，edge/gateway 按各自默认。
+      - 只有完全没显式指定时，才按可用性与音质自动优选：edge 装了用 edge，
+        否则本机 Kokoro 可用则用 kokoro（8880）。
+      - tts-gateway 别名归一为 gateway（8796）。
+    """
+    explicit = str((cfg or {}).get("tts_engine") or "") or str((tts_settings or {}).get("engine") or "")
+    engine = explicit or "edge-tts"
+    if engine == "tts-gateway":
+        engine = "gateway"
+    base = ""
+    if engine in ("kokoro", "kokoro-local"):
+        base = "http://127.0.0.1:8880"
+    elif not explicit:
+        _edge_chk = edge_ready if edge_ready is not None else _edge_ready
+        _kok_chk = kokoro_ready if kokoro_ready is not None else _kokoro_ready
+        if _edge_chk():
+            engine = "edge-tts"
+        elif _kok_chk():
+            engine = "kokoro"
+            base = "http://127.0.0.1:8880"
+    return engine, base
+
+
 def _S16_finalize(ctx):
     _notify = ctx.notify
     _stage_on = ctx.stage_on
@@ -2074,17 +2102,9 @@ def _S16_finalize(ctx):
         # TTS 引擎以配置页「模型选择 → TTS 模型」(defaults.tts_profile) 为准；
         # 旧 cfg.tts_engine / tts_voice / tts_key 仍作单任务级显式覆盖，优先级更高。
         _tts = _tts_profile_settings()
-        _engine = str(cfg.get("tts_engine") or "") or (_tts.get("engine") or "edge-tts")
-        if _engine in ("tts-gateway",):
-            _engine = "gateway"
-        _tts_base = ""
-        # ① edge-tts 最清晰，装了就用；② 没装 edge 时，8796 网关首选 bosonai
-        # 且 omit_voice=true，所有台词会同一个音色念完 → 本机 Kokoro 在跑就切 Kokoro。
-        if _engine in ("gateway", "tts-gateway", "edge-tts") and _edge_ready():
-            _engine = "edge-tts"
-        elif _engine == "gateway" and _kokoro_ready():
-            _engine = "kokoro"
-            _tts_base = "http://127.0.0.1:8880"
+        # 用户显式选的引擎一律尊重（kokoro→8880），没显式指定才按可用性自动优选。
+        # 判定抽成纯函数 _resolve_tts_engine，自测可直接覆盖，避免内联逻辑回归。
+        _engine, _tts_base = _resolve_tts_engine(cfg, _tts)
         _cast_file = output_path / "characters" / "cast.json"
         _fin_args = [sys.executable, str(SCRIPTS_DIR / "finalize.py"),
                      "--board", str(board_file), "--script", str(script_file),

@@ -347,7 +347,28 @@
         "model_id": "zh-CN-XiaoxiaoNeural",
         "voice": "zh-CN-XiaoxiaoNeural",
         "endpoint": "",
-        "note": "⑫ finalize 默认引擎：本地 Python 包合成，免费、免凭据；model_id 在本地分支不生效，真正决定声音的是 voice（可改成任意 edge-tts 音色）"
+        "note": "⑫ finalize 默认引擎：本地 Python 包合成，免费、免凭据；线上仅 8 个 zh-CN 音色（含 2 方言 + 1 童声），9+ 角色靠 cast.json 的 voice.edge 显式指定或音高偏移区分；model_id 在本地分支不生效，真正决定声音的是 voice"
+      }
+    },
+    "tts-kokoro": {
+      "label": "Kokoro 本地（多音色·免 Key）",
+      "manifest": {
+        "apiVersion": "shuohao/v1",
+        "auth": "none",
+        "delivery": "sync"
+      },
+      "tag": "本地·免Key",
+      "api_base": "http://127.0.0.1:8880",
+      "provider": "tts",
+      "llm": null,
+      "image": null,
+      "video": null,
+      "tts": {
+        "engine": "kokoro",
+        "model_id": "kokoro-82m-v1.1-zh",
+        "voice": "zf_001",
+        "endpoint": "/v1/audio/speech",
+        "note": "本机 8880 的 Kokoro 中文服务，103 个 zf_/zm_ 音色，适合每个角色各配一个（在 cast.json 里写 voice.kokoro）。需先启动本地 8880 服务；中文清晰度略低于 edge-tts 但音色远多于它。免凭据。"
       }
     },
     "tts-gateway": {
@@ -410,6 +431,7 @@
     "media-gateway-image": "local",
     "media-gateway-video": "local",
     "tts-edge": "local",
+    "tts-kokoro": "local",
     "tts-gateway": "local",
     "free-vision-gateway": "local"
   },

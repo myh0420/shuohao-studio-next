@@ -164,32 +164,38 @@ _KOKORO_MALE = ["zm_009", "zm_010", "zm_013", "zm_020", "zm_030", "zm_034"]
 _KOKORO_DEFAULT = "zf_001"
 
 # Edge-TTS 中文音色：清晰度明显高于 Kokoro 中文小模型，作为默认引擎。
-# 男声只有 Yunxi/Yunjian/Yunyang 三个成年音色，配角循环复用；女声按角色分。
+# 线上实际只有 8 个 zh-CN 音色（2 方言 + 1 童声 + 5 常规），不够 9+ 角色各一个；
+# 固定表尽量让主要角色音色不重复，配角再靠音高/语速偏移区分。
+# 2026-12-14 实测 list_voices：XiaochenNeural 已下线，勿加回（会 1007）。
 _EDGE_VOICES = {
     "C01": "zh-CN-YunxiNeural",
     "C02": "zh-CN-XiaoxiaoNeural",
     "C03": "zh-CN-YunjianNeural",
     "C04": "zh-CN-YunyangNeural",
     "C05": "zh-CN-XiaoyiNeural",
-    "C06": "zh-CN-YunxiNeural",
-    "C07": "zh-CN-YunjianNeural",
+    "C06": "zh-CN-liaoning-XiaobeiNeural",  # 东北女声，配硬朗/爽快配角
+    "C07": "zh-CN-YunxiaNeural",            # 童声，配少年/年轻配角
     "C08": "zh-CN-XiaoxiaoNeural",
-    "C09": "zh-CN-YunyangNeural",
+    "C09": "zh-CN-shaanxi-XiaoniNeural",    # 陕西方言，配年长/接地气配角
 }
-_EDGE_FEMALE = ["zh-CN-XiaoxiaoNeural", "zh-CN-XiaoyiNeural"]
+# 扩充池：常规 5 + 方言 2 + 童声 1 = 线上全部 8 个 zh-CN 音色。
+# 方言/童声放到池尾，未知角色优先拿常规音色，避免主角一开口就是方言。
+_EDGE_FEMALE = ["zh-CN-XiaoxiaoNeural", "zh-CN-XiaoyiNeural",
+                "zh-CN-liaoning-XiaobeiNeural", "zh-CN-shaanxi-XiaoniNeural",
+                "zh-CN-YunxiaNeural"]
 _EDGE_MALE = ["zh-CN-YunxiNeural", "zh-CN-YunjianNeural", "zh-CN-YunyangNeural"]
 _EDGE_DEFAULT = "zh-CN-XiaoxiaoNeural"
-# Edge 只有 8 个 zh-CN 音色，9 个角色必然复用；用轻微音高偏移把同音色的配角区分开。
+# 同音色配角用轻微音高偏移区分（方言/童声本身辨识度高，偏移 0）。
 _EDGE_PITCH = {
     "C01": "+0Hz",
     "C02": "+0Hz",
     "C03": "-8Hz",
     "C04": "+0Hz",
     "C05": "+8Hz",
-    "C06": "+18Hz",
-    "C07": "-18Hz",
-    "C08": "+22Hz",
-    "C09": "+10Hz",
+    "C06": "+0Hz",
+    "C07": "+0Hz",
+    "C08": "+22Hz",   # 与 C02 同音色，靠音高拉开
+    "C09": "+0Hz",
 }
 _EDGE_VOICE_CACHE = {}
 # 每个角色的基础语速：主角别太播音腔，老人放慢，年轻配角略快。
@@ -352,12 +358,36 @@ def _edge_voice_set():
     return names
 
 
+def _explicit_voice(c, use_edge):
+    """读 cast.json 里用户显式指定的 TTS 音色（优先级高于内置固定表）。
+
+    支持三种写法（都可选，命中任一即用）：
+      - 角色顶层 ttsVoice / tts_voice：字符串，直接作为当前引擎音色 id；
+      - voice.ttsVoice / voice.tts_voice：同上；
+      - voice.edge / voice.kokoro：按引擎分开指定，避免给 Edge 传 zm_009 这类错音色。
+
+    这样用户想给某角色固定一个独特音色，不必改代码里的固定表，改 cast.json 即可。
+    """
+    keys = ("edge",) if use_edge else ("kokoro",)
+    voice_obj = c.get("voice") if isinstance(c.get("voice"), dict) else {}
+    for k in keys:
+        v = voice_obj.get(k)
+        if isinstance(v, str) and v.strip():
+            return v.strip()
+    for src in (c, voice_obj):
+        for k in ("ttsVoice", "tts_voice"):
+            v = src.get(k)
+            if isinstance(v, str) and v.strip():
+                return v.strip()
+    return ""
+
+
 def load_cast_voices(cast_path, engine="kokoro"):
     """从 cast.json 建立「角色 id → 音色/姓名」映射。
 
     没有 cast.json（老 run / 手写任务）时返回空映射，调用方回落到 --voice。
-    角色音色优先用内置表；未知角色按性别轮流取池，保证同剧不同角色不撞音色。
-    engine 决定用 Edge 还是 Kokoro 音色表，不能把 zm_009 传给 Edge。
+    音色优先级：cast.json 显式指定（ttsVoice / voice.edge|kokoro） > 内置固定表
+    > 按性别轮流取池。engine 决定用 Edge 还是 Kokoro 音色表，不能把 zm_009 传给 Edge。
     """
     mapping = {}
     if not cast_path or not os.path.isfile(cast_path):
@@ -383,7 +413,10 @@ def load_cast_voices(cast_path, engine="kokoro"):
             continue
         persona = c.get("persona") if isinstance(c.get("persona"), dict) else {}
         gender = str(persona.get("gender") or "").lower()
-        if cid in fixed:
+        explicit = _explicit_voice(c, use_edge)
+        if explicit:
+            voice = explicit
+        elif cid in fixed:
             voice = fixed[cid]
         elif gender in ("female", "f", "女"):
             voice = female_pool[fi % len(female_pool)]

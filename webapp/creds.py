@@ -212,8 +212,8 @@ def list_profiles():
                 key_source = "credentials"
             else:
                 key_source = "env"
-        elif has_tts and tts_engine in ("edge-tts", "gateway"):
-            # 本地 TTS（edge-tts / 8796 网关）本来免 Key，能力表别误报「✗ 无Key」
+        elif has_tts and tts_engine in ("edge-tts", "gateway", "kokoro", "kokoro-local"):
+            # 本地 TTS（edge-tts / 8796 网关 / 本机 Kokoro）本来免 Key，能力表别误报「✗ 无Key」
             key_source = "local"
         else:
             key_source = "none"
