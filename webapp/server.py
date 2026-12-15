@@ -370,6 +370,7 @@ _PIPELINE_CFG_KEYS = [
     "keyframe_ref_source",
     # 漂移检测（⑩）预算：按规模动态算的基础上允许手动覆盖
     "drift_qc_timeout", "drift_qc_concurrency", "drift_qc_per_check_timeout",
+    "drift_qc_idle_timeout",
     "drift_qc_api_base", "drift_qc_model",
     # ⑫ 成片 TTS：配置中心 defaults.tts_profile 为准；任务级显式覆盖要在续跑时保住。
     # 注意 tts_key 是密钥，绝不在此持久化（沿用上方「密钥由 load_config 重新提供」的约定）。
@@ -1501,11 +1502,13 @@ DEFAULT_CONFIG = {
     # drift_qc_concurrency       并发比对数（默认 3，配置页「并发设置」可设）
     # drift_qc_per_check_timeout 单组比对超时秒数（默认 60）
     # drift_qc_timeout           整步超时秒数（默认 = 组数 ÷ 并发 × 单组超时 + 300）
+    # drift_qc_idle_timeout      连续多少秒没有新结果才判超时（默认 900，有进度就续期）
     # drift_qc_api_base/model    覆盖 QC 用的 vision 端点与模型
     # drift_qc_api_base/model 默认走 config/models.json 的 vision_profile（缺省回退 llm_profile），
     # 当前默认 free-llm-gateway / agnes-2.5-flash；⑩ 会按 failover.vision_order 注入整条视觉链
     "drift_qc_concurrency": 3,
     "drift_qc_per_check_timeout": 60,
+    "drift_qc_idle_timeout": 900,
     # ⑩ QC 闭环（前移到 ⑧ 之后才成立）：
     # qc_regen_rounds     未通过帧按定妆图重出并只复检这些帧的轮数（0=只出报告，上限 3）
     # qc_fail_action      report=只报告（默认）/ block=复检仍不过就阻断 ⑨视频与 ⑪合集

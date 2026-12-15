@@ -1741,9 +1741,12 @@ docker compose exec studio python scripts/runtime_deps.py check   # 进容器先
 | 键                                      | 默认                                                                                           | 作用                                                 |
 | -------------------------------------- | -------------------------------------------------------------------------------------------- | -------------------------------------------------- |
 | `drift_qc_concurrency`                 | 3                                                                                            | 并发比对数（越大越快，也越吃并发配额）                                |
-| `drift_qc_per_check_timeout`           | 60                                                                                           | 单组「帧×角色」比对的超时秒数                                    |
-| `drift_qc_timeout`                     | 按规模动态算                                                                                       | 整步超时；不填则按 `组数 ÷ 并发 × 单组超时 + 300` 计算                |
+| `drift_qc_per_check_timeout`           | 60                                                                                           | 单组比对的预算估值（只用于算初始预算；真正的单请求上限是 `CQ_HTTP_TIMEOUT`，默认 120s） |
+| `drift_qc_timeout`                     | 按规模动态算                                                                                       | 初始预算；不填则按 `组数 ÷ 并发 × 单组超时 + 300` 计算                 |
+| `drift_qc_idle_timeout`                | 900                                                                                              | 连续多少秒没有新结果才判超时；有进度就自动续期，慢速 VLM 不会被固定预算误杀          |
 | `drift_qc_api_base` / `drift_qc_model` | 跟随 `vision_profile`（当前默认 `free-llm-gateway` / `agnes-2.5-flash`，配置中心可单独改；缺省回退 `llm_profile`） | 覆盖 QC 用的 vision 端点与模型（单任务级，优先级高于 `vision_profile`） |
+
+⑩ 每完成一组比对就原子写入 `qc-results.json`，整步跑完才写 `qc-results.json.complete`。被超时/取消打断后再跑本步会自动带 `--resume`，跳过已落盘的组接着检；后续四层验收 / QC 结论 / QC 报告在未拿到完整结果时会标为「跳过」并给出告警，不会把「没检」报成「通过」。
 
 **LLM 调用（大纲 / 剧本 / 切镜 / 补拍裁剪都走这套）**
 

@@ -58,6 +58,7 @@ _CFG_NUM_RANGES = {
     "llm_total_budget": (1, 86400),
     "llm_long_timeout": (1, 7200),
     "drift_qc_per_check_timeout": (1, 3600),
+    "drift_qc_idle_timeout": (60, 86400),
     "default_episodes": (1, 200),
     "default_episode_seconds": (1, 3600),
     "default_duration": (1, 600),

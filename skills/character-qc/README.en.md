@@ -55,7 +55,7 @@ check <frame> --char <character> --char-refs <cast dir> \
       [--backend auto|api|local] [--dry-run]             single frame, single character
 scan  <frames dir> --char-refs <cast dir> \
       [--manifest map.json] [--manifest-only] [--concurrency N] \
-      [--backend ...] [--dry-run] [--out result.json]      batch
+      [--backend ...] [--dry-run] [--out result.json] [--resume] batch
 pair-scan <pairs.json> --frames <frames dir> \
       [--backend ...] [--concurrency N] [--dry-run] \
       [--out result.json]                                  adjacent-frame L3 check
@@ -73,6 +73,7 @@ report <result.json> [--out report.html]                 colour report
 - `--manifest-only`: when a manifest is given, check only frames listed in it
   (scene images and `*_thumb.webp` thumbnails are skipped automatically — no wasted API calls).
 - `--concurrency N`: parallel comparisons (default 1 = serial, legacy behaviour).
+- `--resume`: reuse rows already present in `--out` and skip finished pairs. Results are flushed atomically after each pair; `<result>.complete` is written only at the end, so an interrupted run can be resumed without re-billing finished checks.
   A single vision call takes 5–20s; for a 60-frame batch `--concurrency 3` is recommended.
 - `--dry-run`: prints the baseUrl / model / image paths / message count that would be sent to the VLM,
   **without network access** — use it to validate the pipeline before you have a key.

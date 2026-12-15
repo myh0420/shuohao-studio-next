@@ -23,6 +23,7 @@
   "tenview_concurrency": 3,
   "drift_qc_concurrency": 3,
   "drift_qc_per_check_timeout": 60,
+  "drift_qc_idle_timeout": 900,
   "qc_regen_rounds": 1,
   "qc_fail_action": "report",
   "qc_block_max_fails": 0,

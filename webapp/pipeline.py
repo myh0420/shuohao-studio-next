@@ -450,13 +450,16 @@ def build_context(novel_text, output_dir, cfg, outline_data=None,
         except Exception:
             return False
 
-    def run(name, args, out_file=None, strict=True, timeout=300, cwd=None, progress_label=None):
+    def run(name, args, out_file=None, strict=True, timeout=300, cwd=None, progress_label=None,
+            progress_idle_timeout=None):
         """执行一步：args 为列表（不走 shell）。
         out_file 非空时把 stdout 捕获写入该文件（替代 shell 的 `>` 重定向）。
         cwd 缺省为项目根；报告渲染等需要以产出目录为 cwd（图相对路径才对）时传入覆盖。
         strict=False 时非 0 退出记为 warn 且不计入 errors（用于 checkup / chunk 等）。
         progress_label 非空时（当前仅 ⑩ 漂移检测）让子进程 stdout 逐行读、解析其
         "[done/total]" 进度行，回填 job["progress"] 供前端显示进度条；不传则零扰动。
+        progress_idle_timeout 仅配 progress_label 使用：每次进度前进就重置截止时间，
+        慢但持续出结果的步骤不会被固定预算误杀；无进展超过该秒数才判超时。
 
         停止机制：①每步开始前检查 _cancel，已被取消则跳过该步；②用 Popen 替代 run，
         把子进程句柄挂到 job["_proc"]，看门狗判卡死时可 terminate 正在卡住的进程，
@@ -482,7 +485,8 @@ def build_context(novel_text, output_dir, cfg, outline_data=None,
             # 用户点停止后只能干等本步超时/自然结束。
             r = run_checked(job_id, args, timeout=timeout,
                             cwd=cwd or str(PROJECT_ROOT), env=env,
-                            progress_label=progress_label)
+                            progress_label=progress_label,
+                            progress_idle_timeout=progress_idle_timeout)
             stdout, stderr = r.stdout, r.stderr
             ok = r.returncode == 0
             steps[-1]["status"] = "ok" if ok else ("warn" if not strict else "fail")
@@ -498,15 +502,17 @@ def build_context(novel_text, output_dir, cfg, outline_data=None,
                 Path(out_file).parent.mkdir(parents=True, exist_ok=True)
                 Path(out_file).write_text(stdout, encoding="utf-8")
             return stdout
-        except subprocess.TimeoutExpired:
-            # run_checked 已杀掉进程树，这里只补状态
+        except subprocess.TimeoutExpired as e:
+            # run_checked 已杀掉进程树，这里只补状态。按进度续期后实际等待时间可能
+            # 长于初始预算，报错用异常里记下的真实时长，别再打印旧的 timeout。
+            _used = max(1, int(getattr(e, "timeout", 0) or timeout))
             steps[-1]["status"] = "timeout"
             steps[-1]["finished_at"] = time.strftime("%Y-%m-%d %H:%M:%S")
-            steps[-1]["stderr"] = f"超过 {timeout}s 未结束，已中止"
+            steps[-1]["stderr"] = f"超过 {_used}s 未结束，已中止"
             if progress_callback:
                 progress_callback(copy.deepcopy(steps))
             if strict:
-                errors.append(f"{name}: 超时（{timeout}s）")
+                errors.append(f"{name}: 超时（{_used}s）")
             return None
         except _PipelineCancelled:
             steps[-1]["status"] = "cancelled"

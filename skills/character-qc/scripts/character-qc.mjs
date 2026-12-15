@@ -5,7 +5,7 @@
 //   dims                                             列出漂移维度
 //   check <帧图> --char <角色名> --char-refs <cast目录> [--backend auto|api|local] [--dry-run]
 //   scan  <帧图目录> --char-refs <cast目录> [--manifest 映射.json] [--manifest-only] [--concurrency N]
-//         [--backend ...] [--dry-run] [--out 结果.json]
+//         [--backend ...] [--dry-run] [--out 结果.json] [--resume]
 //   pair-scan <pairs.json> --frames <帧图目录> [--backend ...] [--concurrency N] [--dry-run] [--out 结果.json]
 //         L3 连续性：把 qc_layers.py 生成的「同段相邻帧计划」逐对喂给 VLM（一次两张图并排）
 //   report <结果.json> [--out 报告.html]
@@ -13,7 +13,7 @@
 // 比对基准 = character-refs 出的「十视图身份圣经卡」；比对对象 = 任意生成帧。
 // 不调模型也能跑：--dry-run 只构造发给 VLM 的请求并打印，不联网。
 
-import { readdirSync, existsSync, readFileSync, writeFileSync, statSync } from 'node:fs';
+import { readdirSync, existsSync, readFileSync, writeFileSync, statSync, renameSync, unlinkSync } from 'node:fs';
 import { join, resolve, basename, extname, dirname, relative } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { DRIFT_DIMS, DIM_BY_ID, loadBibleCards, buildAccessoryHint, buildFaceHint } from './core.mjs';
@@ -54,6 +54,25 @@ function listFrames(dir) {
 }
 
 function bad(msg) { console.error('✗ ' + msg); process.exit(1); }
+
+// ⑩ 的看门狗可能在扫到一半时杀掉进程；结果必须逐组落盘，续跑才能跳过已完成组。
+// 多 worker 会同时完成，写入必须排队 + 临时文件原子改名，避免半截 JSON 或旧快照盖新快照。
+let _flushChain = Promise.resolve();
+function flushResults(out, results) {
+  const snapshot = JSON.stringify(results.filter(Boolean), null, 2);
+  _flushChain = _flushChain.then(() => {
+    const tmp = `${out}.tmp-${process.pid}-${Math.random().toString(36).slice(2, 8)}`;
+    writeFileSync(tmp, snapshot);
+    try { renameSync(tmp, out); }
+    catch (e) {
+      try { unlinkSync(out); renameSync(tmp, out); }
+      catch (e2) { throw e; }
+    }
+  });
+  return _flushChain;
+}
+
+const resultKey = (r) => `${r.frame}\u0000${r.charName}`;
 
 export function cmdDims() {
   console.log('漂移维度（逐维 0–5 打分，配饰权重最高）：\n');
@@ -114,6 +133,20 @@ export async function cmdScan(args) {
   const dryRun = !!opt['dry-run'];
   const backend = opt.backend || 'auto';
   const concurrency = Math.max(1, parseInt(opt.concurrency || '1', 10)); // 默认 1 = 旧行为串行
+  const out = opt.out || join(process.cwd(), 'character-qc-results.json');
+  const marker = out + '.complete';
+  const resume = !!opt.resume;
+  // .complete 只在整步跑完时写；没有它就是上次被看门狗/用户中断，可安全续跑。
+  if (existsSync(marker)) unlinkSync(marker);
+  if (!resume && existsSync(out)) unlinkSync(out);
+  const doneMap = new Map();
+  if (resume && existsSync(out)) {
+    try {
+      for (const row of JSON.parse(readFileSync(out, 'utf8')) || []) {
+        if (row && row.frame && row.charName) doneMap.set(resultKey(row), row);
+      }
+    } catch (e) { console.warn('  ⚠ 续跑结果解析失败，从头扫描：' + e.message); doneMap.clear(); }
+  }
 
   // 先把全部 (frame × char) 任务铺平，保序执行/输出
   const tasks = [];
@@ -139,32 +172,48 @@ export async function cmdScan(args) {
   // 必须在启动前固化，供逐组进度行 [done/total] 与 webapp 算百分比/ETA 使用。
   const total = tasks.length;
   let done = 0;
+  tasks.forEach((t, i) => {
+    t._idx = i;
+    // 续跑：已落盘的组直接复用（包括 error / undetermined，别把失败洗成通过）。
+    t._done = doneMap.get(resultKey({ frame: t.name, charName: t.cn }));
+  });
+  const resumed = tasks.filter((t) => t._done).length;
+  if (resumed) console.log(`  （--resume：跳过 ${resumed}/${total} 组已完成比对）`);
   const worker = async () => {
     while (tasks.length) {
       const t = tasks.shift();
       const idx = t._idx;
       done++;
       // [done/total] 是 webapp job_runtime 识别的结构化进度标记（_QC_PROGRESS_RE），
-      // 同时对人可读。total 恒定，done 单调递增到 total（含 dryRun/error 分支）。
+      // 同时对人可读。total 恒定，done 单调递增到 total（含续跑/错误分支）。
       process.stdout.write(`  [${done}/${total}] ${t.name} × ${t.cn} … `);
+      if (t._done) {
+        console.log('已完成（续跑）');
+        results[idx] = t._done;
+        await flushResults(out, results);   // 续跑组也先补齐文件，避免读到只剩新结果
+        continue;
+      }
       const r = await runQC({ mode: backend, frame: t.frame, bible: t.bible, charName: t.cn,
                               dryRun, accessories: t.accessories || [], faceHints: t.faceHints || [] });
-      if (r.dryRun) { console.log(`[dry-run ${r.backend}]`); results[idx] = { frame: t.name, charName: t.cn, dryRun: true, backend: r.backend }; continue; }
-      if (r.error) { console.log('失败：' + r.error); results[idx] = { frame: t.name, charName: t.cn, error: r.error }; continue; }
-      const v = r.parsed?.verdict;
-      console.log(`${v ? v.level : '?'}${v ? ' (max ' + v.max + ')' : ''}`);
-      results[idx] = {
-        frame: t.name, charName: t.cn, backend: r.backend,
-        level: v?.level, max: v?.max, reasons: v?.reasons || [],
-        undetermined: v?.undetermined || [],
-        scores: r.parsed?.scores, summary: r.parsed?.summary || '',
-      };
+      if (r.dryRun) { console.log(`[dry-run ${r.backend}]`); results[idx] = { frame: t.name, charName: t.cn, dryRun: true, backend: r.backend }; }
+      else if (r.error) { console.log('失败：' + r.error); results[idx] = { frame: t.name, charName: t.cn, error: r.error }; }
+      else {
+        const v = r.parsed?.verdict;
+        console.log(`${v ? v.level : '?'}${v ? ' (max ' + v.max + ')' : ''}`);
+        results[idx] = {
+          frame: t.name, charName: t.cn, backend: r.backend,
+          level: v?.level, max: v?.max, reasons: v?.reasons || [],
+          undetermined: v?.undetermined || [],
+          scores: r.parsed?.scores, summary: r.parsed?.summary || '',
+        };
+      }
+      // 每组完成即原子落盘：看门狗超时也能留下已完成的结果，下次 --resume 接着跑。
+      await flushResults(out, results);
     }
   };
-  tasks.forEach((t, i) => { t._idx = i; });
   await Promise.all(Array.from({ length: Math.min(concurrency, tasks.length) }, worker));
-  const out = opt.out || join(process.cwd(), 'character-qc-results.json');
-  writeFileSync(out, JSON.stringify(results, null, 2));
+  await flushResults(out, results);
+  writeFileSync(marker, JSON.stringify({ done: results.filter(Boolean).length, at: new Date().toISOString() }, null, 2));
   console.log(`\n✓ ${results.length} 条结果 → ${out}`);
 }
 

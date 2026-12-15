@@ -356,7 +356,8 @@ def _publish_progress(job_id, label, done, total, started_at):
         pass
 
 
-def run_checked(job_id, args, timeout=300, env=None, cwd=None, progress_label=None):
+def run_checked(job_id, args, timeout=300, env=None, cwd=None, progress_label=None,
+                progress_idle_timeout=None):
     """可被用户停止的子进程执行器，返回 subprocess.CompletedProcess。
 
     取消 → 抛 _PipelineCancelled；超时 → 抛 subprocess.TimeoutExpired（与旧
@@ -366,6 +367,10 @@ def run_checked(job_id, args, timeout=300, env=None, cwd=None, progress_label=No
     progress_label 非空时（当前仅 ⑩ 漂移检测）：stdout 改逐行读、匹配子进程打印的
     "[done/total]" 进度行，把最新进度回填到 job["progress"] 供前端显示进度条。
     不传时行为与旧版逐字一致（stream.read() 一次性读），其余几十个步骤零扰动。
+
+    progress_idle_timeout：仅配合 progress_label 使用。每出现一次「进度前进」就把
+    截止时间重置为该秒数——慢但一直在出结果的步骤（如 ⑩ 的逐组视觉比对）不会被
+    固定预算误杀；只有连续这么久没有任何新结果才判超时。不传则保持旧的固定预算。
     """
     job_id = job_id or _current_job_id()
     if _job_cancelled(job_id):
@@ -429,6 +434,10 @@ def run_checked(job_id, args, timeout=300, env=None, cwd=None, progress_label=No
     cancelled = False
     timed_out = False
     deadline = time.monotonic() + (timeout or 300)
+    # 进度续期：预算不是「整步最多 N 秒」，而是「N 秒内没新结果才杀」。
+    # 只有显式传了 progress_idle_timeout 且启用进度解析的步骤才生效。
+    _idle = max(1, int(progress_idle_timeout)) if progress_idle_timeout else 0
+    _timed_out_after = timeout
     # 长步骤心跳：每隔 BEAT_INTERVAL 刷一次 job["last_update"]，让看门狗知道
     # 「子进程活着、正在受控轮询」，不再拿固定 45min 无进度阈值误杀合法长任务
     # （如 ⑩ 漂移检测按规模算的预算可达 2 小时）。节流避免高频写；真卡死仍由
@@ -443,6 +452,7 @@ def run_checked(job_id, args, timeout=300, env=None, cwd=None, progress_label=No
                 break
             if time.monotonic() >= deadline:
                 timed_out = True
+                _timed_out_after = max(1, int(time.monotonic() - _progress_t0))
                 _kill_proc_tree(proc)
                 break
             _now = time.monotonic()
@@ -459,6 +469,8 @@ def run_checked(job_id, args, timeout=300, env=None, cwd=None, progress_label=No
                                       progress_state.get("done", 0),
                                       progress_state.get("total", 0),
                                       _progress_t0)
+                    if _idle:
+                        deadline = time.monotonic() + _idle
             time.sleep(0.3)
         try:
             proc.wait(timeout=10)
@@ -486,7 +498,7 @@ def run_checked(job_id, args, timeout=300, env=None, cwd=None, progress_label=No
     if cancelled:
         raise _PipelineCancelled("任务已取消")
     if timed_out:
-        raise subprocess.TimeoutExpired(args, timeout, output=stdout, stderr=stderr)
+        raise subprocess.TimeoutExpired(args, _timed_out_after, output=stdout, stderr=stderr)
     rc = proc.returncode
     if rc is None:      # 极端情况：wait 没拿到退出码，绝不能当成成功
         rc = -1

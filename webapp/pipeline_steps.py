@@ -1810,7 +1810,15 @@ def _S15_qc(ctx):
             drift_conc = max(1, int(cfg.get("drift_qc_concurrency", 3)))
             per_check = max(10, int(cfg.get("drift_qc_per_check_timeout", 60)))
             drift_timeout = int(cfg.get("drift_qc_timeout") or max(900, (total_checks or 40) * per_check // drift_conc + 300))
+            # 只有当「连续这么久没有新结果」才判超时：VLM 偶发慢到 300s/组时，
+            # 固定 3810s 预算会把还在前进的扫描误杀。每次 done 前进都会重置截止时间。
+            idle_timeout = max(60, int(cfg.get("drift_qc_idle_timeout", 900)))
             qc_args += ["--concurrency", str(drift_conc)]
+            # 上次被超时/用户中断时 .complete 标记不存在、结果文件是半截的：接着跑，不重烧。
+            qc_done_marker = qc_results.parent / (qc_results.name + ".complete")
+            _resume = bool(qc_results.exists() and not qc_done_marker.exists())
+            if _resume:
+                qc_args += ["--resume"]
             # 接通 vision 后端：按配置页「故障转移 → 漂移检测」的顺序把整条链注入，
             # backends.mjs 会在主模型失败时自动切下一个（旧版只写死单个 CQ_API_*）。
             # backends.mjs 只认 CQ_* 环境变量；drift_qc_api_base/model 仍可作单任务覆盖，
@@ -1832,9 +1840,27 @@ def _S15_qc(ctx):
                 chain_txt = vision_spec["name"]
             # progress_label 让 run_checked 逐行读 character-qc.mjs 的 "[done/total]" 行，
             # 实时回填 job["progress"]（百分比 + ETA）给前端进度条；不影响 stdout 落盘。
-            run("⑩漂移检测", qc_args, timeout=drift_timeout,
-                progress_label="⑩漂移检测")
-            steps[-1]["stdout"] = (steps[-1].get("stdout") or "") + f"\n（后端 {chain_txt} / 超时预算 {drift_timeout}s：{total_checks or '?'} 组比对 ÷ 并发 {drift_conc} × {per_check}s/组 + 冗余）"
+            qc_out = run("⑩漂移检测", qc_args, timeout=drift_timeout,
+                         progress_label="⑩漂移检测",
+                         progress_idle_timeout=idle_timeout)
+            steps[-1]["stdout"] = (steps[-1].get("stdout") or "") + (
+                f"\n（后端 {chain_txt} / 初始预算 {drift_timeout}s：{total_checks or '?'} 组比对 ÷ 并发 "
+                f"{drift_conc} × {per_check}s/组 + 冗余；每完成一组续期 {idle_timeout}s"
+                + ("；上次未完成，已续跑" if _resume else "") + "）")
+            if qc_out is None or not qc_results.exists():
+                # 旧版超时后继续跑四层/结论并标 ok：qc-results.json 根本不存在，
+                # 等于把「没检」报成「检过没问题」，报告步骤再跟着报缺文件。
+                _why = "漂移检测超时/失败，没有可用的 qc-results.json"
+                for _nm in ("⑩QC四层验收", "⑩QC结论", "⑩QC报告"):
+                    steps.append({"name": _nm, "status": "skip", "stderr": _why})
+                ctx.qc_state = {}
+                ctx.qc_blocked = False
+                ctx.warnings.append("⑩漂移检测未完成：" + _why +
+                                    "；已落盘的结果会保留，重跑本步自动续检")
+                _notify()
+                _render_run_reports(output_path, steps, tag="⑧报告·QC未完成补渲染",
+                                    env=env, job_id=job_id)
+                return
             # ── 闭环 A：fail 帧按定妆图重出 → 只复检这些帧 → 合并回主结果 ──
             try:
                 regen_rounds = max(0, min(3, int(cfg.get("qc_regen_rounds", 1))))

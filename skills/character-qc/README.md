@@ -50,7 +50,7 @@ check <帧图> --char <角色名> --char-refs <cast目录> \
       [--backend auto|api|local] [--dry-run]             单帧单角色
 scan  <帧图目录> --char-refs <cast目录> \
       [--manifest 映射.json] [--manifest-only] [--concurrency N] \
-      [--backend ...] [--dry-run] [--out 结果.json]      批量
+      [--backend ...] [--dry-run] [--out 结果.json] [--resume]  批量
 pair-scan <pairs.json> --frames <帧图目录> \
       [--backend ...] [--concurrency N] [--dry-run] \
       [--out 结果.json]                                   L3 相邻帧成对检查
@@ -67,6 +67,7 @@ report <结果.json> [--out 报告.html]                     出彩色报告
   - **注意**：`seedance-manifest.json` 是段级附件清单（列表）不是这个格式；webapp / `scripts/qc_loop_cli.py` 会自动聚合 `frames/E*/manifest.json` 生成 `frames/qc-manifest.json` 再喂进来。⑩ 已前移到 ⑧关键帧之后、⑨视频之前，检测的是静态关键帧而非视频文件。
 - `--manifest-only`：有 manifest 时只检 manifest 里列出的帧（场景图、`*_thumb.webp` 缩略图自动跳过，不浪费 API）。
 - `--concurrency N`：并发比对（默认 1=串行，兼容旧行为）。vision 单次 5~20s，60 帧批扫建议 `--concurrency 3`。
+- `--resume`：从已有 `--out` 结果跳过已完成组；每完成一组就原子落盘，整步跑完写 `<结果>.complete`。被看门狗中断后重跑带此参数即可续检，不会重烧已完成的组。
 - `--dry-run`：打印将要发给 VLM 的 baseUrl / model / 图片路径 / 消息数，**不联网**，用来在没配 key 时验证管线。
 
 ## 阈值与结论

@@ -70,7 +70,7 @@ check <帧图> --char <角色名> --char-refs <cast目录> \
       [--backend auto|api|local] [--dry-run]             单帧单角色
 scan  <帧图目录> --char-refs <cast目录> \
       [--manifest 映射.json] [--manifest-only] [--concurrency N] \
-      [--backend ...] [--dry-run] [--out 结果.json]      批量
+      [--backend ...] [--dry-run] [--out 结果.json] [--resume]  批量
 pair-scan <pairs.json> --frames <帧图目录> \
       [--backend ...] [--concurrency N] [--dry-run] [--out 结果.json]   L3 相邻帧成对检查
 report <结果.json> [--out 报告.html]                     出彩色报告
@@ -85,6 +85,7 @@ report <结果.json> [--out 报告.html]                     出彩色报告
   - **注意**：`seedance-manifest.json` 是 ⑨ export 的段级附件清单（列表）不是这个格式，别当角色映射用（会退化成每帧×全角色）。webapp / `scripts/qc_loop_cli.py` 会自动聚合 `frames/E*/manifest.json` 生成 `frames/qc-manifest.json`。2026-11-09 起 ⑩ 已前移到 ⑧关键帧之后、⑨视频之前，不再依赖 ⑨ 的任何产物；未通过帧会由闭环自动重出并用只含这些帧的临时 manifest 复检。2026-11-11 起聚合时优先取各帧的 `onScreenCharacters`（分镜声明的画内在场角色），只有旧 run 无此字段才回退 `characters`。
 - `--manifest-only`：有 manifest 时只检 manifest 里列出的帧（场景图、`*_thumb.webp` 缩略图自动跳过，不浪费 API）。不带则退化为全角色比对（旧行为）。
 - `--concurrency N`：并发比对（默认 1=串行）。vision 单次 5~20s，60 帧批扫建议 `--concurrency 3`。
+- `--resume`：从已有 `--out` 结果跳过已完成组；结果逐组原子落盘，整步跑完才写 `<结果>.complete`，被中断后重跑可续检。
 - `--dry-run`：打印将要发给 VLM 的 baseUrl / model / 图片路径 / 消息数，**不联网**，用来在没配 key 时验证管线。
 
 ### 阈值与结论
