@@ -99,6 +99,13 @@ sb3b = sb_with({1: [(1, "S01", ["C01", "C02", "C03"])]})
 w3b = board._merge_staging_blocking(sb3b, bd3b, CAST)
 check(not w3b and sb3b[1]["scenes"][0].get("blocking"), "本场角色齐全时不误杀")
 
+# ── [3c] 本场没登记角色（空场/群戏）→ 无从判断，不误杀 ──────
+bd3c = board_with({1: [(1, "S01", "甲站着；乙坐着。")]})
+sb3c = sb_with({1: [(1, "S01", [])]})
+w3c = board._merge_staging_blocking(sb3c, bd3c, CAST)
+check(not w3c and sb3c[1]["scenes"][0].get("blocking"),
+      "本场无角色时不拦走位句", str(w3c))
+
 # ── [4] sceneId 与 staging 不一致 → 跳过 + 告警 ───────────
 bd4 = board_with({1: [(1, "S02", "别集的走位句。")]})
 sb4 = sb_with({1: [(1, "S01", ["C01"])]})

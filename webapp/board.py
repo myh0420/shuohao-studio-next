@@ -976,6 +976,9 @@ def _blocking_strangers(blocking, scene, cast_info):
     allowed_ids = set(scene.get('characters') or [])
     allowed = {str((cast_info.get(c) or {}).get('name') or '') for c in allowed_ids}
     allowed.discard('')
+    if not allowed:
+        # 本场没有登记角色（空场 / 群戏 / cast 还没建）：无从判断谁该出场，不拦。
+        return ''
     strangers = [str((info or {}).get('name') or '')
                  for info in cast_info.values()
                  if str((info or {}).get('name') or '')
