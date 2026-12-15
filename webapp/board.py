@@ -951,28 +951,105 @@ def _recipe_assign_enabled(cfg=None):
     return str(v).strip().lower() not in ("0", "false", "off", "no", "")
 
 
-def _merge_staging_blocking(sb, board):
+def _ep_no(v):
+    """把 1 / "1" / "E01" / "e1" 统一成 int；无法解析返回 None。"""
+    if v is None:
+        return None
+    if isinstance(v, int):
+        return v
+    s = str(v).strip().lstrip("Ee")
+    s = s.split("-")[0]
+    return int(s) if s.isdigit() else None
+
+
+def _blocking_strangers(blocking, scene, cast_info):
+    """走位句里出现「本场剧本 cast 之外」的角色名时返回该名字，否则返回空串。
+
+    正常情况走位句由 staging 的 places（id→name）确定性拼出，只含本场 cast；
+    出现外人就说明 staging/seed 的映射串了集（历史 bug：拿 sceneId 当全局键，
+    每集都有 S01 → E01 套用了 E02 的走位句与角色）。这里做最后一道校验，
+    宁可回落到「按本段出场角色重建」的模板，也不让错的人名流进提示词。
+    """
+    txt = str(blocking or '')
+    if not txt or not isinstance(cast_info, dict):
+        return ''
+    allowed_ids = set(scene.get('characters') or [])
+    allowed = {str((cast_info.get(c) or {}).get('name') or '') for c in allowed_ids}
+    allowed.discard('')
+    strangers = [str((info or {}).get('name') or '')
+                 for info in cast_info.values()
+                 if str((info or {}).get('name') or '')
+                 and str(info.get('name')) not in allowed
+                 and str(info.get('name')) in txt]
+    if not strangers:
+        return ''
+    strangers.sort(key=len, reverse=True)   # 长名优先，避免短名子串误判
+    return strangers[0]
+
+
+def _merge_staging_blocking(sb, board, cast_info=None):
     """把 seed 阶段从 novel-staging 算好的开场走位句（board 里 episodes[].seedScenes[].blocking）
-    按 sceneId 并入「重解析剧本」的 sbep['scenes']，供 _assemble_episode 取用。
-    staging 没填（places 未定）或没有 --staging 时不动，后续回落 _build_blocking 模板。"""
+    并入「重解析剧本」的 sbep['scenes']，供 _assemble_episode 取用。
+
+    ⚠ 主键必须是 (集, 场景序号)，不能只用 sceneId：sceneId 只是「本集第几个布景」，
+    每集都会出现 S01，同一集里两场也可能都叫 S01。旧版 `mapping[sceneId] = blocking`
+    会让后一集的走位句覆盖前一集——实测 E01 的走位句被 E02 覆盖，E01 凭空出现
+    E02 才有的角色（执法长老被玄衡叟顶替），下游 ⑦ 切镜 / ⑨ 提示词跟着错。
+    sceneId 仅在 (集, 序号) 都取不到时作回退。
+    """
     if not isinstance(board, dict):
         return
-    mapping = {}
+    by_idx = {}
+    by_id = {}
     for ep in board.get('episodes', []) or []:
-        for sc in ep.get('seedScenes', []) or []:
-            sid = sc.get('sceneId')
+        epno = _ep_no(ep.get('ep'))
+        for _i, sc in enumerate(ep.get('seedScenes', []) or [], 1):
             blk = sc.get('blocking')
-            if sid and blk:
-                mapping[sid] = blk
-    if not mapping:
-        return
-    for sbep in sb.values():
+            if not blk:
+                continue
+            idx = sc.get('sceneIndex') if sc.get('sceneIndex') is not None else _i
+            sid = sc.get('sceneId')
+            if epno is not None:
+                # 值里带上 sceneId：合并时若与剧本该场次的 sceneId 对不上，
+                # 说明场景顺序漂移（staging 与剧本不是同一份场景表），宁可不套用。
+                by_idx[(epno, _ep_no(idx) or idx)] = (sid, blk)
+                if sid:
+                    by_id.setdefault((epno, sid), blk)
+            elif sid:
+                # 老 board 没有 ep 字段：只能按 sceneId 兜底（首见优先，避免后写覆盖）
+                by_id.setdefault((None, sid), blk)
+    if not by_idx and not by_id:
+        return []
+    warnings = []
+    for epno, sbep in sb.items():
         if not isinstance(sbep, dict):
             continue
-        for sc in sbep.get('scenes', []) or []:
+        _ep = _ep_no(epno)
+        for _i, sc in enumerate(sbep.get('scenes', []) or [], 1):
+            idx = sc.get('sceneIndex') if sc.get('sceneIndex') is not None else _i
             sid = sc.get('sceneId')
-            if sid in mapping:
-                sc['blocking'] = mapping[sid]
+            blk = ''
+            hit = by_idx.get((_ep, idx)) if _ep is not None else None
+            if hit:
+                _sid, _blk = hit
+                if not _sid or not sid or _sid == sid:
+                    blk = _blk
+                else:
+                    warnings.append("E%s 第%s场 sceneId 与 staging 不一致（剧本 %s / 站位 %s），"
+                                    "跳过该场走位句" % (_ep if _ep is not None else epno, idx, sid, _sid))
+            if not blk and sid:
+                blk = by_id.get((_ep, sid)) if _ep is not None else by_id.get((None, sid))
+            if not blk:
+                continue
+            # 最后一道校验：走位句只允许出现本场剧本 cast 里的角色，否则不采用
+            # （不采用 → 下游回落 _build_blocking(本段出场角色)，人名一定对）。
+            bad = _blocking_strangers(blk, sc, cast_info)
+            if bad:
+                warnings.append("E%s 第%s场走位句含本场未出场角色「%s」，已改为按出场角色重建"
+                                % (_ep if _ep is not None else epno, idx, bad))
+                continue
+            sc['blocking'] = blk
+    return warnings
 
 
 def _render_run_reports(output_path, steps=None, tag="⑧报告", env=None, job_id=None):
@@ -1289,7 +1366,11 @@ def _generate_storyboard_agnes(script_file, outline_file, cast_file, art_file, b
     sb = _parse_script_beats(script_file)
 
     # 把 seed 阶段算好的 staging 开场走位句并入剧本场景，供切镜时取用
-    _merge_staging_blocking(sb, board)
+    _blk_warn = _merge_staging_blocking(sb, board, cast_info)
+    if _blk_warn:
+        steps.append({"name": "⑦走位(已纠正)", "status": "warn",
+                      "stderr": "；".join(_blk_warn[:4])})
+        _notify()
 
     if not llm_spec:
         steps.append({"name": "⑦分镜(切镜)", "status": "warn",

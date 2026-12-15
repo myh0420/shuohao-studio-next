@@ -1134,9 +1134,14 @@ export function seedFromScript(script, epRange = null, aspectRatio = '16:9', seg
           })),
         };
         // staging 开场走位：有则覆盖（blocking 来自 novel-staging 的 stagingBlocking，
-        // 在 seed 命令里用 --staging 喂入；这里只是拿到已经算好的 sceneId→句 映射）
-        if (stagingBlockingMap && sc.sceneId && stagingBlockingMap.has(sc.sceneId)) {
-          seg.blocking = stagingBlockingMap.get(sc.sceneId);
+        // 在 seed 命令里用 --staging 喂入）。按 (集, 场景序号) 精确取，sceneId 只作回退——
+        // sceneId 每集都从 S01 重新编号，只用它会让整集套用别的集的走位句/角色。
+        if (stagingBlockingMap) {
+          const epKey = String(epNo).replace(/^[Ee]/, '');
+          const blk = (sc.sceneIndex != null && stagingBlockingMap.get(`S:${epKey}:${sc.sceneIndex}`))
+            || (sc.sceneId && stagingBlockingMap.get(`E:${epKey}:${sc.sceneId}`))
+            || '';
+          if (blk) seg.blocking = blk;
         }
         return seg;
       }),
@@ -1150,7 +1155,13 @@ export function seedFromScript(script, epRange = null, aspectRatio = '16:9', seg
 }
 
 /**
- * 把 novel-staging 的 staging 文档转成 sceneId → 开场走位句 的映射。
+ * 把 novel-staging 的 staging 文档转成 (集, 场景序号) → 开场走位句 的映射。
+ *
+ * ⚠ sceneId 不是全局唯一：每集都有 S01，同一集两场也可能都叫 S01。旧版只用
+ * sceneId 做键，后一集的走位句会覆盖前一集（实测 E01 被 E02 覆盖，E01 里凭空
+ * 出现 E02 的角色），下游 ⑦ 切镜与 ⑨ 提示词整条错。所以主键用 `S:集:序号`，
+ * 并用 `E:集:sceneId` 作回退（只在该集序号缺失时命中）。
+ *
  * 走位句的算法在 novel-staging 的 stagingBlocking 里（与拖拽编辑器同源），这里只拿结果，
  * 不复制逻辑，避免漂移。novel-staging 缺位或 staging 结构异常时静默返回 null，退化成无走位。
  * 动态 import（而非静态），保证 novel-staging 不存在时本模块仍能正常加载。
@@ -1164,7 +1175,14 @@ async function buildStagingBlockingMap(stagingDoc) {
     if (typeof blockingLines !== 'function') return null;
     const map = new Map();
     for (const b of blockingLines(stagingDoc)) {
-      if (b && b.scene && b.scene.sceneId && b.blocking) map.set(b.scene.sceneId, b.blocking);
+      const sc = b && b.scene;
+      if (!sc || !b.blocking) continue;
+      const ep = sc.ep == null ? null : String(sc.ep).replace(/^[Ee]/, '');
+      const idx = sc.scene == null ? null : String(sc.scene);
+      if (ep != null && idx != null) map.set(`S:${ep}:${idx}`, b.blocking);
+      if (ep != null && sc.sceneId && !map.has(`E:${ep}:${sc.sceneId}`)) {
+        map.set(`E:${ep}:${sc.sceneId}`, b.blocking);
+      }
     }
     return map.size ? map : null;
   } catch {
