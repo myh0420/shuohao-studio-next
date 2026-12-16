@@ -128,6 +128,30 @@ ok("SECRET" not in json.dumps(cfg, ensure_ascii=False),
 print("\n[7] stage_plan 不参与继承（每个阶段的阶段计划不同）")
 ok("stage_plan" not in server._PIPELINE_CFG_KEYS, "stage_plan 不在可继承白名单里")
 
+print("\n[7b] 配置中心的 QC 旋钮：旧任务快照不能压过刚改过的全局值")
+# 真实事故：配置页把并发从 6 改成 2，重启旧任务仍按 6 跑（job.config 是旧快照）。
+_orig_load_config = server.load_config
+_glob_qc = dict(glob)
+_glob_qc.update({"drift_qc_concurrency": 2, "drift_qc_per_check_timeout": 45,
+                 "drift_qc_idle_timeout": 600})
+server.load_config = lambda: dict(_glob_qc)
+server.jobs["parent01"]["config"].update({
+    "drift_qc_concurrency": 6, "drift_qc_per_check_timeout": 60,
+    "drift_qc_idle_timeout": 900,
+})
+cfg, _ = simulate({"drift_qc_concurrency": 6})
+eq(cfg["drift_qc_concurrency"], 2, "QC 并发跟随配置中心当前的 2（不是旧任务的 6）")
+eq(cfg["drift_qc_per_check_timeout"], 45, "单组预算跟随配置中心当前的 45")
+eq(cfg["drift_qc_idle_timeout"], 600, "空闲续期跟随配置中心当前的 600")
+eq(cfg["default_episode_seconds"], 90, "非旋钮参数仍继承主任务 90 秒")
+cfg, _ = simulate({"drift_qc_concurrency": 9, "_cfg_override": 1})
+eq(cfg["drift_qc_concurrency"], 2,
+   "请求体没有这些键的合并通道 → 不会出现第三个真相源，仍用全局值")
+server.load_config = _orig_load_config
+_srv_src = (Path(server.__file__)).read_text(encoding="utf-8")
+ok("_apply_global_tuning(cfg, glob_cfg)" in _srv_src,
+   "重启路径也用当前全局值覆盖旧任务快照")
+
 # ── 用真实 jobs.db 交叉验证历史现场 ───────────────────────────────
 print("\n[8] 真实 jobs.db 交叉验证（主任务 90s 的那个 run）")
 db = os.path.join(ROOT, "webapp", ".jobs", "jobs.db")

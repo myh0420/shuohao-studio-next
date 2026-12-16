@@ -392,6 +392,23 @@ _PIPELINE_CFG_KEYS = [
 ]
 
 
+# 配置中心的「运行旋钮」：重启/阶段续跑时必须以当前全局值为准。
+# 旧任务保存的 config 是创建那一刻的快照，若让它覆盖全局值，用户在配置页
+# 把 QC 并发从 6 改成 2 后点「重启」仍会按 6 跑（实测）。只覆盖这几个旋钮，
+# 集数/单集时长/画风等任务语义仍按原有继承规则保持同 run 一致。
+_GLOBAL_TUNING_CFG_KEYS = frozenset({
+    "drift_qc_timeout", "drift_qc_concurrency",
+    "drift_qc_per_check_timeout", "drift_qc_idle_timeout",
+})
+
+
+def _apply_global_tuning(cfg, glob_cfg):
+    """把配置中心当前的运行旋钮写回 cfg（任务快照不能压过它）。"""
+    for k in _GLOBAL_TUNING_CFG_KEYS:
+        if k in glob_cfg and glob_cfg[k] not in (None, ""):
+            cfg[k] = glob_cfg[k]
+
+
 def _sanitize_cfg(cfg):
     if not isinstance(cfg, dict):
         return {}
@@ -890,6 +907,8 @@ def _inherit_run_params(cfg, data, parent_id, glob_cfg):
       2. 请求带了但恰好等于全局默认值、主任务值不同、且没有显式 _cfg_override
          → 判为「表单被重置」，仍用主任务的值
       3. 其余（用户明确改了 / 全新任务）→ 用请求的值
+      4. 例外：配置中心的运行旋钮（QC 并发/预算）跟随当前全局值；旧任务的快照
+         不能把刚改过的全局设置压回去（除非前端带 _cfg_override 明确指定）。
 
     只取 _PIPELINE_CFG_KEYS 白名单里的键：主任务 config 在内存里含 api_key，
     绝不能整份继承。
@@ -900,8 +919,10 @@ def _inherit_run_params(cfg, data, parent_id, glob_cfg):
     if not pcfg:
         return
     override = bool(data.get("_cfg_override"))
+    if not override:
+        _apply_global_tuning(cfg, glob_cfg)
     for k in _PIPELINE_CFG_KEYS:
-        if k == "stage_plan":
+        if k == "stage_plan" or k in _GLOBAL_TUNING_CFG_KEYS:
             continue
         pv = pcfg.get(k)
         if pv in (None, ""):
@@ -1308,8 +1329,11 @@ def _do_restart_locked(jid):
         #   否则六步向导的分步子任务点「重启」时门控全开，会跑成全量 ①~⑪，
         #   把「只重跑本阶段」的语义冲掉，范围与主任务重启再无区别。
         stage_plan = list(job.get("stage_plan") or (job.get("config") or {}).get("stage_plan") or [])
-        cfg = dict(load_config())
+        glob_cfg = dict(load_config())
+        cfg = dict(glob_cfg)
         cfg.update(_sanitize_cfg(job.get("config")))
+        # 旧任务的 config 快照不能压过配置中心刚改过的运行旋钮（QC 并发/预算）。
+        _apply_global_tuning(cfg, glob_cfg)
         if stage_plan:
             cfg["stage_plan"] = stage_plan
         else:
