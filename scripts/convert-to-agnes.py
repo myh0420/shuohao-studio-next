@@ -190,6 +190,71 @@ def video_style_prefix(genre='', look=''):
     return DEFAULT_VIDEO_STYLE
 
 
+def _sentence(parts):
+    """把片段拼成一句：去掉片段自带的句末标点，只保留一个句号。
+    历史 bug：画面字段自带「。」时拼出「。。」，视频模型会把重复标点当强调。"""
+    s = "；".join(parts)
+    return s.rstrip("。；;，, ") + "。"
+
+
+def _shot_parts(shot, multi):
+    """单镜的语义片段（运镜/画面/台词/镜头语言）。to_agnes_prompt 与双段提示词共用，
+    保证「整段提示词」与「运动段提示词」逐字同源，不会两套写法越飘越远。"""
+    fields = shot.get('fields', {})
+    shot_parts = []
+
+    # 同段相邻镜头的站位连贯（只从第 2 镜起，且只约束相对关系）
+    continuity = (shot.get('continuity') or '').strip()
+    if continuity:
+        shot_parts.append(continuity)
+
+    # 景别
+    size = fields.get('景别', '')
+    if size:
+        shot_parts.append(f"{'镜头' if multi else ''}【{size}】")
+
+    # 运镜
+    move = fields.get('运镜', '')
+    if move:
+        shot_parts.append(move)
+
+    # 画面内容
+    frame = fields.get('画面', '') or '\n'.join(shot.get('notes', []))
+    if frame:
+        shot_parts.append(frame)
+
+    # 台词。`台词：` 字段值形如 '{原话}' 或 '以画外音说…，{原话}'——
+    # 用正则剥掉那对 {} 只留原话，前缀（画外音标记）保留在括号外。
+    # 旧写法 .strip('{}') 遇到前缀会留下半个括号（首尾不是 {} 剥不掉），
+    # 导致 agnesPrompt 里出现「以画外音说…{原话」这种半截括号。
+    dlg_field = fields.get('台词', '')
+    m_dlg = re.search(r'\{(.*)\}', dlg_field, re.S)
+    if m_dlg:
+        cue = dlg_field[:m_dlg.start()].strip('，, ')
+        dialogue = m_dlg.group(1)
+        rendered = ((cue + '，' if cue else '') + f"「{dialogue}」") if dialogue.strip() else ''
+    else:
+        dialogue = dlg_field.strip('{}')
+        rendered = f"「{dialogue}」" if dialogue and dialogue != '{}' else ''
+    if rendered:
+        shot_parts.append(f"台词：{rendered}")
+
+    # 镜头语言
+    lens = fields.get('焦距', '')
+    camera = fields.get('机位', '')
+    composition = fields.get('构图', '')
+    lighting = fields.get('光影', '')
+    lang_parts = []
+    if lens: lang_parts.append(f"焦距{lens}")
+    if camera: lang_parts.append(f"机位{camera}")
+    if composition: lang_parts.append(f"构图{composition}")
+    if lighting: lang_parts.append(f"光影{lighting}")
+    if lang_parts:
+        shot_parts.append("、".join(lang_parts))
+
+    return shot_parts
+
+
 def to_agnes_prompt(parsed, segment_id='', style=None):
     """把解析后的结构转成 Agnes 自然语言提示词。
 
@@ -210,63 +275,76 @@ def to_agnes_prompt(parsed, segment_id='', style=None):
         parts.append(f"背景音乐：{parsed['music']}")
 
     # 镜头描述
+    multi = len(parsed['shots']) > 1
     for shot in parsed['shots']:
-        fields = shot.get('fields', {})
-        shot_parts = []
-
-        # 同段相邻镜头的站位连贯（只从第 2 镜起，且只约束相对关系）
-        continuity = (shot.get('continuity') or '').strip()
-        if continuity:
-            shot_parts.append(continuity)
-
-        # 景别
-        size = fields.get('景别', '')
-        if size:
-            shot_parts.append(f"{'镜头' if len(parsed['shots']) > 1 else ''}【{size}】")
-
-        # 运镜
-        move = fields.get('运镜', '')
-        if move:
-            shot_parts.append(move)
-
-        # 画面内容
-        frame = fields.get('画面', '') or '\n'.join(shot.get('notes', []))
-        if frame:
-            shot_parts.append(frame)
-
-        # 台词。`台词：` 字段值形如 '{原话}' 或 '以画外音说…，{原话}'——
-        # 用正则剥掉那对 {} 只留原话，前缀（画外音标记）保留在括号外。
-        # 旧写法 .strip('{}') 遇到前缀会留下半个括号（首尾不是 {} 剥不掉），
-        # 导致 agnesPrompt 里出现「以画外音说…{原话」这种半截括号。
-        dlg_field = fields.get('台词', '')
-        m_dlg = re.search(r'\{(.*)\}', dlg_field, re.S)
-        if m_dlg:
-            cue = dlg_field[:m_dlg.start()].strip('，, ')
-            dialogue = m_dlg.group(1)
-            rendered = ((cue + '，' if cue else '') + f"「{dialogue}」") if dialogue.strip() else ''
-        else:
-            dialogue = dlg_field.strip('{}')
-            rendered = f"「{dialogue}」" if dialogue and dialogue != '{}' else ''
-        if rendered:
-            shot_parts.append(f"台词：{rendered}")
-
-        # 镜头语言
-        lens = fields.get('焦距', '')
-        camera = fields.get('机位', '')
-        composition = fields.get('构图', '')
-        lighting = fields.get('光影', '')
-        lang_parts = []
-        if lens: lang_parts.append(f"焦距{lens}")
-        if camera: lang_parts.append(f"机位{camera}")
-        if composition: lang_parts.append(f"构图{composition}")
-        if lighting: lang_parts.append(f"光影{lighting}")
-        if lang_parts:
-            shot_parts.append("、".join(lang_parts))
-
+        shot_parts = _shot_parts(shot, multi)
         if shot_parts:
-            parts.append("；".join(shot_parts) + "。")
+            parts.append(_sentence(shot_parts))
 
     return "\n".join(parts)
+
+
+# 双段提示词的固定槽位（借 omniailab-canvas-director 的「首帧/运动分开下单」）：
+# 首帧段只描述第 0 秒的静态画面，运动段只描述这几秒怎么动。
+# ⑨ 有 keyframe 图时只发运动段（首帧已由图锁住），没图时两段都发。
+FRAME_TAIL = ("以上为首帧画面：动作尚未开始，人物保持起始姿态，画面清晰、无运动模糊，"
+              "不含字幕、水印与镜头编号。")
+MOTION_TAIL = ("运动说明：以上动作按镜头顺序在本段时长内连续完成，速度自然、不跳切、"
+               "不新增人物，镜头运动与人物动作同时进行。")
+
+
+def to_agnes_prompts(parsed, style=None):
+    """返回三段式提示词：整段（兼容旧调用）/ 首帧 / 运动。
+
+    - `full`：与 to_agnes_prompt 逐字一致，旧路径零扰动；
+    - `first_frame`：第 0 秒静态画面（景别/机位/构图/光影/首镜画面 + 定格说明）；
+    - `motion`：逐镜运镜与动作 + 音效 + 配乐（不含“首帧定格”类静态约束）。
+    """
+    style_prefix = style if style is not None else DEFAULT_VIDEO_STYLE
+    full = to_agnes_prompt(parsed, style=style)
+
+    fparts = [style_prefix]
+    if parsed['blocking']:
+        fparts.append(parsed['blocking'])
+    first = parsed['shots'][0] if parsed['shots'] else None
+    if first:
+        f = first.get('fields') or {}
+        bits = []
+        if f.get('景别'):
+            bits.append(f"【{f['景别']}】")
+        if f.get('机位'):
+            bits.append(f"机位{f['机位']}")
+        if f.get('焦距'):
+            bits.append(f"焦距{f['焦距']}")
+        if f.get('构图'):
+            bits.append(f"构图{f['构图']}")
+        if f.get('光影'):
+            bits.append(f"光影{f['光影']}")
+        frame = f.get('画面', '') or '\n'.join(first.get('notes') or [])
+        if frame:
+            bits.append(frame)
+        if bits:
+            fparts.append(_sentence(bits))
+    fparts.append(FRAME_TAIL)
+    first_frame = "\n".join(fparts)
+
+    mparts = [style_prefix]
+    # 走位是整段的空间地基：运动段也必须带，否则多图参考下人物会各走各的
+    if parsed['blocking']:
+        mparts.append(parsed['blocking'])
+    multi = len(parsed['shots']) > 1
+    for shot in parsed['shots']:
+        shot_parts = _shot_parts(shot, multi)
+        if shot_parts:
+            mparts.append(_sentence(shot_parts))
+    if parsed['soundscape']:
+        mparts.append(f"环境音效：{parsed['soundscape']}")
+    if parsed['music']:
+        mparts.append(f"背景音乐：{parsed['music']}")
+    mparts.append(MOTION_TAIL)
+    motion = "\n".join(mparts)
+
+    return {'full': full, 'first_frame': first_frame, 'motion': motion}
 
 
 def to_agnes_with_refs(parsed, segment_id='', style=None):
@@ -385,6 +463,16 @@ def agnes_prompt_from_segment(seg, scene=None, style=None):
     return to_agnes_prompt(parse_seedance(md), style=style)
 
 
+def agnes_prompts_from_segment(seg, scene=None, style=None):
+    """结构化分镜段 → 整段 / 首帧 / 运动 三段式提示词。
+
+    与 agnes_prompt_from_segment 同一条解析链（build_seedance_markdown → parse_seedance），
+    所以 `full` 就是 ⑦ 一直写在 segment.agnesPrompt 上的那段文本，一字不差。
+    """
+    md = build_seedance_markdown(seg, scene)
+    return to_agnes_prompts(parse_seedance(md), style=style)
+
+
 def main():
     ap = argparse.ArgumentParser(description='把 Seedance/H3 提示词转成 Agnes 格式')
     ap.add_argument('--seedance', help='Seedance 提示词文件路径（seedance.md）')
@@ -425,3 +513,4 @@ def main():
 
 if __name__ == '__main__':
     main()
+

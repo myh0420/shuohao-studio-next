@@ -151,13 +151,35 @@ node {baseDir}/scripts/novel-storyboard.mjs render <剧名>-storyboard.json --ht
 
 **不要说「已出图」**——这一步不存在了，交付的是提示词和挂图清单。
 
+### Step 5 — 硬校验与导演看板（`board.mjs`，零依赖）
+
+22 道门查「分镜内容合不合规范」，这一步查**结构性错误**——出现一条，下游一定跑不对：
+
+```bash
+# 四类硬校验（重复镜号 / 缺失引用 / 时长合计 / 前后镜出入点），有错退出码 1
+node {baseDir}/scripts/board.mjs check <剧名>-storyboard.json \
+  --script <script.json> --cast <cast.json> --art <art.json> [--cast-dir <run/cast>] [--json]
+
+# 四类校验 + 单文件离线看板（左列逐镜时间码，右列情绪曲线 / 首帧 / 运动 / 复制）
+node {baseDir}/scripts/board.mjs render <剧名>-storyboard.json <输出目录>/board.html \
+  --script <script.json> --cast <cast.json> --art <art.json> [--frames <run/frames>]
+```
+
+- **重复镜号**：段号全局唯一；`cut` 若写了 `shotNo`（`no`/`shotNumber` 同义）必须整数、唯一、递增。
+- **缺失引用**：`sceneIndex` 在 art.json 里找得到、`cut.sceneId` 与之一致；`characters`/`props` 的 id 在 cast.json / art.json 里存在；给 `--cast-dir` 时还要求该角色有 `front-full*.png` 定妆图（⑨ 真要取的那张）。
+- **时长合计**：每镜 `seconds > 0`；段若写了显式 `seconds` 必须等于各镜之和；每集合计在剧本 `targetSeconds ±tolerance` 内。
+- **前后镜出入点**：段起点接上一段出点、镜与镜入点接上一镜出点、出点不越段；`cut.in`/`cut.out` 若显式写了要与累计一致；同一段内不许跨 `sceneId`（换场必须换段）。
+
+看板是**单文件离线 HTML**：零外链、数据内嵌、双击即开；镜图有 `--frames` 时按 `frames/<集>/<段>-c<k>.png`（优先 `_thumb.webp`）内联引用，点开大图。本项目 webapp ⑦ 会在内容门全过后自动跑这两条（`webapp/board.py::_board_hard_check`），产出 `storyboard/board.html`；硬校验不过时步骤状态为 error，但保留本次结果供修。
+
 最终落地：
 
 ```
 <输出目录>/
 ├── <剧名>-storyboard.json
 ├── <剧名>-storyboard.md
-├── storyboard-report.html         ← 双击就能开
+├── storyboard-report.html         ← 双击就能开（22 道门 / 批次 / 配音对齐）
+├── board.html                     ← 导演看板（逐镜时间码 + 首帧/运动提示词，board.mjs）
 ├── manifest.json                  ← export 生成
 └── E01-01/                        ← 一段一个文件夹 = 一次 H3 生成的全部材料
     ├── f1.png                     ← 主分镜图（下游出完放这儿）

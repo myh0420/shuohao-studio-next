@@ -383,6 +383,7 @@ def _enrich_agnes_prompts(board, sb, cfg=None):
         if agn is None:
             raise FileNotFoundError("scripts/convert-to-agnes.py 未找到")
         agnes_prompt_from_segment = agn.agnes_prompt_from_segment
+        agnes_prompts_from_segment = getattr(agn, "agnes_prompts_from_segment", None)
         video_style_prefix = getattr(agn, "video_style_prefix", None)
         _c = cfg or {}
         # 与 pipeline.py 的题材解析同源：outline.params.genre > cfg.genre > 默认仙侠
@@ -403,9 +404,19 @@ def _enrich_agnes_prompts(board, sb, cfg=None):
                 scene = None
             try:
                 seg["agnesPrompt"] = agnes_prompt_from_segment(seg, scene, style=_style)
+                # 双段提示词（借鉴 canvas-director 的「首帧/运动分开下单」）：
+                # 首帧段只写第 0 秒静态画面，运动段只写这几秒怎么动。
+                # ⑨ 有 keyframe 参考图时只发运动段（构图已由图锁住）；
+                # 没图时回落整段 agnesPrompt。两条都落盘，看板与排障都能直接看。
+                if agnes_prompts_from_segment:
+                    _split = agnes_prompts_from_segment(seg, scene, style=_style)
+                    seg["agnesFirstFramePrompt"] = _split.get("first_frame", "")
+                    seg["agnesMotionPrompt"] = _split.get("motion", "")
             except Exception as e:
                 print(f"[agnes] 段 {seg.get('id')} 转换失败：{e}", file=sys.stderr)
                 seg["agnesPrompt"] = ""
+                seg["agnesFirstFramePrompt"] = ""
+                seg["agnesMotionPrompt"] = ""
 
 
 def _refresh_board_blocking_from_staging(board_file, staging_file, script_file,
@@ -712,6 +723,86 @@ def _validate_board(board_file, script_file, outline_file, cast_file, recipe_car
             if t and not t.startswith("✓") and "通过" not in t:
                 problems.append(t)
     return problems
+
+
+def _board_hard_check(board_file, script_file, cast_file, art_file, steps, _notify,
+                      cfg=None, job_id=None, env=None):
+    """分镜硬校验 + 单文件看板（skills/novel-storyboard/scripts/board.mjs）。
+
+    四类**结构性**错误（重复镜号 / 缺失引用 / 时长合计 / 前后镜出入点）与 22 道
+    质量门互补：那些门管「分镜内容合不合规范」，这四类一出现下游一定跑不对。
+    同时产出 storyboard/board.html（单文件离线看板，左列时间码、右列双段提示词）。
+
+    返回硬错误列表（空=通过）。看板本身失败不阻断 ⑦——看板是交付物，不是校验前提。
+    """
+    bm = SKILLS_DIR / "novel-storyboard" / "scripts" / "board.mjs"
+    if not bm.exists():
+        return []
+    run_root = Path(board_file).resolve().parent.parent
+    common = [str(board_file), "--script", str(script_file)]
+    if cast_file and Path(cast_file).exists():
+        common += ["--cast", str(cast_file)]
+    if art_file and Path(art_file).exists():
+        common += ["--art", str(art_file)]
+    # 定妆图在 ⑦ 时通常还没出（⑧ 之后才有），所以只传 cast.json、不传 --cast-dir：
+    # 那类「缺 front-full」的检查留给 ⑨ 真取图时再由本脚本手动跑。
+    step = {"name": "⑦分镜硬校验", "status": "running"}
+    steps.append(step)
+    _notify()
+    errors = []
+    try:
+        r = run_checked(job_id or _current_job_id(),
+                        [NODE, str(bm), "check", *common, "--json"],
+                        timeout=120, cwd=str(PROJECT_ROOT), env=env)
+        if r.returncode not in (0, 1):
+            step["status"] = "warn"
+            step["stderr"] = "硬校验脚本执行失败（不阻断）：%s" % ((r.stderr or r.stdout or "")[:240])
+            _notify()
+            return []
+        try:
+            data = json.loads(r.stdout)
+            errors = ["[%s] %s" % (e.get("code"), e.get("detail")) for e in (data.get("errors") or [])]
+            stats = data.get("stats") or {}
+        except Exception:
+            stats = {}
+    except _PipelineCancelled:
+        raise
+    except Exception as e:
+        step["status"] = "warn"
+        step["stderr"] = "硬校验异常（不阻断）：%s" % e
+        _notify()
+        return []
+
+    if errors:
+        step["status"] = "error"
+        step["stderr"] = ("硬校验 %d 项未过：" % len(errors)) + "；".join(errors[:8])
+    else:
+        step["status"] = "ok"
+        step["stdout"] = ("%s 集 / %s 段 / %s 镜 / %s 秒；四类硬校验全过"
+                          % (stats.get("episodes", "?"), stats.get("segments", "?"),
+                             stats.get("cuts", "?"), stats.get("seconds", "?")))
+    _notify()
+
+    # 看板：校验不过也照渲——正好把问题和分镜摆在一页里看
+    html = run_root / "storyboard" / "board.html"
+    try:
+        rr = run_checked(job_id or _current_job_id(),
+                         [NODE, str(bm), "render", *common,
+                          "--frames", str(run_root / "frames"),
+                          "--title", str((cfg or {}).get("title") or Path(board_file).stem)],
+                         timeout=120, cwd=str(PROJECT_ROOT), env=env)
+        if rr.returncode == 0 and html.exists():
+            steps.append({"name": "⑦分镜看板", "status": "ok",
+                          "stdout": "单文件离线看板：storyboard/board.html（逐镜时间码 + 首帧/运动提示词 + 一键复制）"})
+        else:
+            steps.append({"name": "⑦分镜看板", "status": "warn",
+                          "stderr": "看板渲染失败（不阻断）：%s" % ((rr.stderr or rr.stdout or "")[:240])})
+    except _PipelineCancelled:
+        raise
+    except Exception as e:
+        steps.append({"name": "⑦分镜看板", "status": "warn", "stderr": "看板渲染异常（不阻断）：%s" % e})
+    _notify()
+    return errors
 
 
 def _sanitize_shot(shot, banned):
@@ -1433,9 +1524,14 @@ def _generate_storyboard_agnes(script_file, outline_file, cast_file, art_file, b
         board_path.write_text(json.dumps(board, ensure_ascii=False, indent=2), encoding="utf-8")
         problems = _validate_board(board_file, script_file, outline_file, cast_file,
                                    recipe_cards_dir=fix_dir, cfg=cfg)
+        _hard = _board_hard_check(board_file, script_file, cast_file, art_file,
+                                  steps, _notify, cfg=cfg)
         if problems:
             steps.append({"name": f"⑦分镜(单集重切 E{only_ep:02d})", "status": "warn",
                           "stderr": "校验提示：" + "；".join(problems[:6])})
+        elif _hard:
+            steps.append({"name": f"⑦分镜(单集重切 E{only_ep:02d})", "status": "error",
+                          "stderr": "硬校验未过：" + "；".join(_hard[:6])})
         else:
             n = len(all_segments.get(only_ep, []))
             steps.append({"name": f"⑦分镜(单集重切 E{only_ep:02d})", "status": "ok",
@@ -1502,14 +1598,25 @@ def _generate_storyboard_agnes(script_file, outline_file, cast_file, art_file, b
         problems = _validate_board(board_file, script_file, outline_file, cast_file,
                                    recipe_cards_dir=fix_dir, cfg=cfg)
         if not problems:
-            nseg = sum(len(e.get("segments") or []) for e in board.get("episodes") or [])
-            ncut = sum(len(s.get("cuts", [])) for e in board.get("episodes") or [] for s in e.get("segments") or [])
-            steps.append({"name": "⑦分镜(切镜)", "status": "ok",
-                          "stdout": f"切镜成功，{nseg} 段 / {ncut} 个分镜，校验通过"})
+            # 四类结构性硬校验（重复镜号/缺失引用/时长合计/前后镜出入点）只在
+            # 内容门全过之后跑：它查的是「JSON 结构对不对」，不是「这段该怎么切」。
+            # 不过就整轮收口（error 状态 + 看板照渲），不再触发下一轮重切——
+            # 结构错误重切也不一定修得好，且会把「只重切失败集」拖成全量重切。
+            _hard = _board_hard_check(board_file, script_file, cast_file, art_file,
+                                      steps, _notify, cfg=cfg)
+            if not _hard:
+                nseg = sum(len(e.get("segments") or []) for e in board.get("episodes") or [])
+                ncut = sum(len(s.get("cuts", [])) for e in board.get("episodes") or [] for s in e.get("segments") or [])
+                steps.append({"name": "⑦分镜(切镜)", "status": "ok",
+                              "stdout": f"切镜成功，{nseg} 段 / {ncut} 个分镜，校验通过"})
+                _notify(); return
+            steps.append({"name": "⑦分镜(切镜)", "status": "error",
+                          "stderr": f"分镜硬校验未过（{len(_hard)} 项），已保留本次结果供修："
+                                    + "；".join(_hard[:6])})
             _notify(); return
         last_problems = problems
         steps.append({"name": f"⑦分镜(切镜) 第{attempt + 1}轮", "status": "warn",
-                      "stderr": "校验未完全通过：" + "；".join(problems[:6])})
+                      "stderr": "校验未完全通过：" + "；".join(last_problems[:6])})
         _notify()
 
     total_segs = sum(len(e.get("segments") or []) for e in board.get("episodes") or [])

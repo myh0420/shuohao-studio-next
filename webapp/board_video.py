@@ -263,6 +263,19 @@ def _pj_update_refs(path, actual):
         return False
 
 
+def _pick_split_prompt(prompt_kind, ref_kf_first, split, base):
+    """双段提示词的选择：返回 (真正发送的文本, 是否用了运动段)。
+
+    关键帧已作第 1 张参考图时，第 0 秒构图由图片锁住，文本只发运动段——
+    否则「首帧描述 + 图」双份静态信息会让模型倾向复读首帧不动。
+    没有关键帧 / 非 agnes 族 / 没有双段字段时一律原样返回 base，旧行为零扰动。
+    """
+    motion = str((split or {}).get("motion") or "")
+    if prompt_kind == "agnes" and ref_kf_first and motion:
+        return motion, True
+    return base, False
+
+
 def _video_retry_on_result(streak, threshold, ok):
     """纯函数：一段视频结束后的调度决策 → (new_streak, requeue, cooldown)。
 
@@ -547,6 +560,7 @@ def generate_videos_for_board(board_file, frames_dir, script_file, cast_dir, cfg
     _ref_ok, _ref_why = _video_ref_capable(vid_profile, _vid_family)
     _ref_cap_warned = False
     _board_agnes = {}   # agnesPrompt（原路径，零扰动）
+    _board_split = {}   # 双段提示词：{段: {"first_frame":…, "motion":…}}
     _board_h3 = {}      # h3Prompt（H3 用）
     _board_segs = {}    # segment 原对象（H3 多图要读 cuts[].frame）
     try:
@@ -559,6 +573,11 @@ def generate_videos_for_board(board_file, frames_dir, script_file, cast_dir, cfg
                 _board_segs[_sid] = _sg
                 if _sg.get("agnesPrompt"):
                     _board_agnes[_sid] = _sg["agnesPrompt"]
+                if _sg.get("agnesMotionPrompt") or _sg.get("agnesFirstFramePrompt"):
+                    _board_split[_sid] = {
+                        "first_frame": _sg.get("agnesFirstFramePrompt") or "",
+                        "motion": _sg.get("agnesMotionPrompt") or "",
+                    }
                 if _sg.get("h3Prompt"):
                     _board_h3[_sid] = _sg["h3Prompt"]
     except Exception:
@@ -660,6 +679,8 @@ def generate_videos_for_board(board_file, frames_dir, script_file, cast_dir, cfg
         _notify()
     _ref_used = 0
     _ref_kf_used = 0
+    # 双段提示词命中数：关键帧已进参考图的段只发「运动段」文本
+    _split_motion_used = 0
     _ref_trim_warned = False
     _ref_kf_missing = 0
     # 关键帧因「人物+场景吃满预算」未入选的段数（优先级让位，不算缺失）
@@ -748,10 +769,16 @@ def generate_videos_for_board(board_file, frames_dir, script_file, cast_dir, cfg
             seedance_md = frames_dir / seg_id / "seedance.md"
             prompt_json = frames_dir / seg_id / ("%s-prompt.json" % _prompt_kind)
             prompt_text = ""
+            _spl = _board_split.get(seg_id) or {}
             if _prompt_kind == "agnes":
                 # 原路径逐字保留：优先 ⑦ 内联 agnesPrompt，否则 seedance.md 转 agnes
+                _pj_payload = {"prompt": _board_agnes.get(seg_id) or "", "refs": {}}
+                if _spl.get("first_frame"):
+                    _pj_payload["first_frame_prompt"] = _spl["first_frame"]
+                if _spl.get("motion"):
+                    _pj_payload["motion_prompt"] = _spl["motion"]
                 if _board_agnes.get(seg_id):
-                    prompt_json.write_text(json.dumps({"prompt": _board_agnes[seg_id], "refs": {}}, ensure_ascii=False, indent=2), encoding="utf-8")
+                    prompt_json.write_text(json.dumps(_pj_payload, ensure_ascii=False, indent=2), encoding="utf-8")
                 elif seedance_md.exists():
                     _conv_args = [sys.executable, str(SCRIPTS_DIR / "convert-to-agnes.py"),
                                   "--seedance", str(seedance_md), "--out", str(prompt_json)]
@@ -764,7 +791,17 @@ def generate_videos_for_board(board_file, frames_dir, script_file, cast_dir, cfg
                                 timeout=60, env=env, cwd=str(PROJECT_ROOT))
                 if prompt_json.exists():
                     try:
-                        prompt_text = json.loads(prompt_json.read_text(encoding="utf-8")).get("prompt", "")
+                        _pj_data = json.loads(prompt_json.read_text(encoding="utf-8"))
+                        prompt_text = _pj_data.get("prompt", "")
+                        # CLI 兜底出来的 json 只有 prompt：把 ⑦ 已算好的双段提示词补写进去，
+                        # 保证「文件=实发」在两条路径上口径一致。
+                        if _spl and (_spl.get("first_frame") or _spl.get("motion")):
+                            if _spl.get("first_frame"):
+                                _pj_data["first_frame_prompt"] = _spl["first_frame"]
+                            if _spl.get("motion"):
+                                _pj_data["motion_prompt"] = _spl["motion"]
+                            prompt_json.write_text(json.dumps(_pj_data, ensure_ascii=False, indent=2),
+                                                   encoding="utf-8")
                     except Exception:
                         prompt_text = ""
             elif _prompt_kind == "h3":
@@ -951,6 +988,13 @@ def generate_videos_for_board(board_file, frames_dir, script_file, cast_dir, cfg
                 # 不加这句，参考图只是一堆无标注的输入，模型可能按提示词重画而丢掉构图。
                 # 关键帧没进参考图时改用「依次为人物与场景」版，绝不能把人物图说成首帧。
                 _send_prompt = prompt_text
+                # 双段提示词（首帧/运动）：关键帧已作第 1 张参考图时，第 0 秒构图由图片
+                # 锁住，文本只发运动段；否则仍发整段（首帧描述 + 运动都写在里面）。
+                prompt_text, _split_hit = _pick_split_prompt(
+                    _prompt_kind, _ref_kf_ref_first, _spl, prompt_text)
+                if _split_hit:
+                    _send_prompt = prompt_text
+                    _split_motion_used += 1
                 if _ref_kf_ref_first:
                     _send_prompt = _REF_IMAGE_HINT + prompt_text
                 elif _refs and _ref_hint_on:
@@ -1057,6 +1101,7 @@ def generate_videos_for_board(board_file, frames_dir, script_file, cast_dir, cfg
                           "stdout": (f"video_ref_mode=reference：{_ref_used} 段带参考图"
                                      f"（其中 {_ref_kf_used} 段含关键帧，{_ref_kf_dropped} 段因"
                                      f"人物+场景达上限未加关键帧），"
+                                     f"{_split_motion_used} 段关键帧已锁首帧、提示词只发运动段；"
                                      f"优先级 人物/场景→有余量再加关键帧，单段上限 {_ref_max} 张"),
                           **({"stderr": "%d 段无可用关键帧（只传人物/场景）" % _ref_kf_missing}
                              if (_ref_kf_missing and _ref_kf_on) else {})})

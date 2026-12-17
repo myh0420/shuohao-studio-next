@@ -53,3 +53,16 @@ Agnes 提示词由 `shot` 拼出，所以 **C6 的源头规则（`shot-writing.m
 ## validate 的范围
 
 22 道门**不检查 `agnesPrompt`**：它不在 JSON 契约里被当作分镜师字段，validate 也不逐字对账它。门只管 H3 的对齐指令/切点时刻/台词 `<d>`，以及 Seedance 镜头正文合规。Agnes 的正确性由「`shot` 写对 + 拼装脚本正确」两点保证——这也是为什么 C6 源头规则放在共同层、而不是给 Agnes 单开一门。
+
+## 双段提示词：首帧 / 运动（2026-12-17）
+
+⑨ 分镜视频除了整段 `agnesPrompt`，还会多写两个字段（同一条拼装链，`to_agnes_prompts`）：
+
+| 字段 | 内容 | 什么时候发 |
+| --- | --- | --- |
+| `agnesFirstFramePrompt` | 只描述第 0 秒：画风 + 走位 + 首镜景别/机位/焦距/构图/光影/首镜画面 + 定格说明（无运动模糊、无字幕） | 该段**没有**关键帧参考图时，和运动段一起发（= 整段提示词） |
+| `agnesMotionPrompt` | 只描述怎么动：画风 + 走位 + 逐镜运镜/画面/台词 + 环境音效 + 配乐 + 运动说明 | 该段**有**关键帧作第 1 张参考图时，只发这一段（构图已由图锁住，避免文本复读首帧） |
+
+- 三个字段都落进 `frames/<段>/agnes-prompt.json`（`prompt` / `first_frame_prompt` / `motion_prompt`），「文件 = 实发」照旧成立。
+- 整段 `agnesPrompt` 逐字不变，老 CLI、老报告、旧 run 全部兼容。
+- 拼装逻辑只有 `scripts/convert-to-agnes.py` 一份；改提示词改各切 `shot`，别手改这三个字段。
