@@ -894,7 +894,11 @@ MAX_AGNES_INPUT_IMAGES = 6
 # 第 6 张直接整请求 400（`images cannot contain more than 5 items` / `images 数量不能超过 5`，
 # 2026-12-17 实测，两个域名同口径）。此前沿用图片的 6 张预算 → 一段 6 图的关键帧
 # 全部整段失败，且 400 被当成可重试错误在 key/域名之间轮询，白烧 1~3 分钟。
-MAX_AGNES_VIDEO_IMAGES = 5
+# 数字的唯一来源在 scripts/video_caps.py（模型媒体能力表），这里只做引用，别再另写一份。
+try:
+    from video_caps import MAX_VIDEO_REF_IMAGES as MAX_AGNES_VIDEO_IMAGES
+except ImportError:  # 单文件复制出去用时的兜底
+    MAX_AGNES_VIDEO_IMAGES = 5
 
 
 def _cap_refs_for_model(refs, model_id):

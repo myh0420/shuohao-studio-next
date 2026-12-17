@@ -646,29 +646,44 @@ def generate_videos_for_board(board_file, frames_dir, script_file, cast_dir, cfg
     # 8799 网关要按上游厂商指定字段（实测 agnes 上游拒绝 reference_images、网关又不转发
     # images），所以网关只有 profile 显式配了 video.ref_images_field 才算支持。
     # ark/seedance 只吃单图，强开 reference 会让图被静默丢掉、退化成纯文生视频。
-    _ref_multi_fams = ("agnes", "minimax_h3")
-    _ref_multi_ok = _vid_family in _ref_multi_fams
-    if _vid_family == "media-gateway":
-        try:
-            _gwv = ((json.loads((PROJECT_ROOT / "config" / "models.json").read_text(encoding="utf-8"))
-                     .get("profiles") or {}).get(vid_profile) or {}).get("video") or {}
-            _ref_multi_ok = bool(str(_gwv.get("ref_images_field") or "").strip())
-        except Exception:
-            _ref_multi_ok = False
+    # 这些事实现在只在 scripts/video_caps.py 写一遍：这里读表，profile 可覆盖。
+    try:
+        _vprof = ((json.loads((PROJECT_ROOT / "config" / "models.json").read_text(encoding="utf-8"))
+                   .get("profiles") or {}).get(vid_profile) or {}).get("video") or {}
+    except Exception:
+        _vprof = {}
+    try:
+        from video_caps import video_caps as _video_caps, describe as _caps_describe
+    except ImportError:
+        def _video_caps(fam, prof=None):
+            return {"multi_ref": fam in ("agnes", "minimax_h3"), "max_ref_images": VIDEO_REF_HARD_CAP,
+                    "family": fam or "(unknown)", "keyframe": "exclusive", "split_prompt": True}
+
+        def _caps_describe(fam, prof=None):
+            return ""
+    _vc = _video_caps(_vid_family, _vprof)
+    _ref_multi_ok = bool(_vc.get("multi_ref"))
     _ref_mode_want = _ref_mode_s in ("reference", "multi", "refs")
     _ref_mode_on = _ref_mode_want and _ref_multi_ok
     # 参考模式里是否把 ⑧ 关键帧排在 images 第一位（锁首帧构图）。默认开：
     # 只传人物+场景时，构图完全交给提示词，跨镜头容易跳；video_ref_keyframe=0 可退回旧行为。
     _ref_kf_on = str(cfg.get("video_ref_keyframe", "1")).strip().lower() not in ("0", "false", "off", "no")
-    # 单段参考图上限：agnes 视频 /v1/videos 的 images 只收 **5** 张，第 6 张整段 400
-    # （`images cannot contain more than 5 items`，2026-12-17 实测，国际站与国内站同口径）。
-    # 旧默认 6 是照抄图片链路的预算（图片 6 张），导致「关键帧+3人物+场景」这类 6 图段
-    # 全部整段失败。默认改 5，并把上限夹到 5：宁可少喂一张人物图，也不整段 400。
+    # 单段参考图上限：按引擎能力表的数字为准（agnes 视频 /v1/videos 只收 5 张，第 6 张
+    # 整段 400；图片链路的 6 张不是同一预算）。配置只能往下调，不能越过能力表。
     try:
-        _ref_max = int(cfg.get("video_ref_max") or VIDEO_REF_HARD_CAP)
+        _vc_max = int(_vc.get("max_ref_images") or VIDEO_REF_HARD_CAP)
     except (TypeError, ValueError):
-        _ref_max = VIDEO_REF_HARD_CAP
-    _ref_max = max(2, min(VIDEO_REF_HARD_CAP, _ref_max))
+        _vc_max = VIDEO_REF_HARD_CAP
+    try:
+        _ref_max = int(cfg.get("video_ref_max") or _vc_max)
+    except (TypeError, ValueError):
+        _ref_max = _vc_max
+    _ref_max = min(_vc_max, max(2, _ref_max))
+    if _ref_mode_want:
+        steps.append({"name": "⑨参考图预算", "status": "ok" if _ref_mode_on else "warn",
+                      "stdout": _caps_describe(_vid_family, _vprof)
+                                + ("；本次上限 %d 张" % _ref_max if _ref_mode_on else "")})
+        _notify()
     # 是否在 prompt 首行说明「图1=首帧构图，其余=人物/场景」；默认开，video_ref_hint=0 可关。
     _ref_hint_on = str(cfg.get("video_ref_hint", "1")).strip().lower() not in ("0", "false", "off", "no")
     if _ref_mode_want and not _ref_mode_on:

@@ -186,7 +186,7 @@ check(g3.get("image") == _DATA_URI and "mode" not in g3, "网关：单图仍走 
 _src = (ROOT / "webapp" / "board_video.py").read_text(encoding="utf-8")
 check("video_ref_mode" in _src, "⑨ 有 video_ref_mode 开关")
 check("--ref-images" in _src, "⑨ 用 --ref-images 传人物/场景参考图")
-check("_ref_multi_fams" in _src, "⑨ 对引擎族做多图能力门（避免图被静默丢掉）")
+check("video_caps" in _src, "⑨ 对引擎族做多图能力门（读能力表，避免图被静默丢掉）")
 _cfg = (ROOT / "config" / "models.json").read_text(encoding="utf-8")
 check("\"agnes-reference\"" in _cfg, "models.json 提供 agnes-reference profile")
 check("\"key_profile\"" in _cfg, "agnes-reference 复用 agnes 密钥（key_profile）")

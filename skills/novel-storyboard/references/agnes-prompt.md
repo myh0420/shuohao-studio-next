@@ -67,3 +67,19 @@ Agnes 提示词由 `shot` 拼出，所以 **C6 的源头规则（`shot-writing.m
 - 三个字段都落进 `frames/<段>/agnes-prompt.json`（`prompt` / `first_frame_prompt` / `motion_prompt`），「文件 = 实发」照旧成立。
 - 整段 `agnesPrompt` 逐字不变，老 CLI、老报告、旧 run 全部兼容。
 - 拼装逻辑只有 `scripts/convert-to-agnes.py` 一份；改提示词改各切 `shot`，别手改这三个字段。
+
+## 参考图预算与模型能力（`scripts/video_caps.py`）
+
+agnes 的 `/v1/videos` 单次最多收 **5 张** `images`（第 6 张整请求 400），且 `mode=reference` 的 `images` 与 `mode=keyframe` 的 `first_frame`/`last_frame` **不能同请求**。这类事实现在只在 `scripts/video_caps.py` 的能力表里写一遍：
+
+| 引擎族 | 多图参考 | 上限 | 首帧与参考图 | 双段提示词 |
+| --- | --- | --- | --- | --- |
+| agnes | 支持（`images`） | 5 | 互斥 | 支持 |
+| minimax_h3 | 支持（`ref_field` → `<Picture k>`） | 5 | 可同请求 | 支持 |
+| seedance / ark | 只吃首帧单图 | 1 | 仅首帧 | 不发 |
+| media-gateway（8799） | 看 profile 的 `ref_images_field` | profile 或 5 | 未知 | 支持 |
+
+- ⑨ 读表决定「要不要走 reference 模式」「上限几张」「`profile` 覆盖值」，配置 `video_ref_max` 只能往下调、不能越过表；⑨ 会先出一行「⑨参考图预算」写明本族上限与互斥约束，再开始提交。
+- 组图优先级不变：人物定妆 + 场景先占预算，关键帧只在**还有空位**时插到第 1 张；`provider_gen._cap_video_refs` 仍保留一道兜底（超限丢队首关键帧，不砍人物与场景）。
+- 换模型/接新网关时改这张表，不要在各处另写数字——`provider_gen.MAX_AGNES_VIDEO_IMAGES` 也是引用表里的值。
+

@@ -119,7 +119,9 @@ def test_config_defaults():
     m2 = re.search(r'"video_ref_max":\s*(\d+)', cfg)
     check(m2 and m2.group(1) == "5", "config.json video_ref_max=5", m2.group(0) if m2 else "missing")
     bsrc = (WEBAPP / "board_video.py").read_text(encoding="utf-8")
-    check("min(VIDEO_REF_HARD_CAP, _ref_max)" in bsrc, "board_video 上限夹到硬上限")
+    check("video_caps" in bsrc and "max_ref_images" in bsrc,
+          "board_video 从能力表取上限（不再硬写数字）")
+    check("min(_vc_max, max(2, _ref_max))" in bsrc, "board_video 上限夹到能力表上限")
     check("_cap_video_refs(arr, self.model_id)" in
           (ROOT / "scripts" / "provider_gen.py").read_text(encoding="utf-8"),
           "provider 侧 payload 兜底也裁剪")
