@@ -67,7 +67,7 @@ def parse_seedance(raw):
     ref_pattern = re.compile(r'^@\[图片(\d+)\]\s*=\s*(.+)$')
     shot_pattern = re.compile(r'^【镜头(\d+)】$')
     section_pattern = re.compile(r'^【(.+?)】$')
-    field_pattern = re.compile(r'^(焦距|机位|构图|运镜|景别|画面|光影|台词|视线落点|焦点|稳定性|音效)\s*[：:]\s*(.+)$')
+    field_pattern = re.compile(r'^(焦距|机位|构图|运镜|景别|画面|表演|情绪|光影|台词|视线落点|焦点|稳定性|音效)\s*[：:]\s*(.+)$')
     angle_pattern = re.compile(r'^<(.+)>$')  # 音效
     music_pattern = re.compile(r'^（(.+)）\s*$')  # BGM（注意中文括号）
     music_pattern2 = re.compile(r'^\(.*music.*\)$', re.I)
@@ -217,6 +217,15 @@ def _shot_parts(shot, multi):
     move = fields.get('运镜', '')
     if move:
         shot_parts.append(move)
+
+    # 表演 / 情绪（固定槽位，先给「怎么演」再给「演什么」）。
+    # 这两层是 ⑦ 切镜时按 ACTING/EMOTION 规则写的，程序只负责摆位置，不改写。
+    acting = fields.get('表演', '')
+    if acting:
+        shot_parts.append(f"表演：{acting}")
+    emotion = fields.get('情绪', '')
+    if emotion:
+        shot_parts.append(f"情绪：{emotion}")
 
     # 画面内容
     frame = fields.get('画面', '') or '\n'.join(shot.get('notes', []))
@@ -425,6 +434,10 @@ def build_seedance_markdown(seg, scene=None):
         if sz:
             out.append(f'景别：{sz}')
         shot = (cut.get('shot') or '').strip()
+        # 表演/情绪层（固定槽位）：写在画面之前，视频模型先拿到「怎么演」再拿到「演什么」。
+        # 只有 ⑦ 填了才输出，旧 board 的提示词逐字不变。
+        line('表演', cut.get('acting'))
+        line('情绪', cut.get('emotion'))
         if shot:
             out.append(f'画面：{shot}')
         line('光影', cut.get('lighting'))

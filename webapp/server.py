@@ -364,6 +364,7 @@ _PIPELINE_CFG_KEYS = [
     "skip_video_generation", "skip_drift_qc", "force_restage", "video_grade",
     "episode_grade", "video_first_frame", "video_tail_frame", "video_submit_mode",
     "video_ref_mode", "video_ref_keyframe", "video_ref_max", "video_ref_hint",
+    "video_only_changed",
     "video_max_inflight", "character_full_turn_views",
     "ten_view_refs", "ten_view_mode", "ten_view_direct_priority", "https_proxy",
     # ⑧关键帧的角色参考图来源：classic（默认，face-front/front-full）| tenview（十视图派生的单人参考图）
@@ -1506,6 +1507,9 @@ DEFAULT_CONFIG = {
     # reference 模式是否在 prompt 首行写图序说明（图1=首帧构图，其后=人物/场景）。
     # 默认开；关掉则参考图无文字标注，构图可能被提示词重画掉。
     "video_ref_hint": True,
+    # ⑨ 只重跑变更段：读 ⑦ 写的 storyboard/change-set.json，只提交新增/改动的段。
+    # 默认关（零扰动）：重切一集后默认全量重跑最稳，但会白烧未改段的配额。
+    "video_only_changed": False,
     # 角色卡「转身展示」那一排图（侧面 / 背面）：分镜与视频都不消费它们，
     # 十视图身份圣经卡只依赖 front-full + face-front。默认跳过省 2 次出图；
     # 需要时在 config.json 设 character_full_turn_views: true。

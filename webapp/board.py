@@ -589,6 +589,8 @@ def _creative_prompt(epno, scenes_ctx, N, cast_info, art_info, ep_warnings=None,
         '- characters: 该分镜画内人物，用本场 C 编号数组（如 ["C01","C02"]），空镜给 []\n'
         '- frame: 分镜图提示词（中文，必含景别中文词：大远景/全景/中景/特写/大特写，以及【角色资料】里本剧角色的中文名），写构图、姿态、动作瞬间、光线氛围；不要重写外貌长相\n'
         '- shot: Seedance 镜头正文（中文，通用身份，用「一名短发男子」「一名戴帽女子」这类不带任何专属道具/外貌的指代，禁止写角色真名、禁止写秒数/时间、禁止写「镜头1」之类编号、禁止写 {} <> （）符号）\n'
+        '- acting: 可见微表演（中文，≤60 字，按时间顺序写身体拍得到的细节：呼吸、眼神、手指、肩背、下颌、步伐、吞咽等；禁止只写「愤怒」「悲伤」这类情绪标签，禁止写角色真名）\n'
+        '- emotion: 情绪因果（中文，≤40 字，写清「因为什么、此刻想达成什么」，例如「被当众定罪，想撑住最后体面」；禁止写角色真名）\n'
         '- lens: 焦距说明，如 \'50mm 标准，中浅景深\'\n'
         '- cameraPosition: 机位，如 \'C01+平视\'\n'
         '- composition: 构图，如 \'三分法\' / \'中心构图\' / \'对角线\' / \'对称\'\n'
@@ -651,6 +653,7 @@ def _creative_prompt(epno, scenes_ctx, N, cast_info, art_info, ep_warnings=None,
     p.append('\n只输出 JSON 数组，例：'
              '[{"size":"wide","camera":"Static Shot","characters":["C01"],'
              '"frame":"全景，本场主角立于崖边","shot":"一名短发男子缓步走向雾中",'
+             '"acting":"男子喉结动了一下，视线先落在对方手上，再慢慢抬起","emotion":"被当众点破，想稳住表情",'
              '"lens":"35mm 广角","cameraPosition":"C01+平视","composition":"三分法",'
              '"eyeline":"前方雾气","focus":"锁定 C01 全身","stability":"stable"'
              + (',"recipe":""' if recipe_index else '') + '}, ...]')
@@ -860,6 +863,13 @@ def _fix_cut(cut, scene_chars, banned, scene_ctx=None, recipe_allow=None):
     rid = str(cut.get('recipe') or '').strip()
     if recipe_allow and rid in recipe_allow:
         out['recipe'] = rid
+    # 表演/情绪层（借鉴 omniailab-ai-director 的 ACTING/EMOTION 前置层）：
+    # 白名单重建 cut 时必须透传，否则 ⑦ 只重切一集就把这两层抹掉，
+    # 下游 agnes/seedance 提示词退回「只有动作、没有表演」。
+    for k in ('acting', 'emotion'):
+        v = _sanitize_shot(str(cut.get(k) or ''), banned).strip()
+        if v:
+            out[k] = v[:120]
     # P2 点名制：fix-roll-call 写在 cut 上的字段同样必须透传，否则单集重切会把
     # 出场点名/群演数量抹掉，validate 的三道门立刻重新挂红（老坑：_fix_cut 白名单）。
     for k in ('rollCall', 'extrasCount', 'extrasVariants', 'extras', 'extrasLabel', 'extrasWhere'):
@@ -1368,6 +1378,27 @@ def _failed_eps_from_problems(problems, valid_eps):
     return out
 
 
+def _record_change_set(board, board_path, prev_hashes, steps, _notify, label="⑦变更集"):
+    """给刚写盘的 board 记一份段指纹与变更集（失败不阻断 ⑦）。
+
+    prev_hashes 必须是「本轮开始前」的磁盘指纹：⑦ 内部会因重切重写多次 board，
+    用写盘前的实时文件对比会把同一轮的重试算成改动。
+    """
+    try:
+        try:
+            from change_set import record, summarize
+        except ImportError:
+            from webapp.change_set import record, summarize
+        diff = record(board, Path(board_path).parent, prev=prev_hashes)
+        steps.append({"name": label, "status": "ok",
+                      "stdout": summarize(diff)
+                                + "（开 video_only_changed 时 ⑨ 只跑新增/改动段）"})
+    except Exception as e:
+        steps.append({"name": label, "status": "warn",
+                      "stderr": "变更集统计失败（不阻断）：%s" % e})
+    _notify()
+
+
 def _generate_storyboard_agnes(script_file, outline_file, cast_file, art_file, board_file,
                                cfg, llm_spec, steps, _notify, seg_duration=10, only_ep=None,
                                bible=None):
@@ -1384,6 +1415,15 @@ def _generate_storyboard_agnes(script_file, outline_file, cast_file, art_file, b
             _g = cfg.get("genre") or "仙侠古风"
         bible = build_bible(genre=_g, look=cfg.get("look") or "")
     board = json.loads(board_path.read_text(encoding="utf-8"))
+    # 本轮开始前的段指纹（变更集的基准）：必须在任何 board_path.write_text 之前取。
+    try:
+        try:
+            from change_set import load_hashes as _load_hashes
+        except ImportError:
+            from webapp.change_set import load_hashes as _load_hashes
+        prev_hashes = _load_hashes(board_path.parent)
+    except Exception:
+        prev_hashes = {}
 
     # 镜头配方（可选生产端）：配置页 recipe_assign 关掉、卡库没装、或索引读不到时
     # 下面四个入口全部走旧路径，行为零扰动。索引只含机器字段，卡片正文不进 prompt。
@@ -1522,6 +1562,8 @@ def _generate_storyboard_agnes(script_file, outline_file, cast_file, art_file, b
         board["promptLang"] = "zh"
         _enrich_agnes_prompts(board, sb, cfg=cfg)
         board_path.write_text(json.dumps(board, ensure_ascii=False, indent=2), encoding="utf-8")
+        _record_change_set(board, board_path, prev_hashes, steps, _notify,
+                           label=f"⑦变更集(E{only_ep:02d})")
         problems = _validate_board(board_file, script_file, outline_file, cast_file,
                                    recipe_cards_dir=fix_dir, cfg=cfg)
         _hard = _board_hard_check(board_file, script_file, cast_file, art_file,
@@ -1594,6 +1636,7 @@ def _generate_storyboard_agnes(script_file, outline_file, cast_file, art_file, b
         board["promptLang"] = "zh"
         _enrich_agnes_prompts(board, sb, cfg=cfg)
         board_path.write_text(json.dumps(board, ensure_ascii=False, indent=2), encoding="utf-8")
+        _record_change_set(board, board_path, prev_hashes, steps, _notify)
 
         problems = _validate_board(board_file, script_file, outline_file, cast_file,
                                    recipe_cards_dir=fix_dir, cfg=cfg)

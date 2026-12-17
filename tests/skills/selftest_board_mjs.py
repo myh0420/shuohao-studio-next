@@ -126,6 +126,27 @@ def main():
             board([seg("E01-01", [{**cut(), "in": 1}, cut(chars=["C02"], scene="S02")])]), common)
         check(rc == 1 and "in-out" in codes(payload), "入点不符 + 跨场被 in-out 拦下")
 
+        # G. 表演/情绪层：只写标签 / 无身体细节 → acting-emotion
+        rc, payload = run_case(
+            tmp, "acting_label",
+            board([seg("E01-01", [cut(acting="愤怒")])]), common)
+        check(rc == 1 and "acting-emotion" in codes(payload), "只写情绪标签被 acting-emotion 拦下")
+
+        # H. 表演层带角色真名 → acting-emotion
+        rc, payload = run_case(
+            tmp, "acting_name",
+            board([seg("E01-01", [cut(acting="甲的手指收紧，甲肩背绷住")])]), common)
+        check(rc == 1 and "acting-emotion" in codes(payload), "表演层出现角色名被 acting-emotion 拦下")
+
+        # I. 合规的表演/情绪层：通过，且不再告警
+        _ok = {"acting": "喉结动了一下，视线先落在对方手上再抬起",
+               "emotion": "被当众点破，想稳住表情"}
+        rc, payload = run_case(
+            tmp, "acting_ok",
+            board([seg("E01-01", [cut(**_ok), cut(chars=["C02"], **_ok)])]), common)
+        check(rc == 0 and not payload["errors"], "可观察的表演 + 情绪因果通过")
+        check(not payload.get("warns"), "填了表演层就不再提示缺层")
+
         # F. 看板渲染：单文件、内嵌数据、占位符已替换
         html = Path(tmp) / "board.html"
         src = Path(tmp) / "clean.json"

@@ -52,6 +52,7 @@ SEG = {
     "cuts": [{
         "beats": [1, 2], "characters": ["C01", "C02"], "size": "medium",
         "camera": "Push In", "shot": "一名男子推门进来，停在门口",
+        "acting": "男子喉结动了一下，手指在门框上收紧", "emotion": "被叫住，想装作没事",
         "lens": "50mm", "cameraPosition": "C01+平视", "composition": "三分法",
         "stability": "stable", "eyeline": "门口", "focus": "锁定 C01",
     }],
@@ -80,6 +81,9 @@ check("你终于来了" in mo, "运动段带台词原文")
 check("环境音效：雨声与脚步回荡" in mo, "运动段带环境音效")
 check("推镜" in mo, "运动段带运镜")
 check(agn.MOTION_TAIL in mo, "运动段带运动说明")
+check("表演：男子喉结动了一下，手指在门框上收紧" in mo, "运动段带表演层")
+check("情绪：被叫住，想装作没事" in mo, "运动段带情绪层")
+check(mo.index("表演：") < mo.index("一名男子推门进来"), "表演槽位在画面正文之前")
 check("。。" not in ff + mo, "不出现重复句号")
 
 # D. 同源

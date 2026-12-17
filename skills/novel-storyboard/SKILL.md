@@ -98,6 +98,8 @@ node {baseDir}/scripts/novel-storyboard.mjs seed <script.json> --eps 1-3 --aspec
 **每段的镜头正文照 `{baseDir}/references/shot-writing.md` 写**（协议无关：一切一个运镜、动作要做得完、台词逐字、声音分层、每切运动句必须独有防模板化、不写画风）。发给哪个视频服务，就再套哪份协议语法：MiniMax H3 见 `{baseDir}/references/h3-prompt.md`，Seedance 见 `{baseDir}/references/seedance-prompt.md`，Agnes（程序拼、不用手写）见 `{baseDir}/references/agnes-prompt.md`。三份协议共享的正文规则都在 shot-writing.md 一份里，不各自复述。
 **情绪表演**：每个有人物的切，按 `{baseDir}/references/emotion-performance.md` 把情绪因果和可见微表演写进 `shot` 和 `h3Prompt` 的 `[Shot k]` 段落。不要用情绪标签（sad/angry/scared），用可见的生理细节和动作序列。
 
+**表演前置层（结构化字段，可选但推荐）**：除写进 `shot` 的表演外，每个切可以另给两个字段——`acting`（≤60 字，按时间顺序只写身体可拍的细节：呼吸/眼神落点/手指/肩背/下颌/步伐/吞咽，禁情绪标签、禁角色名）和 `emotion`（≤40 字，写「因为什么、此刻想达成什么」，同样禁角色名）。`shot` 是画面总述（谁在哪做什么），这两个字段是给视频模型的表演指令，拼 Agnes / Seedance 提示词时固定插在运镜之后、画面正文之前；`h3Prompt` 目前不消费它们（H3 有首行对齐与 `<d>` 对账门，表演仍写进 `[Shot k]` 正文）。缺这两个字段只告警不拦，但「只有标签没有可拍细节」「含角色名」「超长」会被 `board.mjs` 的 `acting-emotion` 检查报错。
+
 **每段写一条 `h3Prompt`**，照 `{baseDir}/references/h3-prompt.md` 写（官方方法论的内化版，**不依赖任何外部 skill**）。官方口径默认英文（`promptLang` 可切中文），**每个镜头独立一行**。要点：首行对齐指令和 `[Shot k]` 切点时刻**由分镜秒数推导，一个字符都不许漂**（validate 逐字对账）；认领台词**逐字**进 `<d>[Chinese] …</d>`；每切的运镜词写进自己那一行；声景与配乐分进后两个字段——**声景也是动作指令，画面改了声景一起改**。
 
 **Seedance 提示词不用写**：`render` 报告的提示词面板和 `export --protocol seedance` 都会从上面这些字段现拼。视觉风格由调用方提交时附加，全局约束用 `--constraints <文件>` 给。
@@ -156,11 +158,11 @@ node {baseDir}/scripts/novel-storyboard.mjs render <剧名>-storyboard.json --ht
 22 道门查「分镜内容合不合规范」，这一步查**结构性错误**——出现一条，下游一定跑不对：
 
 ```bash
-# 四类硬校验（重复镜号 / 缺失引用 / 时长合计 / 前后镜出入点），有错退出码 1
+# 五类硬校验（重复镜号 / 缺失引用 / 时长合计 / 前后镜出入点 / 表演层写法），有错退出码 1
 node {baseDir}/scripts/board.mjs check <剧名>-storyboard.json \
   --script <script.json> --cast <cast.json> --art <art.json> [--cast-dir <run/cast>] [--json]
 
-# 四类校验 + 单文件离线看板（左列逐镜时间码，右列情绪曲线 / 首帧 / 运动 / 复制）
+# 五类校验 + 单文件离线看板（左列逐镜时间码，右列情绪曲线 / 首帧 / 运动 / 复制）
 node {baseDir}/scripts/board.mjs render <剧名>-storyboard.json <输出目录>/board.html \
   --script <script.json> --cast <cast.json> --art <art.json> [--frames <run/frames>]
 ```
@@ -169,8 +171,12 @@ node {baseDir}/scripts/board.mjs render <剧名>-storyboard.json <输出目录>/
 - **缺失引用**：`sceneIndex` 在 art.json 里找得到、`cut.sceneId` 与之一致；`characters`/`props` 的 id 在 cast.json / art.json 里存在；给 `--cast-dir` 时还要求该角色有 `front-full*.png` 定妆图（⑨ 真要取的那张）。
 - **时长合计**：每镜 `seconds > 0`；段若写了显式 `seconds` 必须等于各镜之和；每集合计在剧本 `targetSeconds ±tolerance` 内。
 - **前后镜出入点**：段起点接上一段出点、镜与镜入点接上一镜出点、出点不越段；`cut.in`/`cut.out` 若显式写了要与累计一致；同一段内不许跨 `sceneId`（换场必须换段）。
+- **表演层写法**（`acting-emotion`）：`acting` >120 字、`emotion` >80 字、含角色真名、或只有情绪标签（「很悲伤/愤怒地看着」）而无身体载体 → 报错；两个字段都缺只记 warn。
 
 看板是**单文件离线 HTML**：零外链、数据内嵌、双击即开；镜图有 `--frames` 时按 `frames/<集>/<段>-c<k>.png`（优先 `_thumb.webp`）内联引用，点开大图。本项目 webapp ⑦ 会在内容门全过后自动跑这两条（`webapp/board.py::_board_hard_check`），产出 `storyboard/board.html`；硬校验不过时步骤状态为 error，但保留本次结果供修。
+
+**变更集（webapp ⑦ 顺手产出）**：每次 ⑦ 落盘 board 后，`webapp/change_set.py` 给每段算 12 位内容指纹（只覆盖会进出片提示词 / 参考图选择 / 时长的字段），与本轮开始前的指纹对比，写 `storyboard/segment-hashes.json` 与 `storyboard/change-set.json`（新增/改动/删除/未变）。配置 `video_only_changed: true` 时 ⑨ 只提交新增+改动的段，没有段变化就一段都不提交——重切一集后不必重烧其余集。默认关：指纹只覆盖 board 内容，⑧ 关键帧单独变了而 board 没变时它看不出来，所以默认仍是全量。
+
 
 最终落地：
 

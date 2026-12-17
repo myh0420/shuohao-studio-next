@@ -713,6 +713,28 @@ def generate_videos_for_board(board_file, frames_dir, script_file, cast_dir, cfg
                         allowed.add(_sg.get("id"))
         except Exception:
             allowed = None
+    # 只跑变更段（config.video_only_changed）：⑦ 写下的 change-set.json 里有
+    # 新增/改动段；没有变更集（旧 run）或显式给了 only_segs/only_eps 时都不覆盖。
+    # 明确「无变化」时 allowed 为空集 —— 不提交任何段，比默默全量重烧省钱。
+    if allowed is None and str(cfg.get("video_only_changed", "")).strip().lower() in ("1", "true", "on", "yes"):
+        try:
+            try:
+                from change_set import changed_segments as _changed_segments
+            except ImportError:
+                from webapp.change_set import changed_segments as _changed_segments
+            _chg = _changed_segments(Path(board_file).parent)
+        except Exception:
+            _chg = None
+        if _chg is None:
+            steps.append({"name": "⑨只跑变更段(跳过)", "status": "warn",
+                          "stderr": "未找到 storyboard/change-set.json（旧 run 或 ⑦ 未跑），本轮仍全量"})
+        else:
+            allowed = set(_chg)
+            steps.append({"name": "⑨只跑变更段", "status": "ok" if _chg else "skip",
+                          "stdout": (f"变更集 {len(_chg)} 段：" + ", ".join(sorted(_chg)[:12])
+                                     + (" …" if len(_chg) > 12 else "")) if _chg
+                                    else "⑦ 之后没有段内容变化，本轮不提交视频生成"})
+        _notify()
 
     def _grade_one(seg_id, out_video, vstat):
         """单段电影质感（三层：eq + vignette + noise）。

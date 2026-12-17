@@ -30,6 +30,9 @@ const SIZE_INTENSITY = {
   'extreme-wide': 0.25, wide: 0.4, medium: 0.6, close: 0.85, 'extreme-close': 1,
 };
 const R1 = (n) => Math.round(Number(n) * 100) / 100;
+// 表演层必须写「摄像机拍得到」的东西；只写情绪词等于没写。
+const OBSERVABLE = /(眼|眼神|目光|视线|眉|嘴|唇|嘴角|下颌|下巴|喉|呼吸|胸口|肩|背|手|指|指节|拳|腿|膝|脚|步|头|颈|汗|颤|抖|咬|咽|吞|瞳孔|鼻翼|眼角|额头|青筋|脊|腰|绷紧|放松|蜷|贴|退|俯|侧)/;
+const LABEL_ONLY = /^(愤怒|悲伤|害怕|恐惧|开心|喜悦|紧张|焦虑|惊讶|震惊|痛苦|绝望|兴奋|无奈|压抑|冷漠|平静|不甘|委屈|愧疚|厌恶|纠结|崩溃|克制|隐忍|愤怒中|悲伤中|激动|难过|高兴|生气)+$/;
 const esc = (s) => String(s ?? '')
   .replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
   .replace(/"/g, '&quot;').replace(/'/g, '&#39;');
@@ -124,6 +127,8 @@ export function flattenBoard(board, { script = null, cast = null, art = null } =
           beats: Array.isArray(cut?.beats) ? cut.beats : [],
           shot: cut?.shot ?? '',
           frame: cut?.frame ?? '',
+          acting: cut?.acting ?? '',
+          emotion: cut?.emotion ?? '',
           lens: cut?.lens ?? '',
           cameraPosition: cut?.cameraPosition ?? '',
           composition: cut?.composition ?? '',
@@ -307,6 +312,47 @@ export function checkBoard(board, opts = {}) {
     }
   }
 
+  // ⑤ 表演/情绪层（borrowed from omniailab-ai-director 的 ACTING/EMOTION）：
+  // 有就必须可观察、不写标签、不带角色名；没写只告警（旧分镜与模型漏写不该阻断出片）。
+  const names = new Set();
+  for (const c of flat.castById.values()) {
+    if (c?.name) names.add(String(c.name));
+  }
+  for (const ep of flat.episodes) {
+    for (const seg of ep.segments) {
+      const rawSeg = board?.episodes?.find((e) => Number(e?.ep) === ep.ep)
+        ?.segments?.find((s) => s?.id === seg.id);
+      seg.cuts.forEach((c) => {
+        const raw = rawSeg?.cuts?.[c.no - 1] ?? {};
+        const acting = String(raw.acting ?? '').trim();
+        const emotion = String(raw.emotion ?? '').trim();
+        const at = `${seg.id}#${c.no}`;
+        if (!acting && !emotion) {
+          add(warns, 'acting-emotion', `${at} 没有表演/情绪层（旧分镜或模型漏写）`);
+          return;
+        }
+        if (acting) {
+          if (acting.length > 120) add(errors, 'acting-emotion', `${at} 的表演 ${acting.length} 字，超过 120 字（提示词会被稀释）`);
+          if (!OBSERVABLE.test(acting)) {
+            add(errors, 'acting-emotion', `${at} 的表演没有可观察细节（眼/呼吸/手指/肩背/步伐…一个都没有）`);
+          }
+          if (LABEL_ONLY.test(acting.replace(/[，。、！？…；;,.!?\s]/g, ''))) {
+            add(errors, 'acting-emotion', `${at} 的表演只写了情绪标签「${acting}」`);
+          }
+          for (const n of names) {
+            if (acting.includes(n)) add(errors, 'acting-emotion', `${at} 的表演出现角色名「${n}」（视频提示词禁人名）`);
+          }
+        }
+        if (emotion) {
+          if (emotion.length > 80) add(errors, 'acting-emotion', `${at} 的情绪 ${emotion.length} 字，超过 80 字`);
+          for (const n of names) {
+            if (emotion.includes(n)) add(errors, 'acting-emotion', `${at} 的情绪出现角色名「${n}」（视频提示词禁人名）`);
+          }
+        }
+      });
+    }
+  }
+
   const stats = {
     episodes: flat.episodes.length,
     segments: flat.episodes.reduce((n, e) => n + e.segments.length, 0),
@@ -323,6 +369,7 @@ const LABELS = {
   'missing-ref': '缺失引用',
   duration: '时长合计',
   'in-out': '前后镜出入点',
+  'acting-emotion': '表演/情绪层',
 };
 
 export function formatReport(res) {
@@ -406,6 +453,8 @@ function buildData(res, { framesDir, htmlDir, title, source }) {
           characters: c.characters.map((id) => res.flat.castById.get(id)?.name || id),
           shot: c.shot,
           frame: c.frame,
+          acting: c.acting,
+          emotion: c.emotion,
           lines: c.lines,
           img: imgs[i] || null,
         })),
@@ -527,6 +576,8 @@ button:hover{border-color:var(--accent);color:var(--accent)}
       '<div class="card"><div class="row"><h3 style="margin:0">'+seg.id+' #'+c.no+' · '+fmt(c.in)+' – '+fmt(c.out)+'（'+c.seconds+'s）</h3></div>'
       +'<div>'+chars+(c.sizeZh?'<span class="tag">'+esc(c.sizeZh)+'</span>':'')+(c.camera?'<span class="tag">'+esc(c.camera)+'</span>':'')+'</div>'
       +(dlgs?'<div style="margin-top:8px">'+dlgs+'</div>':'')
+      +(c.acting?'<div class="dlg" style="border-color:#4aa3ff;margin-top:10px"><b>表演</b>　'+esc(c.acting)+'</div>':'')
+      +(c.emotion?'<div class="dlg" style="border-color:#4aa3ff"><b>情绪</b>　'+esc(c.emotion)+'</div>':'')
       +(c.shot?'<div class="pre" style="margin-top:8px">'+esc(c.shot)+'</div>':'')
       +(c.img?'<img class="thumb" src="'+c.img.src+'" data-full="'+c.img.full+'" onclick="window.open(this.dataset.full)">':'')
       +'</div>'
