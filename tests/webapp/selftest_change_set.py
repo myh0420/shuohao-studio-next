@@ -71,6 +71,7 @@ with tempfile.TemporaryDirectory() as td:
     check((Path(td) / CS.HASHES_FILE).exists() and (Path(td) / CS.CHANGE_FILE).exists(),
           "指纹与变更集已落盘")
     check(CS.changed_segments(td) == ["E01-01", "E01-02", "E01-03"], "changed_segments 读回新增段")
+    check(d1["first"] is True and "基线" in CS.summarize(d1), "首次记录标为基线")
 
     # 第二轮：改 1 段、删 1 段、加 1 段、1 段不动
     prev = CS.load_hashes(td)
@@ -80,6 +81,7 @@ with tempfile.TemporaryDirectory() as td:
     check(d2["changed"] == ["E01-03"], "改动段被识别")
     check(d2["added"] == ["E01-04"] and d2["removed"] == ["E01-02"], "新增/删除分类正确")
     check(d2["unchanged"] == ["E01-01"], "未变段正确")
+    check(d2["first"] is False, "第二轮不再是基线")
     check(CS.changed_segments(td) == ["E01-03", "E01-04"], "changed_segments 含改动+新增")
 
     # 第三轮：内容完全不变（note 变了但不算出片）

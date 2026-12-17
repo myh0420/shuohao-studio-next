@@ -416,12 +416,44 @@ function framesFor(framesDir, segId, count, htmlDir) {
   return out;
 }
 
-function buildData(res, { framesDir, htmlDir, title, source }) {
+function readRunState(boardPath) {
+  // 看板旁边如果躺着 ⑦ 的产物（画风锁 / 变更集），就在页头把它们标出来。
+  // 只读不写、缺文件就静默跳过：board.mjs 仍可脱离 webapp 单独用。
+  const dir = path.dirname(path.resolve(boardPath));
+  const out = {};
+  const rj = (name) => {
+    try { return JSON.parse(fs.readFileSync(path.join(dir, name), 'utf8')); } catch { return null; }
+  };
+  const lock = rj('style-lock.json');
+  if (lock && lock.sig) {
+    out.styleLock = { genre: lock.genre || '', look: lock.look || '', aspect: lock.aspectRatio || '' };
+  }
+  const stale = rj('style-stale.json');
+  if (stale && !stale.handled_at) {
+    out.styleStale = { from: stale.from || {}, to: stale.to || {} };
+  }
+  const cs = rj('change-set.json');
+  if (cs) {
+    out.changeSet = {
+      changed: (cs.added || []).length + (cs.changed || []).length,
+      added: (cs.added || []).length,
+      edited: (cs.changed || []).length,
+      removed: (cs.removed || []).length,
+      total: cs.total || 0,
+      first: !!cs.first,
+      at: cs.generated_at || '',
+    };
+  }
+  return Object.keys(out).length ? out : null;
+}
+
+function buildData(res, { framesDir, htmlDir, title, source, run }) {
   return {
     title: title || source || '分镜看板',
     stats: res.stats,
     errors: res.errors,
     warns: res.warns,
+    run: run || null,
     episodes: res.flat.episodes.map((ep) => ({
       ep: ep.ep,
       seconds: ep.seconds,
@@ -514,6 +546,7 @@ button:hover{border-color:var(--accent);color:var(--accent)}
   <h1 id="ttl"></h1>
   <div class="kpi" id="kpi"></div>
   <div class="kpi" id="issues" style="margin-top:6px"></div>
+  <div class="kpi" id="run" style="margin-top:6px"></div>
 </header>
 <main>
   <section id="list"></section>
@@ -529,11 +562,35 @@ button:hover{border-color:var(--accent);color:var(--accent)}
   $('#kpi').innerHTML=['集 <b>'+s.episodes+'</b>','段 <b>'+s.segments+'</b>','镜 <b>'+s.cuts+'</b>',
     '总时长 <b>'+s.seconds+'s</b>',
     s.errors?'<span class="badge bad">硬校验 '+s.errors.length+' 项未过</span>':'<span class="badge ok">硬校验通过</span>',
-    s.warns?'<span class="badge bad" style="color:#e5b455;border-color:#5a4520;background:#241d0e">告警 '+s.warns.length+'</span>':''
+    (D.warns.length||s.warns)?'<span class="badge bad" style="color:#e5b455;border-color:#5a4520;background:#241d0e">告警 '+(D.warns.length||s.warns)+'</span>':''
   ].join('<span style="width:1px;height:10px;background:#222a38"></span>');
   $('#issues').innerHTML=(D.errors.slice(0,4).map(e=>'<span class="err">✗ '+esc(e.detail)+'</span>').join('<br>')
     +(D.errors.length>4?'<br><span class="err">…另有 '+(D.errors.length-4)+' 项</span>':''))
     || (D.warns.length?'<span class="warnline">'+D.warns.length+' 条告警（不阻断）</span>':'');
+  // 页头状态带：画风锁 / 变更集（board.json 同目录有这些文件时才出现）
+  (function(){
+    const R=D.run; if(!R) return;
+    const bits=[];
+    if(R.styleLock){
+      const L=R.styleLock;
+      bits.push(R.styleStale
+        ? '<span class="badge bad">画风已变 · 旧资产待重出</span>'
+        : '<span class="badge ok">画风已锁 '+esc(L.genre||'-')+' / '+esc(L.look||'-')+' / '+esc(L.aspect||'-')+'</span>');
+    }
+    if(R.styleStale){
+      const f=R.styleStale.from||{}, t=R.styleStale.to||{};
+      bits.push('<span class="warnline">题材/画风 '+(esc(f.genre||'-')+' → '+esc(t.genre||'-'))+'</span>');
+    }
+    if(R.changeSet){
+      const c=R.changeSet;
+      bits.push(c.first
+        ? '<span class="badge ok">变更集基线（'+c.total+' 段，下次重切起只显示真实改动）</span>'
+        : '<span class="badge '+(c.changed?'bad':'ok')+'">'
+          +(c.changed?('变更集 新增 '+c.added+' / 改动 '+c.edited+' / 删除 '+c.removed):'变更集无变化')
+          +'（共 '+c.total+' 段）</span>');
+    }
+    if(bits.length) $('#run').innerHTML=bits.join('<span style="width:1px;height:10px;background:#222a38"></span>');
+  })();
   function esc(t){return String(t??'').replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));}
   function curve(cuts){
     const w=300,h=64,n=cuts.length; if(!n) return '';
@@ -597,8 +654,9 @@ button:hover{border-color:var(--accent);color:var(--accent)}
 })();
 </script></body></html>`;
 
-export function renderBoard(res, { framesDir = '', htmlDir = '.', title = '', source = '' } = {}) {
-  const data = buildData(res, { framesDir, htmlDir, title, source });
+export function renderBoard(res, { framesDir = '', htmlDir = '.', title = '', source = '', boardPath = '' } = {}) {
+  const run = boardPath ? readRunState(boardPath) : null;
+  const data = buildData(res, { framesDir, htmlDir, title, source, run });
   const json = JSON.stringify(data).replace(/</g, '\\u003c').replace(/\u2028/g, '\\u2028').replace(/\u2029/g, '\\u2029');
   return TEMPLATE.replace(/__TITLE__/g, () => esc(title || source || '分镜看板')).replace('__DATA__', () => json);
 }
@@ -635,6 +693,7 @@ function main() {
     htmlDir,
     title: argv.opts.title || '',
     source: board?.source || '',
+    boardPath,
   });
   fs.mkdirSync(htmlDir, { recursive: true });
   fs.writeFileSync(outHtml, html, 'utf8');

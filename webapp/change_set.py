@@ -89,6 +89,9 @@ def record(board, storyboard_dir, prev=None):
         prev = load_hashes(d)
     cur = board_fingerprints(board)
     diff = diff_hashes(prev, cur)
+    # 首次记录（没有上一轮指纹）：全部段都算「新增」，但这不是「改了很多」，
+    # 调用方/看板要能区分「建基线」和「真改动」，所以单给一个 first 标记。
+    diff["first"] = not prev
     diff["total"] = len(cur)
     diff["changed_total"] = len(diff["added"]) + len(diff["changed"])
     diff["generated_at"] = time.strftime("%Y-%m-%d %H:%M:%S")
@@ -121,6 +124,8 @@ def changed_segments(storyboard_dir):
 
 def summarize(diff):
     """一行中文摘要（步骤行/报告都能直接用）。"""
+    if diff.get("first"):
+        return "%d 段：首次建立变更集基线（后续只看本轮真实改动）" % diff.get("total", 0)
     return ("%d 段：新增 %d / 改动 %d / 删除 %d / 未变 %d"
             % (diff.get("total", 0), len(diff.get("added") or []),
                len(diff.get("changed") or []), len(diff.get("removed") or []),
