@@ -1587,20 +1587,38 @@ def _generate_keyframes(board_file, cast_dir, scene_props_dir, frames_dir, cfg, 
             _ka_args, _ka_dir = [], None
         if _ka_args:
             args = args + _ka_args
+        # 本集出图可能十几分钟（16 张 / 并发 4，单张 20~140s）。旧版把「⑧关键帧-E01」
+        # 这一行**放到 run_checked 返回之后**才 append —— 整个出图期间步骤表里没有
+        # 任何该步骤的记录，界面只剩上一行 ⑦，看着像「关键帧没有步骤信息、卡住了」
+        # （2026-12-17 报障）。这里先挂 running 行，结束后就地翻状态，不新增重复行。
+        _st_name = f"⑧关键帧-E{int(ep):02d}"
+        _st = {"name": _st_name, "status": "running",
+               "started_at": time.strftime("%Y-%m-%d %H:%M:%S")}
+        steps.append(_st)
+        _notify()
         try:
             r = run_checked(job_id, args, timeout=1800,
-                            cwd=str(PROJECT_ROOT), env=env)
-            steps.append({"name": f"⑧关键帧-E{int(ep):02d}",
-                          "status": "ok" if r.returncode == 0 else "warn",
-                          "stdout": (r.stdout or "")[-600:], "stderr": (r.stderr or "")[-600:]})
+                            cwd=str(PROJECT_ROOT), env=env,
+                            # 脚本逐张打 `[done/total]`，交给前端进度条 + ETA
+                            progress_label=_st_name,
+                            # 慢帧（网关排队可达数分钟）不该被固定 1800s 预算误杀
+                            progress_idle_timeout=900)
+            _st["status"] = "ok" if r.returncode == 0 else "warn"
+            _st["stdout"] = (r.stdout or "")[-600:]
+            _st["stderr"] = (r.stderr or "")[-600:]
         except subprocess.TimeoutExpired:
-            steps.append({"name": f"⑧关键帧-E{int(ep):02d}", "status": "timeout", "stderr": "超过 1800s 未结束"})
+            _st["status"] = "timeout"
+            _st["stderr"] = "超过 1800s 未结束"
         except _PipelineCancelled:
-            steps.append({"name": f"⑧关键帧-E{int(ep):02d}", "status": "cancelled", "stderr": "任务已取消"})
+            _st["status"] = "cancelled"
+            _st["stderr"] = "任务已取消"
+            _st["finished_at"] = time.strftime("%Y-%m-%d %H:%M:%S")
             _notify()
             raise
         except Exception as e:
-            steps.append({"name": f"⑧关键帧-E{int(ep):02d}", "status": "error", "stderr": str(e)[:300]})
+            _st["status"] = "error"
+            _st["stderr"] = str(e)[:300]
+        _st["finished_at"] = time.strftime("%Y-%m-%d %H:%M:%S")
         _notify()
 
         # ── 异步收口：等本集被 202 的帧落盘，再补一遍缩略图/manifest ──────────

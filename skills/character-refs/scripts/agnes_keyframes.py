@@ -1030,6 +1030,10 @@ def main():
 
     total, done, skipped, failed = 0, 0, 0, 0
     submitted = 0          # 网关 202 已受理、等回调的帧数（不是失败）
+    # 进度行协议：父进程 run_checked 只扫 stdout 的 `[done/total]`，⑧ 步骤才能显示
+    # 进度条/ETA。本集出 16 张、并发 4，一张几十秒到两分钟，不给进度就是「界面无信息」
+    # （2026-12-17 报障）。prog 用 dict 是因为 finish_one 里要跨多次调用累加。
+    prog = {"done": 0, "total": 0}
     tasks = []
     need_salt = False      # 有已存在的帧因分镜/参考图变化要重出 → 需绕网关缓存
     _print_lock = threading.Lock()
@@ -1102,6 +1106,11 @@ def main():
         else:
             failed += 1
             log("  ✗ %s 失败：%s" % (key, err))
+        # 无论成功/失败/已提交都推进一格：有失败项时进度也要能到 N，否则前端永远差几格。
+        if prog["total"]:
+            prog["done"] += 1
+            log("[%d/%d] %s %s" % (prog["done"], prog["total"], key,
+                                   "已提交异步" if pending_async else ("完成" if ok else "失败")))
 
     for seg in ep.get("segments", []):
         if only_cuts and not any(s == seg["id"] for s, _ in only_cuts):
@@ -1315,6 +1324,8 @@ def main():
 
     if tasks:
         log("\n=== 本集待出图 %d 张，并发 %d ===" % (len(tasks), args.concurrency))
+        prog["total"] = len(tasks)
+        log("[0/%d] 本集待出图 %d 张" % (prog["total"], prog["total"]))
         if args.concurrency <= 1:
             # 完全沿用旧串行路径（含共享 dead、逐张 gap），行为与改动前一致。
             for t in tasks:

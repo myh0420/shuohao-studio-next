@@ -732,7 +732,13 @@ def _S6_art(ctx):
                                 "--profile", img_profile, "--art", str(art_file),
                                 "--outdir", str(output_path / "scene-props"),
                                 "--fallback-profiles", img_fb] + _async_args,
-                timeout=_img_timeout)
+                timeout=_img_timeout,
+                # ④b 一张图几十秒起，步骤表只有一个「运行中」时界面看着像卡死
+                # （2026-12-16 报障）。provider_gen 现在逐张打 `[done/total]`，
+                # 这里把进度交给 run_checked → job["progress"] → 前端进度条 + ETA。
+                progress_label="④b场景道具",
+                # 每出一张就算一次前进；单张慢到 9 分钟也不该被固定预算误杀。
+                progress_idle_timeout=max(1200, _img_timeout))
             # 收口：等异步提交的图全部落盘（或预算耗尽）再让 ④c 归位/下游继续
             if _async_dir is not None:
                 _wait_async_images(output_path, _async_dir, _img_timeout,
