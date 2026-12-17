@@ -2210,6 +2210,17 @@ def _S16_finalize(ctx):
             # 而它在 ⑧报告 渲染时还不存在。失败只留诊断，不影响已经生成的成片。
             _render_run_reports(output_path, steps, tag="⑧报告·补渲染（成片后）",
                                 env=ctx.env, job_id=job_id)
+            # 交付规格对账：⑦ 锁的「几集/几段/画幅/时长」vs 实际成片（有 ffprobe 才实测）。
+            try:
+                import delivery_spec
+                _vr = delivery_spec.verify(output_path)
+                steps.append({"name": "⑫规格锁", "status": "warn" if _vr["issues"] else "ok",
+                              "stdout" if not _vr["issues"] else "stderr":
+                                  delivery_spec.describe_verify(_vr)})
+            except Exception as _e:
+                steps.append({"name": "⑫规格锁", "status": "warn",
+                              "stderr": "规格对账失败（成片不受影响）：%s" % _e})
+            _notify()
             # 成片交付页：只讲结果的单文件页面（分集播放 / 规格核验 / 下载 / 缺件），
             # 与 report.html（制作台）分工不同；生成失败只留 warn，不影响成片。
             try:

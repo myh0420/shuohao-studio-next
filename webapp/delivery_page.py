@@ -264,6 +264,19 @@ def render(run_root, out=None):
     ]
     if spec.get("resolution"):
         spec_bits.append('分辨率档 <b>%s</b>' % _esc(spec["resolution"]))
+    # ⑦ 锁定的交付规格（有锁才显示；与眼前 board 不一致就点出来，说明中途被改过）
+    try:
+        import delivery_spec as DS
+        _lock = DS.load(root / "storyboard")
+    except Exception:
+        _lock = None
+    if _lock:
+        _lock_txt = "%d 集 / %s" % (_lock.get("episode_count", 0),
+                                    _lock.get("aspectRatio") or "-")
+        _same = (_lock.get("episode_count") == spec.get("episodes")
+                 and _lock.get("aspectRatio") == (spec.get("aspectRatio") or ""))
+        spec_bits.append('规格锁 <b>%s</b>%s' % (
+            _esc(_lock_txt), "" if _same else ' <span class="bad">与当前分镜不一致</span>'))
     hit = '<span class="ok">%d 集有整集成片</span>' % len(have_full)
     if missing:
         hit += ' <span class="bad">%d 集未合成：%s</span>' % (

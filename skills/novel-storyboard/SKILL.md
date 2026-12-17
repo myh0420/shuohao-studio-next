@@ -180,6 +180,8 @@ node {baseDir}/scripts/board.mjs render <剧名>-storyboard.json <输出目录>/
 **画风锁（webapp ⑦ 顺手产出）**：`genre + look + aspectRatio` 三项目前决定画面长什么样。⑦ 落盘时算一个 12 位指纹存进 `storyboard/style-lock.json`；下次跑发现三项有变，就写 `storyboard/style-stale.json`（从什么变成什么、旧资产还剩多少关键帧/视频/定妆图）并出一条 warn——**只告警不删资产**（改一下 look 试一版是常态）。配置 `style_lock_enforce: true` 时，⑧ 会读这条失效记录并给关键帧脚本加 `--force`，绕过「帧内容没变就 skip」的复用；全部集成功后才把记录标成已处理，中途失败下次继续强制。默认关。
 
 
+**交付规格锁（webapp ⑦ 上锁 / ⑫ 对账）**：集数、每集目标时长、画幅、分辨率档会被中途改（改配置续跑、单集重切、换画幅），成片出来才发现不符时返工最贵。⑦ 落盘时用 `webapp/delivery_spec.py` 把 `集号 / 段数 / 每集秒数 / aspectRatio / 分辨率档` 写进 `storyboard/delivery-spec.json`（`new` 出 ok，规格有变出 warn 并写明「A → B」）；⑫ 成片后 `verify` 拿实际文件对账：缺集列出来，有 ffprobe 就实测画幅（宽高比 1.6 判定）与每集时长（容差 `max(2s, 3%)`），差异只告警不阻断。交付页的规格行也会挂上「规格锁」并标出「与当前分镜不一致」。改规格不必解锁——重新跑 ⑦ 会自动改写锁并告警。
+
 **成片交付页（webapp ⑫ 顺手产出）**：`webapp/delivery_page.py` 扫描 `storyboard/board.json` + `final/E##_final.mp4` + `frames/episodes/E##.mp4` + `frames/<段>.mp4`，在 run 根目录出 `delivery.html`：分集播放（成片优先，缺整集时按段折叠列出并可逐段下载）、规格核验（有 ffprobe 就实测分辨率/时长与声明对账，画幅不符或时长差 >2s 点名）、交付清单（成片/合集/分段/关键帧计数）。零外链、相对路径，整目录拷走不失效；这是给合作方看的「结果页」，制作台仍看 `report.html`。手动重出：`python webapp/delivery_page.py <run 目录>`。
 
 最终落地：
@@ -191,6 +193,7 @@ node {baseDir}/scripts/board.mjs render <剧名>-storyboard.json <输出目录>/
 ├── storyboard-report.html         ← 双击就能开（22 道门 / 批次 / 配音对齐）
 ├── board.html                     ← 导演看板（逐镜时间码 + 首帧/运动提示词，board.mjs）
 ├── style-lock.json                ← 画风锁指纹（body: genre/look/aspectRatio）
+├── delivery-spec.json             ← 交付规格锁（⑦ 上锁：集号/段数/每集秒数/画幅/分辨率档）
 ├── change-set.json                ← 变更集（新增/改动/删除/未变段号）
 ├── delivery.html                  ← 成片交付页（⑫ 后生成；分集播放 + 规格核验 + 下载）
 ├── manifest.json                  ← export 生成

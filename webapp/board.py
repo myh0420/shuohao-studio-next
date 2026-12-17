@@ -1378,6 +1378,28 @@ def _failed_eps_from_problems(problems, valid_eps):
     return out
 
 
+def _lock_delivery_spec(board, board_path, cfg, steps, _notify):
+    """交付规格锁：⑦ 落盘时把「几集/几段/画幅/分辨率」钉住，⑫ 再拿实际成片对账。
+
+    只锁不阻断：规格变了往往是用户主动改的，这里做的是「让变化可见」。
+    """
+    try:
+        try:
+            import delivery_spec as DS
+        except ImportError:
+            from webapp import delivery_spec as DS
+        res = DS.lock(Path(board_path).parent, DS.spec_of(board, cfg))
+        msg = DS.describe_lock(res)
+        if not msg:
+            return
+        steps.append({"name": "⑦交付规格锁", "status": "ok" if res["state"] == "new" else "warn",
+                      "stdout" if res["state"] == "new" else "stderr": msg})
+    except Exception as e:
+        steps.append({"name": "⑦交付规格锁", "status": "warn",
+                      "stderr": "规格锁写入失败（不阻断）：%s" % e})
+    _notify()
+
+
 def _check_style_lock(board, board_path, cfg, steps, _notify, outline_file=None):
     """画风锁：题材/画风/画幅变了就告警，并给 ⑧ 留一条「旧资产失效」记录。
 
@@ -1607,6 +1629,7 @@ def _generate_storyboard_agnes(script_file, outline_file, cast_file, art_file, b
         _record_change_set(board, board_path, prev_hashes, steps, _notify,
                            label=f"⑦变更集(E{only_ep:02d})")
         _check_style_lock(board, board_path, cfg, steps, _notify, outline_file=outline_file)
+        _lock_delivery_spec(board, board_path, cfg, steps, _notify)
         problems = _validate_board(board_file, script_file, outline_file, cast_file,
                                    recipe_cards_dir=fix_dir, cfg=cfg)
         _hard = _board_hard_check(board_file, script_file, cast_file, art_file,
@@ -1681,6 +1704,7 @@ def _generate_storyboard_agnes(script_file, outline_file, cast_file, art_file, b
         board_path.write_text(json.dumps(board, ensure_ascii=False, indent=2), encoding="utf-8")
         _record_change_set(board, board_path, prev_hashes, steps, _notify)
         _check_style_lock(board, board_path, cfg, steps, _notify, outline_file=outline_file)
+        _lock_delivery_spec(board, board_path, cfg, steps, _notify)
 
         problems = _validate_board(board_file, script_file, outline_file, cast_file,
                                    recipe_cards_dir=fix_dir, cfg=cfg)
