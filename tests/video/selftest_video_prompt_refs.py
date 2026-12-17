@@ -167,6 +167,39 @@ def test_convert_declared():
     check(out2.get("refs") == {}, "没有图注 → refs 空对象（不是 {'declared': {}}）", str(out2.get("refs")))
 
 
+def test_assemble_ref_list():
+    """⑨ 多图参考组图：人物+场景优先，关键帧只在还有余量时插到最前。"""
+    got = board._assemble_ref_list("kf.png", ["a.png", "b.png"], "sc.png", 6)
+    check(got == ["kf.png", "a.png", "b.png", "sc.png"], "有余量：关键帧→人物→场景", str(got))
+
+    got = board._assemble_ref_list("kf.png", ["a.png", "b.png", "c.png", "d.png", "e.png"], "sc.png", 6)
+    check(got[-1] == "sc.png" and len(got) == 6, "上限 6：人物+场景先吃满", str(got))
+    check("kf.png" not in got, "上限 6：关键帧让位，不砍人物", str(got))
+
+    got = board._assemble_ref_list("", ["a.png", "b.png"], "sc.png", 3)
+    check(got == ["a.png", "b.png", "sc.png"], "无关键帧：人物在前、场景在后", str(got))
+    check(board._assemble_ref_list("sc.png", [], "sc.png", 6) == ["sc.png"],
+          "关键帧恰好是场景图 → 去重只喂一张")
+    check(board._assemble_ref_list("", [], "", 6) == [], "全空 → 空列表（回落纯文生视频）")
+    check(board._assemble_ref_list("kf.png", ["a.png"], "", 2) == ["kf.png", "a.png"],
+          "无场景图时名额让给人物，关键帧仍第一")
+    check(board._assemble_ref_list("kf.png", ["a.png"], "sc.png", 1) == ["a.png", "sc.png"],
+          "非法上限（1）夹到 2：人物+场景优先，关键帧不挤")
+
+
+def test_pj_set_prompt():
+    tmp = Path(tempfile.mkdtemp(prefix="pjset-"))
+    p = tmp / "agnes-prompt.json"
+    p.write_text(json.dumps({"prompt": "原文", "refs": {"images": ["a.png"]}},
+                            ensure_ascii=False, indent=2), encoding="utf-8")
+    ok = board._pj_set_prompt(p, "图序说明\n原文")
+    data = json.loads(p.read_text(encoding="utf-8"))
+    check(ok is True and data["prompt"] == "图序说明\n原文", "实际发出的 prompt 写回文件")
+    check(data["refs"] == {"images": ["a.png"]}, "写 prompt 不动 refs")
+    check(board._pj_set_prompt(p, "图序说明\n原文") is False, "prompt 无变化 → 不重复写盘")
+    check(board._pj_set_prompt(tmp / "nope.json", "x") is False, "文件不存在 → False")
+
+
 def test_source_lock():
     src = (ROOT / "webapp" / "board_video.py").read_text(encoding="utf-8")
     check("_refs_from_args(_ref_args" in src,
@@ -181,6 +214,13 @@ def test_source_lock():
     # 旧的写死 refs 只允许出现在「初写」位置，且必须紧邻 prompt 文本写入
     n_hard = len(re.findall(r'"refs": \{\}', src))
     check(n_hard >= 1, "初写仍保留 refs:{} 占位（随后由回填覆盖）", str(n_hard))
+    # 参考模式：关键帧必须进 images 第一位，且提示词说明图序
+    check("_assemble_ref_list(_kf_ref" in src, "结构锁：reference 模式用统一组图函数")
+    check("_REF_IMAGE_HINT" in src, "结构锁：图序说明存在")
+    check("_ref_kf_on" in src and "video_ref_keyframe" in src, "结构锁：关键帧入参考图有开关")
+    i_asm = src.find("_assemble_ref_list(_kf_ref")
+    i_hint = src.find("_REF_IMAGE_HINT + prompt_text")
+    check(i_asm != -1 and i_hint > i_asm, "结构锁：先定参考图、再按结果加图序说明")
 
 
 def main():
@@ -188,6 +228,8 @@ def main():
     test_rel_path()
     test_merge_refs()
     test_pj_update_refs()
+    test_assemble_ref_list()
+    test_pj_set_prompt()
     test_convert_declared()
     test_source_lock()
     if failures:

@@ -39,6 +39,22 @@ from grade_concat import _find_ffmpeg, _find_ffprobe, _grade_single_clip
 VIDEO_FAIL_STREAK = 5
 
 
+# ⑨ 多图参考的图序说明（仅在「关键帧排第一」时加到 prompt 首行）。
+# 各家视频模型对无标注的多图输入理解不一，明确写出顺序比让模型自己猜稳。
+_REF_IMAGE_HINT = ("参考图顺序：第 1 张是本镜首帧构图，其后依次为人物形象与场景参考；"
+                   "人物长相、发型、服装、道具与场景陈设须与参考图保持一致。\n")
+# 没有关键帧时的图序说明（人物+场景吃满预算，关键帧未加入）：
+# 不能再说「第 1 张是首帧构图」，否则模型会把第 1 张人物图当成首帧沿用。
+_REF_IMAGE_HINT_NO_KF = ("参考图依次为人物形象与场景参考；"
+                         "人物长相、发型、服装、道具与场景陈设须与参考图保持一致。\n")
+# 只有场景图（空镜/该段无角色定妆）时的图序说明。
+_REF_IMAGE_HINT_SCENE = ("参考图为本镜场景参考；场景陈设、光线与色调须与参考图保持一致。\n")
+
+# 硬上限：agnes /v1/videos 的 images 最多 5 张（400 max_images:5，2026-12-17 实测）。
+# 与图片链路（6 张）不是同一预算；provider_gen 里还有一道 `_cap_video_refs` 兜底。
+VIDEO_REF_HARD_CAP = 5
+
+
 VIDEO_COOLDOWN_SEC = 20 * 60
 
 
@@ -165,6 +181,61 @@ def _merge_refs(existing, actual):
         if v:
             base[k] = v
     return base
+
+
+def _assemble_ref_list(keyframe, char_refs, scene_ref, max_refs=6):
+    """⑨ 多图参考的组图顺序与上限：**人物+场景优先，关键帧只在还有余量时加入**。
+
+    2026-12-17 用户拍板的优先级（原策略是「关键帧必保、砍人物」，反了）：
+      - 人物定妆与场景图是人物长相、服装、陈设一致性的唯一来源，先占满预算；
+      - 关键帧只锁「这一镜的起始构图」，属于增量信息：预算还空一格才加，
+        人物+场景已经吃满上限就不加（否则必然超限被上游 400 或被迫砍人物）。
+    因此有 4 个角色 + 1 个场景时（=5）不再塞关键帧；2 人物 + 场景（=3）时
+    会得到「关键帧 → 人物 → 人物 → 场景」4 张。
+
+    去重保序：同一张图（例如空镜的关键帧恰好就是场景图）不重复喂。
+    """
+    kf = str(keyframe or "").strip()
+    chars = [str(c).strip() for c in (char_refs or []) if str(c or "").strip()]
+    sc = str(scene_ref or "").strip()
+    try:
+        cap = int(max_refs)
+    except (TypeError, ValueError):
+        cap = 6
+    cap = max(2, cap)
+    # ① 人物 + 场景先站队（去重保序）
+    seen, base = set(), []
+    for p in chars + ([sc] if sc else []):
+        if p not in seen:
+            seen.add(p)
+            base.append(p)
+    # 人物+场景自己超限：保场景（末位锚点）、砍掉靠后的人物
+    if len(base) > cap:
+        room = cap - (1 if sc else 0)
+        base = [p for p in base if p != sc][:max(0, room)] + ([sc] if sc else [])
+    # ② 还有余量才把关键帧插到最前（图序说明依赖「第 1 张 = 首帧构图」）
+    if kf and kf not in base and len(base) + 1 <= cap:
+        return [kf] + base
+    return base
+
+
+def _pj_set_prompt(path, prompt):
+    """把真正发出的 prompt 写回 prompt json（refs 不动）；返回是否真的写了。"""
+    p = Path(path)
+    try:
+        if not p.exists():
+            return False
+        data = json.loads(p.read_text(encoding="utf-8"))
+    except Exception:
+        return False
+    if not isinstance(data, dict) or data.get("prompt") == prompt:
+        return False
+    data["prompt"] = prompt
+    try:
+        p.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
+        return True
+    except Exception:
+        return False
 
 
 def _pj_update_refs(path, actual):
@@ -528,13 +599,8 @@ def generate_videos_for_board(board_file, frames_dir, script_file, cast_dir, cfg
     _cast_id2name = {}
     try:
         _art = json.loads((Path(frames_dir).parent / "art" / "art.json").read_text(encoding="utf-8"))
-        _id2name = {str(s.get("id")): str(s.get("name") or s.get("id"))
-                    for s in (_art.get("scenes") or []) if s.get("id")}
         _bp = json.loads(Path(board_file).read_text(encoding="utf-8"))
-        for _ep in _bp.get("episodes") or []:
-            for _sc in _ep.get("scenes", []):
-                if _sc.get("sceneIndex") is not None and _sc.get("sceneId") in _id2name:
-                    _scene_name_by_idx[_sc["sceneIndex"]] = _id2name[_sc["sceneId"]]
+        _scene_name_by_idx = scene_map_from_board(_bp, _art)
         _cast_json = Path(frames_dir).parent / "characters" / "cast.json"
         if _cast_json.exists():
             _cdata = json.loads(_cast_json.read_text(encoding="utf-8"))
@@ -572,6 +638,20 @@ def generate_videos_for_board(board_file, frames_dir, script_file, cast_dir, cfg
             _ref_multi_ok = False
     _ref_mode_want = _ref_mode_s in ("reference", "multi", "refs")
     _ref_mode_on = _ref_mode_want and _ref_multi_ok
+    # 参考模式里是否把 ⑧ 关键帧排在 images 第一位（锁首帧构图）。默认开：
+    # 只传人物+场景时，构图完全交给提示词，跨镜头容易跳；video_ref_keyframe=0 可退回旧行为。
+    _ref_kf_on = str(cfg.get("video_ref_keyframe", "1")).strip().lower() not in ("0", "false", "off", "no")
+    # 单段参考图上限：agnes 视频 /v1/videos 的 images 只收 **5** 张，第 6 张整段 400
+    # （`images cannot contain more than 5 items`，2026-12-17 实测，国际站与国内站同口径）。
+    # 旧默认 6 是照抄图片链路的预算（图片 6 张），导致「关键帧+3人物+场景」这类 6 图段
+    # 全部整段失败。默认改 5，并把上限夹到 5：宁可少喂一张人物图，也不整段 400。
+    try:
+        _ref_max = int(cfg.get("video_ref_max") or VIDEO_REF_HARD_CAP)
+    except (TypeError, ValueError):
+        _ref_max = VIDEO_REF_HARD_CAP
+    _ref_max = max(2, min(VIDEO_REF_HARD_CAP, _ref_max))
+    # 是否在 prompt 首行说明「图1=首帧构图，其余=人物/场景」；默认开，video_ref_hint=0 可关。
+    _ref_hint_on = str(cfg.get("video_ref_hint", "1")).strip().lower() not in ("0", "false", "off", "no")
     if _ref_mode_want and not _ref_mode_on:
         steps.append({"name": "⑨多图参考(已关闭)", "status": "warn",
                       "stderr": ("video_ref_mode=reference 但引擎族 %s 不支持多图参考"
@@ -579,8 +659,16 @@ def generate_videos_for_board(board_file, frames_dir, script_file, cast_dir, cfg
                                  "请改用视频首帧模式" % (_vid_family or "(未识别)"))})
         _notify()
     _ref_used = 0
+    _ref_kf_used = 0
+    _ref_trim_warned = False
+    _ref_kf_missing = 0
+    # 关键帧因「人物+场景吃满预算」未入选的段数（优先级让位，不算缺失）
+    _ref_kf_dropped = 0
+    _ref_kf_drop_warned = False
+    # 本段参考图里是否含人物定妆图（决定用哪版图序说明）
+    _ref_has_chars = False
     _qc_state = {}
-    if _vff_mode in ("keyframe", "qc_passed"):
+    if _vff_mode in ("keyframe", "qc_passed") or (_ref_mode_on and _ref_kf_on):
         try:
             _qc_state, _, _ = parse_qc_results(frames_dir.parent / "qc-results.json")
         except Exception:
@@ -715,18 +803,37 @@ def generate_videos_for_board(board_file, frames_dir, script_file, cast_dir, cfg
                 # 首帧参考图：scene=④b 场景图；keyframe/qc_passed=⑧ 关键帧（⑩ 通过后）。
                 # 部分模型不支持 image 模式，provider_gen 内部会自动回落文生视频。
                 _ref_args = []
-                # reference 多图参考模式：文字提示词 + 出场角色定妆图 + 本段场景图。
-                # 与首帧互斥——开了 reference 就不走下面的 keyframe/scene/尾帧分支。
+                _refs = []
+                _kf_ref = ""
+                _ref_has_chars = False
+                _ref_kf_ref_first = False
+                # reference 多图参考模式：关键帧（锁构图）+ 出场角色定妆图 + 本段场景图。
+                # 与首帧/尾帧互斥——开了 reference 就不走下面的 keyframe/scene/尾帧分支。
                 if _ref_mode_on and _ref_ok:
-                    _refs = []
-                    # 该段所有 cut 的出场角色（去重、保序）→ cast/<名字>/default/front-full.v*.png
+                    # ① 关键帧：与 ⑧ 同一张，⑩ 有结论时跳过明确 fail/error 的帧
+                    if _ref_kf_on:
+                        _rkfp = pick_first_frame(frames_dir, seg_id, _qc_state or None,
+                                                 require_pass=bool(_qc_state), allow_unknown=True)
+                        if _rkfp:
+                            _kf_ref = str(_rkfp)
+                        else:
+                            _ref_kf_missing += 1
+                    # ② 该段所有 cut 的出场角色（去重、保序）→ cast/<名字>/default/front-full.v*.png
+                    # 注意：这里的 seg 是 ⑨ export 出的 seedance-manifest 条目（cuts 是**数字**），
+                    # 角色/场景索引在 board 段对象里，必须从 _board_segs 取（2026-12-16 修：
+                    # 原来直接迭代 seg["cuts"] 会 TypeError 'int' object is not iterable）。
+                    _bseg = _board_segs.get(seg_id) or {}
+                    _cuts = _bseg.get("cuts")
+                    if not isinstance(_cuts, list):
+                        _cuts = []
                     _seen_chars = []
-                    for _cut in (seg.get("cuts") or []):
-                        for _cid in (_cut.get("characters") or []):
+                    for _cut in _cuts:
+                        for _cid in ((_cut or {}).get("characters") or []):
                             _cname = _cast_id2name.get(str(_cid))
                             if _cname and _cname not in _seen_chars:
                                 _seen_chars.append(_cname)
-                    for _cname in _seen_chars[:6]:  # 参考图不宜过多，6 张封顶
+                    _char_refs = []
+                    for _cname in _seen_chars:
                         _cdir = Path(frames_dir).parent / "cast" / _cname / "default"
                         if not _cdir.is_dir():
                             _cdir = Path(frames_dir).parent / "cast" / _cname
@@ -734,19 +841,47 @@ def generate_videos_for_board(board_file, frames_dir, script_file, cast_dir, cfg
                         if not _full:
                             _full = sorted(_cdir.glob("front-full*.png"))
                         if _full:
-                            _refs.append(str(_full[-1]))  # 取最高版本定妆图
-                    # 本段场景图
-                    _sname = _scene_name_by_idx.get(seg.get("sceneIndex"))
+                            _char_refs.append(str(_full[-1]))  # 取最高版本定妆图
+                    # ③ 本段场景图（场景索引同样以 board 段为准）
+                    _scene_ref = ""
+                    _sidx = _bseg.get("sceneIndex") or seg.get("sceneIndex")
+                    _sname = _scene_name_by_idx.get(_sidx)
                     if _sname:
                         _scp = Path(frames_dir) / "scenes" / f"{_sname}.png"
                         if _scp.exists():
-                            _refs.append(str(_scp))
+                            _scene_ref = str(_scp)
+                    _refs = _assemble_ref_list(_kf_ref, _char_refs, _scene_ref, _ref_max)
+                    _ref_has_chars = any(str(c) in _refs for c in _char_refs)
+                    _ref_kf_ref_first = bool(_ref_hint_on and _kf_ref and _refs
+                                             and _refs[0] == _kf_ref)
+                    # 关键帧因「人物+场景已吃满上限」没进本次参考图：单独记一条，
+                    # 报告里能直接看出这段是有构图锚但挤不进去，而不是关键帧缺失。
+                    if _kf_ref and _refs and _kf_ref not in _refs:
+                        _ref_kf_dropped += 1
+                        if not _ref_kf_drop_warned:
+                            steps.append({"name": "⑨参考图(关键帧未入)", "status": "ok",
+                                          "stdout": ("人物+场景已达 video_ref_max=%d，"
+                                                     "关键帧按优先级让位、不入参考图"
+                                                     "（人物/场景一致性优先，首段即 %s）"
+                                                     % (_ref_max, seg_id))})
+                            _ref_kf_drop_warned = True
+                            _notify()
+                    if len(_refs) < ((1 if _kf_ref else 0) + len(_char_refs) + (1 if _scene_ref else 0)):
+                        if not _ref_trim_warned:
+                            steps.append({"name": "⑨多图参考(超上限截断)", "status": "warn",
+                                          "stderr": ("单段参考图超过 video_ref_max=%d，已按"
+                                                     "「人物+场景优先、关键帧只在余量时加入」"
+                                                     "截掉部分图" % _ref_max)})
+                            _ref_trim_warned = True
+                            _notify()
                     if _refs:
                         _ref_args = ["--ref-images", ",".join(_refs)]
                         _ref_used += 1
+                        if _kf_ref and _refs[0] == _kf_ref:
+                            _ref_kf_used += 1
                     elif not _ref_cap_warned:
                         steps.append({"name": "⑨多图参考(无可用图)", "status": "warn",
-                                      "stderr": "video_ref_mode=reference 但该段未找到角色定妆图/场景图，回落纯文生视频"})
+                                      "stderr": "video_ref_mode=reference 但该段未找到关键帧/角色定妆图/场景图，回落纯文生视频"})
                         _ref_cap_warned = True
                         _notify()
                 # P1-5 尾帧续接：同场景上一段的末帧（若已落盘）优先作首帧，
@@ -812,8 +947,20 @@ def generate_videos_for_board(board_file, frames_dir, script_file, cast_dir, cfg
                 _refs_actual = _refs_from_args(_ref_args, frames_dir.parent)
                 for _pj in (prompt_json, frames_dir / seg_id / "agnes-prompt.json"):
                     _pj_update_refs(_pj, _refs_actual)
+                # 图序说明：多图参考时告诉模型「第一张是首帧构图、其余是人物/场景」。
+                # 不加这句，参考图只是一堆无标注的输入，模型可能按提示词重画而丢掉构图。
+                # 关键帧没进参考图时改用「依次为人物与场景」版，绝不能把人物图说成首帧。
+                _send_prompt = prompt_text
+                if _ref_kf_ref_first:
+                    _send_prompt = _REF_IMAGE_HINT + prompt_text
+                elif _refs and _ref_hint_on:
+                    _send_prompt = (_REF_IMAGE_HINT_NO_KF if _ref_has_chars
+                                    else _REF_IMAGE_HINT_SCENE) + prompt_text
+                if _send_prompt != prompt_text:
+                    for _pj in (prompt_json, frames_dir / seg_id / "agnes-prompt.json"):
+                        _pj_set_prompt(_pj, _send_prompt)
                 _step(f"⑨视频-{seg_id}", [sys.executable, str(SCRIPTS_DIR / "provider_gen.py"), "video",
-                                          "--profile", vid_profile, "--prompt", prompt_text,
+                                          "--profile", vid_profile, "--prompt", _send_prompt,
                                           "--out", str(out_video), "--duration", str(dur),
                                           "--resolution", cfg.get("default_resolution", "720P"),
                                           "--fallback-profiles", vid_fb,
@@ -903,7 +1050,18 @@ def generate_videos_for_board(board_file, frames_dir, script_file, cast_dir, cfg
             _settle_video_async(frames_dir, _pending_async, cfg, steps, _notify,
                                 job_id=job_id, grade_one=_grade_one,
                                 tail_frame_on=_tail_frame_on)
-        if _vff_mode != "off":
+        # 参考模式优先生效时，首帧/尾帧分支本来就不执行，别再报「0 段用首帧」误导。
+        if _ref_mode_on and _ref_ok:
+            steps.append({"name": "⑨多图参考",
+                          "status": "warn" if (_ref_kf_missing and _ref_kf_on) else "ok",
+                          "stdout": (f"video_ref_mode=reference：{_ref_used} 段带参考图"
+                                     f"（其中 {_ref_kf_used} 段含关键帧，{_ref_kf_dropped} 段因"
+                                     f"人物+场景达上限未加关键帧），"
+                                     f"优先级 人物/场景→有余量再加关键帧，单段上限 {_ref_max} 张"),
+                          **({"stderr": "%d 段无可用关键帧（只传人物/场景）" % _ref_kf_missing}
+                             if (_ref_kf_missing and _ref_kf_on) else {})})
+            _notify()
+        elif _vff_mode != "off":
             steps.append({"name": "⑨首帧模式",
                           "status": "warn" if _ff_skipped_segs else "ok",
                           "stdout": (f"video_first_frame={_vff_mode}：{_ff_used} 段使用首帧参考图，"
@@ -950,8 +1108,47 @@ def generate_videos_for_board(board_file, frames_dir, script_file, cast_dir, cfg
         _notify()
         raise
     except Exception as e:
+        # 只把 str(e) 写进步骤时，「'int' object is not iterable」这类内部 bug 完全
+        # 没有行号可查（2026-12-16 实测）。整段栈打到 stderr，步骤里仍只留一行摘要。
+        try:
+            import traceback as _tb
+            sys.stderr.write("[⑨视频生成异常] %s\n%s\n" % (e, _tb.format_exc()[-2000:]))
+            sys.stderr.flush()
+        except Exception:
+            pass
         steps.append({"name": "⑨视频生成", "status": "error", "stderr": str(e)[:300]})
         _notify()
+
+
+def scene_map_from_board(board_obj, art_obj):
+    """board 段 sceneIndex → 场景名（名字取自 art.json 的 id→name）。
+
+    两代 board 结构都要认：
+    - 旧：`episodes[].scenes[*]` 直接带 sceneIndex/sceneId；
+    - 现行：`episodes[].segments[*]` 只有 sceneIndex，sceneId 藏在 cuts[].sceneId。
+    漏掉后者，场景图永远进不了 ⑨ 的参考图（2026-12-16 实例：refs 只有关键帧+人物）。
+    """
+    id2name = {str(s.get("id")): str(s.get("name") or s.get("id"))
+               for s in ((art_obj or {}).get("scenes") or []) if s.get("id")}
+    out = {}
+    for ep in (board_obj or {}).get("episodes") or []:
+        for sc in ep.get("scenes") or []:
+            if sc.get("sceneIndex") is not None and sc.get("sceneId") in id2name:
+                out[sc["sceneIndex"]] = id2name[sc["sceneId"]]
+        for sg in ep.get("segments") or []:
+            idx = sg.get("sceneIndex")
+            if idx is None or idx in out:
+                continue
+            scid = sg.get("sceneId")
+            if scid not in id2name:
+                for cut in (sg.get("cuts") if isinstance(sg.get("cuts"), list) else []):
+                    cand = (cut or {}).get("sceneId")
+                    if cand in id2name:
+                        scid = cand
+                        break
+            if scid in id2name:
+                out[idx] = id2name[scid]
+    return out
 
 
 def _build_tail_prev(board_obj):

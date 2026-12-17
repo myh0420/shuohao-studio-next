@@ -363,7 +363,7 @@ _PIPELINE_CFG_KEYS = [
     "default_resolution", "default_duration_seconds", "skip_scene_props",
     "skip_video_generation", "skip_drift_qc", "force_restage", "video_grade",
     "episode_grade", "video_first_frame", "video_tail_frame", "video_submit_mode",
-    "video_ref_mode",
+    "video_ref_mode", "video_ref_keyframe", "video_ref_max", "video_ref_hint",
     "video_max_inflight", "character_full_turn_views",
     "ten_view_refs", "ten_view_mode", "ten_view_direct_priority", "https_proxy",
     # ⑧关键帧的角色参考图来源：classic（默认，face-front/front-full）| tenview（十视图派生的单人参考图）
@@ -1496,6 +1496,16 @@ DEFAULT_CONFIG = {
     # 画面按提示词重画）；默认关=沿用首帧/场景图逻辑。仅 agnes 直连 profile 生效，
     # 8799 网关不转发 images、上游也拒绝 reference_images（见 provider_gen 注释）。
     "video_ref_mode": "off",
+    # reference 模式里是否把 ⑧ 关键帧排在 images 第一位（锁本镜构图）。默认开：
+    # 只传人物+场景时构图完全交给提示词，跨镜头容易跳；关=只传人物定妆图+场景图。
+    "video_ref_keyframe": True,
+    # reference 模式单段参考图上限（关键帧+人物+场景）：超限按「关键帧→人物→场景」
+    # 优先级截断，先砍人物图。视频链路是 5 张硬上限（不是图片的 6 张）：
+    # agnes /v1/videos 收第 6 张就整段 400 `images cannot contain more than 5 items`。
+    "video_ref_max": 5,
+    # reference 模式是否在 prompt 首行写图序说明（图1=首帧构图，其后=人物/场景）。
+    # 默认开；关掉则参考图无文字标注，构图可能被提示词重画掉。
+    "video_ref_hint": True,
     # 角色卡「转身展示」那一排图（侧面 / 背面）：分镜与视频都不消费它们，
     # 十视图身份圣经卡只依赖 front-full + face-front。默认跳过省 2 次出图；
     # 需要时在 config.json 设 character_full_turn_views: true。

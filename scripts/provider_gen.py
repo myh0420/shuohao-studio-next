@@ -127,6 +127,68 @@ def is_ref_unsupported_error(exc):
     return any(p in msg for p in _REF_UNSUPPORTED_PATTERNS)
 
 
+# 鉴权失败（换 key 就能救）与「这条 key 没权限/已废」的判据。2026-12-16 实测：
+# agnes 直连换成国内站 apihub.agnes-ai.cn 后，池里 3 把 key 有 1 把回 403，
+# 旧代码一把 key 打到底 → 每段 1/3 概率整段失败，看着像「上游抽风」。
+_AUTH_ERROR_PATTERNS = ("http 401", "http 403", "unauthorized", "forbidden",
+                        "invalid api key", "invalid_api_key", "api key")
+
+
+# 400 是否在说「网关不认识异步字段」。只有指向这些字段/未知参数时才摘字段重试；
+# 上游业务 400（images 超限、参数不合法）必须原样上抛，不能被误诊。
+_ASYNC_FIELD_400_PATTERNS = ("task_id", "sync_callback", "sync-callback", "async",
+                             "unknown field", "unexpected keyword", "extra fields",
+                             "additional properties", "not permitted")
+
+
+def _is_async_field_400(msg):
+    """纯函数：这个 400 的响应体是否指向异步字段/未知参数。"""
+    m = str(msg or "").lower()
+    return any(p in m for p in _ASYNC_FIELD_400_PATTERNS)
+
+
+def is_auth_error(exc):
+    """纯函数：这个异常是否「本次用的 key 被拒」（401/403），值得换池里另一把 key 重试。"""
+    if isinstance(exc, QuotaExhausted):
+        return False
+    if isinstance(exc, urllib.error.HTTPError):
+        # 直接拿状态码判，不看 reason 文案：503 的 reason 也可能写着 Forbidden。
+        return exc.code in (401, 403)
+    msg = str(exc or "").lower()
+    if not msg:
+        return False
+    return any(p in msg for p in _AUTH_ERROR_PATTERNS)
+
+
+def with_key_rotation(pool, fn, max_keys=3, tag="生成"):
+    """用 key 池跑一次生成；只对 401/403（换 key 有意义）换下一把 key 重试。
+
+    其它异常（队列满/限流/超时/入参被拒）原样抛出，绝不吞：旧版一把 key 打到底，
+    池里混一把废 key 就会让整批产物按概率随机失败，日志只有一句 HTTP 403。
+    """
+    tried = []
+    last = None
+    while True:
+        if not tried:
+            key = pool.pick()
+        else:
+            key = pool.pick_excluding(tried)
+            if not key:
+                break
+        tried.append(key)
+        try:
+            return fn(key)
+        except Exception as e:
+            last = e
+            if not is_auth_error(e) or len(tried) >= max(1, max_keys):
+                raise
+            sys.stderr.write("  [warn] %s：key 被拒（%s），换池内下一把 key 重试\n"
+                             % (tag, str(e)[:120]))
+    if last is not None:
+        raise last
+    raise RuntimeError("%s 失败：key 池无可用 key" % tag)
+
+
 def _remaining():
     if _DEADLINE is None:
         return float("inf")
@@ -234,6 +296,22 @@ class KeyPool:
         if placeholders:
             return random.choice(placeholders)
         return _LEDGER.earliest_cooling(self._keys) or random.choice(self._keys)
+
+    def pick_excluding(self, tried):
+        """挑一把没试过的 key；全试过返回 ""（调用方据此结束换 key 重试）。
+
+        401/403 是「这把 key 不行」而非「这次请求不行」，换一把往往立刻成功。
+        未冷却的优先；都冷却时按原顺序兜底，不返回已试过的 key。
+        """
+        tried = set(tried or ())
+        cand = [k for k in self._keys if k not in tried]
+        if not cand:
+            return ""
+        if len(cand) == 1:
+            return cand[0]
+        cooling = _LEDGER.cooling_keys(cand)
+        fresh = [k for k in cand if k not in cooling]
+        return random.choice(fresh or cand)
 
     @staticmethod
     def note_fail(key, kind, cooldown=0):
@@ -578,7 +656,7 @@ def _async_record_submitted(err):
 
 
 # ── HTTP 工具 ────────────────────────────────────────
-def _http(method, url, payload=None, headers=None, timeout=300, tries=4):
+def _http(method, url, payload=None, headers=None, timeout=300, tries=4, queue_fail_fast=False):
     import ssl
     last = None
     # 异步契约：只在「启用了回调 + 图片端点」时给请求体补字段，其它路径零扰动。
@@ -654,7 +732,10 @@ def _http(method, url, payload=None, headers=None, timeout=300, tries=4):
             # 400 + 本次带了异步字段 → 极可能是网关还不认识这几个字段（契约未部署）。
             # 立刻摘字段原样重试一次，并全局关闭本次进程的异步（后续图直接走同步）：
             # 宁可退回旧行为，也不能让 ④b 因为「网关没升级」整批失败。
-            if e.code == 400 and _async_on:
+            # 【必须判 body】2026-12-17 实测：网关把上游 400（images 超 5 张）原样包成
+            # `HTTP 400` 返回，旧逻辑只要「400 + 异步开」就摘字段重试并关掉整进程异步，
+            # 把「参考图超限」误诊成「网关不认异步字段」，还多打一次必败的请求。
+            if e.code == 400 and _async_on and _is_async_field_400(last):
                 _async_on = False
                 if _ASYNC_CFG is not None:
                     _ASYNC_CFG["disabled"] = True   # 本进程后续图全部改走纯同步
@@ -677,6 +758,10 @@ def _http(method, url, payload=None, headers=None, timeout=300, tries=4):
                 sys.stderr.write("  [warn] task_id 冲突（同 run 改过参数），改用 %s 重提\n" % _new)
                 continue
             if e.code in (429, 503):
+                # 调用方自己管「等队列」节奏时不在这里退避：AgnesVideoProvider 的
+                # _submit_video 用独立预算反复重提，内部 4 次退避只是白烧 150s。
+                if queue_fail_fast and ("video_queue_full" in body or "queue is full" in body):
+                    raise RuntimeError("视频队列满(503)：%s" % last[:200])
                 # 【视频异步：队满立刻失败，不在本地空等】
                 # 8799 的 503 是「上游视频队列已满，N 秒后再试」，等待只会在本进程里
                 # 白睡 30~150s × 10 段（正是旧 bug 的另一种形态）。异步模式下没有
@@ -805,6 +890,12 @@ def _gw_cache_buster_temperature():
 # 只截尾部、不改顺序；调用方仍应自己按优先级选图，否则提示词里的「图N」编号会对不上。
 MAX_AGNES_INPUT_IMAGES = 6
 
+# 【视频入站参考图上限】与图片不是同一个预算：agnes /v1/videos 的 images 只收 5 张，
+# 第 6 张直接整请求 400（`images cannot contain more than 5 items` / `images 数量不能超过 5`，
+# 2026-12-17 实测，两个域名同口径）。此前沿用图片的 6 张预算 → 一段 6 图的关键帧
+# 全部整段失败，且 400 被当成可重试错误在 key/域名之间轮询，白烧 1~3 分钟。
+MAX_AGNES_VIDEO_IMAGES = 5
+
 
 def _cap_refs_for_model(refs, model_id):
     if not refs or "agnes" not in str(model_id or "").lower():
@@ -815,6 +906,32 @@ def _cap_refs_for_model(refs, model_id):
                      % (len(refs), model_id, MAX_AGNES_INPUT_IMAGES,
                         len(refs) - MAX_AGNES_INPUT_IMAGES))
     return refs[:MAX_AGNES_INPUT_IMAGES]
+
+
+def _cap_video_refs(refs, model_id, limit=None):
+    """视频多图参考的硬上限裁剪：超限时**从头部开始丢**，保住尾部的人物+场景。
+
+    ⑨ 的组图顺序是「（可选）关键帧 → 人物… → 场景」。2026-12-17 用户拍板的优先级：
+    人物定妆与场景图是身份/陈设一致性的唯一来源，先占满预算；关键帧只锁起始构图，
+    属于增量信息——人物+场景已经吃满上限就不加关键帧，绝不为了保关键帧去砍人物。
+    因此超限时尾部（场景 + 尽可能多的人物）必须保留，丢掉的是队首的关键帧。
+
+    这是**兜底**（正常路径由 webapp/board_video._assemble_ref_list 按角色预算组好），
+    防止 CLI 单段重跑/旁路把 6 张塞进来整段 400。上限默认 agnes 视频 5 张
+    （`MAX_AGNES_VIDEO_IMAGES`），非 agnes 引擎原样返回。
+    """
+    if not refs:
+        return refs
+    cap = int(limit or MAX_AGNES_VIDEO_IMAGES)
+    if "agnes" not in str(model_id or "").lower():
+        return refs
+    if len(refs) <= cap:
+        return refs
+    keep = list(refs[-cap:])
+    sys.stderr.write("  [warn] 视频参考图 %d 张超过 %s 上限 %d 张，已丢队首 %d 张"
+                     "（人物+场景优先，关键帧让位）\n"
+                     % (len(refs), model_id, cap, len(refs) - len(keep)))
+    return keep
 
 
 class ImageProvider:
@@ -844,8 +961,8 @@ class ImageProvider:
         return h
 
     def generate(self, prompt, neg, size):
-        key = self.pool.pick()
-        return self._generate_with_key(key, prompt, neg, size)
+        return with_key_rotation(
+            self.pool, lambda k: self._generate_with_key(k, prompt, neg, size), tag="出图")
 
     def generate_with_refs(self, prompt, neg, size, refs_b64):
         """安全兜底：⑧ 关键帧无条件调用本方法，以前基类没实现 → AttributeError
@@ -879,10 +996,13 @@ class AgnesImageProvider(ImageProvider):
                    "response_format": "b64_json"}
         if refs_b64:
             payload["extra_body"] = {"image": _cap_refs_for_model(refs_b64, self.model_id)}
-        key = self.pool.pick()
-        headers = self._auth_headers(key)
-        resp = _http("POST", url, payload, headers, timeout=180)
-        return _extract_image_bytes(resp, headers)
+
+        def _go(key):
+            headers = self._auth_headers(key)
+            resp = _http("POST", url, payload, headers, timeout=180)
+            return _extract_image_bytes(resp, headers)
+
+        return with_key_rotation(self.pool, _go, tag="出图(参考图)")
 
 
 class OpenAIImageProvider(ImageProvider):
@@ -901,10 +1021,13 @@ class OpenAIImageProvider(ImageProvider):
         payload = {"model": self.model_id, "prompt": full, "size": size, "n": 1, "response_format": "b64_json"}
         if refs_b64:
             payload["image"] = refs_b64
-        key = self.pool.pick()
-        headers = self._auth_headers(key)
-        resp = _http("POST", url, payload, headers, timeout=180)
-        return _extract_image_bytes(resp, headers)
+
+        def _go(key):
+            headers = self._auth_headers(key)
+            resp = _http("POST", url, payload, headers, timeout=180)
+            return _extract_image_bytes(resp, headers)
+
+        return with_key_rotation(self.pool, _go, tag="出图(参考图)")
 
 class ArkImageProvider(ImageProvider):
     """火山方舟 豆包 Seedream 系列。图生图参考图放顶层 image（URL/base64 数组）；
@@ -930,10 +1053,13 @@ class ArkImageProvider(ImageProvider):
         payload = {"model": self.model_id, "prompt": full, "n": 1, "size": sz, "response_format": "url"}
         if refs_b64:
             payload["image"] = refs_b64
-        key = self.pool.pick()
-        headers = self._auth_headers(key)
-        resp = _http("POST", url, payload, headers, timeout=180)
-        return _extract_image_bytes(resp, headers)
+
+        def _go(key):
+            headers = self._auth_headers(key)
+            resp = _http("POST", url, payload, headers, timeout=180)
+            return _extract_image_bytes(resp, headers)
+
+        return with_key_rotation(self.pool, _go, tag="出图(参考图)")
 
 
 def _gw_ref_uri(ref):
@@ -1496,23 +1622,26 @@ class VideoProvider:
             return False
 
     def generate(self, prompt, duration, resolution, aspect):
-        key = self.pool.pick()
-        if self.ref_image:
-            try:
-                return self._generate_with_key(key, prompt, duration, resolution, aspect)
-            except QuotaExhausted:
-                # 配额耗尽是终态，换一种入参再打一次只会白烧预算
-                raise
-            except Exception as e:
-                # 【不能无差别回落】2026-11-28 实测：上游 503「视频队列已满」被当成
-                # 「模型不支持首帧」→ 悄悄丢掉关键帧改文生视频 → 83 段里出片的 8 段
-                # 全部人物/场景对不上。只有「上游明确拒绝首帧这个入参」才允许回落；
-                # 队列满 / 限流 / 超时这类临时故障必须原样抛给上层重试，首帧必须保留。
-                if not is_ref_unsupported_error(e):
+        def _attempt(key):
+            if self.ref_image:
+                try:
+                    return self._generate_with_key(key, prompt, duration, resolution, aspect)
+                except QuotaExhausted:
+                    # 配额耗尽是终态，换一种入参再打一次只会白烧预算
                     raise
-                print("[warn] 首帧入参被上游拒绝，回落文生视频：%s" % str(e)[:200], file=sys.stderr)
-                self.ref_image = None
-        return self._generate_with_key(key, prompt, duration, resolution, aspect)
+                except Exception as e:
+                    # 【不能无差别回落】2026-11-28 实测：上游 503「视频队列已满」被当成
+                    # 「模型不支持首帧」→ 悄悄丢掉关键帧改文生视频 → 83 段里出片的 8 段
+                    # 全部人物/场景对不上。只有「上游明确拒绝首帧这个入参」才允许回落；
+                    # 队列满 / 限流 / 超时这类临时故障必须原样抛给上层重试，首帧必须保留。
+                    if not is_ref_unsupported_error(e):
+                        raise
+                    print("[warn] 首帧入参被上游拒绝，回落文生视频：%s" % str(e)[:200],
+                          file=sys.stderr)
+                    self.ref_image = None
+            return self._generate_with_key(key, prompt, duration, resolution, aspect)
+
+        return with_key_rotation(self.pool, _attempt, tag="出视频")
 
     def _generate_with_key(self, key, prompt, duration, resolution, aspect):
         raise NotImplementedError
@@ -1538,6 +1667,9 @@ class AgnesVideoProvider(VideoProvider):
         arr = list(getattr(self, "ref_images_data", None) or [])
         if not arr:
             return False
+        # 兜底：/v1/videos 的 images 只收 5 张，6 张整段 400（2026-12-17 实测）。
+        # 调用方（⑨）已按 video_ref_max 组图，这里防任何旁路（CLI/单段重跑）绕过。
+        arr = _cap_video_refs(arr, self.model_id)
         field = str((self.opts.get("ref_images_field") if isinstance(getattr(self, "opts", None), dict) else None)
                     or "images")
         payload["mode"] = "reference"
@@ -1562,7 +1694,7 @@ class AgnesVideoProvider(VideoProvider):
             # 纯文生视频才由 aspect_ratio 决定画幅。
             payload["aspect_ratio"] = aspect
         headers = self._auth_headers(key)
-        resp = _http("POST", url, payload, headers, timeout=300)
+        resp = self._submit_video(url, payload, headers)
         vid = (resp.get("video_id") or resp.get("id") or (resp.get("data") or [{}])[0].get("id"))
         direct = (resp.get("url") or (resp.get("data") or [{}])[0].get("url"))
         if direct:
@@ -1581,6 +1713,38 @@ class AgnesVideoProvider(VideoProvider):
                 raise RuntimeError("agnes 视频失败: %s" % r2.get("error", ""))
             _budget_sleep(10)
         raise RuntimeError("agnes 视频轮询超时")
+
+    @staticmethod
+    def _submit_video(url, payload, headers, timeout=300):
+        """提交视频；上游「队列满(503 video_queue_full)」在专属预算内反复重提。
+
+        2026-12-16 实测：agnes 直连视频是免费队列，高峰期几乎一直满。旧版把 503
+        当普通限流，_http 内部 4 次退避（约 150s）后就抛「重试耗尽」，整段作废；
+        实际等 3~8 分钟队列就会腾出空位。这里把「等队列」与「等出片」分开预算：
+        提交阶段最多等 SHUOHAO_VIDEO_QUEUE_WAIT 秒（默认 1200），期间按 15s 递增
+        到 90s 的节奏重提，日志逐次可见；超出预算才真正失败。
+        """
+        budget = float(os.environ.get("SHUOHAO_VIDEO_QUEUE_WAIT", "1200") or 1200)
+        end = time.time() + max(60.0, budget)
+        attempt = 0
+        while True:
+            try:
+                return _http("POST", url, payload, headers, timeout=timeout,
+                             queue_fail_fast=True)
+            except Exception as e:  # noqa: BLE001
+                msg = str(e or "")
+                full = ("video_queue_full" in msg or "queue is full" in msg
+                        or "队列已满" in msg)
+                if not full:
+                    raise
+                attempt += 1
+                wait = min(15 * attempt, 90)
+                if time.time() + wait >= end or wait >= _remaining():
+                    sys.stderr.write("  [warn] 视频队列持续满（已等 %d 轮），放弃本次提交\n"
+                                     % attempt)
+                    raise
+                sys.stderr.write("  视频队列满，%ds 后重提（第 %d 轮）\n" % (wait, attempt))
+                time.sleep(wait)
 
 
 class SeedanceVideoProvider(VideoProvider):
@@ -1699,8 +1863,13 @@ class MediaGatewayVideoProvider(VideoProvider):
             # 了某个厂商真吃的字段时才发，避免把一段视频变成纯文生视频还不知道。
             payload[_multi_field] = list(self.ref_images_data)
         elif getattr(self, "ref_images_data", None) and not getattr(self, "ref_image", None):
-            print("[warn] 8799 网关多图参考需 profile.video.ref_images_field 指定上游字段；"
-                  "本次未配置，多图被忽略（将按纯文生视频提交）", file=sys.stderr)
+            # 不能静默降级成纯文生视频：用户开 video_ref_mode=reference 就是为了锁人物/场景，
+            # 悄悄丢图出片正是 2026-12-16「13 段 refs 全空、人物全换脸」的事故形态。
+            # 直接抛错，让故障转移链跳到下一家能吃图的 profile；全链都不行就明确失败。
+            raise RuntimeError(
+                "8799 网关不支持多图参考（profile.video.ref_images_field 未配置，"
+                "上游 agnes 也拒绝 reference_images）；请改用直连 agnes-reference，"
+                "或关掉 video_ref_mode 走首帧模式")
         if getattr(self, "ref_image", None):
             # 8799 入站契约：image / image_url 是 **string**（文档「常用参数速查」）。
             # 刻意**不传 mode**：normalize_video_params() 只在未显式指定 mode 时
@@ -1982,6 +2151,26 @@ def gen_images_from_art(gen_func, art_file, outdir, scene_size="1280x720", prop_
     aborted = False
     _only = set(str(x).strip() for x in (only_ids or []) if str(x).strip())
 
+    # 进度行协议：父进程（pipeline.run_checked）只扫 stdout 的 `[done/total]`，
+    # 逐张回报才能让前端进度条/ETA 动起来。此前 ④b 只在步骤表里挂一行「运行中」，
+    # 一张图几十秒，界面看着像卡死（2026-12-16 报障）。stderr 的「使用模型[1/3]」
+    # 不进进度解析，不会把计数搅乱。
+    _total_img = 0
+    for _g in ("scenes", "props"):
+        for _it in art.get(_g) or []:
+            if _only and _it.get("id") not in _only:
+                continue
+            if (((_it.get("image") or {}).get("prompt")) or "").strip():
+                _total_img += 1
+    _done_img = 0
+    if _total_img:
+        print("[0/%d] 待出图 %d 张" % (_total_img, _total_img), flush=True)
+
+    def _tick(kind, sid, state):
+        nonlocal _done_img
+        _done_img += 1
+        print("[%d/%d] %s %s %s" % (_done_img, _total_img, kind, sid, state), flush=True)
+
     def walk(group, kind, size):
         nonlocal consecutive_fail, aborted
         for item in art.get(group, []):
@@ -2015,6 +2204,7 @@ def gen_images_from_art(gen_func, art_file, outdir, scene_size="1280x720", prop_
                 succeeded.append(sid)
                 consecutive_fail = 0     # 中途成功 → 说明只是偶发抖动，继续出完
                 print("  ✓ %s -> %s (%d bytes)\n" % (sid, img["sheetImage"], len(png)), flush=True)
+                _tick(kind, sid, "完成")
             except AsyncSubmitted as a:
                 # 已受理，不是失败：不写 png、不计连续失败、继续下一张
                 submitted.append((kind, sid, a.task_id))
@@ -2022,12 +2212,14 @@ def gen_images_from_art(gen_func, art_file, outdir, scene_size="1280x720", prop_
                 consecutive_fail = 0
                 print("  ⏳ %s 已提交异步生成（task_id=%s, eta=%ss），继续下一张\n"
                       % (sid, a.task_id, a.eta), flush=True)
+                _tick(kind, sid, "已提交异步")
             except Exception as e:
                 # 单张失败不中断整批：以前 S01 一挂，后面 9 张一张都不试（全或无）。
                 failed.append((kind, sid, str(e)[:200]))
                 consecutive_fail += 1
                 sys.stderr.write("  ✗ %s %s 失败：%s\n" % (kind, sid, str(e)[:200]))
                 print("  ✗ %s 失败，继续下一张\n" % sid, flush=True)
+                _tick(kind, sid, "失败")
                 if consecutive_fail >= 2:
                     # 整条 fallback 链都挂（429/401/400 全灭）时别再空转 10×3 次请求。
                     aborted = True
@@ -2312,8 +2504,11 @@ def main():
                         # 在 ref_field 存在时读取（minimax 已支持，其余按需扩展）。
                         try:
                             import base64 as _b64
+                            # 先按「该模型的上限」裁剪再读盘编码：agnes 视频只收 5 张，
+                            # 第 6 张会让整段 400（2026-12-17），也白读一次盘。
+                            _refs_for_p = _cap_video_refs(refs_multi, getattr(p, "model_id", ""))
                             _arr = []
-                            for _rp in refs_multi:
+                            for _rp in _refs_for_p:
                                 _fp = Path(_rp)
                                 if not _fp.exists():
                                     continue

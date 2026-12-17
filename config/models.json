@@ -29,7 +29,7 @@
           }
         }
       },
-      "api_base": "https://apihub.agnes-ai.com",
+      "api_base": "https://apihub.agnes-ai.cn",
       "llm": {
         "model_id": "agnes-2.5-flash",
         "endpoint": "/v1/chat/completions",
@@ -63,7 +63,7 @@
         }
       },
       "tag": "多图参考",
-      "api_base": "https://apihub.agnes-ai.com",
+      "api_base": "https://apihub.agnes-ai.cn",
       "provider": "agnes",
       "llm": null,
       "image": null,
@@ -74,7 +74,61 @@
         "ref_mode": "reference",
         "ref_images_field": "images",
         "key_profile": "agnes",
-        "note": "⑨ 多图参考模式：文字提示词 + 出场角色定妆图 + 场景图（images 数组），不锁首帧。需同时把 config.json 的 video_ref_mode 设为 reference。key 复用 agnes profile（key_profile=agnes），不用重复配密钥。仅**直连**生效：8799 网关不转发 images，上游又拒绝 reference_images（实测 400 not an allowed request field），所以走网关请继续用首帧模式。相比首帧，画面按提示词重画而非续拍输入图。"
+        "note": "⑨ 多图参考模式：文字提示词 + 出场角色定妆图 + 场景图（images 数组），不锁首帧。需同时把 config.json 的 video_ref_mode 设为 reference。key 复用 agnes profile（key_profile=agnes），不用重复配密钥。走的是 apihub.agnes-ai.cn 免费队列，实测长期 503 video_queue_full；更稳的是 agnes-cn-reference（api.agnes-ai.cn）或 media-gateway-video（网关已支持 images 透传）。"
+      }
+    },
+    "agnes-cn": {
+      "label": "Agnes AI 国内站（api.agnes-ai.cn）",
+      "manifest": {
+        "apiVersion": "shuohao/v1",
+        "auth": "bearer",
+        "video": {
+          "delivery": "poll",
+          "response": {
+            "taskId": ["id", "video_id"],
+            "status": "status",
+            "videos": ["video_url", "video.url", "url"]
+          }
+        }
+      },
+      "tag": "国内站",
+      "api_base": "https://api.agnes-ai.cn",
+      "llm": null,
+      "image": null,
+      "video": {
+        "model_id": "agnes-video-2.5-flash",
+        "endpoint": "/v1/videos",
+        "env_key": "AGNES_CN_API_KEY",
+        "note": "与 apihub 国际/国内代理站是两套独立 key 池。网关统计显示这条池队列宽松得多（agnes-cn-video 约 28~31% 直接成功，apihub 只有 2%），适合做 ⑨ 直连备胎。"
+      }
+    },
+    "agnes-cn-reference": {
+      "label": "Agnes 国内站·多图参考（⑨ 推荐直连）",
+      "manifest": {
+        "apiVersion": "shuohao/v1",
+        "auth": "bearer",
+        "video": {
+          "delivery": "poll",
+          "response": {
+            "taskId": ["id", "video_id"],
+            "status": "status",
+            "videos": ["video_url", "video.url", "url"]
+          }
+        }
+      },
+      "tag": "多图参考·国内站",
+      "api_base": "https://api.agnes-ai.cn",
+      "provider": "agnes",
+      "llm": null,
+      "image": null,
+      "video": {
+        "model_id": "agnes-video-2.5-flash",
+        "endpoint": "/v1/videos",
+        "env_key": "AGNES_CN_API_KEY",
+        "ref_mode": "reference",
+        "ref_images_field": "images",
+        "key_profile": "agnes-cn",
+        "note": "⑨ 多图参考走国内站（api.agnes-ai.cn），契约与 apihub 一致：mode=reference + images。key 来自网关 agnes-cn-video 组的复用（key_profile=agnes-cn，2026-12-16 复制，两把均实测可用）。队列成功率明显高于 apihub，是 ⑨ 的首选直连 profile。"
       }
     },
     "openai": {
@@ -355,7 +409,8 @@
         "model_id": "agnes-video-2.5-flash",
         "endpoint": "/v1/videos",
         "env_key": null,
-        "note": "OpenAI 兼容本地网关，异步提交+轮询；入站 key 不校验"
+        "ref_images_field": "images",
+        "note": "OpenAI 兼容本地网关，异步提交+轮询；入站 key 不校验。2026-12-16 起网关支持 images 透传（mode=reference + images 数组，text/keyframe 模式会剥掉），⑨ 多图参考可直接走这里，由网关负责 agnes-video(apihub) → agnes-cn 的队列/key 轮换。"
       }
     },
     "tts-edge": {
@@ -443,7 +498,7 @@
   },
   "defaults": {
     "image_profile": "media-gateway-image",
-    "video_profile": "agnes-reference",
+    "video_profile": "media-gateway-video",
     "llm_profile": "free-llm-gateway",
     "vision_profile": "free-llm-gateway",
     "tts_profile": "tts-gateway"

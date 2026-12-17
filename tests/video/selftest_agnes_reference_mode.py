@@ -52,7 +52,7 @@ def build_payload(opts=None, ref_image=None, ref_images=None):
     """构造 provider 并截获它 POST 出去的 payload，不进轮询。"""
     captured = {}
 
-    def fake_http(method, url, payload, headers, timeout=300):
+    def fake_http(method, url, payload, headers, timeout=300, **kw):
         if method == "POST":
             captured.update(payload or {})
         return {"video_id": "fake"}
@@ -124,7 +124,7 @@ check(e.get("mode") == "reference" and len(e.get("reference_images") or []) == 3
       "多图：ref_images_field 可覆盖字段名")
 check("images" not in e, "多图：覆盖后不再发默认 images")
 
-# ── F. 8799 网关：多图必须显式声明字段，否则不发（实测上游拒绝 reference_images）──
+# ── F. 8799 网关：多图必须显式声明字段；没声明就明确报错，不许静默降级 ──
 def gateway_payload(opts=None, ref_images=None, ref_image=None):
     captured = {}
 
@@ -147,18 +147,33 @@ def gateway_payload(opts=None, ref_images=None, ref_image=None):
             p.ref_images_data = list(ref_images)
         try:
             p.generate("p", 5, "720P", "16:9")
-        except RuntimeError as e:
-            if "STOP_AFTER_PAYLOAD" not in str(e):
-                raise
+        except RuntimeError:
+            # STOP_AFTER_PAYLOAD（拿到 payload 后主动中断）或「网关不支持多图」的
+            # 明确报错，两种都说明已到断言点，继续拿 captured 判断。
+            pass
     finally:
         pg._http, pg._budget_sleep = old_http, old_sleep
     return captured
+
+
+def gateway_error(opts=None, ref_images=None):
+    """网关没声明多图字段时必须抛错（而不是悄悄出纯文生视频）。"""
+    p = pg.MediaGatewayVideoProvider("http://127.0.0.1:8799", "m", "/v1/videos",
+                                     Pool(), opts=opts)
+    p.ref_images_data = list(ref_images or [])
+    try:
+        p._generate_with_key("k", "p", 5, "720P", "16:9")
+    except RuntimeError as e:
+        return str(e)
+    return ""
 
 
 g1 = gateway_payload(ref_images=imgs)
 check("reference_images" not in g1 and "images" not in g1,
       "网关：未配 ref_images_field 时不发 reference_images/images（上游不认）")
 check(g1.get("mode") is None, "网关：不显式传 mode（交给网关推断）")
+check("多图参考" in gateway_error(ref_images=imgs),
+      "网关：未配字段时抛错，不静默降级为纯文生视频")
 
 g2 = gateway_payload(opts={"ref_images_field": "reference_images"}, ref_images=imgs)
 check(len(g2.get("reference_images") or []) == 3, "网关：配了 ref_images_field 才发多图")
@@ -176,7 +191,7 @@ _cfg = (ROOT / "config" / "models.json").read_text(encoding="utf-8")
 check("\"agnes-reference\"" in _cfg, "models.json 提供 agnes-reference profile")
 check("\"key_profile\"" in _cfg, "agnes-reference 复用 agnes 密钥（key_profile）")
 _warn = (ROOT / "scripts" / "provider_gen.py").read_text(encoding="utf-8")
-check("多图被忽略" in _warn, "网关无多图字段时明确告警，不静默退化")
+check("网关不支持多图参考" in _warn, "网关无多图字段时明确报错，不静默退化")
 
 # ── H. 凭据复用：webapp 侧也要认 key_profile ─────────────
 sys.path.insert(0, str(ROOT / "webapp"))

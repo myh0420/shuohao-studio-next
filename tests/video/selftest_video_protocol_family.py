@@ -140,7 +140,7 @@ def _agnes_payload(with_ref, opts=None):
     captured = {}
     orig_http, orig_dl = pg._http, pg._download
 
-    def fake_http(method, url, payload=None, headers=None, timeout=None, tries=None):
+    def fake_http(method, url, payload=None, headers=None, timeout=None, tries=None, **kw):
         if method == "POST":
             captured["payload"] = dict(payload or {})
             return {"video_id": "vid-test"}

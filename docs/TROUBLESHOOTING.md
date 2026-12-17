@@ -463,6 +463,93 @@ curl -sS -o /dev/null -w '%{http_code}' --connect-to github.com:443:<IP>:443 htt
   CLI `--genre/--look`，流水线 `board.py::_enrich_agnes_prompts` 按本任务题材自动传。
 - 验证：`python tests/video/selftest_video_theme_and_ref_fallback.py`。
 
+### ⑨ 视频只吃文字、人物/场景参考图没进视频（2026-12-16）
+
+**信号**：`frames/<段>/agnes-prompt.json` 的 `refs` 恒为 `{}`；成片里人物长相、服装、场景陈设与定妆图/场景图对不上，同一角色跨镜头换脸。⑧ 关键帧的 `manifest.json` 里明明写着 `refs: ["../../cast/陆沉/default/face-front.v1.png"]`。
+
+**三个叠加根因**：
+1. 那次 run 的视频 profile 是 `media-gateway-video`（本机 8799），网关不转发 `images` 数组，reference 模式在网关族下默认关闭。
+2. `video_ref_mode` 为空 → 多图参考分支整段不执行，只剩单图首帧分支可能命中。
+3. 参考图回填前 `refs` 被写死 `{}`（旧版），文件看不出实际挂了哪张图；实测 `run-1795759960` 的 13 段全为空。
+
+**解法**：
+- reference 模式改成「关键帧 → 人物定妆 → 场景」三段式组图（`board_video._assemble_ref_list`）：关键帧排第一锁本镜构图，定妆图锁长相/服装，场景图锁陈设。单段上限 `video_ref_max`（默认 6）：超限先砍人物图尾部，关键帧与场景图始终保留。
+- 首位真是关键帧时，prompt 首行加图序说明（`_REF_IMAGE_HINT`）并写回 `agnes-prompt.json`，保证「文件=实发」；`video_ref_hint=0` 可关。
+- 开关：`webapp/config.json` 设 `video_ref_mode=reference`。视频 profile 可用直连 `agnes-reference`，也可继续用 8799 `media-gateway-video`（网关已转发 `images`，见下条 2026-12-16 补充）。
+- `video_ref_keyframe=0` 退回「只传人物+场景」；`video_first_frame`/`video_tail_frame` 在 reference 模式生效时不再参与（互斥）。
+
+**验证**：`python tests/video/selftest_video_prompt_refs.py`（55 项，覆盖组图顺序/上限/去重/图序说明回写/结构锁）。
+
+**补充（2026-12-16 20:02 起）**：`E:\mayuh\AI\EnhancedGatewaysPlus\video\video-gateway.py` 的 `normalize_video_params` 已把请求体 `images` 一并压缩、收集并据此推断 `mode=reference`；`keyframe`/`text` 分支仍显式剔除 `images`（`_mode=text` 一定不会偷偷带图）。本项目 `media-gateway-video` 配 `ref_images_field: images` 即可走网关出多图参考视频。网关多图路径此前会「warn 后静默出纯文生视频」，已改为直接抛错，避免成片换脸却看不出原因。
+
+**别踩**：⑦ 的 `agnesPrompt` 是生成时固化的。旧 run 里仍是旧版「古装仙侠」前缀，拿旧 board 重跑 ⑨ 会把古装风格再带回来——必须先重跑 ⑦，或用 `convert-to-agnes.py --genre 都市现实悬疑 --look realistic-cinematic` 重转提示词。
+
+**优先级反转（2026-12-17 用户拍板）**：上面第 476 行的「关键帧必保、砍人物」是旧策略，已废弃。agnes 的 `/v1/videos` 只收 **5 张**（图片是 6 张，两套预算），而「关键帧 + 人物 + 场景」很容易凑到 6 张。现规则：
+- **人物定妆 + 场景先占预算**（身份/陈设一致性的唯一来源），关键帧只在 `cap - len(人物+场景) >= 1` 时插到最前；
+- 人物+场景自身超限时保场景、砍靠后人物；**任何情况下都不为保关键帧去砍人物**；
+- 兜底 `provider_gen._cap_video_refs` 超限时丢队首（关键帧让位），与组图策略一致；
+- 提示词按实际组图选版本：`_REF_IMAGE_HINT`（关键帧第一）/`_REF_IMAGE_HINT_NO_KF`（只有人物+场景）/`_REF_IMAGE_HINT_SCENE`（只有场景），避免把人物图说成首帧；
+- 汇总步骤会写「N 段因人物+场景达上限未加关键帧」，报告里可见。
+
+**验证**：`python tests/video/selftest_video_ref_limit.py`（33 项：上限、裁剪方向、组图优先级、边界、异步 400 误判回归）。
+
+**协议硬约束（2026-12-17 实测探针）**：agnes 同一请求里**不允许** `mode=reference` 的 `images` 与 `mode=keyframe` 的 `first_frame`/`last_frame` 混用，回 `keyframe media and reference media cannot be combined (param: mode)`。所以「多图只放人物+场景、关键帧走首帧」只能二选一，不能同请求叠加。
+
+### ⑨ 参考图「CLI 能出、流水线报 'int' object is not iterable」（2026-12-16）
+
+**信号**：手工 CLI 传三张图能正常出片，但走 `generate_videos_for_board` 时步骤表只有一行 `⑨视频生成 error 'int' object is not iterable`，没有行号、看不出位置。
+
+**两个根因**：
+1. 参考图分支里的 `seg` 是 ⑨ export 出来的 `seedance-manifest.json` 条目，其中 `cuts` 是**镜头数（int）**；角色与场景索引在 board 的段对象上。直接 `for _cut in (seg.get("cuts") or [])` 必炸，异常又被宽 `except` 压成一行字符串，栈全丢。
+2. 场景映射只读 `episodes[].scenes`，而现行 board 没有这个数组（`sceneIndex` 在段上、`sceneId` 藏在 `cuts[].sceneId`）→ 映射恒空，场景图永远进不了 `refs`。第 1 条修好后 `refs` 仍只有「关键帧 + 人物」两张，很容易误判成「场景图本来就该省」。
+
+**解法**：
+- 角色/场景信息一律从 `_board_segs[seg_id]` 取，`cuts` 不是 list 时按空处理；
+- 场景映射抽成 `scene_map_from_board(board, art)`，同时认旧结构 `episodes[].scenes` 与现行 `segments[].sceneIndex + cuts[].sceneId`；
+- `⑨视频生成` 的 `except` 追加 traceback 到 stderr（步骤里仍只留一行摘要），再遇内部异常可直接定位。
+
+**验证**：`python tests/video/selftest_scene_map_from_board.py`（17 项：两代 board 结构、未知场景不编造、`cuts` 为数字不抛异常、组图顺序/上限/去重、结构锁）。真实流水线实测 `refs.images` = 关键帧 + 定妆 + 场景 三张，成片首帧与 ⑧ 关键帧同房间、同陈设、同服装。
+
+### agnes 直连报 10060 超时 / 403（2026-12-16）
+
+**信号**：`provider_gen.py` 报 `[WinError 10060] 由于连接方在一段时间后没有正确答复…`，或 `HTTP Error 403: Forbidden`。走 8799 网关同一批 key 却正常。
+
+**根因**：
+1. `config/models.json` 里 `agnes` / `agnes-reference` 的 `api_base` 是国际站 `https://apihub.agnes-ai.com`，本机到该域名 TCP 443 直接被墙（`Test-NetConnection` 超时）。国内站 `apihub.agnes-ai.cn`、`api.agnes-ai.cn` 均可达。
+2. 换到 `.cn` 后暴露第二个坑：key 池 3 把里 1 把在 `.cn` 上回 403，而旧版 `generate()` 只 `pool.pick()` 一次、一把 key 打到底 → 每段约 1/3 概率整段失败，日志只有一句 403，看着像上游抽风。
+
+**解法**：
+- `config/models.json` 的 `agnes`、`agnes-reference` 两处 `api_base` 统一为 `https://apihub.agnes-ai.cn`（`.cn` 的 key 池与国际站不通用，403 的那把属于另一池）。
+- `provider_gen.py` 新增 `is_auth_error()` + `KeyPool.pick_excluding()` + `with_key_rotation()`：遇到 401/403 自动换池内下一把 key 重试，最多 3 把且不重复；500/503/限流/超时/入参被拒仍原样抛出，不做无意义换 key。接入点：`ImageProvider.generate`、`AgnesImageProvider/OpenAIImageProvider/ArkImageProvider.generate_with_refs`、`VideoProvider.generate`。
+- 验证：`python tests/video/selftest_key_rotation.py`（17 项）。
+
+**别踩**：换 `api_base` 后原来的 `.com` key 不一定在 `.cn` 有效，403 的 key 需要到配置页替换；不要靠多跑几次碰运气。
+
+### 直连 agnes 视频一直 `503 video_queue_full`（2026-12-16）
+
+**信号**：`限流 503，15s/30s/45s/60s 后重试` 四轮后 `重试耗尽` → `⑨` 整段没有 mp4。
+
+**根因**：agnes 直连视频是免费队列，高峰期队列长期占满；旧逻辑把它当普通限流，`_http` 内部只退避 4 次（约 150s）就放弃，而实际等 3~8 分钟就会腾出位置。8799 网关同样打这条队列，只是网关侧有 queue 重提，所以「走网关能出、直连出不来」。
+
+**解法**：
+- `AgnesVideoProvider._submit_video`：提交阶段独立预算，默认 1200s，可用 `SHUOHAO_VIDEO_QUEUE_WAIT` 调整；按 15s→90s 递增重提，日志逐轮可见；超出预算才失败。提交用 `queue_fail_fast=True` 让 `_http` 遇队列满立刻返回，不再内部空等 150s。
+- `MediaGatewayVideoProvider`：多图参考但 profile 没配 `ref_images_field` 时改为**抛错**（原文是打一句 warn 然后出纯文生视频）。宁可整段失败，也不静默降级成人物全换脸的视频。
+- 验证：`python tests/video/selftest_key_rotation.py`（含队列重提用例）、`python tests/video/selftest_agnes_reference_mode.py`。
+
+**取舍**：队列长期满时，reference 模式（直连）会比首帧模式（走网关）慢很多。要快就 `video_ref_mode=off` 走网关首帧；要人物/场景一致就接受等待。
+
+### 多图参考的三条通道怎么选（2026-12-16）
+
+| 通道 | profile | 参考图能力 | 队列 | 说明 |
+|---|---|---|---|---|
+| 本机网关 | `media-gateway-video`（8799，已配 `ref_images_field: images`） | `mode=reference` + `images` 数组（网关 2026-12-16 起支持透传） | 网关内部 240s 排队重提，再按候选顺序换组 | 推荐：key 只在网关侧维护，⑨ 不用碰密钥 |
+| 国内站直连 | `agnes-cn-reference`（api.agnes-ai.cn） | 同上 | 免费队列，实测成功率明显高于 apihub（历史 ~28~31%） | key 复用 `agnes-cn`（从网关 agnes-cn-video 组复制，两把均实测可用） |
+| 代理站直连 | `agnes-reference`（apihub.agnes-ai.cn） | 同上 | 免费队列，历史成功率 ~2% | 只当最后兜底 |
+
+网关侧的透传规则（`normalize_video_params`）：只有 `mode=reference` 保留 `images`；`keyframe` 和 `text` 都会把 `images` 剥掉，显式 `mode=text` 也一样——避免图片误入文本队列被上游 400。改完必须重启 8799（`video-gateway.py`，watcher 会自动拉起），单元校验见 `%TEMP%\gw_norm_probe.py` 的五个用例。
+
+**现状提醒**：2026-12-16 20:00 前后 apihub 与 api.agnes-ai.cn 两条免费视频队列同时满载（分别 20 分钟 16 轮、30 分钟 22 轮全 503），此时任何 reference 直连都出不了片，属上游容量问题，与本项目无关。
+
 ### ⑤摆的站位与⑧关键帧点名对不上 / H3 多图对齐相邻帧换位置（2026-11-25）
 
 **信号**：`staging.json` / `board.json` 的 `segment.blocking` 写「甲西侧、面朝东，乙东侧」，但 `cut.rollCall` 写「甲（左，正面）、乙（中，正面）」，两套位置互不相干；H3 用同段多张关键帧做首帧对齐时，同一个人在相邻帧位置跳变。
@@ -593,3 +680,31 @@ creative.py 已拆为 `creative_flow.py`（14 函数，541行）+ `creative_cast
 + `creative_art.py`（6 函数，336行）+ `creative.py`（25 函数，2315行）。
 board.py 已拆为 `board_video.py`（14 函数，992行）+ `board.py`（35 函数，1483行）。
 外部 `from creative import X` / `from board import X` 全部保持兼容（转发层自动导出）。
+
+### 步骤长时间停在「运行中」/ 干脆没有这一步（④b 场景道具、⑧ 关键帧）（2026-12-17）
+
+**信号**：步骤表停在上一行不动，或整段没有 ⑧ 关键帧的记录，但 `scene-props/`、`frames/E01/`
+里 PNG 一张张在长，`run.log` 里「→ 场景 S02 …」「✓ E01-03-c2 56s」在滚。
+
+**两层根因**：
+1. **进度没上报**：④b / ⑧ 都是一个子进程里循环出图，逐张日志只进 `run.log`。父进程的
+   `run_checked` 只认 stdout 的 `[done/total]` 行 —— 子进程不打印，`job["progress"]` 就为空，
+   前端既没有进度条也没有 `· 3/11 (27%)` 的尾注。
+2. **⑧ 连步骤行都没有**：`board._generate_keyframes` 旧版把 `⑧关键帧-E01` 这一行放在
+   `run_checked` **返回之后**才 append。一集 16 张、并发 4，十几分钟里步骤表里没有任何该步骤，
+   界面上就是「⑦之后什么都没有」，看起来像卡死。
+
+**解法**：
+- `provider_gen.gen_images_from_art` 逐张打 `[done/total] 场景 S01 完成`（成功/失败/异步提交都推进一格）；
+- `agnes_keyframes.finish_one` 同样打 `[done/total] <帧> 完成`，本集开始先打 `[0/N]`；
+- ④b 步骤传 `progress_label="④b场景道具"`，⑧ 传 `progress_label="⑧关键帧-E01"`，复用 ⑩ 那条
+  `job["progress"]` 通道 → 步骤行出现 `· 3/11 (27%) · 约 4 分`，任务卡出现进度条；
+- ④b / ⑧ 都加 `progress_idle_timeout`（⑧ 为 900s）：单张慢到几分钟也不被固定总预算误杀；
+- ⑧ 改成**先 append running 步骤行再启动子进程**，结束后就地翻 `status`，不产生重复行。
+
+**验证**：`python tests/image/selftest_image_progress_lines.py`（11 项）、
+`python tests/image/selftest_keyframe_progress_steps.py`（15 项：步骤行顺序、只有一次 append、
+progress_label 接线、脚本进度行、失败也推进）。
+
+**注意**：这两处改动里 `board.py`/`pipeline_steps.py` 在 webapp 进程内 → **必须重启 webapp** 才生效；
+`provider_gen.py`/`agnes_keyframes.py` 是子进程脚本，下一次步骤调用即生效。

@@ -49,6 +49,7 @@ _RUNTIME_CFG_KEYS = frozenset({
 })
 _CFG_NUM_RANGES = {
     "llm_concurrency": (1, 32),
+    "video_ref_max": (2, 5),
     "keyframe_concurrency": (1, 32),
     "drift_qc_concurrency": (1, 32),
     "tenview_concurrency": (1, 32),
