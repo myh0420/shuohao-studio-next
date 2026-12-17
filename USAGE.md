@@ -1450,6 +1450,8 @@ assert server.init_runtime(jobs_dir=<临时目录>) is True
 - `tts`：旧行为，用 TTS 音轨整条替换合集音轨（字幕结束时间按 TTS 实际时长回填）。
 - `none`：只烧字幕、无声（等价旧 `--no-audio` / `skip_finalize_audio`）。
 
+**口型（MuseTalk）默认不跑**（2026-12-17）：`--lipsync` / 任务 cfg `final_lipsync` 三档 `auto`（默认）/ `none` / `musetalk`。判定在 `resolve_lipsync`：只要音轨来源是 `model`（沿用 ⑨ 模型原声），一律不跑——模型出片时嘴形已经按台词画过一遍，再套 MuseTalk 是负收益；只有「合集没原声、被迫用 TTS 重配」这种口型必然对不上的情况，`auto` 才跑。每集日志会写清是「沿用原声，未跑 TTS 与口型」还是「跳过 MuseTalk：原因」，⑫ 步骤行也会带一句音轨说明。
+
 字幕时间轴与音轨来源无关：按分镜 `board.json` 的台词标签顺序 + `frames/E0x-0N.mp4` 实际分段时长排布，再按成片总时长缩放；不是逐帧 forced alignment，所以沿用模型原声时字幕与语音起点可能有零点几秒偏差。TTS 引擎可插拔、可配置：
 
 - `edge-tts`（免费免密钥）、`gateway`（本机 8796 TTS 网关）、`kokoro`（本机 8880，按角色选音色）、`none`（仅烧录字幕、不出声）。Agnes 云端 TTS 不存在（实测 `https://apihub.agnes-ai.com/v1/audio/speech` GET → 404 `Invalid URL`），旧 `--tts agnes` 现会明确告警并整集跳过配音，不再对每行对白发注定失败的请求。

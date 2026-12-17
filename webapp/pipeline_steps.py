@@ -2164,11 +2164,20 @@ def _S16_finalize(ctx):
         if _audio_src not in ("auto", "model", "tts", "none"):
             _audio_src = "auto"
         _fin_args += ["--audio-source", _audio_src]
+        # 口型：auto（默认）=只在「合集没原声、被迫用 TTS 重配」时才跑 MuseTalk；
+        # 有 ⑨ 模型原声时一律不跑——模型出片时嘴形已经对好了，再套一遍是负收益。
+        _lip = str(cfg.get("final_lipsync") or "auto").strip().lower()
+        if _lip not in ("auto", "none", "musetalk"):
+            _lip = "auto"
+        _fin_args += ["--lipsync", _lip]
         _tts_desc = "TTS: %s（%s）%s" % (
             _tts.get("profile") or "cfg.tts_engine", _engine,
             " / " + _tts["model"] if _tts.get("model") else "")
         if cfg.get("skip_finalize_audio"):
             _fin_args += ["--no-audio"]
+        _audio_note = ("音轨：沿用 ⑨ 模型原声（不跑 TTS/口型）"
+                       if _audio_src in ("auto", "model")
+                       else ("音轨：只烧字幕" if _audio_src == "none" else "音轨：TTS 重配"))
         # AIGC 隐式标识默认写入（国标 GB 45438-2025）；显式关掉才跳过
         if cfg.get("skip_aigc_label"):
             _fin_args += ["--no-aigc-label"]
@@ -2195,10 +2204,11 @@ def _S16_finalize(ctx):
                               "stdout": "已生成仅字幕成品到 final/（配置已跳过配音，共 %d 集；详见 final/final.log）" % _total})
             elif not _probe_ok:
                 steps.append({"name": "⑫成片", "status": "warn",
-                              "stderr": "已生成成品，但 ffprobe 不可用或部分文件缺失，无法确认配音（%s；详见 final/final.log）" % _tts_desc})
+                              "stderr": "已生成成品，但 ffprobe 不可用或部分文件缺失，无法确认配音（%s；%s；详见 final/final.log）" % (_audio_note, _tts_desc)})
             elif _with_audio >= _total:
                 steps.append({"name": "⑫成片", "status": "ok",
-                              "stdout": "已生成带字幕/配音的成品到 final/（%d/%d 集有音轨；%s；详见 final/final.log）" % (_with_audio, _total, _tts_desc)})
+                              "stdout": "已生成带字幕/配音的成品到 final/（%d/%d 集有音轨；%s；%s；详见 final/final.log）"
+                                        % (_with_audio, _total, _audio_note, _tts_desc)})
             elif _with_audio == 0:
                 steps.append({"name": "⑫成片", "status": "warn",
                               "stderr": "已生成 %d 集字幕版成品，但未检测到音轨（TTS 未成功；%s；详见 final/final.log）" % (_total, _tts_desc)})

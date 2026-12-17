@@ -530,6 +530,26 @@ def ffprobe_has_audio(path):
         return False
 
 
+def resolve_lipsync(pref, audio_src, has_ours_audio):
+    """是否跑本地口型（MuseTalk）。返回 (要不要跑, 不跑的理由)。
+
+    口径（2026-12-17 定）：⑨ 模型直出的视频自带人声，口型是模型自己画出来的，
+    这时再套 MuseTalk 只会把已经对好的嘴形重新掰一遍，纯属负收益。所以：
+      - 沿用原声（audio_src=model）→ 一律不跑，理由写清楚；
+      - 只有「合集没音轨、被迫用 TTS 重配」这种口型必然对不上的情况 → auto 才跑；
+      - 没有我们自己的音轨可对口（has_ours_audio=False）→ 不跑（没有目标音轨）。
+    显式 musetalk 也遵守前两条：没有音轨不硬跑。
+    """
+    p = str(pref or "auto").strip().lower()
+    if p in ("none", "off", "false", "0"):
+        return False, "口型关闭（lipsync=none）"
+    if audio_src == "model":
+        return False, "沿用 ⑨ 模型原声，口型由出片模型决定"
+    if not has_ours_audio:
+        return False, "本集没有可对口的配音音轨"
+    return True, ""
+
+
 def resolve_audio_source(pref, ep_has_audio):
     """⑫ 成片音轨来源：model=沿用合集原声；tts=TTS 重配；none=只烧字幕。
 
@@ -1020,13 +1040,16 @@ def finalize_episode(ep_mp4, cues, out_path, engine, voice, api_key, gateway_bas
             sub_file = os.path.join(tmp, "sub.ass")
             open(sub_file, "w", encoding="utf-8").write(ass)
     has_tts = mix_audio(clips, audio_wav, dur) if clips else False
-    if has_tts and getattr(ARGS, "lipsync", "none") == "musetalk":
+    _ls_run, _ls_why = resolve_lipsync(getattr(ARGS, "lipsync", "auto"), audio_src, has_tts)
+    if _ls_run:
         ls = lip_sync_episode(ep_mp4, os.path.dirname(os.path.dirname(ep_mp4)), os.path.basename(ep_mp4)[:-4],
                               audio_wav, tmp)
         if ls:
             ep_mp4 = ls
-    elif audio_src == "model" and getattr(ARGS, "lipsync", "none") == "musetalk":
-        log("  [口型] 沿用合集原声时不跑 MuseTalk（口型已由模型出片时决定）")
+    elif audio_src == "model":
+        log("  [音轨] 沿用 ⑨ 模型原声（含对白），未跑 TTS 与口型")
+    elif _ls_why:
+        log("  [口型] 跳过 MuseTalk：%s" % _ls_why)
 
     sub_path = ""
     if sub_file:
@@ -1116,8 +1139,9 @@ def main():
                     help="成片音轨来源：auto=合集有原声就沿用（默认，避免与⑨模型念的台词重叠）/ "
                          "model=强制沿用合集原声（无音轨时退回 TTS）/ tts=TTS 重配 / none=只烧字幕")
     ap.add_argument("--ep", default="", help="只重出指定集，逗号分隔：E10 或 E01,E02（默认全部）")
-    ap.add_argument("--lipsync", default="none", choices=["none", "musetalk"],
-                    help="口型：none=保留原画面（默认）；musetalk=用本地 MuseTalk 按镜头重做口型")
+    ap.add_argument("--lipsync", default="auto", choices=["none", "auto", "musetalk"],
+                    help="本地口型：auto=只在被迫用 TTS 重配（原声缺失、口型必然对不上）时才跑；"
+                         "musetalk=同上但显式指定；none=永不跑。有模型原声时一律不跑")
     ap.add_argument("--no-aigc-label", action="store_true",
                     help="不写入 AIGC 隐式标识元数据（默认按国标 GB 45438-2025 写入）")
     ap.add_argument("--aigc-producer", default=_AIGC_PRODUCER_DEFAULT,

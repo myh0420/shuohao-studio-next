@@ -47,6 +47,22 @@ for pref, has, want, label in cases:
     got = F.resolve_audio_source(pref, has)
     check(got == want, label, "got=%s want=%s" % (got, want))
 
+# ── [2b] 口型判定：有模型原声一律不跑，只有被迫 TTS 重配才跑 ──
+lip_cases = [
+    ("auto", "model", True, False, "有原声 → 不跑口型"),
+    ("auto", "model", False, False, "有原声且无自配音 → 不跑口型"),
+    ("auto", "tts", True, True, "无原声被迫 TTS → auto 才跑口型"),
+    ("auto", "tts", False, False, "TTS 没成功（无音轨可对）→ 不跑"),
+    ("musetalk", "model", True, False, "显式 musetalk 也不覆盖原声判定"),
+    ("musetalk", "tts", True, True, "显式 musetalk + 有自配音 → 跑"),
+    ("none", "tts", True, False, "none 永不跑"),
+    ("", "model", True, False, "空偏好按 auto"),
+]
+for pref, src, ours, want, label in lip_cases:
+    got, why = F.resolve_lipsync(pref, src, ours)
+    check(got == want, "口型：" + label, "got=%s want=%s why=%s" % (got, want, why))
+    check(got or bool(why), "口型：不跑时必须给理由（%s）" % label, "why 为空")
+
 # ── [3] 真 ffmpeg：model 模式保留输入音轨 ─────────────────
 ff = find_ffmpeg()
 fp = find_ffprobe()
@@ -79,6 +95,9 @@ _src_fin = (ROOT / "scripts" / "finalize.py").read_text(encoding="utf-8")
 check("audio-source" in _src_pipe, "pipeline_steps 会把音轨来源传给 finalize")
 check("audio-source" in _src_fin, "finalize 暴露 --audio-source")
 check("final_audio_source" in _src_pipe, "任务 cfg 可覆盖（final_audio_source）")
+check("--lipsync" in _src_pipe, "pipeline_steps 会传口型模式给 finalize")
+check("final_lipsync" in _src_pipe, "任务 cfg 可覆盖（final_lipsync）")
+check('default="auto"' in _src_fin.split('"--lipsync"')[1][:120], "finalize 口型默认 auto")
 
 print("\n" + "=" * 60)
 if failed:
