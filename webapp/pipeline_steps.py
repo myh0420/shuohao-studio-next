@@ -2210,6 +2210,19 @@ def _S16_finalize(ctx):
             # 而它在 ⑧报告 渲染时还不存在。失败只留诊断，不影响已经生成的成片。
             _render_run_reports(output_path, steps, tag="⑧报告·补渲染（成片后）",
                                 env=ctx.env, job_id=job_id)
+            # 成片交付页：只讲结果的单文件页面（分集播放 / 规格核验 / 下载 / 缺件），
+            # 与 report.html（制作台）分工不同；生成失败只留 warn，不影响成片。
+            try:
+                import delivery_page
+                _dp = delivery_page.render(output_path)
+                steps.append({"name": "⑫交付页", "status": "ok",
+                              "stdout": "成片交付页：%s（%d 集有整集成片，%d 集未合成，规格差异 %d 项）"
+                                        % (_dp["path"], _dp["have_full"], len(_dp["missing"]),
+                                           len(_dp["issues"]))})
+            except Exception as _e:
+                steps.append({"name": "⑫交付页", "status": "warn",
+                              "stderr": "交付页生成失败（成片不受影响）：%s" % _e})
+            _notify()
         else:
             steps.append({"name": "⑫成片(finalize)", "status": "skip",
                           "stderr": "没有可用的合集视频（需先跑 ⑨视频 + ⑪合集），跳过 finalize"})
