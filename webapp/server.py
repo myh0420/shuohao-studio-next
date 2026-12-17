@@ -382,6 +382,8 @@ _PIPELINE_CFG_KEYS = [
     "final_audio_source",
     # ⑫ 口型：auto（默认，只有原声缺失被迫 TTS 重配时才跑 MuseTalk）/ none / musetalk
     "final_lipsync",
+    # ⑨ 续跑语义：已有非空 mp4 的段默认跳过重烧（点名重出/关掉此键才会重跑）
+    "video_skip_existing",
     # ⑩ QC 闭环：自动重出轮数 / 未通过时的门禁策略 / 误报容忍帧数
     "qc_regen_rounds", "qc_fail_action", "qc_block_max_fails",
     # LLM 调用超时/重试/总预算；逐集并发路数（⑤剧本 / ⑦分镜切镜，1=串行）

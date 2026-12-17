@@ -1314,6 +1314,7 @@ class Jobs_Mixin:
                    "force_restage", "video_grade", "episode_grade",
                    "video_first_frame", "video_tail_frame", "video_submit_mode",
                    "video_ref_mode", "final_audio_source", "final_lipsync",
+                   "video_skip_existing",
                    "video_max_inflight",
                    "qc_regen_rounds", "qc_fail_action",
                    "qc_block_max_fails", "reuse_from"]:

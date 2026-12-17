@@ -498,7 +498,7 @@
   },
   "defaults": {
     "image_profile": "media-gateway-image",
-    "video_profile": "media-gateway-video",
+    "video_profile": "agnes-cn",
     "llm_profile": "free-llm-gateway",
     "vision_profile": "free-llm-gateway",
     "tts_profile": "tts-gateway"
@@ -541,6 +541,7 @@
       "comfyui_local"
     ],
     "video_order": [
+      "agnes-cn",
       "media-gateway-video",
       "agnes",
       "seedance",

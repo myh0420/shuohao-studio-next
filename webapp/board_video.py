@@ -74,6 +74,26 @@ def _video_max_rounds(cfg):
         return VIDEO_FAIL_MAX_ROUNDS
 
 
+def reuse_existing_video(cfg, out_video, explicit_targets=False):
+    """⑨ 续跑语义：这段已有非空 mp4 时是否直接沿用、不再提交生成。
+
+    2026-12-17 教训：中断后从 videos 阶段续跑，⑨ 把 111 段全量重投（49 段早已
+    出片），既烧配额，也可能把已合格的一段换成更差的。默认改为「已有就跳过」；
+    只有两种情况重跑：① 调用方点名要重出这段/这集（only_segs / only_eps），
+    ② 显式设 video_skip_existing=false 做全量重烧。
+    """
+    if explicit_targets:
+        return False
+    raw = str((cfg or {}).get("video_skip_existing", True)).strip().lower()
+    if raw in ("0", "false", "off", "no"):
+        return False
+    try:
+        p = Path(out_video)
+        return p.exists() and p.stat().st_size > 0
+    except Exception:
+        return False
+
+
 def _video_cooldown_sec(cfg):
     """冷却时长：cfg.video_fail_cooldown_sec 可覆盖；非法/<=0 回落 20 分钟。"""
     try:
@@ -712,10 +732,13 @@ def generate_videos_for_board(board_file, frames_dir, script_file, cast_dir, cfg
     _ff_used, _ff_skipped = 0, 0
     _ff_skipped_segs = []  # 回退文生视频的段 ID：终态 warn 里点名，不再只留一个计数
     _empty_prompt_segs = []  # prompt 为空、根本没提交生成的段：不能静默消失
+    _reused_existing = []  # 已有 mp4、本轮按续跑语义跳过重烧的段
 
     # only_segs 优先（精确到段，用于只补未生成 / 单段重出）；否则 only_eps 按集过滤。
     # 两者都不传时 allowed=None → 全量。
     allowed = None
+    # 显式点名要重出的段/集：这些段即使已有 mp4 也要重跑（重出 = 覆盖意图）。
+    _explicit_targets = bool(only_segs or only_eps)
     if only_segs:
         allowed = set(str(x) for x in only_segs)
     elif only_eps:
@@ -873,6 +896,14 @@ def generate_videos_for_board(board_file, frames_dir, script_file, cast_dir, cfg
             if prompt_text:
                 dur = min(max(int(seg.get("seconds", 10)), 4), 12)
                 out_video = frames_dir / f"{seg_id}.mp4"
+                # 续跑不重烧已有的段：这是「续跑」与本意「重出」的分界线。
+                # 2026-12-17 实测教训：中断后从 videos 阶段续跑，⑨ 把 111 段全部
+                # 重新提交（其中 49 段早已出片），既烧配额又可能把已合格的一段换成
+                # 更差的。默认「已有非空 mp4 就跳过」，只有显式点名重出（only_segs/
+                # only_eps）或 cfg.video_skip_existing=false 才重新提交。
+                if reuse_existing_video(cfg, out_video, _explicit_targets):
+                    _reused_existing.append(str(seg_id))
+                    continue
                 # provider_gen 内部对每个片段随机挑一个 key
                 # 首帧参考图：scene=④b 场景图；keyframe/qc_passed=⑧ 关键帧（⑩ 通过后）。
                 # 部分模型不支持 image 模式，provider_gen 内部会自动回落文生视频。
@@ -1155,6 +1186,13 @@ def generate_videos_for_board(board_file, frames_dir, script_file, cast_dir, cfg
             steps.append({"name": "⑨尾帧续接", "status": "ok",
                           "stdout": (f"video_tail_frame=on：{_tail_used} 段以同场景上段尾帧作首帧"
                                      f"（比场景图/关键帧连贯）；其余段回落 {_vff_mode or '纯文'}")})
+            _notify()
+        if _reused_existing:
+            steps.append({"name": "⑨续跑沿用", "status": "skip",
+                          "stdout": (f"已有成片 {len(_reused_existing)} 段未重烧（续跑语义）："
+                                     + "、".join(_reused_existing[:12])
+                                     + (" …" if len(_reused_existing) > 12 else "")
+                                     + "；要重出请点名段/集，或设 video_skip_existing=false")})
             _notify()
 
         # 交付完整度：状态仍可以是 done，但详情必须明确写“缺 N 段”，不能只靠日志。
