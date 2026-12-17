@@ -365,6 +365,8 @@ _PIPELINE_CFG_KEYS = [
     "episode_grade", "video_first_frame", "video_tail_frame", "video_submit_mode",
     "video_ref_mode", "video_ref_keyframe", "video_ref_max", "video_ref_hint",
     "video_only_changed",
+    # 画风锁：画风设定变了是否强制重出关键帧（默认关，只告警不烧钱）
+    "style_lock_enforce",
     "video_max_inflight", "character_full_turn_views",
     "ten_view_refs", "ten_view_mode", "ten_view_direct_priority", "https_proxy",
     # ⑧关键帧的角色参考图来源：classic（默认，face-front/front-full）| tenview（十视图派生的单人参考图）
@@ -1510,6 +1512,9 @@ DEFAULT_CONFIG = {
     # ⑨ 只重跑变更段：读 ⑦ 写的 storyboard/change-set.json，只提交新增/改动的段。
     # 默认关（零扰动）：重切一集后默认全量重跑最稳，但会白烧未改段的配额。
     "video_only_changed": False,
+    # 画风锁强制：画风/题材/画幅变了之后，⑧ 是否给关键帧脚本加 --force 重出。
+    # 默认关（只告警）：改 look 试一版很常见，自动重出会把整集关键帧白烧一遍。
+    "style_lock_enforce": False,
     # 角色卡「转身展示」那一排图（侧面 / 背面）：分镜与视频都不消费它们，
     # 十视图身份圣经卡只依赖 front-full + face-front。默认跳过省 2 次出图；
     # 需要时在 config.json 设 character_full_turn_views: true。

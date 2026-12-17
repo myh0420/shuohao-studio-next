@@ -1378,6 +1378,48 @@ def _failed_eps_from_problems(problems, valid_eps):
     return out
 
 
+def _check_style_lock(board, board_path, cfg, steps, _notify, outline_file=None):
+    """画风锁：题材/画风/画幅变了就告警，并给 ⑧ 留一条「旧资产失效」记录。
+
+    只告警不删资产：改一下 look 试一版很常见，删了就白烧钱。真正强制重出由
+    配置 style_lock_enforce 决定（⑧ 读 style-stale.json 决定加不加 --force）。
+    """
+    try:
+        try:
+            import style_lock as SL
+        except ImportError:
+            from webapp import style_lock as SL
+        sb_dir = Path(board_path).parent
+        genre = (cfg or {}).get("genre") or ""
+        look = (cfg or {}).get("look") or ""
+        # 题材以 outline.params 为准：⑦ 的设定锚（bible）就是从那里取的，
+        # 只看 cfg 会把「任务级题材」和「默认题材」当成两次不同设定，误报画风失效。
+        try:
+            _op = (json.loads(Path(outline_file).read_text(encoding="utf-8"))
+                   .get("params") or {}) if outline_file else {}
+            genre = _op.get("genre") or genre
+            look = _op.get("look") or look
+        except Exception:
+            pass
+        aspect = board.get("aspectRatio") or (cfg or {}).get("aspect_ratio") or ""
+        res = SL.check(sb_dir, SL.signature(genre, look, aspect), genre, look, aspect)
+        if res["state"] == "same":
+            return
+        SL.record(sb_dir, res)
+        if res["state"] == "new":
+            steps.append({"name": "⑦风格锁", "status": "ok",
+                          "stdout": "已锁定画风设定：%s / %s / %s" % (genre or "-", look or "-",
+                                                                aspect or "-")})
+        else:
+            counts = SL.affected_assets(sb_dir.parent)
+            steps.append({"name": "⑦风格锁", "status": "warn",
+                          "stderr": SL.describe(res, counts)})
+    except Exception as e:
+        steps.append({"name": "⑦风格锁", "status": "warn",
+                      "stderr": "画风锁检查失败（不阻断）：%s" % e})
+    _notify()
+
+
 def _record_change_set(board, board_path, prev_hashes, steps, _notify, label="⑦变更集"):
     """给刚写盘的 board 记一份段指纹与变更集（失败不阻断 ⑦）。
 
@@ -1564,6 +1606,7 @@ def _generate_storyboard_agnes(script_file, outline_file, cast_file, art_file, b
         board_path.write_text(json.dumps(board, ensure_ascii=False, indent=2), encoding="utf-8")
         _record_change_set(board, board_path, prev_hashes, steps, _notify,
                            label=f"⑦变更集(E{only_ep:02d})")
+        _check_style_lock(board, board_path, cfg, steps, _notify, outline_file=outline_file)
         problems = _validate_board(board_file, script_file, outline_file, cast_file,
                                    recipe_cards_dir=fix_dir, cfg=cfg)
         _hard = _board_hard_check(board_file, script_file, cast_file, art_file,
@@ -1637,6 +1680,7 @@ def _generate_storyboard_agnes(script_file, outline_file, cast_file, art_file, b
         _enrich_agnes_prompts(board, sb, cfg=cfg)
         board_path.write_text(json.dumps(board, ensure_ascii=False, indent=2), encoding="utf-8")
         _record_change_set(board, board_path, prev_hashes, steps, _notify)
+        _check_style_lock(board, board_path, cfg, steps, _notify, outline_file=outline_file)
 
         problems = _validate_board(board_file, script_file, outline_file, cast_file,
                                    recipe_cards_dir=fix_dir, cfg=cfg)
@@ -1684,6 +1728,22 @@ def _generate_keyframes(board_file, cast_dir, scene_props_dir, frames_dir, cfg, 
         _notify()
         return
     frames_dir = Path(frames_dir)
+    # 画风锁：⑦ 发现画风设定变了（style-stale.json 未处理）且 style_lock_enforce 打开时，
+    # 给每集加 --force——否则脚本按「帧内容没变就 skip」复用旧画风的图，新设定永远进不来。
+    _force_style = False
+    try:
+        try:
+            import style_lock as _SL
+        except ImportError:
+            from webapp import style_lock as _SL
+        _force_style = _SL.should_force(Path(board_file).parent, cfg)
+    except Exception:
+        _force_style = False
+    _style_failed = False
+    if _force_style:
+        steps.append({"name": "⑧画风锁", "status": "warn",
+                      "stderr": "画风设定已变：本次强制重出关键帧（style_lock_enforce）"})
+        _notify()
     try:
         _b = json.loads(Path(board_file).read_text(encoding="utf-8"))
         eps = only_eps or [e.get("ep") for e in _b.get("episodes") or []]
@@ -1700,6 +1760,8 @@ def _generate_keyframes(board_file, cast_dir, scene_props_dir, frames_dir, cfg, 
                 "--scenes", str(scene_props_dir),
                 "--outdir", str(outdir),
                 "--ep", str(ep)]
+        if _force_style:
+            args.append("--force")
         # 同一集内各 cut 互不依赖 → 并发出图。默认 4（脚本侧硬上限 8，网关有
         # queue_full / rate_limited 冷却），设 1 即回到逐张串行。可用配置
         # cfg.keyframe_concurrency 或环境变量 SHUOHAO_KEYFRAME_CONCURRENCY 调整。
@@ -1754,6 +1816,8 @@ def _generate_keyframes(board_file, cast_dir, scene_props_dir, frames_dir, cfg, 
                             # 慢帧（网关排队可达数分钟）不该被固定 1800s 预算误杀
                             progress_idle_timeout=900)
             _st["status"] = "ok" if r.returncode == 0 else "warn"
+            if r.returncode != 0:
+                _style_failed = True
             _st["stdout"] = (r.stdout or "")[-600:]
             _st["stderr"] = (r.stderr or "")[-600:]
         except subprocess.TimeoutExpired:
@@ -1791,6 +1855,20 @@ def _generate_keyframes(board_file, cast_dir, scene_props_dir, frames_dir, cfg, 
                         steps.append({"name": f"⑧关键帧-E{int(ep):02d}·补登记",
                                       "status": "warn", "stderr": str(e)[:200]})
                     _notify()
+
+    # 强制重出全部成功才把失效记录标成已处理：中途失败时保留，下次 ⑧ 继续强制。
+    if _force_style and not _style_failed:
+        try:
+            try:
+                import style_lock as _SL2
+            except ImportError:
+                from webapp import style_lock as _SL2
+            _SL2.mark_handled(Path(board_file).parent)
+            steps.append({"name": "⑧画风锁", "status": "ok",
+                          "stdout": "画风失效记录已处理，后续 ⑧ 恢复按帧内容复用"})
+            _notify()
+        except Exception:
+            pass
 
 
 def _render_roll_call_args(cfg=None):

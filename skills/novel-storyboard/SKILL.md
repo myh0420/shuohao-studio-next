@@ -177,6 +177,8 @@ node {baseDir}/scripts/board.mjs render <剧名>-storyboard.json <输出目录>/
 
 **变更集（webapp ⑦ 顺手产出）**：每次 ⑦ 落盘 board 后，`webapp/change_set.py` 给每段算 12 位内容指纹（只覆盖会进出片提示词 / 参考图选择 / 时长的字段），与本轮开始前的指纹对比，写 `storyboard/segment-hashes.json` 与 `storyboard/change-set.json`（新增/改动/删除/未变）。配置 `video_only_changed: true` 时 ⑨ 只提交新增+改动的段，没有段变化就一段都不提交——重切一集后不必重烧其余集。默认关：指纹只覆盖 board 内容，⑧ 关键帧单独变了而 board 没变时它看不出来，所以默认仍是全量。
 
+**画风锁（webapp ⑦ 顺手产出）**：`genre + look + aspectRatio` 三项目前决定画面长什么样。⑦ 落盘时算一个 12 位指纹存进 `storyboard/style-lock.json`；下次跑发现三项有变，就写 `storyboard/style-stale.json`（从什么变成什么、旧资产还剩多少关键帧/视频/定妆图）并出一条 warn——**只告警不删资产**（改一下 look 试一版是常态）。配置 `style_lock_enforce: true` 时，⑧ 会读这条失效记录并给关键帧脚本加 `--force`，绕过「帧内容没变就 skip」的复用；全部集成功后才把记录标成已处理，中途失败下次继续强制。默认关。
+
 
 最终落地：
 
@@ -186,6 +188,8 @@ node {baseDir}/scripts/board.mjs render <剧名>-storyboard.json <输出目录>/
 ├── <剧名>-storyboard.md
 ├── storyboard-report.html         ← 双击就能开（22 道门 / 批次 / 配音对齐）
 ├── board.html                     ← 导演看板（逐镜时间码 + 首帧/运动提示词，board.mjs）
+├── style-lock.json                ← 画风锁指纹（body: genre/look/aspectRatio）
+├── change-set.json                ← 变更集（新增/改动/删除/未变段号）
 ├── manifest.json                  ← export 生成
 └── E01-01/                        ← 一段一个文件夹 = 一次 H3 生成的全部材料
     ├── f1.png                     ← 主分镜图（下游出完放这儿）
