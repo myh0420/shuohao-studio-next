@@ -154,11 +154,29 @@ def _temp_output(out_path):
     return Path(tmp)
 
 
-def _grade_single_clip(ffmpeg, src, out_path, steps=None, name="grade", grade=True):
+def _trim_v(dur):
+    """按分镜秒数裁掉模型多给出来的尾巴（video 侧）。dur<=0 时不动。"""
+    if not dur or dur <= 0:
+        return ""
+    return "trim=duration=%.3f,setpts=PTS-STARTPTS," % float(dur)
+
+
+def _trim_a(dur):
+    if not dur or dur <= 0:
+        return ""
+    return "atrim=duration=%.3f,asetpts=PTS-STARTPTS," % float(dur)
+
+
+def _grade_single_clip(ffmpeg, src, out_path, steps=None, name="grade", grade=True,
+                       duration=None):
     """单段：直接复制（不调色）或重编码加电影质感（带降级阶梯）。返回 True/False。
 
     关键约束：ffmpeg 不支持输入和输出是同一个文件。所有写入都先落到同目录
     临时文件，成功后再 os.replace 原子替换目标；失败时原文件保持不变。
+
+    两个 2026-12-18 修的点：
+      ① 重编码丢了音轨（args 里只有 -c:v，没有 -map 0:a）——单段成集时就变哑片；
+      ② 给 duration 时按分镜秒数裁尾，模型回片总比下单长 0.1~0.5s，11 段能攒出 4s。
     """
     if steps is None:
         steps = []
@@ -169,8 +187,9 @@ def _grade_single_clip(ffmpeg, src, out_path, steps=None, name="grade", grade=Tr
         return False
     out_path.parent.mkdir(parents=True, exist_ok=True)
     same = _same_path(src, out_path)
+    cut = (["-t", "%.3f" % float(duration)]) if duration and duration > 0 else []
 
-    if not grade:
+    if not grade and not cut:
         if same:
             return True
         tmp = _temp_output(out_path)
@@ -189,13 +208,14 @@ def _grade_single_clip(ffmpeg, src, out_path, steps=None, name="grade", grade=Tr
                 pass
 
     tmp = _temp_output(out_path)
+    _tail = ["-map", "0:v:0", "-map", "0:a?", "-c:a", "aac", "-b:a", "192k"] + cut
     ladder = [
         ["-y", "-i", str(src), "-vf", _GRADE_FULL, "-c:v", "libx264",
-         "-pix_fmt", "yuv420p", "-movflags", "+faststart", str(tmp)],
+         "-pix_fmt", "yuv420p", "-movflags", "+faststart"] + _tail + [str(tmp)],
         ["-y", "-i", str(src), "-vf", _GRADE_NOISELESS, "-c:v", "libx264",
-         "-pix_fmt", "yuv420p", "-movflags", "+faststart", str(tmp)],
+         "-pix_fmt", "yuv420p", "-movflags", "+faststart"] + _tail + [str(tmp)],
         ["-y", "-i", str(src), "-c:v", "libx264", "-pix_fmt", "yuv420p",
-         "-movflags", "+faststart", str(tmp)],
+         "-movflags", "+faststart"] + _tail + [str(tmp)],
     ]
     try:
         for args in ladder:
@@ -316,7 +336,7 @@ def _normalize_filter(width, height, fps):
 
 
 def _encode_episode_graded(ffmpeg, inputs, out_path, steps=None, name="concat", grade=True,
-                           target=None):
+                           target=None, durations=None):
     """多段拼接 +（可选）电影质感，带降级阶梯保证出片：
     完整 _GRADE → 去 noise 层 → 纯拼接。返回 True/False。
 
@@ -344,7 +364,13 @@ def _encode_episode_graded(ffmpeg, inputs, out_path, steps=None, name="concat", 
     for p in inputs:
         ins += ["-i", str(p)]
     n = len(inputs)
-    parts = ["[%d:v]%s[v%d]" % (i, norm, i) for i in range(n)]
+    # 分镜秒数是权威时间轴：模型回片总比下单长（10s 请求回 10.14s，4s 回 4.46s），
+    # 11 段能攒出 3~5 秒，成片就比目标集时长。这里每段先裁到分镜秒数再拼。
+    _durs = list(durations or [])
+    parts = []
+    for i in range(n):
+        _d = _durs[i] if i < len(_durs) else None
+        parts.append("[%d:v]%s%s[v%d]" % (i, _trim_v(_d), norm, i))
     vlabels = "".join("[v%d]" % i for i in range(n))
     # 音轨：⑨ 分段是模型直出的成品，agnes 自带 AAC（含台词与人声），旧的 a=0
     # 会让合集整条静音、对白凭空消失。这里在「所有段都有音轨」时把音频一起拼：
@@ -354,8 +380,9 @@ def _encode_episode_graded(ffmpeg, inputs, out_path, steps=None, name="concat", 
     audio_flags = [_probe_has_audio(ffprobe, p) for p in inputs]
     audio_ok = bool(n) and all(audio_flags)
     if audio_ok:
-        aparts = ["[%d:a]aresample=48000,aformat=sample_fmts=fltp:channel_layouts=stereo,"
-                  "asetpts=N/SR/TB[a%d]" % (i, i) for i in range(n)]
+        aparts = ["[%d:a]%saresample=48000,aformat=sample_fmts=fltp:channel_layouts=stereo,"
+                  "asetpts=N/SR/TB[a%d]" % (i, _trim_a(_durs[i] if i < len(_durs) else None), i)
+                  for i in range(n)]
         order = "".join("[v%d][a%d]" % (i, i) for i in range(n))
         base = ";".join(parts + aparts) + ";" + order + "concat=n=%d:v=1:a=1[v][ac]" % n
     else:
@@ -472,8 +499,20 @@ def concatenate_episode_videos(board_file, frames_dir, cfg=None, steps=None, _no
     for ep in eps:
         epno = ep.get("ep")
         seg_ids = [s.get("id") for s in (ep.get("segments") or []) if s.get("id")]
+        # 分镜秒数：每段=其 cut 秒数之和（board 是权威时间轴）
+        _dur_by_id = {}
+        for s in (ep.get("segments") or []):
+            _sid = s.get("id")
+            if not _sid:
+                continue
+            try:
+                _d = sum(float((c or {}).get("seconds") or 0) for c in (s.get("cuts") or []))
+            except (TypeError, ValueError):
+                _d = 0.0
+            _dur_by_id[_sid] = round(_d, 3) if _d > 0 else None
         seg_paths = [Path(str(frames_dir / f"{sid}.mp4").replace(chr(92), "/")) for sid in seg_ids]
         existing = [p for p in seg_paths if p.exists()]
+        existing_durs = [_dur_by_id.get(sid) for sid, p in zip(seg_ids, seg_paths) if p.exists()]
         missing = [sid for sid, p in zip(seg_ids, seg_paths) if not p.exists()]
         out_path = Path(str(episodes_dir / f"E{epno:02d}.mp4").replace(chr(92), "/"))
         if not existing:
@@ -485,11 +524,13 @@ def concatenate_episode_videos(board_file, frames_dir, cfg=None, steps=None, _no
         try:
             ok = False
             if len(existing) == 1:
-                ok = _grade_single_clip(ffmpeg, existing[0], out_path, steps, f"⑪ffmpeg-E{epno:02d}", grade)
+                ok = _grade_single_clip(ffmpeg, existing[0], out_path, steps, f"⑪ffmpeg-E{epno:02d}", grade,
+                                        duration=existing_durs[0])
                 note = "（单段，已加电影质感）" if grade else "（单段，直接复制）"
             else:
                 ok = _encode_episode_graded(ffmpeg, existing, out_path, steps,
-                                            f"⑪ffmpeg-E{epno:02d}", grade, target=target)
+                                            f"⑪ffmpeg-E{epno:02d}", grade, target=target,
+                                            durations=existing_durs)
                 note = f"（{len(existing)} 段拼接" + ("，已加电影质感 _GRADE" if grade else "") + "）"
             if ok and out_path.exists():
                 if missing:

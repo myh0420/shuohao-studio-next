@@ -601,7 +601,12 @@ function detailOutLinksHtml(job) {
   const eps = job.episodes_ready !== false
     ? `<div style="margin-top:8px;">${outputLink(job.output, '/frames/episodes.html', '🎬 打开合集视频', 'btn btn-secondary btn-sm', job.episodes_ready)}</div>`
     : '';
-  return main + eps;
+  // 交付页是「给合作方/自己验收」的最终入口：分集播放 + 规格核验 + 逐段下载。
+  // 之前它只落在 run 目录里，界面上没有任何入口，等于做了没人找得到。
+  const delivery = job.delivery_ready !== false
+    ? `<div style="margin-top:8px;">${outputLink(job.output, '/delivery.html', '📦 打开交付页', 'btn btn-primary btn-sm', job.delivery_ready)}</div>`
+    : '';
+  return main + eps + delivery;
 }
 function refreshDetail(job) {
   const box = document.getElementById('detailStepsBox');

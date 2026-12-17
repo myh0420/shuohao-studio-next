@@ -834,7 +834,8 @@ def _job_output_flags(rel):
     """
     out = {"output_name": "", "report_ready": False,
            "storyboard_report_ready": False, "staging_report_ready": False,
-           "episodes_ready": False, "cast_ready": False, "art_ready": False}
+           "episodes_ready": False, "delivery_ready": False,
+           "cast_ready": False, "art_ready": False}
     if not rel:
         return out
     try:
@@ -846,6 +847,9 @@ def _job_output_flags(rel):
         out["storyboard_report_ready"] = (base / "storyboard" / "storyboard-report.html").is_file()
         out["staging_report_ready"] = (base / "staging" / "staging-report.html").is_file()
         out["episodes_ready"] = (base / "frames" / "episodes.html").is_file()
+        # ⑫ 交付页：给合作方看的「结果页」（分集播放+规格核验+下载），
+        # 之前只在 run 目录里，界面上没有任何入口，用户只能去翻文件夹。
+        out["delivery_ready"] = (base / "delivery.html").is_file()
         # P3-4.1：新建任务页的「复用已有资产」下拉据此过滤，不把空资产 run 当来源。
         # cast 以元数据 cast.json 为判据：只有目录没有 cast.json 时 ② 仍需重建，
         # 不应在 UI 上显示成“角色可复用”。

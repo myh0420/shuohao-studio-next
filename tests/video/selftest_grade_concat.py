@@ -260,6 +260,69 @@ else:
                   "steps=%s" % [(s.get("status"), s.get("stderr", "")[-120:]) for s in steps2])
 
 
+# ── [5] 分镜秒数裁尾：模型回片比下单长，必须在拼接时裁齐 ──────────
+print("\n== 按分镜秒数裁尾 ==")
+check(g._trim_v(10.0) == "trim=duration=10.000,setpts=PTS-STARTPTS,",
+      "视频裁尾滤镜按秒数生成")
+check(g._trim_a(4.5) == "atrim=duration=4.500,asetpts=PTS-STARTPTS,",
+      "音频裁尾滤镜按秒数生成")
+check(g._trim_v(None) == "" and g._trim_a(0) == "", "缺省/0 秒时不裁（不误删）")
+
+with tempfile.TemporaryDirectory() as td:
+    p1 = Path(td) / "a.mp4"
+    p2 = Path(td) / "b.mp4"
+    out = Path(td) / "ep.mp4"
+    p1.write_bytes(b"a")
+    p2.write_bytes(b"b")
+    captured = {}
+
+    def fake_run(ffmpeg_bin, args, steps=None, name="ffmpeg"):
+        captured["args"] = list(args)
+        Path(args[-1]).write_bytes(b"concat")
+        return True
+
+    orig_probe = g._probe_video_params
+    orig_run = g._ffmpeg_run
+    g._probe_video_params = lambda ffprobe, p: (640, 360, "24/1")
+    g._ffmpeg_run = fake_run
+    try:
+        ok = g._encode_episode_graded("ffmpeg", [p1, p2], out, steps=[], name="⑪trim",
+                                      grade=True, durations=[10.0, 4.0])
+    finally:
+        g._probe_video_params = orig_probe
+        g._ffmpeg_run = orig_run
+    fc = captured.get("args", [])
+    fc = fc[fc.index("-filter_complex") + 1] if "-filter_complex" in fc else ""
+    check(ok and fc.count("trim=duration=10.000") == 1 and fc.count("trim=duration=4.000") == 1,
+          "两段各按自己的分镜秒数裁尾", fc[:200])
+    check(fc.count("setpts=PTS-STARTPTS") == 2, "裁尾后重置时基（避免拼接时间戳错位）")
+
+# 单段成集：必须带音轨（旧版 -c:v 会把整条音轨丢掉），且按秒数裁齐
+with tempfile.TemporaryDirectory() as td:
+    src = Path(td) / "clip.mp4"
+    out = Path(td) / "out.mp4"
+    src.write_bytes(b"original")
+    captured = {}
+
+    def fake_run(ffmpeg_bin, args, steps=None, name="ffmpeg"):
+        captured.setdefault("all", []).append(list(args))
+        Path(args[-1]).write_bytes(b"graded")
+        return True
+
+    orig_run = g._ffmpeg_run
+    g._ffmpeg_run = fake_run
+    try:
+        ok = g._grade_single_clip("ffmpeg", src, out, steps=[], name="⑪one", grade=True,
+                                  duration=9.0)
+    finally:
+        g._ffmpeg_run = orig_run
+    args = captured["all"][0]
+    check(ok, "单段裁尾：输出成功")
+    check("-map" in args and "0:a?" in args and "aac" in args,
+          "单段重编码保留音轨（旧版丢音轨）", " ".join(args))
+    check("-t" in args and "9.000" in args, "单段按分镜秒数裁齐", " ".join(args))
+
+
 print("\n" + "=" * 60)
 if failures:
     print("FAILED %d / %d" % (len(failures), passed + len(failures)))
