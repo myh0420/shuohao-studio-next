@@ -163,6 +163,17 @@
               </select>
             </div>
             <div class="form-group">
+              <label class="form-label">画幅（决定成片能不能直接投）</label>
+              <select class="form-select" id="aspectRatio">
+                <option value="16:9">16:9 横屏（B站/西瓜/内部审片）</option>
+                <option value="9:16">9:16 竖屏（抖音/红果漫剧投稿）</option>
+                <option value="1:1">1:1 方图（信息流素材）</option>
+              </select>
+              <div class="form-hint" style="font-size:12px;color:var(--text-muted);margin-top:4px;">
+                这一项决定 ⑦分镜构图、⑧关键帧尺寸、⑨视频 aspect、⑫字幕画布。改成竖屏后需重跑 ⑦ 起，旧横屏分镜不会自动转竖。
+              </div>
+            </div>
+            <div class="form-group">
               <label class="form-label">每段时长（秒）</label>
               <input type="number" class="form-input" id="segDuration" value="10" min="4" max="12">
             </div>
@@ -466,6 +477,24 @@
               <b>十视图派生</b>：从十视图圣经卡裁出<b>同一人</b>的大头与正面全身（一张卡出两张、身份强一致），
               特写用大头、中/远景用正面全身 —— 每镜每角色仍只传 <b>1</b> 张参考图，但两张出自同一张卡、不会各画各的。
               十视图缺失时自动回落到「定妆照」。需先生成十视图（⑥）。
+            </div>
+          </div>
+          <button class="btn btn-primary" onclick="saveConfig()">💾 保存配置</button>
+        </div>
+
+        <div class="card">
+          <div class="card-title">📐 出片画幅（全局默认）</div>
+          <div class="form-group">
+            <label class="form-label">默认画幅</label>
+            <select class="form-select" id="cfgAspectRatio">
+              <option value="16:9">16:9 横屏（B站/西瓜/内部审片）</option>
+              <option value="9:16">9:16 竖屏（抖音/红果漫剧投稿）</option>
+              <option value="1:1">1:1 方图（信息流素材）</option>
+            </select>
+            <div class="form-hint">
+              新建任务表单里没手动改画幅时用这里的默认值。画幅是 <b>⑦ 分镜</b> 的源头口径：
+              改成竖屏后必须从 ⑦ 重跑，旧的横屏分镜不会自动转竖（⑧ 关键帧尺寸、⑨ 视频 aspect、
+              ⑫ 字幕画布都会跟着 ⑦ 的 board.json 走）。
             </div>
           </div>
           <button class="btn btn-primary" onclick="saveConfig()">💾 保存配置</button>

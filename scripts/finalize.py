@@ -121,6 +121,21 @@ def ffprobe_duration(path):
         return 0.0
 
 
+def ffprobe_size(path):
+    """取视频宽高（用于字幕画布）。取不到就返回 (0, 0)，调用侧退回 16:9 口径。"""
+    try:
+        out = subprocess.run(
+            ["ffprobe", "-v", "error", "-select_streams", "v:0",
+             "-show_entries", "stream=width,height",
+             "-of", "csv=p=0:s=x", str(path)],
+            capture_output=True, text=True, timeout=60)
+        w, h = (out.stdout or "").strip().splitlines()[0].split("x")[:2]
+        return int(w), int(h)
+    except Exception as e:
+        log("  ffprobe 取分辨率失败 %s: %s" % (path, e))
+        return 0, 0
+
+
 def ass_time(sec):
     # ASS 时间是 H:MM:SS.cc（两位百分秒）。旧写法 "%06.2f" 会输出 004.00，
     # libass 对三位秒数容错但不同版本行为不一致，这里按总百分秒归一化。
@@ -903,15 +918,35 @@ def _wrap_ass_text(text, max_chars=18, max_lines=3):
     return "\n".join(lines)
 
 
-def build_ass(cues, duration):
+def build_ass(cues, duration, video_w=0, video_h=0):
+    """字幕轨道。PlayRes 跟实际画面走，竖屏别再用 1280×720 的画布。
+
+    libass 会按 PlayRes 缩放字号到实际分辨率，但**换行宽度按字符数**算：
+    1280 宽的画布 18 字/行，在 720 宽的竖屏里会横向溢出（一屏只能放下约 10 字）。
+    所以竖屏把 max_chars 收到 10、字号按宽度等比放大后再回落一点，避免贴边。
+    """
     if not cues or duration <= 0:
         return None
     n = len(cues)
     slot = duration / n
-    events = ["[Script Info]", "ScriptType: v4.00", "PlayResX: 1280", "PlayResY: 720",
+    try:
+        w = int(video_w or 0)
+        h = int(video_h or 0)
+    except (TypeError, ValueError):
+        w = h = 0
+    if w <= 0 or h <= 0:
+        w, h = 1280, 720
+    vertical = h > w
+    max_chars = 10 if vertical else 18
+    # 竖屏字号：以画面宽度 1/12 为基准（720 宽 → 60px），横屏沿用 36px 不动。
+    fontsize = int(round(w / 12.0)) if vertical else 36
+    margin_v = 90 if vertical else 40
+    events = ["[Script Info]", "ScriptType: v4.00",
+              "PlayResX: %d" % w, "PlayResY: %d" % h,
               "", "[V4+ Styles]",
               "Format: Name, Fontname, Fontsize, PrimaryColour, Outline, Shadow, Bold, Alignment, MarginV",
-              "Style: Default,Microsoft YaHei,36,&H00FFFFFF,&H00000000,&H00000000,0,2,40",
+              "Style: Default,Microsoft YaHei,%d,&H00FFFFFF,&H00000000,&H00000000,0,2,%d"
+              % (fontsize, margin_v),
               "", "[Events]", "Format: Start, End, Text"]
     for i, c in enumerate(cues):
         # 有分镜时间轴就用对应镜头起点；没有就退回均分。
@@ -921,7 +956,7 @@ def build_ass(cues, duration):
         start = max(0.0, min(float(duration), start))
         end = max(start + 0.2, min(float(duration), end))
         events.append("Dialogue: %s,%s,%s" % (ass_time(start), ass_time(end),
-                                               esc_ass(_wrap_ass_text(c["text"]))))
+                                               esc_ass(_wrap_ass_text(c["text"], max_chars))))
     return "\n".join(events) + "\n"
 
 
@@ -1035,7 +1070,9 @@ def finalize_episode(ep_mp4, cues, out_path, engine, voice, api_key, gateway_bas
     has_sub = bool(cues)
     sub_file = None
     if has_sub:
-        ass = build_ass(cues, dur)
+        # 字幕画布跟实际画面走（竖屏收窄换行、放大字号），否则 9:16 会横向溢出
+        _vw, _vh = ffprobe_size(ep_mp4)
+        ass = build_ass(cues, dur, _vw, _vh)
         if ass:
             sub_file = os.path.join(tmp, "sub.ass")
             open(sub_file, "w", encoding="utf-8").write(ass)

@@ -159,6 +159,13 @@ def parse_seedance(raw):
 # （实测 run-1795759960-e4fe72ca 的 83 段全中招）。前缀是模型最强的风格锚点，
 # 一旦与画面描述冲突，关键帧也会被压过去 —— 绝不能留题材写死。
 # 默认值取「中性」：不声称任何朝代/题材，让关键帧与画面描述自己定调。
+# 画幅同理（2026-12-18）：写死「16:9 横画幅」时，竖屏 run 的提示词会和
+# aspect_ratio=9:16 打架，模型倾向按文字画宽画幅，成片两侧被裁。改为按画幅取词。
+CANVAS_PHRASE = {
+    "16:9": "16:9 横画幅，",
+    "9:16": "9:16 竖画幅（手机竖屏构图，主体居中偏上，底部留字幕安全区），",
+    "1:1": "1:1 方画幅，",
+}
 DEFAULT_VIDEO_STYLE = "真人电影感，写实画质，电影级调色，16:9 横画幅，"
 
 # 题材 / look → 风格短语。只覆盖项目里实际在用的枚举，未收录的一律中性。
@@ -177,17 +184,21 @@ _LOOK_STYLE = {
 }
 
 
-def video_style_prefix(genre='', look=''):
-    """按题材 / 画风生成视频风格前缀。纯函数，未识别题材回中性默认值。
+def video_style_prefix(genre='', look='', aspect='16:9'):
+    """按题材 / 画风 / 画幅生成视频风格前缀。纯函数，未识别题材回中性默认值。
 
     优先级 genre > look：用户填写的题材是硬约束，look 只是画风预设；
     两者都为空时给中性前缀，宁可少给风格线索，也不胡猜题材。
+    画幅只影响最后那句画幅用语，不参与题材判断。
     """
+    canvas = CANVAS_PHRASE.get(str(aspect or '16:9').strip(), CANVAS_PHRASE['16:9'])
     for key in (_GENRE_STYLE, _LOOK_STYLE):
         v = key.get(str(genre or '').strip()) or key.get(str(look or '').strip())
         if v:
-            return "真人电影感，%s，写实画质，电影级调色，16:9 横画幅，" % v
-    return DEFAULT_VIDEO_STYLE
+            return "真人电影感，%s，写实画质，电影级调色，%s" % (v, canvas)
+    if canvas == CANVAS_PHRASE['16:9']:
+        return DEFAULT_VIDEO_STYLE          # 逐字保持旧行为
+    return "真人电影感，写实画质，电影级调色，" + canvas
 
 
 def _sentence(parts):
@@ -493,8 +504,9 @@ def main():
     ap.add_argument('--out', help='输出文件路径（默认 stdout）')
     ap.add_argument('--genre', default='', help='题材（如 都市现实悬疑），决定视频风格前缀；不填用中性前缀')
     ap.add_argument('--look', default='', help='画风预设（如 xianxia-cinematic），题材缺失时兜底')
+    ap.add_argument('--aspect', default='16:9', help='画幅（16:9 / 9:16 / 1:1），只改写提示词里的画幅用语')
     args = ap.parse_args()
-    style = video_style_prefix(args.genre, args.look)
+    style = video_style_prefix(args.genre, args.look, args.aspect)
 
     if args.seedance:
         with open(args.seedance, encoding='utf-8') as f:

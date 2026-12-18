@@ -24,6 +24,7 @@ loadDashboard();
       ['genre', cfg.default_genre, null],
       ['look', cfg.default_look, null],
       ['resolution', cfg.default_resolution, null],
+      ['aspectRatio', cfg.aspect_ratio, null],
     ];
     for (const [id, val, touchedFn] of pair) {
       if (val === undefined || val === null || val === '') continue;

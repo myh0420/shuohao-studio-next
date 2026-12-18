@@ -359,6 +359,12 @@ async function loadConfig() {
     fillChk('cfgStyleLockEnforce', 'style_lock_enforce', false);
     fillChk('cfgCharFullTurn', 'character_full_turn_views', false);
     fillNum('cfgRefMax', 'video_ref_max', 5, 2, 5);
+    // 出片画幅（⑦ 源头口径）：只认三个合法值，其他一律回 16:9，绝不把脏值写回。
+    const aspSel = document.getElementById('cfgAspectRatio');
+    if (aspSel) {
+      const v = String(cfg.aspect_ratio || '16:9').trim();
+      aspSel.value = ['16:9', '9:16', '1:1'].includes(v) ? v : '16:9';
+    }
     const tvRefSel = document.getElementById('cfgTenViewRefs');
     if (tvRefSel) {
       const v = String(cfg.ten_view_refs || 'both').toLowerCase();
@@ -420,6 +426,11 @@ async function saveConfig() {
   if (charTurn !== null) cfg.character_full_turn_views = charTurn;
   if (refMax !== null) cfg.video_ref_max = refMax;
   if (tvRefs !== null) cfg.ten_view_refs = tvRefs;
+  // 出片画幅：找不到下拉（旧页面缓存）就不写，避免把默认值当成用户设置覆盖掉。
+  const aspEl = document.getElementById('cfgAspectRatio');
+  if (aspEl && ['16:9', '9:16', '1:1'].includes(aspEl.value)) {
+    cfg.aspect_ratio = aspEl.value;
+  }
   try {
     const res = await fetch(API + '/api/config', {
       method: 'POST',

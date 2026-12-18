@@ -1245,6 +1245,8 @@ function jobConfigBlock(cfg) {
     ['题材', cfg.default_genre],
     ['画风预设', LOOK_LABELS[cfg.default_look] || cfg.default_look],
     ['视频分辨率', RES_LABELS[cfg.default_resolution] || cfg.default_resolution],
+    ['画幅', ({ '16:9': '16:9 横屏', '9:16': '9:16 竖屏', '1:1': '1:1 方图' })[cfg.aspect_ratio]
+      || cfg.aspect_ratio],
     ['每段时长（秒）', cfg.default_duration_seconds],
     ['跳过场景/道具出图', cfg.skip_scene_props ? '是' : '否'],
     ['跳过视频生成', cfg.skip_video_generation ? '是' : '否'],

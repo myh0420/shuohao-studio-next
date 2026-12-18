@@ -211,12 +211,19 @@ video{width:100%;border-radius:8px;background:#000;display:block}
                .replace("__CARDS__", "".join(cards)))
 
 
-def build(run_root, episodes=None, size=(1280, 720), fps=24, crf=20,
+def build(run_root, episodes=None, size=None, fps=24, crf=20,
           audio=False, force=False, log=print):
     run_root = Path(run_root)
     board = _read_json(run_root / "storyboard" / "board.json")
     if not board:
         return {"ok": False, "msg": "storyboard/board.json 不存在（⑦ 还没跑过）", "episodes": []}
+    if size is None:
+        # 尺寸跟分镜走：竖屏 run 别再按 16:9 出预览片，否则看到的构图和成片不是一回事
+        try:
+            import aspect_util as _AU
+            size = _AU.dims(_AU.from_board(board), "720P")
+        except Exception:
+            size = (1280, 720)
     ffmpeg = _ffmpeg()
     if not ffmpeg:
         return {"ok": False, "msg": "找不到 ffmpeg", "episodes": []}
@@ -266,18 +273,21 @@ def main(argv=None):
     ap = argparse.ArgumentParser(description="分镜动态预览（Animatic）")
     ap.add_argument("run_root", help="run 目录（含 storyboard/board.json）")
     ap.add_argument("--episodes", default="", help="只做这几集，如 1,2,3（默认全部）")
-    ap.add_argument("--size", default="1280x720", help="输出尺寸，默认 1280x720")
+    ap.add_argument("--size", default="", help="输出尺寸 WxH；不传时按 board.json 的画幅取（16:9→1280x720，9:16→720x1280）")
     ap.add_argument("--fps", type=int, default=24)
     ap.add_argument("--crf", type=int, default=20)
     ap.add_argument("--audio", action="store_true", help="加一条静音轨（方便剪辑软件对齐）")
     ap.add_argument("--force", action="store_true", help="已有 mp4 也重渲（默认重渲，保留参数占位）")
     a = ap.parse_args(argv)
-    try:
-        w, h = [int(x) for x in a.size.lower().split("x", 1)]
-    except Exception:
-        w, h = 1280, 720
+    size = None
+    if (a.size or "").strip():
+        try:
+            w, h = [int(x) for x in a.size.lower().split("x", 1)]
+            size = (w, h)
+        except Exception:
+            size = None
     eps = [x for x in (a.episodes or "").replace("，", ",").split(",") if x.strip()]
-    res = build(Path(a.run_root), episodes=eps, size=(w, h), fps=a.fps,
+    res = build(Path(a.run_root), episodes=eps, size=size, fps=a.fps,
                 crf=a.crf, audio=a.audio, force=a.force,
                 log=lambda s: print(s, flush=True))
     if not res.get("ok"):

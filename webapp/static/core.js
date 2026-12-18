@@ -120,6 +120,7 @@ function syncFormFromJobCfg(cfg, params, opts) {
     if (byKey.genre != null) _curJobCfg.default_genre = byKey.genre;
     if (byKey.look != null) _curJobCfg.default_look = byKey.look;
     if (byKey.resolution != null) _curJobCfg.default_resolution = byKey.resolution;
+    if (byKey.aspect_ratio != null) _curJobCfg.aspect_ratio = byKey.aspect_ratio;
   }
   // noForm：只要基线、不要动输入框（「继续下一步」允许用户改参数跑下一阶段）
   if (_o.noForm) return;
@@ -181,6 +182,12 @@ function collectRunParams(opts) {
       const key = id.replace(/[A-Z]/g, m => '_' + m.toLowerCase());
       base[key] = !!el.checked;
     }
+    // 画幅改了才覆盖：这是 ⑦ 的源头口径，改它意味着分镜要重切，
+    // 用户明明在表单上选了竖屏却还按旧的横屏续跑，是最难查的那类"怎么没生效"。
+    if (_touched && _touched.has('aspectRatio')) {
+      const el = document.getElementById('aspectRatio');
+      if (el) { base.aspect_ratio = el.value; base._cfg_override = 1; }
+    }
     return base;
   }
   // 新建 / 非续跑：从表单读默认值（行为不变）
@@ -192,6 +199,9 @@ function collectRunParams(opts) {
     default_genre: document.getElementById('genre').value || '仙侠古风',
     default_look: document.getElementById('look').value || 'xianxia-cinematic',
     default_resolution: document.getElementById('resolution').value || '720P',
+    // 画幅：⑦ 分镜 → ⑧ 关键帧 → ⑨ 视频 → ⑫ 字幕画布 全链同口径，
+    // 老表单没有这个控件时退回 16:9（与历史行为一致）。
+    aspect_ratio: document.getElementById('aspectRatio')?.value || '16:9',
     default_duration_seconds: parseInt(document.getElementById('segDuration').value, 10) || 10,
     skip_scene_props: document.getElementById('skipSceneProps').checked,
     skip_video_generation: document.getElementById('skipVideo').checked,
@@ -212,6 +222,7 @@ function previewScript() {
     genre: document.getElementById('genre').value,
     look: document.getElementById('look').value,
     resolution: document.getElementById('resolution').value,
+    aspect: document.getElementById('aspectRatio')?.value || '16:9',
     segDuration: document.getElementById('segDuration').value,
     skipSceneProps: document.getElementById('skipSceneProps').checked,
     skipVideo: document.getElementById('skipVideo').checked,
@@ -232,6 +243,7 @@ function previewScript() {
     ` -Genre "${params.genre}"` +
     ` -Look ${params.look}` +
     ` -Resolution ${params.resolution}` +
+    ` -Aspect ${params.aspect}` +
     ` -SegDuration ${params.segDuration}` +
     ` -VideoGrade:$${params.videoGrade}` +
     ` -EpisodeGrade:$${params.episodeGrade}` +
@@ -243,7 +255,7 @@ function previewScript() {
 // 改了 index.html 后，已打开的页面不必手动 Ctrl+F5：轮询里定期比对 app-build.json，
 // 版本不一致且页面空闲时自动静默重载一次并恢复当前页签。这只在「代码升级」时发生，
 // 与进度更新无关 —— 进度永远是增量 patch，不刷新页面。
-const APP_BUILD = '20261218-3';
+const APP_BUILD = '20261218-4';
 let _lastBuildCheck = 0;
 async function checkAppBuild() {
   if (Date.now() - _lastBuildCheck < 30000) return;   // 30s 节流，不给轮询加负担

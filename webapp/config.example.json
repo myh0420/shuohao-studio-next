@@ -8,6 +8,7 @@
   "default_genre": "仙侠古风",
   "default_look": "xianxia-cinematic",
   "default_resolution": "720P",
+  "aspect_ratio": "16:9",
   "default_duration_seconds": 10,
   "video_grade": true,
   "episode_grade": true,

@@ -460,6 +460,15 @@ def generate_videos_for_board(board_file, frames_dir, script_file, cast_dir, cfg
     VIDEO_SEG_TIMEOUT = VIDEO_MAX_WAIT + VIDEO_POLL_WAIT + 120
     env = dict(env or {})
     env["SHUOHAO_VIDEO_POLL_WAIT"] = str(VIDEO_POLL_WAIT)
+    # 画幅：board.json 是 ⑦ 定的口径（16:9 横屏 / 9:16 竖屏），缺省回配置/16:9。
+    # 不传 --aspect 时 provider_gen 吃默认 16:9，竖屏分镜会被出成横屏视频，
+    # 关键帧与成片宽高对不上，比赛就被压扁或裁掉两侧。
+    try:
+        import aspect_util as _AU
+        _bd = json.loads(Path(board_file).read_text(encoding="utf-8"))
+        VIDEO_ASPECT = _AU.from_board(_bd, _AU.norm(cfg.get("aspect_ratio") or "16:9"))
+    except Exception:
+        VIDEO_ASPECT = "16:9"
     # 上游配额耗尽时「90 段串行逐段空等」曾白烧约 100 分钟、产出 0 个 mp4。
     # 2026-11-26 起不再熔断跳过：失败段重排队，连败 5 段冷却 20 分钟再重试，
     # 直到队列清空。冷却时长可由 cfg.video_fail_cooldown_sec 覆盖，随时可点停止。
@@ -1071,10 +1080,13 @@ def generate_videos_for_board(board_file, frames_dir, script_file, cast_dir, cfg
                 if _send_prompt != prompt_text:
                     for _pj in (prompt_json, frames_dir / seg_id / "agnes-prompt.json"):
                         _pj_set_prompt(_pj, _send_prompt)
+                # 画幅由 board.json 统一决定（见函数开头 VIDEO_ASPECT）
+                _v_aspect = VIDEO_ASPECT
                 _step(f"⑨视频-{seg_id}", [sys.executable, str(SCRIPTS_DIR / "provider_gen.py"), "video",
                                           "--profile", vid_profile, "--prompt", _send_prompt,
                                           "--out", str(out_video), "--duration", str(dur),
                                           "--resolution", cfg.get("default_resolution", "720P"),
+                                          "--aspect", _v_aspect,
                                           "--fallback-profiles", vid_fb,
                                           "--max-wait", str(VIDEO_MAX_WAIT),
                                           *_async_args,

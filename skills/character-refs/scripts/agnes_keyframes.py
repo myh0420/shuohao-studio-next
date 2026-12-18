@@ -159,6 +159,16 @@ def _select_ref_chars(chars, has_scene, max_refs=None):
 
 SIZE_CN = {"wide": "远景", "medium": "中景", "close": "特写"}
 
+# 画幅用语由 main() 的 --aspect 写入；放模块级而不是加 build_prompt 参数，
+# 因为它有十来处调用（含单镜重出 --cut 路径），加参数会波及全部调用点与测试。
+CANVAS = {
+    "16:9": "16:9 横画幅",
+    "9:16": ("9:16 竖画幅（手机竖屏构图：主体居中偏上，人物头顶留空，"
+             "画面底部留字幕安全区，不要按电影宽画幅构图）"),
+    "1:1": "1:1 方画幅",
+}
+_CANVAS_LINE = CANVAS["16:9"]
+
 # 景别强制指令：参考图容易把构图拉回全景，必须用文字把景别钉死
 FRAMING = {
     "wide": "景别＝远景／全景：先交代完整环境，环境占画面主体，人物全身或大半个身子入画，可偏小；不要特写。",
@@ -714,7 +724,7 @@ def build_prompt(cut, seg, scene_name, lighting, chars, ref_notes, has_scene=Tru
                  continuity=""):
     lines = []
     size = cut.get("size", "medium")
-    lines.append("写实电影感剧照，真人实拍质感，电影级调色，16:9 横画幅。")
+    lines.append("写实电影感剧照，真人实拍质感，电影级调色，%s。" % _CANVAS_LINE)
     lines.append("【景别（必须严格遵守）】" + FRAMING.get(size, FRAMING["medium"]))
     lines.append("【画面】%s" % _clean_frame(cut.get("frame", "")))
     lines.append(
@@ -887,7 +897,13 @@ def main():
     ap.add_argument("--ep", type=int, default=1)
     ap.add_argument("--cut", nargs="+", default=None, help="只出指定 cut，如 E01-01:2；可多个，支持 --cut E01-01:1 E01-02:3")
     ap.add_argument("--force", action="store_true")
-    ap.add_argument("--size", default="1280x720")
+    ap.add_argument("--size", default=None,
+                    help="出图尺寸 WxH；不传时按 --aspect 取（16:9→1280x720，9:16→720x1280）")
+    # 画幅：只影响「提示词里的画幅用语」与默认尺寸，不改构图逻辑。
+    # 竖屏不是把横屏裁一刀——提示词必须明确提出竖构图（主体居中偏上、留字幕安全区），
+    # 否则模型仍按电影宽画幅构图，成片上下会切到脸。
+    ap.add_argument("--aspect", default="16:9", choices=["16:9", "9:16", "1:1"],
+                    help="画幅口径；配合 --size 使用，默认 16:9（旧行为）")
     ap.add_argument("--gap", type=float, default=4.0, help="每张之间间隔秒数，降低队列压力")
     ap.add_argument("--concurrency", type=int, default=None,
                     help="并发出图数：同一集内各镜头互不依赖，可同时请求。默认 1（串行，完全兼容旧行为）；"
@@ -912,6 +928,13 @@ def main():
     ap.add_argument("--async-mode", default="auto", choices=["auto", "sync", "async"])
     ap.add_argument("--max-sync-seconds", type=int, default=0)
     args = ap.parse_args()
+
+    # 画幅：写进提示词用语 + 决定默认出图尺寸（不传 --size 时才生效）。
+    global _CANVAS_LINE
+    _CANVAS_LINE = CANVAS.get(args.aspect) or CANVAS["16:9"]
+    if not args.size:
+        args.size = "720x1280" if args.aspect == "9:16" else (
+            "1024x1024" if args.aspect == "1:1" else "1280x720")
 
     # 异步兜底：CLI 优先，其余从环境变量继承（pipeline 注入 SHUOHAO_IMG_CB_URL 等）。
     # 三要素缺失时 configure_async 返回 False → 纯同步，payload 一字不改。

@@ -389,7 +389,10 @@ def _enrich_agnes_prompts(board, sb, cfg=None):
         # 与 pipeline.py 的题材解析同源：outline.params.genre > cfg.genre > 默认仙侠
         _genre = ((board.get("outline") or {}).get("params") or {}).get("genre") or _c.get("default_genre") or _c.get("genre") or ""
         _look = _c.get("look") or _c.get("default_look") or ""
-        _style = video_style_prefix(_genre, _look) if video_style_prefix else None
+        _style = video_style_prefix(
+            _genre, _look,
+            board.get("aspectRatio") or _c.get("aspect_ratio") or "16:9",
+        ) if video_style_prefix else None
     except Exception as e:
         print(f"[agnes] 无法加载 convert-to-agnes：{e}", file=sys.stderr)
         return
@@ -429,8 +432,15 @@ def _refresh_board_blocking_from_staging(board_file, staging_file, script_file,
     # 带上 job_id + 随机后缀后，各任务各用各的临时文件。
     tmp = board_path.parent / ("_reseed_tmp-%s-%s.json"
                                % (_current_job_id() or "cli", uuid.uuid4().hex[:6]))
+    # 画幅跟已有 board 走：这里只是刷新走位句，若把 9:16 的看板重新 seed 成 16:9，
+    # 后续 ⑧ 关键帧 / ⑨ 视频会按横屏重出，用户看到的画面会突然变宽。
+    try:
+        _prev = json.loads(board_path.read_text(encoding="utf-8"))
+        _asp = _prev.get("aspectRatio") or "16:9"
+    except Exception:
+        _asp = "16:9"
     seed_args = ["node", str(SKILLS_DIR / "novel-storyboard" / "scripts" / "novel-storyboard.mjs"),
-                 "seed", str(script_file), "--staging", str(staging_file), "--aspect", "16:9",
+                 "seed", str(script_file), "--staging", str(staging_file), "--aspect", _asp,
                  "--outline", str(outline_file), "--art", str(art_file), "--cast", str(cast_file)]
     steps.append({"name": "⑦刷新走位", "status": "running"})
     _notify()
@@ -1825,6 +1835,15 @@ def _generate_keyframes(board_file, cast_dir, scene_props_dir, frames_dir, cfg, 
         eps = only_eps or [e.get("ep") for e in _b.get("episodes") or []]
     except Exception:
         return
+    # 画幅：以 board.json 为准（⑦ 按本次口径切的分镜），缺省再退配置/16:9。
+    # 关键帧尺寸必须跟分镜同口径——竖屏分镜若仍出 1280×720 关键帧，
+    # ⑨ 视频会把横图塞进竖画幅，主体直接被裁掉两侧。
+    try:
+        import aspect_util as _AU
+        _aspect = _AU.from_board(_b, _AU.norm((cfg or {}).get("aspect_ratio") or "16:9"))
+        _kf_size = _AU.size_str(_aspect, (cfg or {}).get("default_resolution") or "720P")
+    except Exception:
+        _aspect, _kf_size = "16:9", "1280x720"
     for ep in eps:
         if not ep:
             continue
@@ -1835,7 +1854,9 @@ def _generate_keyframes(board_file, cast_dir, scene_props_dir, frames_dir, cfg, 
                 "--refs", str(cast_dir),
                 "--scenes", str(scene_props_dir),
                 "--outdir", str(outdir),
-                "--ep", str(ep)]
+                "--ep", str(ep),
+                "--size", _kf_size,
+                "--aspect", _aspect]
         if _force_style:
             args.append("--force")
         # 同一集内各 cut 互不依赖 → 并发出图。默认 4（脚本侧硬上限 8，网关有

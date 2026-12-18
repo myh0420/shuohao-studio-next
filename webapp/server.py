@@ -361,6 +361,9 @@ _PIPELINE_CFG_KEYS = [
     "default_episodes", "default_duration", "default_episode_seconds",
     "default_genre", "default_look",
     "default_resolution", "default_duration_seconds", "skip_scene_props",
+    # 画幅口径：16:9（默认）/ 9:16（竖屏投稿）/ 1:1。⑦分镜→⑧关键帧→⑨视频→⑫字幕
+    # 全链读这一个键；不放进白名单会在 _sanitize_cfg 里被丢掉，表现就是"选了竖屏没用"。
+    "aspect_ratio",
     "skip_video_generation", "skip_drift_qc", "force_restage", "video_grade",
     "episode_grade", "video_first_frame", "video_tail_frame", "video_submit_mode",
     "video_ref_mode", "video_ref_keyframe", "video_ref_max", "video_ref_hint",

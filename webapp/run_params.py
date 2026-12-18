@@ -214,6 +214,12 @@ FLAG_SPECS = [
     ("episode_grade", "⑪ 合集视频加电影质感", lambda v: "是" if v else "否"),
 ]
 
+ASPECT_LABELS = {
+    "16:9": "16:9 横屏（B站/西瓜/审片）",
+    "9:16": "9:16 竖屏（抖音/红果投稿）",
+    "1:1": "1:1 方图（信息流素材）",
+}
+
 LOOK_LABELS = {
     "xianxia-cinematic": "仙侠电影感", "realistic-studio": "写实工作室", "anime": "动漫",
     "3d-pixar": "3D皮克斯", "pixel-art": "像素风", "ink3d-guofeng": "水墨3D国风",
@@ -294,6 +300,17 @@ def effective(output_dir, job_cfg=None):
     if res:
         add("resolution", "视频分辨率", res, s,
             (res + ("（%s）" % aspect if aspect else "")))
+
+    # ④b 画幅：单独一行。分辨率行里虽然带了括注，但「16:9 还是 9:16」决定能不能
+    # 直接投平台，用户问过一次就说明它不该藏在括号里。来源同分辨率：产物实测算硬。
+    asp, s = _pick(
+        (snap.get("spec_aspect"), "spec"),
+        (snap.get("board_aspect"), "artifact"),
+        (run_cfg.get("aspect_ratio"), "run"),
+        (job_cfg.get("aspect_ratio"), "job"),
+    )
+    if asp:
+        add("aspect_ratio", "画幅", asp, s, ASPECT_LABELS.get(asp, asp))
 
     # ⑤ 每段时长 / 段数：分镜实测
     seg = snap.get("board_segment_seconds")

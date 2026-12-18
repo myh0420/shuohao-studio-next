@@ -1588,7 +1588,14 @@ def _S10_storyboard(ctx):
     if _stage_on("storyboard"):
         # ⑦ storyboard：seed 直接产出 board.json；若已生成圣经卡则注入 --char-refs
         board_file = output_path / "storyboard" / "board.json"
-        sb_args = [NODE, str(SKILLS_DIR / "novel-storyboard" / "scripts" / "novel-storyboard.mjs"), "seed", str(script_file), "--staging", str(staging_file), "--aspect", "16:9", "--eps", f"1-{episodes_n}", "--outline", str(outline_file), "--art", str(art_file), "--cast", str(cast_file)]
+        # 画幅：分镜是整条链的源头，⑦ 定 16:9 还是 9:16，⑧ 关键帧尺寸、⑨ 视频
+        # aspect_ratio、⑫ 画幅核对全跟着它走。缺省 16:9（老配置零变动）。
+        try:
+            import aspect_util as _AU
+            _sb_aspect = _AU.norm(cfg.get("aspect_ratio") or "16:9")
+        except Exception:
+            _sb_aspect = "16:9"
+        sb_args = [NODE, str(SKILLS_DIR / "novel-storyboard" / "scripts" / "novel-storyboard.mjs"), "seed", str(script_file), "--staging", str(staging_file), "--aspect", _sb_aspect, "--eps", f"1-{episodes_n}", "--outline", str(outline_file), "--art", str(art_file), "--cast", str(cast_file)]
         if cast_dir.exists():
             sb_args += ["--char-refs", str(cast_dir)]
         if resume and not _stage_requested("storyboard") and board_file.exists():
