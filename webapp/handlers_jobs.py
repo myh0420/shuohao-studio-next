@@ -18,6 +18,7 @@ from server import (
     SCRIPTS_DIR,
     SKILLS_DIR,
     _PipelineCancelled,
+    _PIPELINE_CFG_KEYS,
     _TLS,
     _cancel_job_runtime,
     _char_desc_apply,
@@ -1466,18 +1467,11 @@ class Jobs_Mixin:
         # 合并请求参数前先留一份全局默认：后面用来判断「前端带来的值是不是
         # 表单被页面刷新重置后的默认值」（见 _inherit_run_params）。
         _glob_cfg = dict(cfg)
-        # 合并请求参数
-        for k in ["default_episodes", "default_duration", "default_episode_seconds",
-                   "default_genre",
-                   "default_look", "default_resolution", "default_duration_seconds",
-                   "skip_scene_props", "skip_video_generation", "skip_drift_qc",
-                   "force_restage", "video_grade", "episode_grade",
-                   "video_first_frame", "video_tail_frame", "video_submit_mode",
-                   "video_ref_mode", "final_audio_source", "final_lipsync",
-                   "video_skip_existing",
-                   "video_max_inflight",
-                   "qc_regen_rounds", "qc_fail_action",
-                   "qc_block_max_fails", "reuse_from"]:
+        # 入站白名单与持久化白名单必须是同一份。这里原本手抄了一份键列表，
+        # 后来加的 aspect_ratio 只进了 _PIPELINE_CFG_KEYS 没进这份手抄表，
+        # 结果表单选了 9:16、cfg 里仍是 16:9（_sanitize_cfg 有键、入站没合并），
+        # 表现就是「选了竖屏没用」。统一取 server 的那份，以后加键只改一处。
+        for k in _PIPELINE_CFG_KEYS:
             if k in data:
                 cfg[k] = data[k]
         # P3-4.1：来源在起任务前就校验，避免“任务已创建、跑到 build_context 才炸”。

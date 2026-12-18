@@ -146,6 +146,16 @@ def main():
     ssrc = (WEBAPP / "server.py").read_text(encoding="utf-8")
     check("_PIPELINE_CFG_KEYS 放行 aspect_ratio",
           re.search(r'_PIPELINE_CFG_KEYS = \[[^\]]*"aspect_ratio"', ssrc, re.S) is not None)
+    # 入站（_h_post_run 合并请求）与持久化（_sanitize_cfg）必须是同一份白名单。
+    # 这两处曾各抄一份，aspect_ratio 只进了后者 → 表单选竖屏、cfg 仍是 16:9。
+    hsrc = (WEBAPP / "handlers_jobs.py").read_text(encoding="utf-8")
+    check("_h_post_run 按 _PIPELINE_CFG_KEYS 合并请求",
+          "for k in _PIPELINE_CFG_KEYS:" in hsrc
+          and 'if k in data:\n                cfg[k] = data[k]' in hsrc)
+    check("_h_post_run 不再手抄键列表",
+          'for k in ["default_episodes", "default_duration"' not in hsrc)
+    check("handlers_jobs 导入 _PIPELINE_CFG_KEYS",
+          "\n    _PIPELINE_CFG_KEYS,\n" in hsrc)
     idx = (WEBAPP / "static" / "index.html").read_text(encoding="utf-8")
     check("新建表单有 #aspectRatio", 'id="aspectRatio"' in idx)
     check("配置页有 #cfgAspectRatio", 'id="cfgAspectRatio"' in idx)
