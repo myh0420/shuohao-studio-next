@@ -664,6 +664,43 @@ class Jobs_Mixin:
                          "plan_missing": plan_missing})
         return
 
+    def _h_post_render_board(self, ctx):
+        """── 按需重渲分镜看板 board.html ─────────────────────────────────────
+        POST /api/job/<id>/render-board
+
+        老 run（看板功能上线前跑的）只有 board.json、没有 board.html，界面入口点开
+        只能是 404。这里就地补渲一份，不用让用户自己开终端敲 node 命令。
+        """
+        m = ctx.m
+        jid = m.group(1)
+        with jobs_lock:
+            job = jobs.get(jid)
+        if not job:
+            self._send_json({"error": "任务不存在"}, 404)
+            return
+        out_dir = job.get("output_dir") or (
+            str(PROJECT_ROOT / job["output_rel"]) if job.get("output_rel") else "")
+        if not out_dir:
+            self._send_json({"error": "该任务没有产出目录"}, 400)
+            return
+        try:
+            import board as _board
+            cfg = job.get("config") or {}
+            res = _board.render_board_html(out_dir, title=cfg.get("title"), job_id=jid)
+        except Exception as e:
+            self._send_json({"error": "看板渲染异常: %s" % e}, 500)
+            return
+        if not res.get("ok"):
+            self._send_json({"error": res.get("msg") or "看板渲染失败"}, 500)
+            return
+        rel = ""
+        try:
+            rel = str(Path(res["path"]).relative_to(PROJECT_ROOT)).replace("\\", "/")
+        except Exception:
+            rel = str(res["path"]).replace("\\", "/")
+        self._send_json({"ok": True, "path": rel, "msg": res.get("msg")})
+        return
+
     def _h_post_make_thumbs(self, ctx):
         m = ctx.m
         # ── 为旧任务补生成关键帧缩略图（*_thumb.webp）──────────────────────────────

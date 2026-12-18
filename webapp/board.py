@@ -808,6 +808,58 @@ def _board_hard_check(board_file, script_file, cast_file, art_file, steps, _noti
     return errors
 
 
+def render_board_html(run_root, title=None, job_id=None, env=None):
+    """按需重渲 storyboard/board.html（不跑硬校验，只出看板）。
+
+    用途：界面上「🖼 分镜看板」的兜底入口。老 run（看板功能上线前跑的）只有
+    board.json、没有 board.html，点链接只会拿到 404；这里用同一份 board.mjs
+    render 就地补出来，省得让用户自己开终端敲命令。
+
+    返回 {"ok": bool, "path": str, "msg": str}。失败不抛，交给调用方提示。
+    """
+    run_root = Path(run_root)
+    board_file = run_root / "storyboard" / "board.json"
+    bm = SKILLS_DIR / "novel-storyboard" / "scripts" / "board.mjs"
+    if not board_file.is_file():
+        return {"ok": False, "path": "", "msg": "分镜 JSON 不存在（⑦ 还没跑过），无法生成看板"}
+    if not bm.exists():
+        return {"ok": False, "path": "", "msg": "看板脚本缺失：%s" % bm}
+    script_file = run_root / "script" / "script.json"
+    cast_file = run_root / "characters" / "cast.json"
+    art_file = run_root / "art" / "art.json"
+    # 标题：优先用小说名（outline.source）——按需渲的入口拿不到 ⑦ 那次的内存 cfg，
+    # 若直接退化到 run 目录名，页面标题就变成「run-1797427721-5c72a912 · 分镜看板」，
+    # 用户一眼分不清是哪部戏。交付规格里的 title 是同一来源的备份。
+    if not title:
+        for cand, key in ((run_root / "outline" / "outline.json", "source"),
+                          (run_root / "storyboard" / "delivery-spec.json", "title")):
+            try:
+                title = (json.loads(cand.read_text(encoding="utf-8")) or {}).get(key) or ""
+            except Exception:
+                title = ""
+            if title:
+                break
+    cmd = [NODE, str(bm), "render", str(board_file)]
+    if script_file.is_file():
+        cmd += ["--script", str(script_file)]
+    if cast_file.is_file():
+        cmd += ["--cast", str(cast_file)]
+    if art_file.is_file():
+        cmd += ["--art", str(art_file)]
+    cmd += ["--frames", str(run_root / "frames"),
+            "--title", str(title or run_root.name)]
+    html = run_root / "storyboard" / "board.html"
+    try:
+        r = run_checked(job_id or _current_job_id(), cmd,
+                        timeout=180, cwd=str(PROJECT_ROOT), env=env)
+    except Exception as e:
+        return {"ok": False, "path": "", "msg": "看板渲染异常：%s" % e}
+    if r.returncode != 0 or not html.is_file():
+        return {"ok": False, "path": "",
+                "msg": "看板渲染失败：%s" % ((r.stderr or r.stdout or "")[:240])}
+    return {"ok": True, "path": str(html), "msg": "已生成分镜看板"}
+
+
 def _sanitize_shot(shot, banned):
     s = shot or ''
     for rx in _BANNED_FOR_SHOT:

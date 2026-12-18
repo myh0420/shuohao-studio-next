@@ -200,6 +200,27 @@ def _spec_check(episodes, spec):
     return issues
 
 
+def _nav_html(root, out):
+    """交付页顶部的「同目录其他页面」导航（只列真的存在的文件）。
+
+    交付页是用户最先打开的那一页，但分镜看板/制作台报告/QC 报告以前只能去
+    run 目录里翻。这里用相对路径串起来，整目录拷走也照样能点。
+    """
+    items = [
+        ("storyboard/board.html", "🖼 分镜看板", "逐镜时间码 + 首帧/运动双段提示词"),
+        ("report.html", "📄 制作台报告", "22 道门 / 批次 / QC / 剧本"),
+        ("qc-report.html", "🔍 QC 报告", "质检不通过的镜头与扣分原因"),
+        ("frames/episodes.html", "🎬 合集页", "各集合集视频一览"),
+        ("storyboard/storyboard-report.html", "🎬 分镜报告", "分镜成套报表"),
+    ]
+    links = []
+    for rel, label, tip in items:
+        if (Path(root) / rel).is_file():
+            links.append('<a href="%s" title="%s">%s</a>'
+                         % (_esc(rel), _esc(tip), _esc(label)))
+    return ('<nav class="nav">%s</nav>' % "".join(links)) if links else ""
+
+
 def render(run_root, out=None):
     root = Path(run_root)
     data = collect(root)
@@ -289,6 +310,7 @@ def render(run_root, out=None):
         "__ISSUES__": issue_html, "__CARDS__": "".join(cards) or '<div class="dim">没有分集数据（board.json 缺失？）</div>',
         "__FINAL__": str(counts["final"]), "__CONCAT__": str(counts["concat"]),
         "__SEGS__": str(counts["segments"]), "__KF__": str(counts["keyframes"]),
+        "__NAV__": _nav_html(root, out),
         "__GEN__": time.strftime("%Y-%m-%d %H:%M:%S"),
     }.items():
         html = html.replace(k, v)
@@ -324,12 +346,16 @@ details{margin-top:6px}summary{cursor:pointer;color:var(--dim);font-size:13px}
 .panel h3{margin:0 0 8px;font-size:14px}.panel ul{margin:0;padding-left:18px}
 table{border-collapse:collapse;font-size:13px}td{padding:2px 14px 2px 0;color:var(--dim)}td b{color:var(--fg)}
 footer{padding:0 28px 30px;color:var(--dim);font-size:12px}
+.nav{padding:10px 28px;border-bottom:1px solid var(--line);display:flex;gap:10px;flex-wrap:wrap}
+.nav a{color:var(--accent);text-decoration:none;font-size:13px;border:1px solid var(--line);border-radius:999px;padding:4px 12px}
+.nav a:hover{border-color:var(--accent)}
 </style></head><body>
 <header>
   <h1>__TITLE__ · 成片交付</h1>
   <div class="spec">__SPEC__</div>
   <div class="hit">__HIT__</div>
 </header>
+__NAV__
 <div class="panel"><h3>规格核验（声明 vs 实测）</h3><ul>__ISSUES__</ul></div>
 <main>__CARDS__</main>
 <div class="panel"><h3>交付清单</h3><table>

@@ -181,6 +181,18 @@ function pollJob(jid) {
             elink.style.marginLeft = '8px';
             elink.textContent = '🎬 合集视频';
             card.appendChild(elink);
+            // ⑦ 分镜看板：逐镜时间码 + 双段提示词 + 一键复制，跑完分镜就想对照检查。
+            // 只认明确存在的文件（老服务不下发 board_ready 时不渲染，不给死链）。
+            if (job.board_ready) {
+              const bl = document.createElement('a');
+              bl.href = outputHref(job.output_rel, '/storyboard/board.html');
+              bl.target = '_blank';
+              bl.className = 'btn btn-secondary';
+              bl.style.marginTop = '12px';
+              bl.style.marginLeft = '8px';
+              bl.textContent = '🖼 分镜看板';
+              card.appendChild(bl);
+            }
           }
         } else {
           toast('制作失败，请查看日志', 'error');
@@ -594,10 +606,26 @@ function detailStgInlineHtml(job) {
 // 合集那行用 `!== false` 语义（老服务不下发字段时保持可点），单独包一层才能整体重算。
 function detailOutLinksHtml(job) {
   if (!job || !job.output) return '';
+  // ⑦ 分镜看板：board.html 是「逐镜时间码 + 首帧/运动双段提示词 + 一键复制」的离线页，
+  // 一直只在 run 目录里躺着，界面没入口。三种态分开给：
+  //   有 html         → 直接开（新标签）
+  //   只有 board.json → 「生成看板」按钮就地补渲（老 run 没有 html）
+  //   连 json 都没有  → 说明 ⑦ 没跑过，禁用并说明原因
+  let board;
+  if (job.board_ready) {
+    board = outputLink(job.output, '/storyboard/board.html', '🖼 分镜看板', 'btn btn-secondary btn-sm', true);
+  } else if (job.board_json_ready) {
+    board = `<button class="btn btn-secondary btn-sm" title="看板页还没渲染过，点这里用现有 board.json 就地生成（不重切分镜）"
+      onclick="renderBoardFor('${job.id}', this)">🖼 生成分镜看板</button>`;
+  } else {
+    board = `<span class="btn btn-secondary btn-sm" style="opacity:.5;cursor:not-allowed;"
+      title="⑦ 分镜还没跑过，没有 board.json 可渲染">🖼 分镜看板（未生成）</span>`;
+  }
   const main = `<div style="margin-top:16px;display:flex;gap:8px;flex-wrap:wrap;">${
     outputLink(job.output, '/report.html', '📄 打开报告', 'btn btn-primary btn-sm', job.report_ready)}${
     outputLink(job.output, '/storyboard/storyboard-report.html', '🎬 分镜报告', 'btn btn-secondary btn-sm', job.storyboard_report_ready)}${
-    outputLink(job.output, '/staging/staging-report.html', '🗺 站位报告', 'btn btn-secondary btn-sm', job.staging_report_ready)}</div>`;
+    outputLink(job.output, '/staging/staging-report.html', '🗺 站位报告', 'btn btn-secondary btn-sm', job.staging_report_ready)}${
+    board}</div>`;
   const eps = job.episodes_ready !== false
     ? `<div style="margin-top:8px;">${outputLink(job.output, '/frames/episodes.html', '🎬 打开合集视频', 'btn btn-secondary btn-sm', job.episodes_ready)}</div>`
     : '';
@@ -941,8 +969,27 @@ function stopDetailPolling() {
   }
 }
 
-function closeJobDetail() {
-  if (_detailModal) { _detailModal.remove(); _detailModal = null; }
+// 老 run 只有 board.json 没有 board.html 时，就地补渲看板（不重切分镜、不花模型钱）。
+// 渲染完等详情轮询把 board_ready 翻成 true，按钮自动变成可点链接。
+async function renderBoardFor(jid, btn) {
+  const old = btn ? btn.textContent : '';
+  if (btn) { btn.disabled = true; btn.textContent = '⏳ 渲染中…'; }
+  try {
+    const res = await fetch(API + '/api/job/' + jid + '/render-board', { method: 'POST' });
+    const data = await res.json();
+    if (!res.ok || data.error) throw new Error(data.error || ('HTTP ' + res.status));
+    toast(data.msg || '看板已生成');
+    // 立刻拉一次详情刷新弹窗里的按钮态，不等下一轮轮询
+    const r2 = await fetch(API + '/api/job/' + jid);
+    const job2 = await r2.json();
+    if (!job2.error && _detailJid === jid) refreshDetail(job2);
+  } catch (e) {
+    toast('看板渲染失败：' + e.message, 'error');
+    if (btn) { btn.disabled = false; btn.textContent = old || '🖼 生成分镜看板'; }
+  }
+}
+
+function closeJobDetail() {  if (_detailModal) { _detailModal.remove(); _detailModal = null; }
   stopDetailPolling();
   _detailJid = null;
   _detailStgInlineHtml = null; _detailOutLinksHtml = null;   // 换任务后重新按新 job 的首帧取值

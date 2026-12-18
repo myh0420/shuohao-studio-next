@@ -462,7 +462,7 @@ function updateJobsHint(jobs) {
 function jobsListSignature(jobs) {
   return jobs.map(j => {
     return [j.id, j.status, j.started_at, j.output || '', j.fallback_enabled ? 1 : 0,
-            j.report_ready ? 1 : 0, j.episodes_ready ? 1 : 0,
+            j.report_ready ? 1 : 0, j.episodes_ready ? 1 : 0, j.board_ready ? 1 : 0,
             j.parent_id || '', j.run_kind || '', (j.stage_plan || []).join(','),
             j.child_count || 0, j.novel_title || ''].join('|');
   }).join('\n');
@@ -563,6 +563,7 @@ function jobCardHtml(j, isChild, childCount, collapsed, opts = {}) {
       </div>
       ${toggle}
       ${j.output ? outputLink(j.output, '/report.html', '📄 报告', 'btn btn-secondary btn-sm', j.report_ready) : ''}
+      ${j.output ? outputLink(j.output, '/storyboard/board.html', '🖼 看板', 'btn btn-secondary btn-sm', j.board_ready) : ''}
       ${j.output && j.episodes_ready !== false ? outputLink(j.output, '/frames/episodes.html', '🎬 合集', 'btn btn-secondary btn-sm', j.episodes_ready) : ''}
       <button class="btn btn-${j.fallback_enabled ? 'success' : 'secondary'} btn-sm" title="失败/取消后自动重启续跑（仅本任务）" onclick="toggleFallback('${j.id}', ${j.fallback_enabled ? 'false' : 'true'})">${j.fallback_enabled ? '🛡️ 兜底开' : '🛡️ 兜底'}</button>
       ${(j.status === 'error' || j.status === 'cancelled') ? `<button class="btn btn-primary btn-sm" onclick="restartJob('${j.id}', this)">🔄 重启</button>` : ''}

@@ -835,6 +835,7 @@ def _job_output_flags(rel):
     out = {"output_name": "", "report_ready": False,
            "storyboard_report_ready": False, "staging_report_ready": False,
            "episodes_ready": False, "delivery_ready": False,
+           "board_ready": False, "board_json_ready": False, "qc_ready": False,
            "cast_ready": False, "art_ready": False}
     if not rel:
         return out
@@ -850,6 +851,13 @@ def _job_output_flags(rel):
         # ⑫ 交付页：给合作方看的「结果页」（分集播放+规格核验+下载），
         # 之前只在 run 目录里，界面上没有任何入口，用户只能去翻文件夹。
         out["delivery_ready"] = (base / "delivery.html").is_file()
+        # ⑦ 分镜看板 board.html：逐镜时间码 + 首帧/运动双段提示词 + 一键复制。
+        # 它一直被渲在 run 目录里，界面上却没有任何入口——只能靠翻文件夹或记事本打开，
+        # 等于做了没人找得到。board_json_ready 用来区分「没跑过⑦」和「跑了但没渲看板」：
+        # 后者给「生成看板」按钮按需补渲。
+        out["board_ready"] = (base / "storyboard" / "board.html").is_file()
+        out["board_json_ready"] = (base / "storyboard" / "board.json").is_file()
+        out["qc_ready"] = (base / "qc-report.html").is_file()
         # P3-4.1：新建任务页的「复用已有资产」下拉据此过滤，不把空资产 run 当来源。
         # cast 以元数据 cast.json 为判据：只有目录没有 cast.json 时 ② 仍需重建，
         # 不应在 UI 上显示成“角色可复用”。
@@ -2137,6 +2145,7 @@ _POST_ROUTES = [
     ('regex', '^/api/job/([^/]+)/regen-video-seg$', '_h_post_regen_video_seg'),
     ('regex', '^/api/job/([^/]+)/keyframes$', '_h_post_job_keyframes'),
     ('regex', '^/api/job/([^/]+)/make-thumbs$', '_h_post_make_thumbs'),
+    ('regex', '^/api/job/([^/]+)/render-board$', '_h_post_render_board'),
     ('exact', '/api/run', '_h_post_run'),
 ]
 
