@@ -208,6 +208,7 @@ def _nav_html(root, out):
     """
     items = [
         ("storyboard/board.html", "🖼 分镜看板", "逐镜时间码 + 首帧/运动双段提示词"),
+        ("animatic/index.html", "🎞 动态预览", "逐镜首帧按分镜秒数拼成的无声预览，先看节奏"),
         ("report.html", "📄 制作台报告", "22 道门 / 批次 / QC / 剧本"),
         ("qc-report.html", "🔍 QC 报告", "质检不通过的镜头与扣分原因"),
         ("frames/episodes.html", "🎬 合集页", "各集合集视频一览"),

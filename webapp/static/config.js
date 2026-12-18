@@ -344,6 +344,26 @@ async function loadConfig() {
     // 镜头配方开关回填：以后端 config 为准（后端缺省 1=开），找不到下拉时静默跳过。
     const raSel = document.getElementById('cfgRecipeAssign');
     if (raSel) raSel.value = (Number(cfg.recipe_assign ?? 1) === 0) ? '0' : '1';
+    // ⑨ 参考图与省钱开关回填：布尔项按「缺省即开/关」逐项对齐后端语义
+    // （video_ref_keyframe / video_ref_hint 缺省开，其余缺省关），找不到元素静默跳过。
+    const fillChk = (id, key, def) => {
+      const el = document.getElementById(id);
+      if (!el) return;
+      const v = cfg[key];
+      el.checked = (v === undefined || v === null) ? !!def
+        : !(String(v).trim().toLowerCase() in { '0': 1, 'false': 1, 'off': 1, 'no': 1, '': 1 });
+    };
+    fillChk('cfgRefKeyframe', 'video_ref_keyframe', true);
+    fillChk('cfgRefHint', 'video_ref_hint', true);
+    fillChk('cfgOnlyChanged', 'video_only_changed', false);
+    fillChk('cfgStyleLockEnforce', 'style_lock_enforce', false);
+    fillChk('cfgCharFullTurn', 'character_full_turn_views', false);
+    fillNum('cfgRefMax', 'video_ref_max', 5, 2, 5);
+    const tvRefSel = document.getElementById('cfgTenViewRefs');
+    if (tvRefSel) {
+      const v = String(cfg.ten_view_refs || 'both').toLowerCase();
+      tvRefSel.value = ['both', 'front', 'face', 'none'].includes(v) ? v : 'both';
+    }
   } catch (e) {
     console.error('[loadConfig]', e);
     toast('加载配置失败: ' + e.message, 'error');
@@ -363,6 +383,20 @@ async function saveConfig() {
   // 镜头配方开关：下拉只在配置页存在；旧页面缓存找不到时跳过，不误写 0。
   const raSel = document.getElementById('cfgRecipeAssign');
   const raVal = raSel ? (raSel.value === '0' ? 0 : 1) : null;
+  // ⑨ 参考图与省钱开关：只写「页面上真的存在」的控件，旧页面缓存不会把缺省值误写进 config。
+  const chkVal = (id) => {
+    const el = document.getElementById(id);
+    return el ? !!el.checked : null;
+  };
+  const refKf = chkVal('cfgRefKeyframe');
+  const refHint = chkVal('cfgRefHint');
+  const onlyChanged = chkVal('cfgOnlyChanged');
+  const styleEnf = chkVal('cfgStyleLockEnforce');
+  const charTurn = chkVal('cfgCharFullTurn');
+  const refMax = numOf('cfgRefMax', 5, 2, 5);
+  const tvRefSel = document.getElementById('cfgTenViewRefs');
+  const tvRefs = tvRefSel && ['both', 'front', 'face', 'none'].includes(tvRefSel.value)
+    ? tvRefSel.value : null;
   // 两个设置卡片共用本函数：代理必定带上；十视图模式/优先级仅在下拉存在时一并写回。
   const cfg = { https_proxy: val };
   if (tvMode) cfg.ten_view_mode = tvMode;
@@ -378,6 +412,14 @@ async function saveConfig() {
   ];
   for (const [k, v] of concPairs) if (v !== null) cfg[k] = v;
   if (raVal !== null) cfg.recipe_assign = raVal;
+  // ⑨ 参考图 / 省钱开关（null = 页面上没这个控件，跳过不误写）
+  if (refKf !== null) cfg.video_ref_keyframe = refKf;
+  if (refHint !== null) cfg.video_ref_hint = refHint;
+  if (onlyChanged !== null) cfg.video_only_changed = onlyChanged;
+  if (styleEnf !== null) cfg.style_lock_enforce = styleEnf;
+  if (charTurn !== null) cfg.character_full_turn_views = charTurn;
+  if (refMax !== null) cfg.video_ref_max = refMax;
+  if (tvRefs !== null) cfg.ten_view_refs = tvRefs;
   try {
     const res = await fetch(API + '/api/config', {
       method: 'POST',
@@ -395,10 +437,17 @@ async function saveConfig() {
     const concMsg = concSaved.length
       ? ` · 并发: ${concSaved.map(([k, v]) => v).join('/')}` : '';
     const raMsg = raVal !== null ? ` · 镜头配方: ${raVal ? '开启' : '关闭'}` : '';
+    const refMsg = refKf !== null
+      ? ` · 参考图: 上限${refMax}张${refKf ? '' : '·不含关键帧'}${refHint ? '' : '·无图序说明'}`
+      : '';
+    const saveMsg = onlyChanged || styleEnf || charTurn || tvRefs
+      ? ` · 省钱/十视图: ${[onlyChanged ? '只重出变更段' : '', styleEnf ? '画风锁强制' : '',
+          charTurn ? '含侧背视图' : '', tvRefs ? `refs=${tvRefs}` : ''].filter(Boolean).join('/')}`
+      : '';
     if (val && d.proxy_alive === false) {
-      toast('⚠ 配置已保存，但代理 ' + val + ' 探测不通（端口未监听）——出站会自动改为直连，不会卡到超时' + tvMsg + concMsg + raMsg, 'error');
+      toast('⚠ 配置已保存，但代理 ' + val + ' 探测不通（端口未监听）——出站会自动改为直连，不会卡到超时' + tvMsg + concMsg + raMsg + refMsg + saveMsg, 'error');
     } else {
-      toast('配置已保存' + (val ? '（代理: ' + val + ' · 已探测可达）' : '（直连模式）') + tvMsg + concMsg + raMsg);
+      toast('配置已保存' + (val ? '（代理: ' + val + ' · 已探测可达）' : '（直连模式）') + tvMsg + concMsg + raMsg + refMsg + saveMsg);
     }
   } catch (e) { toast('保存失败: ' + e.message, 'error'); }
 }

@@ -835,7 +835,8 @@ def _job_output_flags(rel):
     out = {"output_name": "", "report_ready": False,
            "storyboard_report_ready": False, "staging_report_ready": False,
            "episodes_ready": False, "delivery_ready": False,
-           "board_ready": False, "board_json_ready": False, "qc_ready": False,
+           "board_ready": False, "board_json_ready": False, "animatic_ready": False,
+           "qc_ready": False,
            "cast_ready": False, "art_ready": False}
     if not rel:
         return out
@@ -857,6 +858,9 @@ def _job_output_flags(rel):
         # 后者给「生成看板」按钮按需补渲。
         out["board_ready"] = (base / "storyboard" / "board.html").is_file()
         out["board_json_ready"] = (base / "storyboard" / "board.json").is_file()
+        # 分镜动态预览（Animatic）：animatic/index.html 是逐集播放页，mp4 与它同目录。
+        # 与 board_ready 一样分两态：有 board.json 才能在界面上按需现生成。
+        out["animatic_ready"] = (base / "animatic" / "index.html").is_file()
         out["qc_ready"] = (base / "qc-report.html").is_file()
         # P3-4.1：新建任务页的「复用已有资产」下拉据此过滤，不把空资产 run 当来源。
         # cast 以元数据 cast.json 为判据：只有目录没有 cast.json 时 ② 仍需重建，
@@ -2146,6 +2150,7 @@ _POST_ROUTES = [
     ('regex', '^/api/job/([^/]+)/keyframes$', '_h_post_job_keyframes'),
     ('regex', '^/api/job/([^/]+)/make-thumbs$', '_h_post_make_thumbs'),
     ('regex', '^/api/job/([^/]+)/render-board$', '_h_post_render_board'),
+    ('regex', '^/api/job/([^/]+)/animatic$', '_h_post_animatic'),
     ('exact', '/api/run', '_h_post_run'),
 ]
 

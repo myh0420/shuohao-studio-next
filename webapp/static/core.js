@@ -243,7 +243,7 @@ function previewScript() {
 // 改了 index.html 后，已打开的页面不必手动 Ctrl+F5：轮询里定期比对 app-build.json，
 // 版本不一致且页面空闲时自动静默重载一次并恢复当前页签。这只在「代码升级」时发生，
 // 与进度更新无关 —— 进度永远是增量 patch，不刷新页面。
-const APP_BUILD = '20261210-1';
+const APP_BUILD = '20261218-2';
 let _lastBuildCheck = 0;
 async function checkAppBuild() {
   if (Date.now() - _lastBuildCheck < 30000) return;   // 30s 节流，不给轮询加负担
@@ -463,6 +463,7 @@ function jobsListSignature(jobs) {
   return jobs.map(j => {
     return [j.id, j.status, j.started_at, j.output || '', j.fallback_enabled ? 1 : 0,
             j.report_ready ? 1 : 0, j.episodes_ready ? 1 : 0, j.board_ready ? 1 : 0,
+            j.animatic_ready ? 1 : 0,
             j.parent_id || '', j.run_kind || '', (j.stage_plan || []).join(','),
             j.child_count || 0, j.novel_title || ''].join('|');
   }).join('\n');
@@ -564,6 +565,7 @@ function jobCardHtml(j, isChild, childCount, collapsed, opts = {}) {
       ${toggle}
       ${j.output ? outputLink(j.output, '/report.html', '📄 报告', 'btn btn-secondary btn-sm', j.report_ready) : ''}
       ${j.output ? outputLink(j.output, '/storyboard/board.html', '🖼 看板', 'btn btn-secondary btn-sm', j.board_ready) : ''}
+      ${j.output ? outputLink(j.output, '/animatic/index.html', '🎞 动态预览', 'btn btn-secondary btn-sm', j.animatic_ready) : ''}
       ${j.output && j.episodes_ready !== false ? outputLink(j.output, '/frames/episodes.html', '🎬 合集', 'btn btn-secondary btn-sm', j.episodes_ready) : ''}
       <button class="btn btn-${j.fallback_enabled ? 'success' : 'secondary'} btn-sm" title="失败/取消后自动重启续跑（仅本任务）" onclick="toggleFallback('${j.id}', ${j.fallback_enabled ? 'false' : 'true'})">${j.fallback_enabled ? '🛡️ 兜底开' : '🛡️ 兜底'}</button>
       ${(j.status === 'error' || j.status === 'cancelled') ? `<button class="btn btn-primary btn-sm" onclick="restartJob('${j.id}', this)">🔄 重启</button>` : ''}

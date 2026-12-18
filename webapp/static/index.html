@@ -472,6 +472,70 @@
         </div>
 
         <div class="card">
+          <div class="card-title">🎯 ⑨ 视频参考图与省钱开关</div>
+          <div class="form-group">
+            <label class="form-label" style="display:flex;align-items:center;gap:8px;cursor:pointer;">
+              <input type="checkbox" id="cfgRefKeyframe" checked style="accent-color:var(--accent)">
+              关键帧排在参考图第一位（锁首帧构图）
+            </label>
+            <div class="form-hint">
+              开（默认）：人物/场景先占位，<b>预算还有余量</b>时把 ⑧ 关键帧当第 1 张传进去锁构图。<br>
+              关：只传人物 + 场景，构图完全交给提示词——跨镜头容易跳，但能省下一个图位给场景/道具。
+              人物+场景已经把预算吃满时，即使开着也会自动让位（报告里计数「关键帧未入选」）。
+            </div>
+          </div>
+          <div class="form-group">
+            <label class="form-label">单段参考图上限（张）</label>
+            <input type="number" class="form-input" id="cfgRefMax" value="5" min="2" max="5" step="1">
+            <div class="form-hint">
+              引擎硬上限是 <b>5</b>（agnes 视频接口只收 5 张，第 6 张整段 400），这里只能往下调、越不过能力表。
+              调小 = 更省额度，但人物多/场景复杂的段会先被裁掉参考图。默认 5。
+            </div>
+          </div>
+          <div class="form-group">
+            <label class="form-label" style="display:flex;align-items:center;gap:8px;cursor:pointer;">
+              <input type="checkbox" id="cfgRefHint" checked style="accent-color:var(--accent)">
+              在提示词首行说明图序
+            </label>
+            <div class="form-hint">自动补一句「图1=首帧构图，其余=人物/场景」，减少模型把定妆图当首帧用。默认开。</div>
+          </div>
+          <div class="form-group">
+            <label class="form-label" style="display:flex;align-items:center;gap:8px;cursor:pointer;">
+              <input type="checkbox" id="cfgOnlyChanged" style="accent-color:var(--accent)">
+              ⑨ 只重出「变更段」
+            </label>
+            <div class="form-hint">
+              按 ⑦ 写下的 <code>change-set.json</code>，分镜没变的段不再重烧。续跑/改一集时能省掉大半额度；
+              代价是若你手改了提示词却没重跑 ⑦，那些段不会被感知。默认关。</div>
+          </div>
+          <div class="form-group">
+            <label class="form-label" style="display:flex;align-items:center;gap:8px;cursor:pointer;">
+              <input type="checkbox" id="cfgStyleLockEnforce" style="accent-color:var(--accent)">
+              画风设定变了就强制重出关键帧
+            </label>
+            <div class="form-hint">检测到 <code>style-stale.json</code>（画风/题材改过）时，⑧ 自动 `--force` 全量重出，而不是沿用旧关键帧。默认关（只提示不烧钱）。</div>
+          </div>
+          <div class="form-group">
+            <label class="form-label" style="display:flex;align-items:center;gap:8px;cursor:pointer;">
+              <input type="checkbox" id="cfgCharFullTurn" style="accent-color:var(--accent)">
+              十视图额外出「侧面 / 背面」全身
+            </label>
+            <div class="form-hint">多 2 次出图/角色（side-full + back-full）。需要 360° 转身镜头时才开，默认关。</div>
+          </div>
+          <div class="form-group">
+            <label class="form-label">十视图参考图挂哪几张</label>
+            <select class="form-select" id="cfgTenViewRefs">
+              <option value="both">全身锚点 + 正脸大头（both，默认）</option>
+              <option value="front">只挂全身锚点（front，衣服最稳）</option>
+              <option value="face">只挂正脸大头（face，脸/发饰最稳）</option>
+              <option value="none">不挂参考图（none，纯提示词海报布局）</option>
+            </select>
+            <div class="form-hint">决定 ③ 出十视图时挂几张参考图：挂得越少越不容易和分区提示词打架，但越依赖模型抽卡。默认 both。</div>
+          </div>
+          <button class="btn btn-primary" onclick="saveConfig()">💾 保存配置</button>
+        </div>
+
+        <div class="card">
           <div class="card-title">⚙️ 并发设置（多线程数量）</div>
           <div class="form-group">
             <label class="form-label">⑤剧本 / ⑦分镜 · LLM 并发</label>

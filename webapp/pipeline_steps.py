@@ -1645,6 +1645,47 @@ def _collect_missing_refs(frames_dir):
     return out
 
 
+def _make_animatic(output_path, steps, notify, env, job_id, tag="⑧后"):
+    """⑧ 出完首帧顺手拼一条分镜动态预览（Animatic）。
+
+    为什么放在 ⑧ 之后、⑨ 之前：⑨ 一开烧就是上百段视频、几十上百元额度，
+    而「这 90 秒节奏对不对、钩子有没有落在前 3 秒」此前只能盯着静态首帧脑补。
+    Animatic 用已落盘的逐镜首帧 + 分镜秒数拼成无声片（10 集约 1 分钟、零模型调用），
+    节奏不对就在这一刻重切分镜，而不是等视频全出完再返工。
+
+    失败只记 warn，绝不阻断主链路；用户取消照常向上抛。
+    """
+    import time as _t
+    t0 = _t.time()
+    try:
+        r = run_checked(job_id,
+                        [sys.executable, str(PROJECT_ROOT / "scripts" / "animatic.py"),
+                         str(output_path), "--audio"],
+                        timeout=1800, cwd=str(PROJECT_ROOT))
+        if r.returncode != 0:
+            raise RuntimeError(((r.stderr or r.stdout or "").strip()[-300:]) or "退出码非 0")
+        idx = Path(output_path) / "animatic" / "index.html"
+        if not idx.is_file():
+            raise RuntimeError("未生成 animatic/index.html")
+        _n = 0
+        try:
+            _aj = json.loads((Path(output_path) / "animatic" / "animatic.json")
+                             .read_text(encoding="utf-8"))
+            _n = int(_aj.get("ok_count") or 0)
+        except Exception:
+            _n = 0
+        steps.append({"name": "⑧后动态预览（Animatic）", "status": "ok",
+                      "stdout": "%d 集预览片已生成（%.0fs）→ animatic/index.html"
+                                % (_n, _t.time() - t0)})
+    except _PipelineCancelled:
+        raise
+    except Exception as e:
+        steps.append({"name": "⑧后动态预览（Animatic）", "status": "warn",
+                      "stderr": "预览片未生成（不影响后续，可稍后在详情页手动生成）：%s"
+                                % str(e)[:300]})
+    notify()
+
+
 def _S11_keyframes(ctx):
     _notify = ctx.notify
     _stage_on = ctx.stage_on
@@ -1695,6 +1736,8 @@ def _S11_keyframes(ctx):
                 })
                 _notify()
             _render_run_reports(output_path, steps, tag="⑧报告·补渲染（关键帧后）", env=env, job_id=job_id)
+            # 首帧齐了就地拼动态预览：花 1 分钟换「烧 ⑨ 之前先看一遍节奏」。
+            _make_animatic(output_path, steps, _notify, env, job_id)
 
     else:
         _stage_skip("⑧关键帧", "keyframes")

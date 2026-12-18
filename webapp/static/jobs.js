@@ -621,11 +621,24 @@ function detailOutLinksHtml(job) {
     board = `<span class="btn btn-secondary btn-sm" style="opacity:.5;cursor:not-allowed;"
       title="⑦ 分镜还没跑过，没有 board.json 可渲染">🖼 分镜看板（未生成）</span>`;
   }
+  // 🎞 动态预览（Animatic）：用 ⑧ 已出的逐镜首帧按分镜秒数拼成的无声预览片。
+  // ⑨ 一开烧就是百来段、几十上百元额度，「这 90 秒节奏对不对」得先能低成本看一遍。
+  // 三态同看板：有 index.html 直接开 / 只有 board.json 现生成 / 都没有则说明未跑⑦。
+  let anim;
+  if (job.animatic_ready) {
+    anim = outputLink(job.output, '/animatic/index.html', '🎞 动态预览', 'btn btn-secondary btn-sm', true);
+  } else if (job.board_json_ready) {
+    anim = `<button class="btn btn-secondary btn-sm" title="用现有首帧按分镜秒数拼成预览片，~10 集约 1 分钟，零模型调用"
+      onclick="makeAnimaticFor('${job.id}', this)">🎞 生成动态预览</button>`;
+  } else {
+    anim = `<span class="btn btn-secondary btn-sm" style="opacity:.5;cursor:not-allowed;"
+      title="需要有分镜（board.json）和 ⑧ 首帧才能拼预览片">🎞 动态预览（未生成）</span>`;
+  }
   const main = `<div style="margin-top:16px;display:flex;gap:8px;flex-wrap:wrap;">${
     outputLink(job.output, '/report.html', '📄 打开报告', 'btn btn-primary btn-sm', job.report_ready)}${
     outputLink(job.output, '/storyboard/storyboard-report.html', '🎬 分镜报告', 'btn btn-secondary btn-sm', job.storyboard_report_ready)}${
     outputLink(job.output, '/staging/staging-report.html', '🗺 站位报告', 'btn btn-secondary btn-sm', job.staging_report_ready)}${
-    board}</div>`;
+    board}${anim}</div>`;
   const eps = job.episodes_ready !== false
     ? `<div style="margin-top:8px;">${outputLink(job.output, '/frames/episodes.html', '🎬 打开合集视频', 'btn btn-secondary btn-sm', job.episodes_ready)}</div>`
     : '';
@@ -986,6 +999,28 @@ async function renderBoardFor(jid, btn) {
   } catch (e) {
     toast('看板渲染失败：' + e.message, 'error');
     if (btn) { btn.disabled = false; btn.textContent = old || '🖼 生成分镜看板'; }
+  }
+}
+
+// 已有分镜+首帧时，就地拼一条无声预览片（零模型调用、~10 集 1 分钟）。
+// 比看板更重，所以按钮上明说「生成中」并保留原文案用于失败回滚。
+async function makeAnimaticFor(jid, btn) {
+  const old = btn ? btn.textContent : '';
+  if (btn) { btn.disabled = true; btn.textContent = '⏳ 拼接中（约 1 分钟）…'; }
+  try {
+    const res = await fetch(API + '/api/job/' + jid + '/animatic', {
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({}),
+    });
+    const data = await res.json();
+    if (!res.ok || data.error) throw new Error(data.error || ('HTTP ' + res.status));
+    toast(data.msg || '动态预览已生成');
+    const r2 = await fetch(API + '/api/job/' + jid);
+    const job2 = await r2.json();
+    if (!job2.error && _detailJid === jid) refreshDetail(job2);
+  } catch (e) {
+    toast('动态预览生成失败：' + e.message, 'error');
+    if (btn) { btn.disabled = false; btn.textContent = old || '🎞 生成动态预览'; }
   }
 }
 

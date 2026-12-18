@@ -701,6 +701,62 @@ class Jobs_Mixin:
         self._send_json({"ok": True, "path": rel, "msg": res.get("msg")})
         return
 
+    def _h_post_animatic(self, ctx):
+        """── 生成/重跑分镜动态预览（Animatic）────────────────────────────────
+        POST /api/job/<id>/animatic   body: {"episodes": [1,2]}（可空=全部）
+
+        为什么放在界面里：⑨ 一开烧就是 111 段、几十上百块额度，可「这 90 秒节奏
+        对不对」此前只能看静态首帧脑补。Animatic 用 ⑧ 已出的逐镜首帧按分镜秒数
+        拼成无声预览片（10 集约 80 秒、零模型调用），改完分镜立刻能重看。
+        走 run_checked 而不是 subprocess.run：慢但不烧钱的步骤也要能被「停止」掐掉，
+        且输出会进 run.log，用户不用猜它是不是卡死了。
+        """
+        m = ctx.m
+        jid = m.group(1)
+        with jobs_lock:
+            job = jobs.get(jid)
+        if not job:
+            self._send_json({"error": "任务不存在"}, 404)
+            return
+        out_dir = job.get("output_dir") or (
+            str(PROJECT_ROOT / job["output_rel"]) if job.get("output_rel") else "")
+        if not out_dir:
+            self._send_json({"error": "该任务没有产出目录"}, 400)
+            return
+        if not (Path(out_dir) / "storyboard" / "board.json").is_file():
+            self._send_json({"error": "还没有分镜（storyboard/board.json 不存在），先跑 ⑦ 分镜"}, 400)
+            return
+        try:
+            body = ctx.data or {}
+        except Exception:
+            body = {}
+        eps = body.get("episodes") or []
+        if isinstance(eps, str):
+            eps = [x for x in eps.replace("，", ",").split(",") if x.strip()]
+        args = [sys.executable, str(PROJECT_ROOT / "scripts" / "animatic.py"),
+                str(out_dir), "--audio"]
+        eps = [str(int(e)) for e in eps if str(e).strip().isdigit()]
+        if eps:
+            args += ["--episodes", ",".join(eps)]
+        try:
+            r = run_checked(jid, args, timeout=1800, cwd=str(PROJECT_ROOT))
+        except Exception as e:
+            self._send_json({"error": "动态预览生成失败: %s" % e}, 500)
+            return
+        idx = Path(out_dir) / "animatic" / "index.html"
+        if r.returncode != 0 or not idx.is_file():
+            tail = ((r.stderr or r.stdout or "")[-400:]).strip()
+            self._send_json({"error": "动态预览生成失败：%s" % (tail or "未知原因")}, 500)
+            return
+        rel = ""
+        try:
+            rel = str(idx.relative_to(PROJECT_ROOT)).replace("\\", "/")
+        except Exception:
+            rel = str(idx).replace("\\", "/")
+        self._send_json({"ok": True, "path": rel,
+                         "msg": "动态预览已生成（%s）" % ("E" + "/E".join(eps) if eps else "全部集")})
+        return
+
     def _h_post_make_thumbs(self, ctx):
         m = ctx.m
         # ── 为旧任务补生成关键帧缩略图（*_thumb.webp）──────────────────────────────
