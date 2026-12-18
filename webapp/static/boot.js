@@ -36,5 +36,7 @@ loadDashboard();
       if (el.tagName === 'SELECT' && !Array.from(el.options).some(o => o.value === String(val))) continue;
       el.value = val;
     }
+    // 配置里的默认画幅可能被配置页改成 9:16，提示文案要跟着走
+    if (typeof syncAspectHint === 'function') syncAspectHint();
   } catch (e) { /* 配置读取失败不阻塞新建流程，保持 HTML 里的兜底值 */ }
 })();

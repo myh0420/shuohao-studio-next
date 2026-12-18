@@ -132,6 +132,17 @@
           <div class="card-title">⚙️ 制作参数</div>
           <div class="form-row">
             <div class="form-group">
+              <label class="form-label">画幅（横屏 / 竖屏，决定成片能不能直接投）</label>
+              <select class="form-select" id="aspectRatio" onchange="syncAspectHint && syncAspectHint()">
+                <option value="16:9">16:9 横屏 · 1280×720（B站/西瓜/内部审片）</option>
+                <option value="9:16">9:16 竖屏 · 720×1280（抖音/红果漫剧投稿）</option>
+                <option value="1:1">1:1 方图 · 1024×1024（信息流素材）</option>
+              </select>
+              <div class="form-hint" id="aspectHint" style="font-size:12px;color:var(--text-muted);margin-top:4px;">
+                ⑦分镜构图、⑧关键帧尺寸、⑨视频 aspect、⑫字幕画布都跟这一项走。
+              </div>
+            </div>
+            <div class="form-group">
               <label class="form-label">集数</label>
               <input type="number" class="form-input" id="episodes" value="5" min="1" max="50">
             </div>
@@ -140,12 +151,12 @@
               <input type="number" class="form-input" id="episodeSeconds" value="120" min="15" max="1800" step="5">
               <div class="form-hint">120 秒 = 2 分钟；大纲、剧本、分镜、视频全部按此秒数对账。上传 outline.json 时也会写回大纲。</div>
             </div>
+          </div>
+          <div class="form-row">
             <div class="form-group">
               <label class="form-label">题材</label>
               <input type="text" class="form-input" id="genre" value="仙侠古风" placeholder="仙侠古风/都市复仇/悬疑...">
             </div>
-          </div>
-          <div class="form-row">
             <div class="form-group">
               <label class="form-label">画风预设</label>
               <select class="form-select" id="look">
@@ -165,17 +176,8 @@
                 <option value="1K">1K</option>
               </select>
             </div>
-            <div class="form-group">
-              <label class="form-label">画幅（决定成片能不能直接投）</label>
-              <select class="form-select" id="aspectRatio">
-                <option value="16:9">16:9 横屏（B站/西瓜/内部审片）</option>
-                <option value="9:16">9:16 竖屏（抖音/红果漫剧投稿）</option>
-                <option value="1:1">1:1 方图（信息流素材）</option>
-              </select>
-              <div class="form-hint" style="font-size:12px;color:var(--text-muted);margin-top:4px;">
-                这一项决定 ⑦分镜构图、⑧关键帧尺寸、⑨视频 aspect、⑫字幕画布。改成竖屏后需重跑 ⑦ 起，旧横屏分镜不会自动转竖。
-              </div>
-            </div>
+          </div>
+          <div class="form-row">
             <div class="form-group">
               <label class="form-label">每段时长（秒）</label>
               <input type="number" class="form-input" id="segDuration" value="10" min="4" max="12">

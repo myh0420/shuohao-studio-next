@@ -150,6 +150,21 @@ def main():
     check("新建表单有 #aspectRatio", 'id="aspectRatio"' in idx)
     check("配置页有 #cfgAspectRatio", 'id="cfgAspectRatio"' in idx)
     check("两个下拉都有 9:16 选项", idx.count('value="9:16"') >= 2)
+    # 新建任务里选横屏/竖屏要一眼看懂：选项带像素、选完有即时说明（含「别在原横屏 run 上改」）
+    check("新建表单画幅选项带像素尺寸",
+          "1280×720" in idx and "720×1280" in idx and "1024×1024" in idx)
+    check("新建表单有 #aspectHint 即时说明", 'id="aspectHint"' in idx)
+    check("画幅下拉 onchange 触发提示", 'onchange="syncAspectHint' in idx)
+    core = (WEBAPP / "static" / "core.js").read_text(encoding="utf-8")
+    check("core.js 有 syncAspectHint", "function syncAspectHint()" in core)
+    check("core.js 有画幅提示表", "ASPECT_HINTS = {" in core)
+    check("竖屏提示含「新建任务」而非原地改", "不要在已有横屏任务上改画幅重跑" in core)
+    check("DOM 就绪也补一次提示", "DOMContentLoaded', syncAspectHint" in core)
+    boot = (WEBAPP / "static" / "boot.js").read_text(encoding="utf-8")
+    check("回填配置后同步提示", "syncAspectHint()" in boot)
+    # 画幅必须排在第一行：新建任务最先要定的是成片规格，不是集数
+    check("画幅排在制作参数第一行首位",
+          idx.index('id="aspectRatio"') < idx.index('id="episodes"'))
     core = (WEBAPP / "static" / "core.js").read_text(encoding="utf-8")
     check("buildConfig 发 aspect_ratio", "aspect_ratio:" in core)
     check("续跑命中才覆盖 aspect_ratio", "_touched.has('aspectRatio')" in core)
