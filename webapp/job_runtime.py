@@ -269,14 +269,21 @@ def _unregister_proc(job_id, proc):
         pass
 
 
-def _cancel_job_runtime(job_id, job=None):
+def _cancel_job_runtime(job_id, job=None, source=""):
     """停止任务：置取消标记 + 立即杀掉该 job 所有在册子进程树。
 
     杀进程放到后台线程，避免调用方持有 jobs_lock 时 taskkill 卡住整个 API；
     run_checked 自身的 0.3s 轮询是竞态兜底（停止瞬间刚登记的新进程也会自行退出）。
+
+    source：谁发起的停止（用户点停止 / 删除级联 / 看门狗 / 重启冲突）。
+    以前五种来源都只留一个 `cancelled` 状态，日志里全长得像「用户已取消」，
+    出现「我没点停止任务却 cancelled」时无从判断，只能靠时间点猜。现在统一
+    记进 job["cancel_source"] 并由流水线的取消汇总步骤回显。
     """
     if job is not None:
         job["_cancel"] = True
+        if source:
+            job["cancel_source"] = str(source)[:120]
     with _ACTIVE_PROCS_LOCK:
         procs = list(_ACTIVE_PROCS.get(job_id) or ()) if job_id else []
 
@@ -286,6 +293,16 @@ def _cancel_job_runtime(job_id, job=None):
 
     if procs:
         threading.Thread(target=_kill_all, daemon=True).start()
+
+
+def _job_cancel_source(job_id):
+    """读取消来源（供流水线的「任务已取消」汇总步骤回显）；读不到返回空串。"""
+    try:
+        cache = getattr(jobs, "_cache", jobs)
+        j = cache.get(job_id) or {}
+        return str(j.get("cancel_source") or "")
+    except Exception:
+        return ""
 
 
 def _check_cancelled(job_id, where=""):

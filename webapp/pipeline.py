@@ -177,10 +177,18 @@ class Runner:
             if callable(_is_cancelled) and _is_cancelled():
                 _steps = getattr(ctx, "steps", None)
                 if _steps is not None:
+                    # 取消来源（用户点停止 / 删除级联 / 看门狗）由 job_runtime 记在
+                    # job["cancel_source"]；写进汇总步骤，用户不必再去猜「谁取消的」。
+                    try:
+                        _src = _jr._job_cancel_source(job_id)
+                    except Exception:
+                        _src = ""
                     _steps.append({
                         "name": "任务已取消，后续步骤已全部跳过",
                         "status": "cancelled",
-                        "stderr": "流水线在「%s」之前终止" % (step.label or step.name),
+                        "stderr": "流水线在「%s」之前终止%s" % (
+                            (step.label or step.name),
+                            ("（取消来源：%s）" % _src) if _src else ""),
                     })
                 _notify = getattr(ctx, "notify", None)
                 if callable(_notify):
@@ -193,6 +201,28 @@ class Runner:
             _usage_before = _usage_totals(Path(getattr(ctx, "output_path")) / ".usage.jsonl")
             try:
                 result = step.run(ctx)
+            except _jr._PipelineCancelled as e:
+                # 步骤内部（如 ⑪ 拼集合集时被杀掉的 ffmpeg）抛出的取消：这不是失败，
+                # 直接补一条 cancelled 汇总并结束本次运行。否则会被下面的兜底
+                # except Exception 记成「⑪合集 fail」，再靠下一轮边界检查才 break，
+                # 用户看到的就是「点了停止 → 显示这一步失败 → 又跳一步」。
+                _steps = getattr(ctx, "steps", None)
+                if _steps is not None:
+                    try:
+                        _src = _jr._job_cancel_source(job_id)
+                    except Exception:
+                        _src = ""
+                    _steps.append({
+                        "name": "任务已取消，后续步骤已全部跳过",
+                        "status": "cancelled",
+                        "stderr": "流水线在「%s」执行中被停止%s" % (
+                            (step.label or step.name),
+                            ("（取消来源：%s）" % _src) if _src else ""),
+                    })
+                _notify = getattr(ctx, "notify", None)
+                if callable(_notify):
+                    _notify()
+                break
             except Exception as e:
                 # 单步异常不该静默杀死整条流水线（2026-11-17 加）。
                 # 以前这里没有兜底：任一步抛异常 → 线程直接死 → 看门狗只报

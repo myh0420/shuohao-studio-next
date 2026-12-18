@@ -1078,7 +1078,7 @@ def _delete_jobs_cascade(target_ids, clear_all=False):
                 continue
             job["status"] = "cancelled"
             job["finished_at"] = time.strftime("%Y-%m-%d %H:%M:%S")
-            _cancel_job_runtime(jid, job)
+            _cancel_job_runtime(jid, job, source="删除任务（级联停止运行中的任务）")
             _save_job(jid, job)
             cancelled += 1
             continue
@@ -1217,7 +1217,7 @@ def _watchdog_loop():
                             # provider_gen 派生的 ffmpeg/网关子进程仍在烧钱、run 目录
                             # 锁也没释放。必须与下面的「卡死」分支一样做完整收尾，
                             # 否则其它任务会一直 409，直到 45 分钟后才被卡死分支扫到。
-                            _cancel_job_runtime(jid, job)
+                            _cancel_job_runtime(jid, job, source="看门狗：工作线程已退出")
                             _clear_active_procs(jid)
                             _save_job(jid, job)
                             continue
@@ -1234,7 +1234,7 @@ def _watchdog_loop():
                             # 真正停止工作：通知 worker 不再启动新步骤，并杀掉当前卡住的子进程。
                             # 旧逻辑只改状态不改 _cancel、也不 terminate，导致记录标 error 但 worker
                             # 仍在跑（继续调用 LLM 网关）——表现就是「任务失败却还在调 Free LLM 网关」。
-                            _cancel_job_runtime(jid, job)
+                            _cancel_job_runtime(jid, job, source="看门狗：长时间无进度判卡死")
                             _save_job(jid, job)
                         continue
                     # 兜底守护：error 且用户开启的，自动重启续跑
@@ -1321,7 +1321,7 @@ def _do_restart_locked(jid):
         #   现在只发停止信号并明确拒绝，让用户/看门狗下一轮再试。
         _old = job.get("_thread")
         if _old is not None and getattr(_old, "is_alive", lambda: False)():
-            _cancel_job_runtime(jid, job)
+            _cancel_job_runtime(jid, job, source="重启前停止旧工作线程")
             return False, "旧工作线程仍在运行（已发出停止信号），请等它结束后再重启"
         # ★ 同一产出目录被别的任务占用时拒绝，不与设计上的「续跑复用目录」冲突：
         #   复用只在没有别的活跃任务时才允许。

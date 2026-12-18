@@ -323,6 +323,78 @@ with tempfile.TemporaryDirectory() as td:
     check("-t" in args and "9.000" in args, "单段按分镜秒数裁齐", " ".join(args))
 
 
+print("\n== 停止可响应（⑪ 点停止要立刻停，不能等整集编完）==")
+
+
+def _raise_cancel(*a, **k):
+    raise g._JobCancelled("任务已取消（测试）")
+
+
+with tempfile.TemporaryDirectory() as td:
+    out = Path(td) / "x.mp4"
+    steps = []
+    orig_rc = g._run_checked
+    g._run_checked = _raise_cancel
+    raised = False
+    try:
+        g._ffmpeg_run("ffmpeg", ["-y", str(out)], steps=steps, name="⑪cancel")
+    except g._JobCancelled:
+        raised = True
+    finally:
+        g._run_checked = orig_rc
+    check(raised, "取消异常必须向上抛，不能被当成 ffmpeg 失败吞掉")
+    check(not steps, "取消时不得往步骤列表塞 warn/error（否则界面显示「本集失败」）")
+
+with tempfile.TemporaryDirectory() as td:
+    p1 = Path(td) / "a.mp4"
+    p2 = Path(td) / "b.mp4"
+    out = Path(td) / "ep.mp4"
+    p1.write_bytes(b"a")
+    p2.write_bytes(b"b")
+    orig_probe = g._probe_video_params
+    orig_rc = g._run_checked
+    g._probe_video_params = lambda ffprobe, p: (640, 360, "24/1")
+    g._run_checked = _raise_cancel
+    raised = False
+    try:
+        g._encode_episode_graded("ffmpeg", [p1, p2], out, steps=[], name="⑪cancel",
+                                 grade=True, durations=[10.0, 4.0])
+    except g._JobCancelled:
+        raised = True
+    finally:
+        g._probe_video_params = orig_probe
+        g._run_checked = orig_rc
+    check(raised, "⑪ 拼接中途取消：异常穿出 _encode_episode_graded")
+    check(not out.exists(), "⑪ 取消后不得留下半截合集文件")
+    check(not _grading_temps(td), "⑪ 取消后临时文件已清理")
+
+with tempfile.TemporaryDirectory() as td:
+    src = Path(td) / "clip.mp4"
+    out = Path(td) / "out.mp4"
+    src.write_bytes(b"original")
+    orig_rc = g._run_checked
+    g._run_checked = _raise_cancel
+    raised = False
+    try:
+        g._grade_single_clip("ffmpeg", src, out, steps=[], name="⑪cancel", grade=True)
+    except g._JobCancelled:
+        raised = True
+    finally:
+        g._run_checked = orig_rc
+    check(raised, "单段成集取消：异常穿出 _grade_single_clip")
+    check(src.read_bytes() == b"original", "单段取消：原视频保持不变")
+
+# 独立 CLI（无 webapp 的 job_runtime）时必须回落纯 subprocess，且能正常跑通
+_rc = g._cancel_runner()
+check(_rc is None, "独立 CLI：没有 job_runtime 时不用可取消执行器")
+_ff = g._find_ffmpeg()
+if _ff:
+    check(g._ffmpeg_run(_ff, ["-version"], steps=[], name="⑪fallback") is True,
+          "独立 CLI：回落 subprocess.run 仍能跑 ffmpeg")
+else:
+    check(True, "独立 CLI：本机无 ffmpeg，跳过一次真实回落校验")
+
+
 print("\n" + "=" * 60)
 if failures:
     print("FAILED %d / %d" % (len(failures), passed + len(failures)))

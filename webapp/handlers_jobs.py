@@ -128,7 +128,7 @@ class Jobs_Mixin:
                 job["finished_at"] = time.strftime("%Y-%m-%d %H:%M:%S")
                 # 一次性杀掉该 job 所有在册子进程树（⑨视频/关键帧/报告等），
                 # 不再只 terminate 单个 _proc —— 那正是停止后视频继续生成的原因。
-                _cancel_job_runtime(jid, job)
+                _cancel_job_runtime(jid, job, source="用户点「停止」")
                 _save_job(jid, job)
                 self._send_json({"ok": True, "id": jid, "action": "cancelled",
                                  "deleted": 0, "cascade": 0, "cancelled": 1})

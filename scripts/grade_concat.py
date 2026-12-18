@@ -54,6 +54,35 @@ _GRADE_FULL = "eq=contrast=1.08:saturation=1.12:gamma=1.0,vignette=angle=PI/7:mo
 _GRADE_NOISELESS = "eq=contrast=1.08:saturation=1.12:gamma=1.0,vignette=angle=PI/7:mode=forward"
 
 
+# 可取消的子进程执行器：只有 webapp 进程里才导入得到（webapp/ 在 sys.path）。
+# 独立 CLI 时保持纯 subprocess 行为，不引入对 webapp 的硬依赖。
+try:  # pragma: no cover - 依赖运行环境
+    from job_runtime import _PipelineCancelled as _JobCancelled
+    from job_runtime import run_checked as _run_checked
+except Exception:  # 独立 CLI / 单元测试环境
+    _run_checked = None
+
+    class _JobCancelled(Exception):
+        """占位：仅让 `except _JobCancelled` 在无 webapp 环境下成立。"""
+
+
+def _cancel_runner():
+    """惰性再解析一次可取消执行器。
+
+    本模块的 import 可能早于 webapp 把 job_runtime 装进 sys.modules（例如某个
+    scripts/ 下的入口先 import 了 grade_concat），此时上面的 import 会落到占位分支。
+    真跑 ffmpeg 时再试一次，避免「同样是 webapp 起的任务，有的能停有的停不了」。
+    """
+    global _run_checked, _JobCancelled
+    if _run_checked is None:
+        try:
+            from job_runtime import _PipelineCancelled as _jc, run_checked as _rc
+        except Exception:
+            return None
+        _run_checked, _JobCancelled = _rc, _jc
+    return _run_checked
+
+
 def _find_ffmpeg():
     """定位 ffmpeg：交给 runtime_deps 统一解析，旧逻辑作为兜底。
 
@@ -93,17 +122,31 @@ def _find_ffprobe():
 
 
 def _ffmpeg_run(ffmpeg_bin, args, steps=None, name="ffmpeg"):
-    """跑一次 ffmpeg；成功返回 True，失败/超时记 warn/error 并返回 False。"""
+    """跑一次 ffmpeg；成功返回 True，失败/超时记 warn/error 并返回 False。
+
+    停止响应：webapp 里运行（scripts/ 被 webapp 导入，job_runtime 在 sys.path）时
+    改走 job_runtime.run_checked，用户点「停止」能立刻杀掉正在拼集的 ffmpeg 并抛出
+    取消异常。旧实现是 subprocess.run(timeout=600)：⑪ 一集要 40~50s，停止信号要
+    等整集编完才在阶段边界生效，表现就是「点了停止，画布上还在继续出合集」。
+    独立 CLI 跑（python scripts/grade_concat.py）时 job_runtime 不可导入，行为不变。
+    """
     if steps is None:
         steps = []
+    cmd = [ffmpeg_bin] + args
     try:
-        r = subprocess.run([ffmpeg_bin] + args, capture_output=True, text=True,
-                           encoding="utf-8", errors="replace", timeout=600)
+        _rc = _cancel_runner()
+        if _rc is not None:
+            r = _rc(None, cmd, timeout=600)
+        else:
+            r = subprocess.run(cmd, capture_output=True, text=True,
+                               encoding="utf-8", errors="replace", timeout=600)
         if r.returncode == 0:
             return True
         tail = (r.stderr or "")[-300:]
         steps.append({"name": name, "status": "warn", "stderr": f"ffmpeg 非零退出:\n{tail}"})
         return False
+    except _JobCancelled:
+        raise
     except subprocess.TimeoutExpired:
         steps.append({"name": name, "status": "timeout", "stderr": "ffmpeg 超过 600s 未结束"})
         return False
@@ -227,6 +270,8 @@ def _grade_single_clip(ffmpeg, src, out_path, steps=None, name="grade", grade=Tr
                 os.replace(tmp, out_path)
                 return True
         return False
+    except _JobCancelled:
+        raise
     except Exception as e:
         steps.append({"name": name, "status": "error", "stderr": str(e)[:300]})
         return False
@@ -415,6 +460,8 @@ def _encode_episode_graded(ffmpeg, inputs, out_path, steps=None, name="concat", 
                 os.replace(tmp, out_path)
                 return True
         return False
+    except _JobCancelled:
+        raise
     except Exception as e:
         steps.append({"name": name, "status": "error", "stderr": str(e)[:300]})
         return False
@@ -544,6 +591,9 @@ def concatenate_episode_videos(board_file, frames_dir, cfg=None, steps=None, _no
                 steps.append({"name": f"⑪合集-E{epno:02d}", "status": "error",
                               "stderr": "输出文件未生成（ffmpeg 全部降级仍失败）"})
                 manifest_eps.append({"ep": epno, "video": None, "segments": seg_ids, "missing": missing})
+        except _JobCancelled:
+            # 用户停止：立刻向上抛，由流水线落 cancelled；不要把这一集记成失败后继续拼下一集。
+            raise
         except Exception as e:
             steps.append({"name": f"⑪合集-E{epno:02d}", "status": "error", "stderr": str(e)[:300]})
             if callable(_notify):
