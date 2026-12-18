@@ -918,6 +918,26 @@ def _wrap_ass_text(text, max_chars=18, max_lines=3):
     return "\n".join(lines)
 
 
+# ── ASS 字幕字体：libass 匹配的是「字体族名」，不是文件路径 ──────────────
+# 原来这里写死 `Microsoft YaHei`。Windows 上没问题，但 macOS / Linux 上 libass
+# 找不到该族名就会回落到默认字体，中文常被渲染成方块或极瘦的字形（三平台打包时发现）。
+# 这里给三平台各自系统自带的中文字体族名，并允许用 SHUOHAO_ASS_FONT 覆盖。
+# 注意：值必须是「族名」（如 "PingFang SC"），不是 msyh.ttc 这种文件名。
+_ASS_FONT_BY_PLATFORM = {
+    "win32": "Microsoft YaHei",
+    "darwin": "PingFang SC",
+    "linux": "Noto Sans CJK SC",
+}
+
+
+def ass_font_name():
+    """ASS 字幕要用的字体族名；环境变量 SHUOHAO_ASS_FONT 优先。"""
+    env = (os.environ.get("SHUOHAO_ASS_FONT") or "").strip()
+    if env:
+        return env
+    return _ASS_FONT_BY_PLATFORM.get(sys.platform, "sans-serif")
+
+
 def build_ass(cues, duration, video_w=0, video_h=0):
     """字幕轨道。PlayRes 跟实际画面走，竖屏别再用 1280×720 的画布。
 
@@ -945,8 +965,8 @@ def build_ass(cues, duration, video_w=0, video_h=0):
               "PlayResX: %d" % w, "PlayResY: %d" % h,
               "", "[V4+ Styles]",
               "Format: Name, Fontname, Fontsize, PrimaryColour, Outline, Shadow, Bold, Alignment, MarginV",
-              "Style: Default,Microsoft YaHei,%d,&H00FFFFFF,&H00000000,&H00000000,0,2,%d"
-              % (fontsize, margin_v),
+              "Style: Default,%s,%d,&H00FFFFFF,&H00000000,&H00000000,0,2,%d"
+              % (ass_font_name(), fontsize, margin_v),
               "", "[Events]", "Format: Start, End, Text"]
     for i, c in enumerate(cues):
         # 有分镜时间轴就用对应镜头起点；没有就退回均分。

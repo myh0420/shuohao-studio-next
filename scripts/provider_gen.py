@@ -1743,7 +1743,11 @@ class AgnesVideoProvider(VideoProvider):
                     raise
                 attempt += 1
                 wait = min(15 * attempt, 90)
-                if time.time() + wait >= end or wait >= _remaining():
+                # 2026-12-18：队满最多等 2 轮（15+30=45s）。旧版靠 `_remaining()` 夹，
+                # 会在队满上先耗掉 150s 再放弃，把同段 fallback 通道的提交预算饿死
+                # （竖屏试跑 E01-02：模型1 队满耗 150s → 本地网关只剩 <8s → 整段 warn）。
+                # 队列满说明这条路当下不可用，快速交给下一条通道才有意义。
+                if attempt > 2 or time.time() + wait >= end or wait >= _remaining():
                     sys.stderr.write("  [warn] 视频队列持续满（已等 %d 轮），放弃本次提交\n"
                                      % attempt)
                     raise

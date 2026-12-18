@@ -173,13 +173,13 @@ def test_poll_call_sites():
 
 
 def test_seg_wait_budget():
-    check(board._seg_wait_budget({}) == 240, "提交预算默认 240（队满时快速失败）",
+    check(board._seg_wait_budget({}) == 360, "提交预算默认 360（队满时快速失败、留足 fallback）",
           str(board._seg_wait_budget({})))
-    check(board._seg_wait_budget(None) == 240, "cfg 为 None 也回落 240")
+    check(board._seg_wait_budget(None) == 360, "cfg 为 None 也回落 360")
     check(board._seg_wait_budget({"video_max_wait": 600}) == 600, "cfg 可覆盖提交预算")
     check(board._seg_wait_budget({"video_max_wait": "600"}) == 600, "字符串数字也认")
-    check(board._seg_wait_budget({"video_max_wait": "abc"}) == 240, "非法值回落 240")
-    check(board._seg_wait_budget({"video_max_wait": 0}) == 240, "0 视为未配置")
+    check(board._seg_wait_budget({"video_max_wait": "abc"}) == 360, "非法值回落 360")
+    check(board._seg_wait_budget({"video_max_wait": 0}) == 360, "0 视为未配置")
     check(board._seg_wait_budget({"video_max_wait": -5}) == 60, "负值夹到 60 下限")
     check(board._seg_wait_budget({"video_max_wait": 10}) == 60, "过小值夹到 60 下限")
     check(board._seg_wait_budget({"video_max_wait": 99999}) == 1800, "过大值夹到 1800")

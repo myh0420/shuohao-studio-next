@@ -105,12 +105,12 @@ def _video_cooldown_sec(cfg):
     return VIDEO_COOLDOWN_SEC
 
 
-VIDEO_MAX_WAIT_DEFAULT = 240
+VIDEO_MAX_WAIT_DEFAULT = 360
 VIDEO_POLL_WAIT_DEFAULT = 900
 
 
 def _seg_wait_budget(cfg):
-    """单段「提交阶段」预算（秒）：cfg.video_max_wait 可覆盖，默认 240，夹在 60~1800。
+    """单段「提交阶段」预算（秒）：cfg.video_max_wait 可覆盖，默认 360，夹在 60~1800。
 
     这段预算管的是「排队 / 503 退避 / 换备用模型」：队满时它必须短，失败段立刻
     重排队尾，等冷却后整轮再来，而不是在一段上白等十几分钟。
@@ -118,6 +118,11 @@ def _seg_wait_budget(cfg):
     千万不要把它当成「出片总时长」——实测（2026-12-10）上游队列有积压时单段出片要
     4~7 分钟，历史上把它和出片时间挤在同一个 240s 里，结果网关卡上排满「✓ 完成」，
     本地 0 个 mp4。已提交之后的收片预算见 `_seg_poll_budget`。
+
+    2026-12-18 竖屏试跑把默认 240 提到 360：直连 agnes 队列满时会先等 2 轮 45s 再
+    放弃，240s 里留给备用通道的只剩不到 200s，本地网关那条能出片的通道常被判
+    「预算不足：timed out」而整段 warn 掉（E01-02 实测）。360 让队满段仍有 ≥300s
+    走 fallback，同时不至于在一段上白等十几分钟。
     """
     try:
         n = int((cfg or {}).get("video_max_wait") or VIDEO_MAX_WAIT_DEFAULT)

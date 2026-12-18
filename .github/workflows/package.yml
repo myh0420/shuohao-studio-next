@@ -1,0 +1,169 @@
+name: package
+
+# 三平台桌面安装包。
+#
+# 设计依据（2026-12-19 调研）：
+#   - Windows 包可以任意机器构建；
+#   - Linux 包用 ubuntu runner 构建（本机 Docker 方案作为备选，不在 CI 里用）；
+#   - macOS 包只能在 macOS 上构建（electron-builder 不能交叉编译 dmg，
+#     且 hdiutil/codesign 都是 macOS 专有），这里用 GitHub 的 macos runner 代替自备 Mac。
+#
+# 运行时：webapp/electron/runtime/ 被 .gitignore 排除，三平台二进制都由
+# scripts/prepare_runtime.py 现场拉取，并用 actions/cache 复用（约 300 MB / 平台）。
+
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "覆盖 package.json 的版本号（留空则用仓库里的值）"
+        required: false
+        type: string
+  push:
+    tags:
+      - "v*"
+
+concurrency:
+  group: package-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  # 不自动查找签名证书：没有 Apple/Windows 证书时，找证书会直接让打包失败。
+  CSC_IDENTITY_AUTO_DISCOVERY: "false"
+  # 构建完不自动发布（发布会走到 electron-builder 的 provider，本项目没有配置）。
+  EP_DRAFT: "false"
+  PYTHONUTF8: "1"
+
+jobs:
+  build:
+    name: ${{ matrix.label }}
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: windows-latest
+            label: windows-x64
+            platform: win-x64
+            dist: dist:win
+          - os: ubuntu-24.04
+            label: linux-x64
+            platform: linux-x64
+            dist: dist:linux
+          - os: macos-latest          # Apple Silicon (arm64)
+            label: macos-arm64
+            platform: mac-arm64
+            dist: dist:mac:arm64
+          - os: macos-13              # Intel (x64)，给还在用 Intel Mac 的用户
+            label: macos-x64
+            platform: mac-x64
+            dist: dist:mac:x64
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
+          cache-dependency-path: webapp/electron/package-lock.json
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+
+      # 内置运行时（python / node / ffmpeg）。key 里带脚本哈希：
+      # 改了下载源或版本号会自动失效重建，避免用到过期的二进制。
+      - name: Cache embedded runtime
+        id: runtime-cache
+        uses: actions/cache@v4
+        with:
+          path: webapp/electron/runtime
+          key: runtime-${{ matrix.platform }}-${{ hashFiles('scripts/prepare_runtime.py') }}
+
+      - name: Prepare embedded runtime
+        if: steps.runtime-cache.outputs.cache-hit != 'true'
+        run: python scripts/prepare_runtime.py --platform ${{ matrix.platform }}
+
+      - name: Verify runtime layout
+        shell: bash
+        run: |
+          set -e
+          case "${{ matrix.platform }}" in
+            win-x64)
+              test -f webapp/electron/runtime/python/python.exe
+              test -f webapp/electron/runtime/node/node.exe
+              test -f webapp/electron/runtime/ffmpeg/ffmpeg.exe
+              test -f webapp/electron/runtime/ffmpeg/ffprobe.exe
+              ;;
+            *)
+              test -f webapp/electron/runtime/python/bin/python3
+              test -f webapp/electron/runtime/node/node
+              test -f webapp/electron/runtime/ffmpeg/ffmpeg
+              test -f webapp/electron/runtime/ffmpeg/ffprobe
+              ;;
+          esac
+          echo "runtime ok"
+
+      # electron / electron-builder 自己的下载缓存（Electron 二进制 ~100 MB）
+      - name: Cache electron binaries
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cache/electron
+            ~/.cache/electron-builder
+            ~/AppData/Local/electron/Cache
+            ~/AppData/Local/electron-builder/Cache
+          key: electron-${{ runner.os }}-${{ hashFiles('webapp/electron/package-lock.json') }}
+
+      - name: Install npm deps
+        working-directory: webapp/electron
+        run: npm ci
+
+      - name: Set version (dispatch input / git tag)
+        working-directory: webapp/electron
+        shell: bash
+        run: |
+          V="${{ inputs.version }}"
+          if [ -z "$V" ] && [[ "${{ github.ref }}" == refs/tags/v* ]]; then
+            V="${GITHUB_REF_NAME#v}"
+          fi
+          if [ -n "$V" ]; then
+            echo "打包版本号：$V"
+            npm pkg set version="$V"
+          fi
+
+      - name: Build installer
+        working-directory: webapp/electron
+        run: npm run ${{ matrix.dist }} -- --publish never
+
+      - name: Upload artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: shuohao-studio-${{ matrix.label }}
+          if-no-files-found: error
+          retention-days: 14
+          path: |
+            installer-output/*.exe
+            installer-output/*.dmg
+            installer-output/*.zip
+            installer-output/*.AppImage
+            installer-output/*.deb
+
+  # 所有平台产物齐了再打总包，方便一次下载
+  bundle:
+    name: bundle
+    needs: build
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: dist-all
+
+      - name: List
+        run: find dist-all -type f -printf '%10s  %p\n' | sort -k2
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: shuohao-studio-all-platforms
+          path: dist-all
+          retention-days: 14

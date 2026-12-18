@@ -387,6 +387,10 @@ _PIPELINE_CFG_KEYS = [
     "final_lipsync",
     # ⑨ 续跑语义：已有非空 mp4 的段默认跳过重烧（点名重出/关掉此键才会重跑）
     "video_skip_existing",
+    # ⑨ 视频两段预算（秒）：提交阶段（排队/队满退避/换通道，默认 360）与已提交后的
+    # 收片等待（默认 900）。上游队列积压时段的真实耗时差异极大，运行中要能按平台
+    # 高峰调，不放进白名单就只能在代码里改常量。
+    "video_max_wait", "video_poll_wait",
     # ⑩ QC 闭环：自动重出轮数 / 未通过时的门禁策略 / 误报容忍帧数
     "qc_regen_rounds", "qc_fail_action", "qc_block_max_fails",
     # LLM 调用超时/重试/总预算；逐集并发路数（⑤剧本 / ⑦分镜切镜，1=串行）

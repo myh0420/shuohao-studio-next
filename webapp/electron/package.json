@@ -10,12 +10,16 @@
     "smoke": "electron . --smoke",
     "dist": "electron-builder",
     "dist:win": "electron-builder --win",
-    "dist:mac": "electron-builder --mac"
+    "dist:mac": "electron-builder --mac",
+    "dist:mac:arm64": "electron-builder --mac --arm64",
+    "dist:mac:x64": "electron-builder --mac --x64",
+    "dist:linux": "electron-builder --linux"
   },
   "build": {
     "appId": "com.shuohao.studio",
     "productName": "Shuohao Studio",
     "copyright": "Copyright © 2026 Shuohao Studio",
+    "artifactName": "Shuohao-Studio-${version}-${os}-${arch}.${ext}",
     "directories": {
       "output": "../../installer-output",
       "buildResources": "build"
@@ -67,6 +71,7 @@
       }
     ],
     "win": {
+      "icon": "build/icon.ico",
       "target": [
         "nsis"
       ]
@@ -81,17 +86,42 @@
       "deleteAppDataOnUninstall": false
     },
     "mac": {
+      "icon": "build/icon.icns",
       "target": [
-        "dmg"
+        "dmg",
+        "zip"
       ],
       "category": "public.app-category.productivity",
       "hardenedRuntime": false,
-      "gatekeeperAssess": false
+      "gatekeeperAssess": false,
+      "extendInfo": {
+        "NSHighResolutionCapable": true,
+        "NSRequiresAquaSystemAppearance": false
+      }
     },
     "dmg": {
       "window": {
         "width": 540,
         "height": 380
+      }
+    },
+    "linux": {
+      "icon": "build/icons",
+      "target": [
+        "AppImage",
+        "deb"
+      ],
+      "category": "AudioVideo",
+      "maintainer": "Shuohao Studio <studio@shuohao.local>",
+      "synopsis": "小说 → 分集漫剧全链路制作台",
+      "description": "本地跑的分集漫剧生产线：大纲、剧本、分镜、关键帧、视频、字幕、成片与投稿包，全部在离线目录里完成。",
+      "desktop": {
+        "entry": {
+          "Name": "Shuohao Studio",
+          "Comment": "小说到分集漫剧的本地制作台",
+          "Categories": "AudioVideo;Video;",
+          "StartupWMClass": "Shuohao Studio"
+        }
       }
     }
   },
