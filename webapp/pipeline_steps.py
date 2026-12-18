@@ -2287,6 +2287,23 @@ def _S16_finalize(ctx):
                 steps.append({"name": "⑫交付页", "status": "warn",
                               "stderr": "交付页生成失败（成片不受影响）：%s" % _e})
             _notify()
+            # 投稿包：成片 + 封面 + 标题/简介/标签 + 平台规格核对，几秒、零模型调用。
+            # 规格不符（横屏 vs 竖屏）在这里就摆出来，别等上传被驳回才发现。
+            try:
+                import submission as _sub
+                _plat = str(cfg.get("submission_platform") or "douyin")
+                _sr = _sub.build(output_path, _plat, log=lambda _s: None)
+                if not _sr.get("ok"):
+                    raise RuntimeError(_sr.get("msg") or "未知原因")
+                steps.append({"name": "⑫投稿包", "status": "ok",
+                              "stdout": "投稿包已生成：submission/（%d 集，%s）%s"
+                                        % (len(_sr["rows"]),
+                                           "规格与平台一致" if not _sr["issues"] else
+                                           "；".join(_sr["issues"])[:200])})
+            except Exception as _e:
+                steps.append({"name": "⑫投稿包", "status": "warn",
+                              "stderr": "投稿包生成失败（成片不受影响）：%s" % str(_e)[:200]})
+            _notify()
         else:
             steps.append({"name": "⑫成片(finalize)", "status": "skip",
                           "stderr": "没有可用的合集视频（需先跑 ⑨视频 + ⑪合集），跳过 finalize"})

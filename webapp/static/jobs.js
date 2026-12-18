@@ -634,11 +634,24 @@ function detailOutLinksHtml(job) {
     anim = `<span class="btn btn-secondary btn-sm" style="opacity:.5;cursor:not-allowed;"
       title="需要有分镜（board.json）和 ⑧ 首帧才能拼预览片">🎞 动态预览（未生成）</span>`;
   }
+  // 📤 投稿包：成片 + 封面 + 逐集标题/简介/标签 + 平台规格核对，一集一个文件。
+  // 重点不是「打包」而是「核对」：本管线出 16:9 横屏，漫剧平台要 9:16 竖屏，
+  // 这个硬伤必须在点上传之前看得见。没有成片就没得打，禁用并说明。
+  let sub;
+  if (job.submission_ready) {
+    sub = outputLink(job.output, '/submission/index.html', '📤 投稿包', 'btn btn-secondary btn-sm', true);
+  } else if (job.delivery_ready) {
+    sub = `<button class="btn btn-secondary btn-sm" title="把成片打包 + 生成封面/标题/简介/标签，并核对平台规格（几秒，零模型调用）"
+      onclick="makeSubmissionFor('${job.id}', this)">📤 生成投稿包</button>`;
+  } else {
+    sub = `<span class="btn btn-secondary btn-sm" style="opacity:.5;cursor:not-allowed;"
+      title="需要 ⑫ 成片（final/E##_final.mp4）才能打投稿包">📤 投稿包（未成片）</span>`;
+  }
   const main = `<div style="margin-top:16px;display:flex;gap:8px;flex-wrap:wrap;">${
     outputLink(job.output, '/report.html', '📄 打开报告', 'btn btn-primary btn-sm', job.report_ready)}${
     outputLink(job.output, '/storyboard/storyboard-report.html', '🎬 分镜报告', 'btn btn-secondary btn-sm', job.storyboard_report_ready)}${
     outputLink(job.output, '/staging/staging-report.html', '🗺 站位报告', 'btn btn-secondary btn-sm', job.staging_report_ready)}${
-    board}${anim}</div>`;
+    board}${anim}${sub}</div>`;
   const eps = job.episodes_ready !== false
     ? `<div style="margin-top:8px;">${outputLink(job.output, '/frames/episodes.html', '🎬 打开合集视频', 'btn btn-secondary btn-sm', job.episodes_ready)}</div>`
     : '';
@@ -1021,6 +1034,28 @@ async function makeAnimaticFor(jid, btn) {
   } catch (e) {
     toast('动态预览生成失败：' + e.message, 'error');
     if (btn) { btn.disabled = false; btn.textContent = old || '🎞 生成动态预览'; }
+  }
+}
+
+// 打投稿包：硬链接成片、裁封面、拼文案、核平台规格，几秒完成。
+// 失败时把后端给的规格问题原样弹出来，别让用户以为只是"没成功"。
+async function makeSubmissionFor(jid, btn) {
+  const old = btn ? btn.textContent : '';
+  if (btn) { btn.disabled = true; btn.textContent = '⏳ 打包中…'; }
+  try {
+    const res = await fetch(API + '/api/job/' + jid + '/submission', {
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ platform: 'douyin' }),
+    });
+    const data = await res.json();
+    if (!res.ok || data.error) throw new Error(data.error || ('HTTP ' + res.status));
+    toast(data.msg || '投稿包已生成');
+    const r2 = await fetch(API + '/api/job/' + jid);
+    const job2 = await r2.json();
+    if (!job2.error && _detailJid === jid) refreshDetail(job2);
+  } catch (e) {
+    toast('投稿包生成失败：' + e.message, 'error');
+    if (btn) { btn.disabled = false; btn.textContent = old || '📤 生成投稿包'; }
   }
 }
 

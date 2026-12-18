@@ -757,6 +757,57 @@ class Jobs_Mixin:
                          "msg": "动态预览已生成（%s）" % ("E" + "/E".join(eps) if eps else "全部集")})
         return
 
+    def _h_post_submission(self, ctx):
+        """── 生成/重生成投稿包 ───────────────────────────────────────────────
+        POST /api/job/<id>/submission   body: {"platform": "douyin|hongguo|bilibili"}
+
+        只做打包 + 文案 + 规格核对，不登录任何平台、不代替人工点发布：
+        成片硬链接进 submission/video/（同盘零占用），封面从该集首帧裁 3:4/9:16，
+        标题/简介取大纲里现成的 hook/synopsis，最后拿平台口径把「横屏 vs 竖屏」
+        这类硬伤直接摆出来——而不是等上传被驳回。
+        """
+        m = ctx.m
+        jid = m.group(1)
+        with jobs_lock:
+            job = jobs.get(jid)
+        if not job:
+            self._send_json({"error": "任务不存在"}, 404)
+            return
+        out_dir = job.get("output_dir") or (
+            str(PROJECT_ROOT / job["output_rel"]) if job.get("output_rel") else "")
+        if not out_dir:
+            self._send_json({"error": "该任务没有产出目录"}, 400)
+            return
+        finals = sorted((Path(out_dir) / "final").glob("E*_final.mp4"))
+        if not finals:
+            self._send_json({"error": "final/ 里没有成片，先跑 ⑫ 成片再打投稿包"}, 400)
+            return
+        body = ctx.data or {}
+        plat = str(body.get("platform") or "").strip().lower()
+        if plat not in ("douyin", "hongguo", "bilibili"):
+            plat = "douyin"
+        try:
+            import submission as _sub
+            res = _sub.build(out_dir, plat, log=lambda _s: None)
+        except Exception as e:
+            self._send_json({"error": "投稿包生成异常: %s" % e}, 500)
+            return
+        if not res.get("ok"):
+            self._send_json({"error": res.get("msg") or "投稿包生成失败"}, 500)
+            return
+        idx = Path(out_dir) / "submission" / "index.html"
+        rel = ""
+        try:
+            rel = str(idx.relative_to(PROJECT_ROOT)).replace("\\", "/")
+        except Exception:
+            rel = str(idx).replace("\\", "/")
+        msg = "投稿包已生成（%d 集）" % len(res["rows"])
+        if res.get("issues"):
+            msg += "；" + res["issues"][0][:80]
+        self._send_json({"ok": True, "path": rel, "msg": msg,
+                         "issues": res.get("issues") or []})
+        return
+
     def _h_post_make_thumbs(self, ctx):
         m = ctx.m
         # ── 为旧任务补生成关键帧缩略图（*_thumb.webp）──────────────────────────────
