@@ -230,6 +230,57 @@ class Config_Mixin:
         self._send_json(rep)
         return
 
+    def _h_get_quality_trend(self, ctx):
+        """── 跨 run 质量趋势（只读产物）─────────────────────────────────────
+        GET /api/quality-trend   返回 {ok, rows, text, page}
+
+        rows 每条是一个 run：⑩ 平均分、及格线、连续性疑点占比、帧数、集数、
+        画幅、分辨率、成片集数、投稿规格是否通过。没跑过 ⑩ 的 run 如实标
+        qcDone=false，不拿 0 分冒充。
+        """
+        try:
+            import quality_trend as _qt
+        except Exception as _e:  # noqa: BLE001
+            self._send_json({"ok": False, "error": "质量趋势模块加载失败: %s" % _e}, 500)
+            return
+        try:
+            rows = _qt.collect()
+            self._send_json({"ok": True, "rows": rows, "text": _qt._summary_text(rows),
+                             "page": "output/_trend/index.html",
+                             "detected": len([r for r in rows if r["qcDone"]])})
+        except Exception as _e:  # noqa: BLE001
+            self._send_json({"ok": False, "error": str(_e)[:200]}, 500)
+        return
+
+    def _h_post_quality_trend(self, ctx):
+        """重新生成质量趋势页（几毫秒，纯读产物）→ 返回可打开的链接。"""
+        try:
+            import quality_trend as _qt
+            r = _qt.build()
+        except Exception as _e:  # noqa: BLE001
+            self._send_json({"ok": False, "error": "生成失败: %s" % str(_e)[:200]}, 500)
+            return
+        self._send_json({"ok": True, "msg": r["msg"],
+                         "href": "/trend",
+                         "detected": r["detected"], "runs": len(r["rows"])})
+        return
+
+    def _h_get_trend_page(self, ctx):
+        """GET /trend —— 没有页面就先建一份再回，避免死链。"""
+        from pathlib import Path
+        p = Path(PROJECT_ROOT) / "output" / "_trend" / "index.html"
+        if not p.is_file():
+            try:
+                import quality_trend as _qt
+                _qt.build()
+            except Exception:  # noqa: BLE001
+                pass
+        if not p.is_file():
+            self._send_json({"error": "质量趋势暂不可用（output/ 下没有可统计的 run）"}, 404)
+            return
+        self._send_file(p, "text/html; charset=utf-8")
+        return
+
     def _h_post_config(self, ctx):
         data = ctx.data
         try:

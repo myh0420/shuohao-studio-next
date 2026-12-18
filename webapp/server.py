@@ -2123,6 +2123,9 @@ _GET_ROUTES = [
     ('regex', '^/api/job/([^/]+)/props$', '_h_get_job_props'),
     ('regex', '^/api/output/(.+)$', '_h_get_output'),
     ('exact', '/api/doc', '_h_get_doc'),
+    # 跨 run 质量趋势：数据接口 + 页面（页面首次访问时自动生成，避免死链）
+    ('exact', '/api/quality-trend', '_h_get_quality_trend'),
+    ('exact', '/trend', '_h_get_trend_page'),
     ('regex', '^/api/image-task/([^/]+)$', '_h_get_image_task'),
 ]
 
@@ -2137,6 +2140,7 @@ _POST_ROUTES = [
     ('exact', '/api/doc/save', '_h_post_doc_save'),
     ('exact', '/api/reconcat', '_h_post_reconcat'),
     ('exact', '/api/config', '_h_post_config'),
+    ('exact', '/api/quality-trend', '_h_post_quality_trend'),
     ('exact', '/api/models/default', '_h_post_model_default'),
     ('exact', '/api/models/failover', '_h_post_failover'),
     ('exact', '/api/models/enabled', '_h_post_models_enabled'),

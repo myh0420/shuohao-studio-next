@@ -255,7 +255,7 @@ function previewScript() {
 // 改了 index.html 后，已打开的页面不必手动 Ctrl+F5：轮询里定期比对 app-build.json，
 // 版本不一致且页面空闲时自动静默重载一次并恢复当前页签。这只在「代码升级」时发生，
 // 与进度更新无关 —— 进度永远是增量 patch，不刷新页面。
-const APP_BUILD = '20261218-4';
+const APP_BUILD = '20261218-5';
 let _lastBuildCheck = 0;
 async function checkAppBuild() {
   if (Date.now() - _lastBuildCheck < 30000) return;   // 30s 节流，不给轮询加负担
@@ -286,9 +286,26 @@ async function checkAppBuild() {
   } catch (_) { /* 版本文件取不到就当没有升级，不影响任何功能 */ }
 }
 
-async function refreshJobs() {
+// 跨 run 质量趋势：每次点都重新生成（纯读产物、毫秒级），再开新标签。
+// 直接用 /trend 也行，但那样看到的是上次生成的旧页面；先 POST 一次保证是最新数据。
+async function openQualityTrend(btn) {
+  const old = btn ? btn.textContent : '';
+  if (btn) { btn.disabled = true; btn.textContent = '⏳ 生成中'; }
   try {
-    const res = await fetch(API + '/api/jobs?with_steps=1');
+    const r = await fetch(API + '/api/quality-trend', { method: 'POST' });
+    const d = await r.json();
+    if (!r.ok || !d.ok) throw new Error(d.error || '生成失败');
+    window.open(d.href || (API + '/trend'), '_blank');
+    if (d.runs != null) toast('质量趋势已更新（' + d.runs + ' 次 run，' + (d.detected || 0) + ' 次有 ⑩ 检测）');
+  } catch (e) {
+    toast('质量趋势生成失败: ' + e.message, 'error');
+  } finally {
+    if (btn) { btn.disabled = false; btn.textContent = old || '📈 质量趋势'; }
+  }
+}
+
+async function refreshJobs() {
+  try {    const res = await fetch(API + '/api/jobs?with_steps=1');
     const jobs = await res.json();
     _jobsFetchFails = 0;
     renderJobs(jobs, true);   // 手动刷新 / 增删改后强制重绘
