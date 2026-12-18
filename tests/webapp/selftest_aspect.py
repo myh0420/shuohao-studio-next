@@ -150,15 +150,20 @@ def main():
     check("新建表单有 #aspectRatio", 'id="aspectRatio"' in idx)
     check("配置页有 #cfgAspectRatio", 'id="cfgAspectRatio"' in idx)
     check("两个下拉都有 9:16 选项", idx.count('value="9:16"') >= 2)
-    # 新建任务里选横屏/竖屏要一眼看懂：选项带像素、选完有即时说明（含「别在原横屏 run 上改」）
-    check("新建表单画幅选项带像素尺寸",
-          "1280×720" in idx and "720×1280" in idx and "1024×1024" in idx)
+    # 新建任务里选横屏/竖屏要一眼看懂：选项只写横/竖（列窄不截断），尺寸放提示里
+    check("新建表单选项区分横屏/竖屏/方图",
+          "16:9 横屏" in idx and "9:16 竖屏" in idx and "1:1 方图" in idx)
+    check("选项不再塞长平台说明（列窄会截断）",
+          "（B站/西瓜/内部审片）" not in idx.split('id="aspectRatio"')[1].split("</select>")[0])
     check("新建表单有 #aspectHint 即时说明", 'id="aspectHint"' in idx)
     check("画幅下拉 onchange 触发提示", 'onchange="syncAspectHint' in idx)
     core = (WEBAPP / "static" / "core.js").read_text(encoding="utf-8")
+    check("core.js 提示带三种像素尺寸",
+          "1280×720" in core and "720×1280" in core and "1024×1024" in core)
     check("core.js 有 syncAspectHint", "function syncAspectHint()" in core)
     check("core.js 有画幅提示表", "ASPECT_HINTS = {" in core)
-    check("竖屏提示含「新建任务」而非原地改", "不要在已有横屏任务上改画幅重跑" in core)
+    check("竖屏提示含「别在原横屏任务上改画幅重跑」",
+          "别在原横屏任务上改画幅重跑" in core and "旧成片与投稿包会被覆盖" in core)
     check("DOM 就绪也补一次提示", "DOMContentLoaded', syncAspectHint" in core)
     boot = (WEBAPP / "static" / "boot.js").read_text(encoding="utf-8")
     check("回填配置后同步提示", "syncAspectHint()" in boot)

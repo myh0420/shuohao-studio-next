@@ -7,19 +7,19 @@ function esc(s) { return String(s ?? '').replace(/&/g,'&amp;').replace(/</g,'&lt
 // 画幅选择的即时说明：选完就知道成片会出多大、能投哪儿、为什么竖屏要新起一个任务。
 // 文案与 scripts/aspect_util.py 的 _DIMS 保持同一口径（720P 档），改尺寸两处一起改。
 const ASPECT_HINTS = {
-  '16:9': '成片 1280×720（1080P 档 1920×1080）。B站/西瓜/内部审片用这个。',
-  '9:16': '成片 720×1280（1080P 档 1080×1920）。抖音/红果漫剧投稿用这个；'
-        + '建议新建任务出竖屏，不要在已有横屏任务上改画幅重跑——旧成片与投稿包会被覆盖。',
-  '1:1': '成片 1024×1024（1080P 档 1440×1440）。信息流方图素材用这个。',
+  '16:9': '成片 1280×720（1080P 档 1920×1080）→ B站/西瓜/内部审片。',
+  '9:16': '成片 720×1280（1080P 档 1080×1920）→ 抖音/红果漫剧投稿。',
+  '1:1': '成片 1024×1024（1080P 档 1440×1440）→ 信息流方图素材。',
 };
+const ASPECT_NOTE = ' ⑦分镜、⑧关键帧、⑨视频、⑫字幕都跟这一项走；'
+  + '竖屏建议新建任务出片，别在原横屏任务上改画幅重跑（旧成片与投稿包会被覆盖）。';
 
 function syncAspectHint() {
   const el = document.getElementById('aspectRatio');
   const hint = document.getElementById('aspectHint');
   if (!el || !hint) return;
   const v = el.value || '16:9';
-  hint.textContent = (ASPECT_HINTS[v] || ASPECT_HINTS['16:9'])
-    + ' ⑦分镜构图、⑧关键帧尺寸、⑨视频 aspect、⑫字幕画布都跟这一项走。';
+  hint.textContent = (ASPECT_HINTS[v] || ASPECT_HINTS['16:9']) + ASPECT_NOTE;
   hint.style.color = v === '9:16' ? 'var(--accent)' : 'var(--text-muted)';
 }
 
@@ -280,7 +280,7 @@ function previewScript() {
 // 改了 index.html 后，已打开的页面不必手动 Ctrl+F5：轮询里定期比对 app-build.json，
 // 版本不一致且页面空闲时自动静默重载一次并恢复当前页签。这只在「代码升级」时发生，
 // 与进度更新无关 —— 进度永远是增量 patch，不刷新页面。
-const APP_BUILD = '20261218-6';
+const APP_BUILD = '20261218-8';
 let _lastBuildCheck = 0;
 async function checkAppBuild() {
   if (Date.now() - _lastBuildCheck < 30000) return;   // 30s 节流，不给轮询加负担
