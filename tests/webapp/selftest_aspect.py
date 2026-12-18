@@ -107,6 +107,18 @@ def main():
     kf = (ROOT / "skills" / "character-refs" / "scripts" / "agnes_keyframes.py").read_text(encoding="utf-8")
     check("⑧ 脚本支持 --aspect", '"--aspect"' in kf or "'--aspect'" in kf)
     check("⑧ 提示词画幅取自 CANVAS", "_CANVAS_LINE" in kf and "CANVAS" in kf)
+    # 收尾归一化必须跟 --size 同口径：曾写死 1280×720，竖屏出图被二次裁成横图
+    check("⑧ 归一化按 --size（不再写死 16:9）",
+          'normalize_to(t["out_png"], *parse_size(args.size))' in kf)
+    check("⑧ 已无 normalize_16x9 调用", "normalize_16x9(" not in kf)
+    check("⑧ 尺寸不符先本地归一而不是跳过",
+          "_cur_sz != (_tw, _th)" in kf and "尺寸归一" in kf)
+    kfm = _load(ROOT / "skills" / "character-refs" / "scripts" / "agnes_keyframes.py",
+                "agnes_kf_aspect")
+    check("parse_size 竖屏", kfm.parse_size("720x1280") == (720, 1280))
+    check("parse_size 全角 ×", kfm.parse_size("720×1280") == (720, 1280))
+    check("parse_size 非法回落", kfm.parse_size("") == (1280, 720)
+          and kfm.parse_size("abc") == (1280, 720))
     bv = (WEBAPP / "board_video.py").read_text(encoding="utf-8")
     check("⑨ 视频命令带 --aspect", 'VIDEO_ASPECT' in bv and '"--aspect"' in bv)
     ps = (WEBAPP / "pipeline_steps.py").read_text(encoding="utf-8")

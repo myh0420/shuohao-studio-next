@@ -811,7 +811,24 @@ def build_prompt(cut, seg, scene_name, lighting, chars, ref_notes, has_scene=Tru
     return out
 
 
-def normalize_16x9(path, tw=1280, th=720):
+def parse_size(size, tw=1280, th=720):
+    """把 ``宽x高`` 解析成 (宽, 高)；缺省/不合法回落到传进来的默认值。"""
+    try:
+        w, h = str(size or "").lower().replace("×", "x").split("x")
+        w, h = int(w), int(h)
+        if w > 0 and h > 0:
+            return w, h
+    except Exception:
+        pass
+    return tw, th
+
+
+def normalize_to(path, tw=1280, th=720):
+    """按目标宽高居中裁切再缩放。
+
+    2026-12-18：这里原本写死 1280×720（normalize_16x9），竖屏出图被它二次裁成横图，
+    ⑧ 的 --size 720x1280 等于白传。改成跟 --size 同口径，横屏行为逐像素不变。
+    """
     im = Image.open(path).convert("RGB")
     w, h = im.size
     tgt = tw / th
@@ -1085,7 +1102,8 @@ def main():
                                     t["refs_b64"], t.get("id_ref_b64", ""))
             with open(t["out_png"], "wb") as f:
                 f.write(raw)
-            normalize_16x9(t["out_png"])
+            # 归一到本次 --size（竖屏就是 720×1280，横屏仍是 1280×720）
+            normalize_to(t["out_png"], *parse_size(args.size))
             make_thumb(t["out_png"], t["out_png"][:-4] + "_thumb.webp")
             rec.record(key, "keyframe_gen", "success", output_path=t["out_png"])
             return (key, True, "", time.time() - t0, os.path.getsize(t["out_png"]), False)
@@ -1272,6 +1290,7 @@ def main():
                     prompt += "；" + "，".join(bits)
             # 先算当前帧的提示词/参考图指纹，再决定这张已存在的图能不能复用。
             # 旧逻辑只看“文件在不在”，改完 board 重跑 ⑧ 会全部跳过。
+            _tw, _th = parse_size(args.size)
             _prompt_sha = hashlib.sha256(prompt.encode("utf-8")).hexdigest()
             _refs_sha = keyframe_refs_fingerprint(ref_imgs)
             entry = {
@@ -1307,6 +1326,28 @@ def main():
             _prev = manifest.get(key) or {}
             _changed = keyframe_cut_changed(_prev, prompt, _prompt_sha, _refs_sha)
             if os.path.exists(out_png) and not args.force and not _changed:
+                # 尺寸也要对：画幅从 16:9 改成 9:16 时，旧图即使指纹没变也不能留，
+                # 否则 ⑨ 会把横图塞进竖画幅（主体被裁两侧）。
+                _cur_sz = None
+                try:
+                    with Image.open(out_png) as _im:
+                        _cur_sz = tuple(_im.size)
+                except Exception:
+                    _cur_sz = None
+                if _cur_sz and _cur_sz != (_tw, _th):
+                    # 内容没变、只是尺寸不对（异步回调落盘的原图 / 老产物）：
+                    # 本地裁一次就好，不重新花钱出图。
+                    try:
+                        normalize_to(out_png, _tw, _th)
+                        print("· 尺寸归一 %s %sx%s → %dx%d"
+                              % (key, _cur_sz[0], _cur_sz[1], _tw, _th), flush=True)
+                    except Exception as _e:
+                        print("· 尺寸归一失败 %s: %s" % (key, _e), flush=True)
+                    manifest[key] = entry
+                    rec.record(key, "keyframe_gen", "success", output_path=out_png)
+                    make_thumb(out_png, out_png[:-4] + "_thumb.webp")
+                    skipped += 1
+                    continue
                 skipped += 1
                 manifest[key] = entry  # 旧 manifest 顺手补指纹，下次判断更准
                 rec.record(key, "keyframe_gen", "success", output_path=out_png)
