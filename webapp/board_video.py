@@ -445,6 +445,30 @@ def seg_ids_to_eps(seg_ids):
     return eps
 
 
+def quarantine_old_aspect_videos(frames_dir):
+    """把旧画幅的段视频改名为 ``*.old-aspect.mp4``，返回改名条数。
+
+    ⑦ 改画幅后旧段视频仍是旧宽高，⑨ 的「已有就沿用」会把它们拼进新片。
+    改名 = 隔离：沿用判定失效（文件不在原名上）、⑪ 也找不到旧文件，
+    但原文件仍在磁盘上可回溯。重复调用幂等（已隔离的跳过）。
+    """
+    moved = 0
+    d = Path(frames_dir)
+    if not d.is_dir():
+        return 0
+    for v in sorted(d.glob("E*-*.mp4")):
+        if v.name.endswith(".old-aspect.mp4"):
+            continue
+        t = v.with_name(v.name[:-4] + ".old-aspect.mp4")
+        try:
+            if not t.exists():
+                v.rename(t)
+                moved += 1
+        except Exception:
+            pass
+    return moved
+
+
 def generate_videos_for_board(board_file, frames_dir, script_file, cast_dir, cfg, vid_profile, env, steps, _notify, vid_fb="", only_eps=None, job_id=None, only_segs=None):
     """⑨ 视频生成：把 board 的 segments 导出 seedance manifest，再逐段出视频。
     only_eps 非空时只重出指定集的视频（用于单集重跑），其余集不动。
@@ -476,6 +500,29 @@ def generate_videos_for_board(board_file, frames_dir, script_file, cast_dir, cfg
     frames_dir.mkdir(parents=True, exist_ok=True)
     if cfg.get("skip_video_generation", False):
         return
+
+    # ⑦ 画幅变更（标记由 pipeline_steps 在重切分镜时写）：旧段视频是旧画幅，与本次
+    # 分镜不符。⑨ 默认「已有非空 mp4 就沿用」，不处理就会把竖屏分镜配上横屏片段，
+    # 成片上下黑边、人物被裁。这里把旧段视频**改名隔离**（不删，留证据）：
+    # 文件名一换，沿用判定自然失效，全部按新画幅重出；⑪ 也看不到旧文件，拼不进去。
+    # 隔离完立刻删标记：即便本次中途停止，续跑时旧段已不在原名上，不会误沿用。
+    _aspect_mark = Path(board_file).parent / "aspect-changed.json"
+    if _aspect_mark.is_file():
+        try:
+            _mk = json.loads(_aspect_mark.read_text(encoding="utf-8"))
+        except Exception:
+            _mk = {}
+        if str(_mk.get("to") or "") == VIDEO_ASPECT:
+            _moved = quarantine_old_aspect_videos(frames_dir)
+            try:
+                _aspect_mark.unlink()
+            except Exception:
+                pass
+            steps.append({"name": "⑨画幅变更", "status": "warn",
+                          "stdout": ("⑦ 把画幅改成了 %s：%d 段旧画幅视频已改名为 "
+                                     "*.old-aspect.mp4 隔离，本次全部按新画幅重出"
+                                     % (VIDEO_ASPECT, _moved))})
+            _notify()
 
     # ⑨ 视频异步（与 ④b/⑧ 同一套 P10 回调）：启用后每段「提交即释放」，网关出完直接
     # POST 回调写 frames/<seg>.mp4；不再用一条连接死等 5~10 分钟被自己的预算/看门狗切断。

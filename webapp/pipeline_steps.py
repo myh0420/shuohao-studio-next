@@ -1598,6 +1598,35 @@ def _S10_storyboard(ctx):
         sb_args = [NODE, str(SKILLS_DIR / "novel-storyboard" / "scripts" / "novel-storyboard.mjs"), "seed", str(script_file), "--staging", str(staging_file), "--aspect", _sb_aspect, "--eps", f"1-{episodes_n}", "--outline", str(outline_file), "--art", str(art_file), "--cast", str(cast_file)]
         if cast_dir.exists():
             sb_args += ["--char-refs", str(cast_dir)]
+        # 画幅变更标记（2026-12-18）：⑦ 会把 board.json 整个重写成新画幅，而 ⑧ 的关键帧、
+        # ⑨ 的段视频还在旧画幅上。⑨ 默认「已有非空 mp4 就沿用」，不标出来的后果是
+        # 「竖屏分镜 + 横屏段视频」混进同一条片子：上下黑边、人物被裁，还查不出是哪一步。
+        # 这里只写一个事实（from/to），是否强制重出由 ⑨ 读标记决定，跑完全量重出后清掉。
+        try:
+            _prev_aspect = ""
+            if board_file.exists():
+                _prev_aspect = str(json.loads(
+                    board_file.read_text(encoding="utf-8")).get("aspectRatio") or "")
+        except Exception:
+            _prev_aspect = ""
+        _should_reseed = not (resume and not _stage_requested("storyboard") and board_file.exists())
+        if _should_reseed and _prev_aspect and _prev_aspect != _sb_aspect:
+            try:
+                (output_path / "storyboard").mkdir(parents=True, exist_ok=True)
+                (output_path / "storyboard" / "aspect-changed.json").write_text(
+                    json.dumps({"from": _prev_aspect, "to": _sb_aspect,
+                                "at": time.strftime("%Y-%m-%d %H:%M:%S"),
+                                "note": "⑦ 重切画幅：旧关键帧/段视频不可沿用"},
+                               ensure_ascii=False, indent=2), encoding="utf-8")
+                steps.append({"name": "⑦画幅变更", "status": "warn",
+                              "stdout": "%s → %s：⑦ 会重写分镜，⑨ 将强制重出全部段视频"
+                                        "（旧画幅片段不再沿用）" % (_prev_aspect, _sb_aspect)})
+                ctx.warnings.append("画幅变更 %s → %s：旧关键帧/段视频作废，⑨ 全量重出"
+                                    % (_prev_aspect, _sb_aspect))
+                _notify()
+            except Exception as _e:
+                steps.append({"name": "⑦画幅变更", "status": "warn",
+                              "stderr": "标记写入失败（不影响重切）：%s" % str(_e)[:120]})
         if resume and not _stage_requested("storyboard") and board_file.exists():
             steps.append({"name": "⑦分镜(沿用)", "status": "skip",
                           "stdout": "board.json 已存在（重启续跑跳过）"})
