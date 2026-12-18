@@ -240,6 +240,16 @@ class Jobs_Mixin:
         pub["output"] = pub.get("output") or pub.get("output_rel") or ""
         pub.update(_job_output_flags(pub["output"]))
         pub.update(_job_tree_meta(job))
+        # 「制作参数」真值：产物 > run 快照 > 任务记录 > 默认值（见 run_params）。
+        # 前端据此显示来源标签，不再拿 job.config 里的全局默认值冒充用户设置。
+        try:
+            import run_params as _run_params
+            _out_dir = job.get("output_dir") or (
+                str(PROJECT_ROOT / job["output_rel"]) if job.get("output_rel") else "")
+            pub["params"] = _run_params.effective(_out_dir, job.get("config"))
+        except Exception as _e:
+            pub["params"] = {"fields": [], "warnings": ["参数解析失败: %s" % _e],
+                             "has_artifacts": False}
         pub["parent"] = parent
         pub["children"] = children
         pub["sibling_count"] = sibling_count
@@ -1398,7 +1408,16 @@ class Jobs_Mixin:
                         # 刷新重置后静默回落成全局默认值，会把 90 秒的任务改成 120 秒。
                         # 在这里以主任务实际用的参数为基线纠正（job["config"] 是 cfg 的
                         # 同一份引用，随后 _save_job 会把纠正后的值落盘）。
-                        _inherit_run_params(cfg, data, parent_id, _glob_cfg)
+                        _run_seed = {}
+                        try:
+                            # 父任务在内存里也可能缺这几个键（老记录）；产出目录的
+                            # run.json 才是这个 run 创建时落盘的真值，作为最终兜底。
+                            import run_params as _rp
+                            _run_seed = (_rp.snapshot(output_dir) or {}).get("cfg") or {}
+                        except Exception:
+                            _run_seed = {}
+                        _inherit_run_params(cfg, data, parent_id, _glob_cfg,
+                                            fallback_cfg=_run_seed)
                         jobs[jid] = job
                         _save_job(jid, job)
         if conflict_msg:

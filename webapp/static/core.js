@@ -101,13 +101,33 @@ function rememberJobCfg(cfg) {
 
 // 把表单回填成任务真实值：用户没明确改过时回填，让他看得见这个任务用的是 90 秒
 // 而不是被重置后的 120 秒。回填不算「用户改过」，不置触碰标记。
-function syncFormFromJobCfg(cfg) {
-  if (!cfg) return;
+// params：后端 run_params 解析出的真值（产物实测 > run 快照 > 任务记录）。
+// 分步任务的 job.config 常常只是全局默认值（5 集 / 120 秒），单看它会把表单带偏。
+function syncFormFromJobCfg(cfg, params, opts) {
+  const _o = opts || {};
+  if (!cfg && !params) return;
   rememberJobCfg(cfg);
+  if (!_curJobCfg) _curJobCfg = Object.assign({}, cfg || {});
+  // _curJobCfg 是「续跑基线」：把真值折算进去，否则续跑会以默认值提交。
+  if (params && Array.isArray(params.fields) && _curJobCfg) {
+    const byKey = {};
+    for (const f of params.fields) byKey[f.key] = f.value;
+    if (byKey.episodes != null) _curJobCfg.default_episodes = byKey.episodes;
+    if (byKey.episode_seconds != null) {
+      _curJobCfg.default_episode_seconds = byKey.episode_seconds;
+      _curJobCfg.default_duration = Math.round(byKey.episode_seconds / 60 * 100) / 100;
+    }
+    if (byKey.genre != null) _curJobCfg.default_genre = byKey.genre;
+    if (byKey.look != null) _curJobCfg.default_look = byKey.look;
+    if (byKey.resolution != null) _curJobCfg.default_resolution = byKey.resolution;
+  }
+  // noForm：只要基线、不要动输入框（「继续下一步」允许用户改参数跑下一阶段）
+  if (_o.noForm) return;
+  const _p = (params && params.fields) ? params.fields.reduce((m, f) => (m[f.key] = f.value, m), {}) : {};
   const _secEl = document.getElementById('episodeSeconds');
   const _epsEl = document.getElementById('episodes');
-  const _sec = Number(cfg.default_episode_seconds || 0);
-  const _eps = Number(cfg.default_episodes || 0);
+  const _sec = Number(_p.episode_seconds || (cfg && cfg.default_episode_seconds) || 0);
+  const _eps = Number(_p.episodes || (cfg && cfg.default_episodes) || 0);
   if (_sec > 0 && !_epSecTouched && _secEl && Number(_secEl.value) !== _sec) {
     _secEl.value = _sec;
   }

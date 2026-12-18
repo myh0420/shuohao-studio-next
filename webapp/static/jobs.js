@@ -1079,7 +1079,42 @@ async function showJobLog(jid) {
   await pollJobLogOnce();
 }
 // 把任务里的 config 渲染成「制作参数」区块，展示新建任务页所填/所选的内容
+// 「制作参数」区块：后端 run_params 已按「产物 > run 快照 > 任务记录 > 默认值」解析好
+// 真值，这里只负责陈列 + 标来源。以前直接渲染 job.config，分步任务弹出的就是
+// config.json 的全局默认值（5 集 / 120 秒），跟这一次 run 实际用的 10 集 × 90 秒对不上。
+const _PARAM_SRC_STYLE = {
+  artifact: ['#1f6f43', 'rgba(46,160,94,.16)'],
+  spec: ['#1f6f43', 'rgba(46,160,94,.16)'],
+  style: ['#1f6f43', 'rgba(46,160,94,.16)'],
+  outline: ['#8a6d1f', 'rgba(214,178,66,.16)'],
+  run: ['#3c5a8a', 'rgba(74,144,226,.14)'],
+  job: ['#3c5a8a', 'rgba(74,144,226,.14)'],
+  default: ['#8a3c3c', 'rgba(214,90,90,.16)'],
+  unknown: ['#777', 'rgba(150,150,150,.16)'],
+};
+function _paramChip(f) {
+  if (!f || !f.source || f.source === 'artifact' || f.source === 'spec') return '';
+  const st = _PARAM_SRC_STYLE[f.source] || _PARAM_SRC_STYLE.unknown;
+  return `<span style="margin-left:6px;font-size:11px;padding:1px 6px;border-radius:999px;color:${st[0]};background:${st[1]};">${esc(f.source_label || f.source)}</span>`;
+}
+function jobParamsBlock(job) {
+  const p = job && job.params;
+  if (p && Array.isArray(p.fields) && p.fields.length) {
+    const items = p.fields.map(f =>
+      `<div style="padding:6px 10px;background:var(--surface2);border-radius:6px;"><span style="color:var(--text2)">${esc(f.label)}：</span><b>${esc(f.display == null ? '—' : f.display)}</b>${_paramChip(f)}</div>`
+    ).join('');
+    const warns = (p.warnings || []).map(w =>
+      `<div style="margin-top:6px;font-size:12px;color:#a8711f;">⚠ ${esc(w)}</div>`).join('');
+    return `<div style="margin-bottom:16px;">
+      <div style="font-size:13px;color:var(--text2);margin-bottom:8px;">制作参数：<span style="font-size:11px;color:var(--text2)">（参数按产物实测优先，来源见标签）</span></div>
+      <div style="display:grid;grid-template-columns:1fr 1fr;gap:8px;font-size:13px;">${items}</div>${warns}
+    </div>`;
+  }
+  // 兜底：后端没给 params（旧版/解析异常）时仍按 job.config 展示，但明确标「任务记录」
+  return jobConfigBlock(job && job.config) ? `<div style="margin-bottom:8px;font-size:12px;color:#a8711f;">⚠ 参数解析不可用，以下为任务创建时记录的配置（未必是本 run 实际使用的值）</div>` + jobConfigBlock(job.config) : '';
+}
 function jobConfigBlock(cfg) {
+  if (!cfg) return '';
   const LOOK_LABELS = {
     'xianxia-cinematic': '仙侠电影感', 'realistic-studio': '写实工作室', 'anime': '动漫',
     '3d-pixar': '3D皮克斯', 'pixel-art': '像素风', 'ink3d-guofeng': '水墨3D国风',
@@ -1127,7 +1162,8 @@ async function showJobDetail(jid) {
     // 打开某个任务的详情 → 把表单回填成「这个任务实际用的参数」。
     // 否则用户看到的永远是 index.html 里的静态默认值（120 秒），会以为自己的 90 秒
     // 没生效；续跑时也会把被重置后的默认值当成新参数提交。
-    syncFormFromJobCfg(job.config);
+    // 传 job.params：产物实测值优先（分步任务的 job.config 可能只是全局默认值）。
+    syncFormFromJobCfg(job.config, job.params);
     // 重启范围由 detailRestartHtml(job) 按本任务类型实时算（分步子任务只重跑点名阶段，
     // 主任务/续跑全量断点续跑），这样弹窗里停止后不必重开就能看到重启入口。
 
@@ -1148,7 +1184,7 @@ async function showJobDetail(jid) {
         <div id="detailQcSlot"></div>
         ${usageBlock(job)}
         <div id="detailTreeBox">${jobTreeBlock(job)}</div>
-        ${job.config ? jobConfigBlock(job.config) : ''}
+        ${jobParamsBlock(job)}
         ${job.errors && job.errors.length ? `<div style="margin-bottom:16px;padding:10px;background:rgba(255,118,117,.1);border-radius:6px;font-size:13px;color:var(--danger);"><b>错误（致命，任务已失败）：</b>${job.errors.map(esc).join('<br>')}</div>` : ''}
         ${job.warnings && job.warnings.length ? `<div style="margin-bottom:16px;padding:10px;background:rgba(255,196,0,.1);border-radius:6px;font-size:13px;color:var(--warn,#e6a700);"><b>告警（${job.warnings.length} 条，不影响任务完成）：</b><br>${job.warnings.map(esc).join('<br>')}</div>` : ''}
         <div style="font-size:13px;color:var(--text2);margin-bottom:8px;">步骤 (<span id="detailStepsCount">${job.steps?.length || 0}</span>) · <b style="color:var(--text1);">仅本任务本次执行</b>

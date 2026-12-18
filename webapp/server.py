@@ -902,7 +902,7 @@ def _resolve_parent(output_rel, stage_plan=None):
     return group[0][1], ("stage" if stage_plan else "restart")
 
 
-def _inherit_run_params(cfg, data, parent_id, glob_cfg):
+def _inherit_run_params(cfg, data, parent_id, glob_cfg, fallback_cfg=None):
     """同一 run 续跑 / 跑下一阶段时，继承主任务实际用的参数（尤其单集时长、集数）。
 
     历史坑：前端表单里的单集时长只活在 DOM 里，而 episodeSeconds 的默认值写死在
@@ -924,9 +924,12 @@ def _inherit_run_params(cfg, data, parent_id, glob_cfg):
     只取 _PIPELINE_CFG_KEYS 白名单里的键：主任务 config 在内存里含 api_key，
     绝不能整份继承。
     """
-    if not parent_id:
-        return
-    pcfg = (jobs.get(parent_id) or {}).get("config") or {}
+    pcfg = (jobs.get(parent_id) or {}).get("config") if parent_id else {}
+    if not pcfg:
+        # 父任务不在内存（服务重启后该 run 的主任务记录缺失、或 parent_id 还没回填）
+        # → 退回读产出目录里的 run.json 快照。它是主任务创建时落盘的真值，跨重启可读。
+        # 没有这条兜底时，这种分步任务会静默继承 config.json 的全局默认值（5 集/120 秒）。
+        pcfg = dict(fallback_cfg or {})
     if not pcfg:
         return
     override = bool(data.get("_cfg_override"))

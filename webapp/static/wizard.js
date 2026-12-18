@@ -204,8 +204,12 @@ function _renderRunStepActions(job) {
   const _formSec = parseInt(document.getElementById('episodeSeconds')?.value, 10) || 120;
   const _formEps = parseInt(document.getElementById('episodes')?.value, 10) || 5;
   const _jobCfg = job.config || {};
-  const _jobSec = Number(_jobCfg.default_episode_seconds || 0);
-  const _jobEps = Number(_jobCfg.default_episodes || 0);
+  // 真值优先：job.params 是后端按「产物 > run 快照 > 任务记录」解析出来的，
+  // 分步任务的 job.config 可能只是全局默认值（5 集 / 120 秒），照它算差异会误报。
+  const _pEff = (job.params && Array.isArray(job.params.fields))
+    ? job.params.fields.reduce((m, f) => (m[f.key] = f.value, m), {}) : {};
+  const _jobSec = Number(_pEff.episode_seconds || _jobCfg.default_episode_seconds || 0);
+  const _jobEps = Number(_pEff.episodes || _jobCfg.default_episodes || 0);
   const _diff = [];
   if (_jobSec && _jobSec !== _formSec) _diff.push(`单集时长 ${_jobSec}s → ${_formSec}s`);
   if (_jobEps && _jobEps !== _formEps) _diff.push(`集数 ${_jobEps} → ${_formEps}`);
@@ -470,7 +474,9 @@ async function runWizardStage(jid, stage, btn, regen) {
     const job = await jr.json();
     if (!job.output_dir) throw new Error('任务缺少 output_dir');
     // 续跑以「该任务实际用的参数」为基准：表单可能在页面刷新后被重置回默认值。
-    rememberJobCfg(job.config);
+    // 传 job.params 让产物实测值折算进基线（分步任务的 job.config 可能只是默认值）。
+    // noForm：只更新续跑基线，不动输入框——「继续下一步」允许用改过的表单参数跑下一阶段。
+    syncFormFromJobCfg(job.config, job.params, { noForm: true });
     if (!_wizCtx) _wizCtx = { jid, outputRel: job.output || '' };
     const res = await fetch(API + '/api/run', {
       method: 'POST',
