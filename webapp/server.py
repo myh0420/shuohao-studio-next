@@ -399,6 +399,9 @@ _PIPELINE_CFG_KEYS = [
     "recipe_assign",
     # P3-4.1：跨 run 资产复用来源（相对/绝对 output/ 下目录）；只影响 build_context 的复制
     "reuse_from",
+    # ⑫ 投稿包：目标平台口径（douyin/hongguo/bilibili）与「要不要上采样到平台尺寸」。
+    # upscale 默认关：720p 竖屏可直接投，上采样只让容器达标、画质不变好且要重编码。
+    "submission_platform", "submission_upscale",
 ]
 
 

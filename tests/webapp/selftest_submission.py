@@ -131,6 +131,37 @@ def main():
             {"width": 1080, "height": 1920, "duration": 90, "acodec": ""},
             sb.PLATFORMS["douyin"])[1]))
 
+    print("\n[3b] 画幅对、分辨率低：只提示不阻断（2026-12-18 改口径）")
+    ok_v, hard_v, note_v = sb._spec_check(
+        {"width": 720, "height": 1280, "duration": 90, "acodec": "aac"},
+        sb.PLATFORMS["douyin"])
+    check("9:16 的 720×1280 判通过", ok_v, str(hard_v))
+    check("不给硬问题", not hard_v, str(hard_v))
+    check("提示里说明可 --upscale", any("--upscale" in s for s in note_v), str(note_v))
+    ok_h, hard_h, _ = sb._spec_check(
+        {"width": 1280, "height": 720, "duration": 90, "acodec": "aac"},
+        sb.PLATFORMS["douyin"])
+    check("横屏投竖屏平台仍是硬问题", (not ok_h) and any("画幅" in s for s in hard_h), str(hard_h))
+
+    print("\n[3c] --upscale 真上采样到平台尺寸")
+    ff = sb._ffmpeg()
+    if ff:
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            _fake_run(root, size=(720, 1280), seconds=90)
+            d = sb.build(root, "douyin", upscale=True, log=lambda *_: None)
+            check("上采样后规格通过", d["spec_ok"], str(d.get("issues")))
+            got = sb.probe(root / "submission" / "video" / "E01.mp4")
+            check("投稿文件是 1080×1920",
+                  (got.get("width"), got.get("height")) == (1080, 1920),
+                  "%sx%s" % (got.get("width"), got.get("height")))
+            src = sb.probe(root / "final" / "E01_final.mp4")
+            check("原片没被上采样写坏（仍是 720×1280）",
+                  (src.get("width"), src.get("height")) == (720, 1280),
+                  "%sx%s" % (src.get("width"), src.get("height")))
+    else:
+        check("本机无 ffmpeg，跳过上采样实测", True)
+
     print("\n[4] 清单四件套")
     with tempfile.TemporaryDirectory() as td:
         root = Path(td)

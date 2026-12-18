@@ -183,24 +183,72 @@ def _place(src, dst, allow_link=True):
 
 
 def _spec_check(spec, plat):
-    """把成片实际规格与平台口径比一遍，返回 (ok, [问题])。只报能确定的事实。"""
-    issues = []
+    """把成片实际规格与平台口径比一遍，返回 (ok, 硬问题, 提示)。
+
+    2026-12-18 改口径：**画幅**才是硬约束，绝对分辨率只是建议值。
+    旧逻辑拿 (w,h) 与平台逐像素比，于是「9:16 的 720×1280」也被算成不符——
+    其实抖音/红果都收 720p 竖屏，只是画质低一档。现在：
+      · 比例不对（横屏投竖屏平台）→ 硬问题，必须重出
+      · 比例对但低于平台尺寸 → 提示（可用 --upscale 上采样到 1080×1920）
+      · 比例对但高于平台尺寸 → 提示（平台会自己压）
+    时长与音轨仍是硬问题。只报能确定的事实。
+    """
+    issues, notes = [], []
     w, h = spec.get("width"), spec.get("height")
     if not w or not h:
         issues.append("读不到分辨率（ffprobe 失败），规格无法核对")
-        return False, issues
-    if (w, h) != (plat["w"], plat["h"]):
-        ar = "%.3f" % (w / float(h))
-        want = "%.3f" % (plat["w"] / float(plat["h"]))
-        issues.append("分辨率 %d×%d（比例 %s）≠ 平台 %d×%d（%s）"
-                      % (w, h, ar, plat["w"], plat["h"], want))
+        return False, issues, notes
+    pw, ph = plat["w"], plat["h"]
+    ar, want = w / float(h), pw / float(ph)
+    same_aspect = abs(ar - want) <= want * 0.02
+    if not same_aspect:
+        issues.append("画幅 %d×%d（比例 %.3f）不是平台的 %d×%d（%.3f）"
+                      % (w, h, ar, pw, ph, want))
+    elif (w, h) != (pw, ph):
+        if w < pw or h < ph:
+            notes.append("分辨率 %d×%d 低于平台 %d×%d：画幅正确可直接上传，"
+                         "要严格达标就加 --upscale 上采样（画质不会变好）"
+                         % (w, h, pw, ph))
+        else:
+            notes.append("分辨率 %d×%d 高于平台 %d×%d：平台会自动压缩，不必处理"
+                         % (w, h, pw, ph))
     d = spec.get("duration") or 0
     if d and not (plat["min_s"] <= d <= plat["max_s"]):
         issues.append("单集 %.1fs 不在平台建议区间 %d–%ds"
                       % (d, plat["min_s"], plat["max_s"]))
     if not spec.get("acodec"):
         issues.append("没有音轨（平台一般要求有声音）")
-    return (not issues), issues
+    return (not issues), issues, notes
+
+
+def _scale_copy(src, dst, w, h, ff):
+    """把成片重编码到平台尺寸（lanczos 上采样 / 下采样）；音轨直接复制。
+
+    只改容器尺寸，不插帧不调色，所以画质不会变好——目的是「容器规格达标」。
+    注意：dst 可能是 src 的硬链接路径，绝不能原地写（会截断正片），
+    所以先写 _up 临时名，再 os.replace 覆盖目录项（硬链接断开、原文件完好）。
+    """
+    if not ff:
+        return False
+    tmp = Path(str(dst) + ".up.tmp.mp4")
+    cmd = [ff, "-y", "-i", str(src),
+           "-vf", "scale=%d:%d:flags=lanczos" % (w, h),
+           "-c:v", "libx264", "-preset", "veryfast", "-crf", "18",
+           "-pix_fmt", "yuv420p", "-c:a", "copy", "-movflags", "+faststart",
+           str(tmp)]
+    try:
+        r = subprocess.run(cmd, capture_output=True, text=True, timeout=1800)
+        if r.returncode != 0 or not tmp.is_file() or tmp.stat().st_size == 0:
+            tmp.unlink(missing_ok=True) if hasattr(Path, "unlink") else None
+            return False
+        os.replace(str(tmp), str(dst))
+        return True
+    except Exception:
+        try:
+            Path(str(dst) + ".up.tmp.mp4").unlink()
+        except Exception:
+            pass
+        return False
 
 
 def _csv(rows, path):
@@ -229,6 +277,10 @@ def _md(data, rows, path):
         L += [""]
     else:
         L += ["## 规格核对", "", "- 全部 %d 集与平台口径一致，可直接上传。" % len(rows), ""]
+    if data.get("notes"):
+        L += ["## 提示（不阻断上传）", ""]
+        L += ["- %s" % s for s in data["notes"]]
+        L += [""]
     L += ["## 逐集", "", "| 集 | 文件 | 时长 | 大小 | 标题 |", "|---|---|---|---|---|"]
     for r in rows:
         L.append("| %s | %s | %.1fs | %.1fMB | %s |"
@@ -268,6 +320,11 @@ def _html(data, rows, path):
     if data["issues"]:
         warn = ('<div class="warn"><b>⚠ 上传前必须处理</b><ul>%s</ul></div>'
                 % "".join("<li>%s</li>" % s for s in data["issues"]))
+    notes = data.get("notes") or []
+    if notes:
+        warn += ('<div class="warn" style="border-color:#2a4054;background:#0f1a24;color:#8fc6f0">'
+                 '<b>提示（不阻断上传）</b><ul>%s</ul></div>'
+                 % "".join("<li>%s</li>" % s for s in notes))
     tpl = """<!doctype html><html lang="zh"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <title>__TITLE__ · 投稿包</title>
@@ -327,7 +384,7 @@ def _collapse(issues):
     return out
 
 
-def build(run_root, platform="douyin", cover=True, link=True, log=print):
+def build(run_root, platform="douyin", cover=True, link=True, upscale=False, log=print):
     run_root = Path(run_root).resolve()
     plat = PLATFORMS.get(platform) or PLATFORMS["douyin"]
     plat_key = platform if platform in PLATFORMS else "douyin"
@@ -354,14 +411,24 @@ def build(run_root, platform="douyin", cover=True, link=True, log=print):
     ff = _ffmpeg()
     if cover:
         (out_dir / "cover").mkdir(parents=True, exist_ok=True)
-    rows, all_issues, total = [], [], 0.0
+    rows, all_issues, all_notes, total = [], [], [], 0.0
     for no, src in finals:
         spec = probe(src)
-        ok, issues = _spec_check(spec, plat)
-        for s in issues:
-            all_issues.append("E%02d：%s" % (no, s))
+        ok, issues, notes = _spec_check(spec, plat)
         name = "E%02d.mp4" % no
         how = _place(src, out_dir / "video" / name, allow_link=link)
+        # --upscale：画幅对但尺寸不到平台口径时，重编码到平台尺寸（容器达标）
+        if upscale and (spec.get("width"), spec.get("height")) != (plat["w"], plat["h"]):
+            if _scale_copy(src, out_dir / "video" / name, plat["w"], plat["h"], ff):
+                how = "上采样 %d×%d" % (plat["w"], plat["h"])
+                spec = probe(out_dir / "video" / name)
+                ok, issues, notes = _spec_check(spec, plat)
+            else:
+                all_issues.append("E%02d：上采样失败（ffmpeg 没跑通，保留原片）" % no)
+        for s in issues:
+            all_issues.append("E%02d：%s" % (no, s))
+        for s in notes:
+            all_notes.append("E%02d：%s" % (no, s))
         cov34 = cov916 = ""
         if cover:
             kf = run_root / "frames" / ("E%02d" % no) / ("E%02d-01-c1.png" % no)
@@ -376,9 +443,16 @@ def build(run_root, platform="douyin", cover=True, link=True, log=print):
                 if _make_cover(kf, out_dir / "cover" / n916, 1080, 1920, ff):
                     cov916 = "cover/" + n916
         t, d = _episode_copy(bd_eps.get(no) or {}, ol_eps.get(no), title, no)
+        # 大小按**投稿目录里那份**算：上采样后与 final/ 原片不是同一个文件
+        _delivered = out_dir / "video" / name
+        try:
+            _mb = (_delivered.stat().st_size if _delivered.is_file()
+                   else src.stat().st_size) / 1048576.0
+        except Exception:
+            _mb = src.stat().st_size / 1048576.0
         rows.append({"集号": "E%02d" % no, "文件名": name,
                      "时长(秒)": "%.3f" % (spec.get("duration") or 0),
-                     "大小(MB)": "%.1f" % (src.stat().st_size / 1048576.0),
+                     "大小(MB)": "%.1f" % _mb,
                      "封面(3:4)": cov34, "封面(9:16)": cov916,
                      "标题": t, "简介": d, "标签": " ".join(_tags(outline)),
                      "_how": how, "_scale": "%sx%s" % (spec.get("width"), spec.get("height"))})
@@ -387,11 +461,12 @@ def build(run_root, platform="douyin", cover=True, link=True, log=print):
                                                   float(spec.get("duration") or 0), how))
 
     issues_disp = _collapse(all_issues)
+    notes_disp = _collapse(all_notes)
     data = {"title": title, "platform": plat_key, "platform_name": plat["name"],
             "platform_spec": plat,
             "generated_at": time.strftime("%Y-%m-%d %H:%M:%S"),
             "tags": _tags(outline), "total_seconds": round(total, 3),
-            "episodes": rows, "issues": issues_disp,
+            "episodes": rows, "issues": issues_disp, "notes": notes_disp,
             "spec_ok": not all_issues}
     (out_dir / "submission.json").write_text(
         json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
@@ -402,9 +477,11 @@ def build(run_root, platform="douyin", cover=True, link=True, log=print):
         % (len(rows), total,
            ("规格通过" if not all_issues else "%d 类问题待处理（%d 集受影响）"
             % (len(issues_disp), len(all_issues))), out_dir))
+    if notes_disp:
+        log("[submission] 提示（不阻断上传）：%s" % "；".join(notes_disp))
     return {"ok": True, "msg": "投稿包已生成（%d 集）" % len(rows),
             "out_dir": str(out_dir), "rows": rows, "issues": issues_disp,
-            "spec_ok": not all_issues}
+            "notes": notes_disp, "spec_ok": not all_issues}
 
 
 def main(argv=None):
@@ -413,9 +490,11 @@ def main(argv=None):
     ap.add_argument("--platform", default="douyin", choices=sorted(PLATFORMS.keys()))
     ap.add_argument("--no-cover", action="store_true", help="不生成封面")
     ap.add_argument("--no-link", action="store_true", help="不硬链接，直接复制正片")
+    ap.add_argument("--upscale", action="store_true",
+                    help="画幅对但尺寸不到平台口径时，重编码上采样到平台尺寸（容器达标，画质不变好）")
     a = ap.parse_args(argv)
     res = build(a.run_root, a.platform, cover=not a.no_cover, link=not a.no_link,
-                log=lambda s: print(s, flush=True))
+                upscale=a.upscale, log=lambda s: print(s, flush=True))
     if not res.get("ok"):
         print("[submission] 失败：%s" % res.get("msg"))
         return 1

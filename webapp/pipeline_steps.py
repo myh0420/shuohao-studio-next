@@ -2299,14 +2299,19 @@ def _S16_finalize(ctx):
             try:
                 import submission as _sub
                 _plat = str(cfg.get("submission_platform") or "douyin")
-                _sr = _sub.build(output_path, _plat, log=lambda _s: None)
+                # 上采样默认关：720p 竖屏本身就能投，转 1080×1920 只是容器达标，
+                # 要花几十秒重编码且画质不变好——用户开了才做。
+                _up = str(cfg.get("submission_upscale") or "").strip().lower() in (
+                    "1", "true", "on", "yes")
+                _sr = _sub.build(output_path, _plat, upscale=_up, log=lambda _s: None)
                 if not _sr.get("ok"):
                     raise RuntimeError(_sr.get("msg") or "未知原因")
+                _tail = ("规格与平台一致" if not _sr["issues"] else "；".join(_sr["issues"])[:200])
+                if _sr.get("notes"):
+                    _tail += "（提示：%s）" % "；".join(_sr["notes"])[:120]
                 steps.append({"name": "⑫投稿包", "status": "ok",
                               "stdout": "投稿包已生成：submission/（%d 集，%s）%s"
-                                        % (len(_sr["rows"]),
-                                           "规格与平台一致" if not _sr["issues"] else
-                                           "；".join(_sr["issues"])[:200])})
+                                        % (len(_sr["rows"]), _tail, "")})
             except Exception as _e:
                 steps.append({"name": "⑫投稿包", "status": "warn",
                               "stderr": "投稿包生成失败（成片不受影响）：%s" % str(_e)[:200]})

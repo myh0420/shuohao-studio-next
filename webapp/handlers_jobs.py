@@ -786,9 +786,12 @@ class Jobs_Mixin:
         plat = str(body.get("platform") or "").strip().lower()
         if plat not in ("douyin", "hongguo", "bilibili"):
             plat = "douyin"
+        # 上采样：画幅对但分辨率不到平台口径时，重编码到平台尺寸（如 720×1280→1080×1920）。
+        # 默认关——它要重新编码、耗时几十秒，且画质不会变好，得用户明确要才做。
+        upscale = bool(body.get("upscale"))
         try:
             import submission as _sub
-            res = _sub.build(out_dir, plat, log=lambda _s: None)
+            res = _sub.build(out_dir, plat, upscale=upscale, log=lambda _s: None)
         except Exception as e:
             self._send_json({"error": "投稿包生成异常: %s" % e}, 500)
             return
@@ -804,8 +807,11 @@ class Jobs_Mixin:
         msg = "投稿包已生成（%d 集）" % len(res["rows"])
         if res.get("issues"):
             msg += "；" + res["issues"][0][:80]
+        elif res.get("notes"):
+            msg += "；提示：" + res["notes"][0][:80]
         self._send_json({"ok": True, "path": rel, "msg": msg,
-                         "issues": res.get("issues") or []})
+                         "issues": res.get("issues") or [],
+                         "notes": res.get("notes") or []})
         return
 
     def _h_post_make_thumbs(self, ctx):
