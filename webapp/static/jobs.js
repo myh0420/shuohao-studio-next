@@ -90,7 +90,7 @@ function showPrepareSheet(plan) {
         ${rows}
         ${notes}${warns}
         <label style="display:flex;align-items:center;gap:8px;margin-top:16px;font-size:13px;cursor:pointer;">
-          <input type="checkbox" id="phOk"> 我已核对段数、画幅与视频模型
+          <input type="checkbox" id="phOk" style="accent-color:var(--accent);width:16px;height:16px;"> 我已核对段数、画幅与视频模型
         </label>
         <div style="display:flex;gap:10px;justify-content:flex-end;margin-top:16px;">
           <button class="btn btn-secondary" id="phCancel">取消</button>
