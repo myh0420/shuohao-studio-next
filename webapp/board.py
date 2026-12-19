@@ -1725,6 +1725,21 @@ def _generate_storyboard_agnes(script_file, outline_file, cast_file, art_file, b
         except (TypeError, ValueError):
             continue
     retry_eps = None
+    # 「重切失败集」的实时 running 行必须在本轮收尾时回翻状态。
+    # 旧实现只 append running、收尾只写「第N轮」那条，running 原行永久留在 steps 里；
+    # 前端 core.js 的 _jobProgressParts() 只看 steps 有没有 running、不看 job.status，
+    # 于是任务已完成仍在列表/详情显示「正在执行」（2026-12-19 报障 run-1797644660-711a6773）。
+    _open_rounds = []
+
+    def _close_rounds(final, note=""):
+        for _s in _open_rounds:
+            if _s.get("status") == "running":
+                _s["status"] = final
+                if note and not _s.get("stderr"):
+                    _s["stderr"] = note
+                _s["finished_at"] = time.strftime("%Y-%m-%d %H:%M:%S")
+        _open_rounds.clear()
+
     for attempt in range(3):
         # 各集切镜互不依赖（单集 prompt 只吃该集剧本场景 + 静态角色/美术字典），
         # 按 llm_concurrency 并发；结果按集号回填，与旧串行版本顺序一致。
@@ -1739,8 +1754,10 @@ def _generate_storyboard_agnes(script_file, outline_file, cast_file, art_file, b
                 _notify()
                 retry_eps = None
             else:
-                steps.append({"name": "⑦分镜(切镜)", "status": "running",
-                              "stdout": "只重切失败集：" + ", ".join(f"E{x:02d}" for x in sorted(retry_eps))})
+                _round_st = {"name": "⑦分镜(切镜)", "status": "running",
+                             "stdout": "只重切失败集：" + ", ".join(f"E{x:02d}" for x in sorted(retry_eps))}
+                steps.append(_round_st)
+                _open_rounds.append(_round_st)
                 _notify()
         all_segments = {}
         todo = []
@@ -1788,19 +1805,27 @@ def _generate_storyboard_agnes(script_file, outline_file, cast_file, art_file, b
             if not _hard:
                 nseg = sum(len(e.get("segments") or []) for e in board.get("episodes") or [])
                 ncut = sum(len(s.get("cuts", [])) for e in board.get("episodes") or [] for s in e.get("segments") or [])
+                _close_rounds("ok", "本轮切镜成功，校验通过")
                 steps.append({"name": "⑦分镜(切镜)", "status": "ok",
                               "stdout": f"切镜成功，{nseg} 段 / {ncut} 个分镜，校验通过"})
                 _notify(); return
+            _close_rounds("error", "本轮分镜硬校验未过，详见下一行")
             steps.append({"name": "⑦分镜(切镜)", "status": "error",
                           "stderr": f"分镜硬校验未过（{len(_hard)} 项），已保留本次结果供修："
                                     + "；".join(_hard[:6])})
             _notify(); return
         last_problems = problems
+        # 本轮结束（还要继续重切）：先收掉本轮的 running 行，再进下一轮，
+        # 否则每多跑一轮就多一条永久 running，前端会一直显示「正在执行」。
+        _close_rounds("warn", "本轮校验未过，已进入下一轮重切")
         steps.append({"name": f"⑦分镜(切镜) 第{attempt + 1}轮", "status": "warn",
                       "stderr": "校验未完全通过：" + "；".join(last_problems[:6])})
         _notify()
 
     total_segs = sum(len(e.get("segments") or []) for e in board.get("episodes") or [])
+    # 三轮都没走到上面的 return：这里兜底收掉可能残留的 running 行（异常/取消路径
+    # 由接口层 _fix_zombie_steps 再兜一层，保证前端不会挂「正在执行」）。
+    _close_rounds("warn", "已到重切上限，详见下方校验项")
     if total_segs:
         steps.append({"name": "⑦分镜(切镜)", "status": "ok",
                       "stderr": f"已生成 {total_segs} 段，但仍有 {len(last_problems or [])} 项校验未过（已尽力修正，render 继续）："

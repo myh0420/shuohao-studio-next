@@ -109,6 +109,31 @@ def _resolve_doc_base(rel):
     return rel, base
 
 
+def _fix_zombie_steps(job, steps):
+    """任务已终态时，把 steps 里残留的 running 行降级为 warn（防前端僵尸「正在执行」）。
+
+    2026-12-19 报障 run-1797644660-711a6773：DB 里 status=done、finished_at 09:47:56，
+    详情弹窗仍显示「正在执行」。根因是步骤写入方（⑦分镜切镜每轮重切）只 append 一条
+    running 行、收尾只写另一条「第N轮」记录，running 原行永不回翻；而前端
+    core.js 的 _jobProgressParts() 只要 steps 里存在 running 就显示「正在执行」，
+    完全不看 job.status。
+    这里只改「对外输出」，不动内存里正在跑的 job，避免与 worker 抢写步骤表。
+    """
+    if not steps or (job.get("status") or "") == "running":
+        return steps
+    out = []
+    for s in steps:
+        if isinstance(s, dict) and s.get("status") == "running":
+            s = dict(s)
+            s["status"] = "warn"
+            s["interrupted"] = True
+            _old = s.get("stderr") or ""
+            s["stderr"] = (_old + "；" if _old else "") + \
+                "任务已结束但该步骤未回传结果（按中断处理）"
+        out.append(s)
+    return out
+
+
 class Jobs_Mixin:
     """Jobs_Mixin handler 方法集(多继承到 server.Handler)"""
 
@@ -236,6 +261,8 @@ class Jobs_Mixin:
         # 剔除运行时内部字段：_thread 是 Thread 对象（看门狗判断线程存活用），
         # _cancel 是停止标记，均不落盘也不能序列化给前端，否则 GET /api/job 直接 500。
         pub = {k: v for k, v in job.items() if not k.startswith("_")}
+        # 终态任务不许残留 running 步骤，否则前端会把它渲染成「正在执行」（见 _fix_zombie_steps）。
+        pub["steps"] = _fix_zombie_steps(job, pub.get("steps") or [])
         # 前端详情弹窗/向导统一读 job.output，而磁盘只存 output_rel；
         # 以前没补这个别名，详情里的「产出目录」显示 —、报告/合集按钮整块不渲染。
         pub["output"] = pub.get("output") or pub.get("output_rel") or ""
@@ -502,7 +529,7 @@ class Jobs_Mixin:
                 item.update(_job_tree_meta(j))
                 if with_steps:
                     item["steps"] = [{"name": s.get("name", ""), "status": s.get("status", "")}
-                                     for s in (j.get("steps") or [])]
+                                     for s in _fix_zombie_steps(j, j.get("steps") or [])]
                 result.append(item)
         # 磁盘 stat 移到锁外：任务多/磁盘慢时，_job_output_flags 会占住全局锁，
         # 阻塞所有 worker 的进度落库，还会拖慢 Electron 的健康检查。
