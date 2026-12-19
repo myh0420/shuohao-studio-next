@@ -2080,7 +2080,8 @@ def _S15_qc(ctx):
             # 两个脚本都是零依赖确定性规则，读 script/script.json 写 qc/story-score.json；
             # 失败只记 warn，不改 QC 结论、不参与门禁，16 步顺序与 API 契约不变。
             for _nm, _sc in (("⑩剧集五维评分", "score_story.py"),
-                             ("⑩台词去AI味", "humanize_dialogue.py")):
+                             ("⑩台词去AI味", "humanize_dialogue.py"),
+                             ("⑩反派落点检查", "check_villain_beats.py")):
                 _sp = SCRIPTS_DIR / _sc
                 if not _sp.exists():
                     steps.append({"name": _nm, "status": "skip",

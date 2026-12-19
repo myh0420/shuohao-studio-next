@@ -879,6 +879,56 @@ def _generate_outline_agnes(novel_text, cfg, outline_file, spec=None):
     return False, last_err[:200]
 
 
+def _villain_plan(chars, n):
+    """算出「哪一集让 L2 赢」「哪几集给 L4 留痕」。
+
+    从 ② 里提出来做成模块级，是为了能单测：这两个集号决定提示词里塞什么，
+    算错了模型再听话也没用（比如 winEp 落到最后一集，来不及翻盘）。
+    """
+    l2 = [c for c in chars if isinstance(c, dict)
+          and re.search(r"(?:【|\[)\s*L\s*2\s*(?:】|\])", str(c.get("role") or ""))]
+    l4 = [c for c in chars if isinstance(c, dict)
+          and re.search(r"(?:【|\[)\s*L\s*4\s*(?:】|\])", str(c.get("role") or ""))]
+    plan = {}
+    if l2 and n >= 2:
+        # 放在全剧中段偏前：太早主角还没立起来，观众不心疼；太晚来不及翻盘。
+        plan["l2"] = {"id": l2[0].get("id"), "name": l2[0].get("name"),
+                      "winEp": max(2, min(n - 1, int(round(n * 0.45))))}
+    if l4:
+        # 与 check_villains 的口径对齐（至少 3 次），且**间隔硬性不超过 3 集**。
+        # 第一版用首尾等距（(n-1)/(need-1)），8 集会算出 [1,5,8]——1 到 5 空了 4 集，
+        # 「每 3 集留一次痕」在后半段就名存实亡了。改成步长封顶 3。
+        need = min(max(min(3, n), (n + 2) // 3), n)
+        if need <= 1:
+            trace = [n]
+        else:
+            step = min(3.0, (n - 1) / (need - 1))
+            trace = sorted({1 + int(round(i * step)) for i in range(need)})
+        plan["l4"] = {"id": l4[0].get("id"), "name": l4[0].get("name"),
+                      "traceEps": trace}
+    return plan
+
+
+def _ep_villain_requirements(plan, ep_no):
+    """本集必须做到的反派动作。空列表 = 这集不承担反派任务。"""
+    reqs = []
+    _p2 = (plan or {}).get("l2")
+    if _p2 and ep_no == _p2["winEp"]:
+        reqs.append(
+            f'【本集必做·中反派出手】{_p2["name"]}（{_p2["id"]}）这集必须真正赢一次主角：'
+            f'主角要付出**看得见的实质代价**——受伤流血、失去某样东西、计划落空、被当众压制或护不住人。'
+            f'这个代价必须是 action 拍里**演出来的画面**，不许只用台词形容「他很强」「你斗不过他」。'
+            f'结尾可以扳回一点，但损失已经发生且不可挽回。')
+    _p4 = (plan or {}).get("l4")
+    if _p4 and ep_no in _p4["traceEps"]:
+        reqs.append(
+            f'【本集必做·隐藏反派留痕】本集必须有 {_p4["name"]}（{_p4["id"]}）的一次痕迹：'
+            f'只给代称或局部——一道幽光、一个背影、一声从暗处来的话、第三方转述它的意志。'
+            f'**不许露真身、不许给正面镜头、不许让主角认出它是谁**。'
+            f'这条痕迹要让观众记得住，后面揭底时能对回这一集。')
+    return reqs
+
+
 def _generate_script_agnes(outline_file, script_file, cfg, spec, should_stop=None, only_eps=None):
     """用 LLM（模型配置里的「对话模型」）从 outline.json 生成完整剧本（填充 scenes/beats）。
 
@@ -1010,7 +1060,17 @@ def _generate_script_agnes(outline_file, script_file, cfg, spec, should_stop=Non
         _target_numbers = list(ep_numbers)
     total = len(ep_numbers)
 
+    # ── 反派剧情计划：把 V2「中反派赢一次」和 V3「隐藏反派留痕」落到具体集号 ──
+    # check_villains 只能事后判「没做到」；要在 ② 让它做到，就得告诉模型「你这集必须干什么」。
+    # 只说「中反派要有威胁」这种泛规则，实测出来的全是台词里的形容，action 里一次实质损失都没有。
+    _vplan = _villain_plan(outline.get("characters") or [], total)
+
+    def _ep_requirements(ep_no):
+        return _ep_villain_requirements(_vplan, ep_no)
+
     def _build_prompt(ep_no, eo):
+        _reqs = _ep_requirements(ep_no)
+        _req_block = ("\n".join(_reqs) + "\n") if _reqs else ""
         scene_ids = eo.get("sceneIds") or []
         char_ids = eo.get("characterIds") or []
         prop_ids = eo.get("propIds") or []
@@ -1063,7 +1123,7 @@ def _generate_script_agnes(outline_file, script_file, cfg, spec, should_stop=Non
 本集大纲：
 {json.dumps(ep_info, ensure_ascii=False, indent=2)}
 
-可用 id 清单（只能用这些 id，不得自造）：
+{_req_block}可用 id 清单（只能用这些 id，不得自造）：
 {catalog}
 
 硬规则：
@@ -1106,6 +1166,8 @@ def _generate_script_agnes(outline_file, script_file, cfg, spec, should_stop=Non
 13. 每一句台词（speaker/line/delivery）都必须写进所属 scene 的 flow 数组里，绝不能把台词写成与 flow 并列的 scene 层级键（例如 scene 上直接挂 speaker/line）。
 14. **每场（scene）characters 里的每个角色 ID，在本场 flow 里必须至少有一条 speaker=该角色的 line 节拍**。如果某角色只在动作里被提到（如「玄衡叟居高临下」）却没说过话，必须补一条他的台词拍（哪怕只有一句「嗯。」或「……」），不允许让任何一场 character 全程哑巴。此条比时长门优先级更高——宁可超几秒也不漏人。
 15. 输出前最后自检：逐条扫 flow，**任何 action 字段里都不许出现「：」后面跟着人物说的话**；凡是写了「谁开口说了什么」，那句话必须已经在某条台词拍的 line 里。整集台词拍不许为 0。若发现对白还夹在 action 里，就地改成「动作拍 + 台词拍」两拍再输出。
+16. **反派威胁必须落成画面**：如果本集有反派出手，必须有至少一个 action 拍是「主角真的吃了亏」的具体画面（流血、失物、失手、被压制、救不下人）。只有台词在形容威胁、画面上主角毫发无伤的，本集不合格。
+17. **隐藏反派的痕迹只给局部**：凡本集出现上层幕后者，只许用代称、背影、幽光、转述，绝不给正面、绝不让主角认出身份；也不许把它的名字写成谁都知道的公开信息。
 
 只输出这一集的 JSON 对象。"""
 
