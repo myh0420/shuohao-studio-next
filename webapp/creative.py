@@ -434,6 +434,125 @@ def _novel_digest(novel_text, cfg, spec=None):
                     "chapters": len(chapters), "digestChars": len(digest)}
 
 
+_STAGED_BATCH = 3
+
+
+def _staged_episodes_prompt(base, novel_text, start, end, ep_sec):
+    """分阶段补 episodes 用的提示词：结构已定，只要第 start~end 集。"""
+    ch = base.get("characters") or []
+    sc = base.get("scenes") or []
+    bt = base.get("beats") or []
+    pr = base.get("props") or []
+    ch_line = "；".join("%s=%s（%s）" % (c.get("id"), c.get("name"),
+                                        str(c.get("role") or "")[:50]) for c in ch if isinstance(c, dict))
+    sc_line = "；".join("%s=%s" % (s.get("id"), s.get("name")) for s in sc if isinstance(s, dict))
+    bt_line = "；".join("%s/第%s集/%s" % (b.get("id"), b.get("episode"), str(b.get("type") or "")[:16])
+                       for b in bt if isinstance(b, dict))
+    pr_line = "；".join("%s=%s" % (p.get("id"), p.get("name")) for p in pr if isinstance(p, dict))
+    body = (novel_text or "")[:60000]
+    return """这是一部短剧已定稿的人物 / 场景 / 节拍 / 道具表。现在只需要你写第 %d 集到第 %d 集的梗概。
+
+人物：%s
+场景：%s
+节拍：%s
+道具：%s
+
+要求：
+- 只输出一个 JSON 数组，第一个字符是 [，最后一个字符是 ]，不要任何解释或前后缀
+- 数组长度必须是 %d，ep 依次为 %s
+- 每项格式：{"ep": 集号, "synopsis": "本集梗概（叙述体，只写画面里发生的动作和结果，人物说的话转成间接转述，不用引号对白）", "hook": "开场钩子", "suspense": "结尾悬念", "sceneIds": ["S01"], "characterIds": ["C01"], "propIds": ["P01"], "crowdPlan": "三人以上同框时的机位拆解，否则写「无同框」", "warnings": []}
+- 每集 %d 秒，梗概要写得下：先给钩子，再给推进，最后留悬念；只用上面表里已有的 id，不要新建
+- 反派四层压力要贯穿：L1 当集被打脸、L2 至少要有一集真让主角吃亏、L3 持续施压、L4 用同一件信物或同一句口头禅留下可回溯的痕迹（至少 3 集各留一笔，不许跳集）
+- synopsis / hook / suspense 里禁止出现「」『』这类引号对白
+
+小说原文：
+%s""" % (start, end, ch_line, sc_line, bt_line, pr_line,
+           end - start + 1, "、".join(str(i) for i in range(start, end + 1)),
+           int(ep_sec or 90), body)
+
+
+def _parse_episodes_array(content):
+    """从响应里取出 episodes 数组。
+
+    不能直接交给 _repair_json：它按 text.find('{') 定位起点，遇到**顶层数组**
+    会截到数组里第一个对象的 `{`，把整批当成一个单集对象。这里先按括号配对
+    截出数组本体，再包一层 {"episodes": ...} 走修复器——让它按熟悉的对象路径处理。
+    """
+    s = str(content or "").strip()
+    i = s.find("[")
+    if i < 0:
+        return None
+    depth, instr, esc = 0, False, False
+    j = i
+    while j < len(s):
+        ch = s[j]
+        if instr:
+            if esc:
+                esc = False
+            elif ch == "\\":
+                esc = True
+            elif ch == '"':
+                instr = False
+        else:
+            if ch == '"':
+                instr = True
+            elif ch == "[":
+                depth += 1
+            elif ch == "]":
+                depth -= 1
+                if depth == 0:
+                    break
+        j += 1
+    if j >= len(s):
+        return None
+    r = _repair_json('{"episodes": ' + s[i:j + 1] + "}")
+    if isinstance(r, dict) and isinstance(r.get("episodes"), list):
+        return r["episodes"]
+    return None
+
+
+def _fill_episodes_staged(base, novel_text, cfg, spec, episodes_n, ep_sec):
+    """结构已定、只缺 episodes 时，分批把分集梗概补出来。
+
+    单次生成多集不稳（实测 8 集：模型写完 characters/scenes/beats/props 就收尾，
+    episodes 整段不写；把它挪到最后也一样）。分批后每批只写 3 集，输出小、成功率高。
+    返回 (outline, None) 或 (None, 错误原因)。
+    """
+    eps = []
+    start = 1
+    while start <= episodes_n:
+        end = min(episodes_n, start + _STAGED_BATCH - 1)
+        prompt = _staged_episodes_prompt(base, novel_text, start, end, ep_sec)
+        content = _llm_chat(prompt, cfg, spec, max_tokens=8192, temperature=0.6)
+        got = _parse_episodes_array(content)
+        if not got:
+            _s = str(content or "")
+            _dbg = "-"
+            try:
+                import tempfile
+                from pathlib import Path as _P
+                _p = _P(tempfile.gettempdir()) / ("shuohao-staged-fail-%d-%d.txt" % (start, end))
+                _p.write_text(_s, encoding="utf-8")
+                _dbg = str(_p)
+            except Exception:
+                pass
+            return None, "第 %d~%d 集没写出数组（长度=%d 已存 %s 结尾=%r）" % (
+                start, end, len(_s), _dbg, _s[-80:])
+        # 只收本批范围内的集，防止模型重写前面几集导致重复
+        picked = {}
+        for e in got:
+            if isinstance(e, dict) and isinstance(e.get("ep"), int) and start <= e["ep"] <= end:
+                picked[e["ep"]] = e
+        missing = [i for i in range(start, end + 1) if i not in picked]
+        if missing:
+            return None, "第 %d~%d 集缺 %s" % (start, end, ",".join(str(m) for m in missing))
+        eps.extend(picked[i] for i in range(start, end + 1))
+        start = end + 1
+    out = dict(base)
+    out["episodes"] = eps
+    return out, None
+
+
 def _generate_outline_agnes(novel_text, cfg, outline_file, spec=None):
     """用 LLM（模型配置里的「对话模型」）从小说原文生成 outline.json。"""
     episodes_n = int(cfg.get("default_episodes", 5) or 5)
@@ -484,9 +603,6 @@ def _generate_outline_agnes(novel_text, cfg, outline_file, spec=None):
     "adaptMode": "抽核",
     "preferences": []
   }},
-  "episodes": [
-    {{"ep": 1, "synopsis": "本集梗概", "hook": "钩子", "suspense": "悬念", "sceneIds": ["S01"], "characterIds": ["C01"], "propIds": ["P01"], "crowdPlan": "人群安排", "warnings": []}}
-  ],
   "adaptation": {{
     "core": "一句话核心剧情",
     "keep": [{{"what": "保留的内容", "why": "原因"}}],
@@ -505,10 +621,14 @@ def _generate_outline_agnes(novel_text, cfg, outline_file, spec=None):
   ],
   "props": [
     {{"id": "P01", "name": "道具名", "function": "这件道具承载的剧情功能（必填，一句话）", "beatIds": ["B01"], "firstEp": 1}}
+  ],
+  "episodes": [
+    {{"ep": 1, "synopsis": "本集梗概", "hook": "钩子", "suspense": "悬念", "sceneIds": ["S01"], "characterIds": ["C01"], "propIds": ["P01"], "crowdPlan": "人群安排", "warnings": []}}
   ]
 }}
 
 要求：
+- **characters / scenes / beats / props 必须全部写出来，一个都不能省**。它们排在 episodes 之前，是为了让你先定人物和场景、再分集；写 episodes 时忘了这几项，整份大纲会被判废重来
 - characters 的 tier 只能是 lead/support/functional 三档，lead ≤5人，support ≤10人
 - **反派必须分四层，并在 role 字段开头用【L1】~【L4】标注；正派角色一律不标。四层缺一层就算没写完：**
   · **原文角色密度不够时，允许做有依据的补层**：先看原文里有没有「只被提一句、没展开」的势力或关系（暗桩、旧敌、传功人、幕后话事人、被灭门的苦主），把它晋升成 L2 或 L4；实在没有，才新增一个，并且必须与原文某个人或某件事有明确勾连。不许凭空多出一条与原文无关的线，也不许因为原文没写就少一层——短剧要的是四层压力，不是原文角色表
@@ -535,6 +655,7 @@ def _generate_outline_agnes(novel_text, cfg, outline_file, spec=None):
 {text}"""
 
     last_err = "未知错误"
+    _staged_tried = False
     # 重试：LLM 偶尔会返回截断或格式异常的响应，重试通常能拿到完整 JSON
     for attempt in range(3):
         try:
@@ -553,6 +674,22 @@ def _generate_outline_agnes(novel_text, cfg, outline_file, spec=None):
             # 形态校验必须在修门函数之前：episodes 缺失时 _drop_orphan_scenes 会把
             # 所有场景当空转删掉（对称：角色/道具同理），先修门等于先毁数据。
             _shape_err = _outline_gen_shape_error(outline, episodes_n) if outline is not None else None
+            # 分阶段补救：单次生成撑不住多集时，模型会先写完 characters/scenes/beats/props
+            # 然后收尾，episodes 整段没写。实测（.tmp/real-outline，真实 1.1 万字原文）：
+            # 8 集连续三次都卡在「缺 episodes 数组」。此时结构已经是对的，缺的只是主体，
+            # 不值得整份重来——拿现有结构 + 原文，分批把 episodes 补出来。
+            if (not _staged_tried and isinstance(outline, dict) and _shape_err
+                    and "缺 episodes" in _shape_err and outline.get("characters")):
+                _staged_tried = True
+                sys.stderr.write("[outline-gen] 结构齐但缺 episodes，转分阶段补齐（每批 %d 集）\n"
+                                 % _STAGED_BATCH)
+                _filled, _fill_err = _fill_episodes_staged(
+                    outline, text, cfg, spec, episodes_n, ep_sec)
+                if _filled is not None:
+                    outline = _filled
+                    _shape_err = _outline_gen_shape_error(outline, episodes_n)
+                else:
+                    sys.stderr.write("[outline-gen] 分阶段补齐失败：%s\n" % _fill_err)
             if outline is None or _shape_err:
                 # 保留完整原始响应供排查（只写模型输出，不含任何 key/凭据）
                 # ——报错里只有前 120 字符，过去多次无法判断是截断还是标点写歪。

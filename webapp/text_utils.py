@@ -275,6 +275,47 @@ def _fix_colon_in_array(text):
     return _COLON_IN_ARRAY_RE.sub(repl, text)
 
 
+def _fix_missing_comma(text):
+    """给「相邻对象之间漏逗号」补上逗号：`}{` → `}, {`。
+
+    实测（真实原文 8 集分阶段补写，776 字节响应）LLM 用换行分隔数组元素，
+    对象之间不写逗号，整批 JSONDecodeError 作废。合法 JSON 里 `}` 紧跟 `{`
+    只能出现在字符串内容中，所以这里跳过字符串扫描，不会误伤。
+    """
+    out = []
+    i, n = 0, len(text)
+    instr, esc = False, False
+    while i < n:
+        ch = text[i]
+        if instr:
+            out.append(ch)
+            if esc:
+                esc = False
+            elif ch == "\\":
+                esc = True
+            elif ch == '"':
+                instr = False
+            i += 1
+            continue
+        if ch == '"':
+            instr = True
+            out.append(ch)
+            i += 1
+            continue
+        if ch in "}]":
+            j = i + 1
+            while j < n and text[j] in " \t\r\n":
+                j += 1
+            if j < n and text[j] in "{[":
+                out.append(ch)
+                out.append(",")
+                i += 1
+                continue
+        out.append(ch)
+        i += 1
+    return "".join(out)
+
+
 def _repair_json(text):
     """修复 LLM 输出的常见 JSON 错误，并尽力从截断/损坏的输出中恢复。"""
     if not text or not text.strip():
@@ -293,6 +334,8 @@ def _repair_json(text):
     # 修复「数组里写键值对」：["C01": "平安", ...] → ["C01", ...]
     # 必须放在转义引号之前 —— 那一步会改写字符串边界，届时数组结构已不可辨。
     text = _fix_colon_in_array(text)
+    # 修复「相邻对象漏逗号」：}{ → }, {（同样必须在转义引号之前）
+    text = _fix_missing_comma(text)
     # ★ 转义「内容里的英文双引号」（2026-11-18）——必须放在所有解析尝试之前：
     # 不先修好引号边界，下面的括号配对、引号内标点判断全都会被带偏。
     text = _escape_inner_quotes(text)
