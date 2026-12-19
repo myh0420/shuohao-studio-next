@@ -471,6 +471,84 @@ def _staged_episodes_prompt(base, novel_text, start, end, ep_sec):
            int(ep_sec or 90), body)
 
 
+_VILLAIN_BRIEF = """四层反派规则（role 字段开头必须标【L1】~【L4】，正派角色一律不标）：
+- 【L1】每集级小反派：当集登场、当集被解决，负责给爽点
+- 【L2】中反派：全剧至少赢主角一次，主角要有实质损失（信物被夺、能力被封、同伴重伤）
+- 【L3】大反派：明面上的最大威胁，贯穿多集，终局被打败
+- 【L4】隐藏反派：真身后段才揭开；允许是始终不露真身的更高存在（幕后操盘手/界主），全程只以痕迹、代言人出现
+- L4 不能与 L3 是同一人
+- 原文角色不够时，把原文里只被提一句的势力或关系（暗桩/旧敌/传功人/幕后话事人）晋升成 L2 或 L4；实在没有才新增，且必须与原文某个人或某件事有明确勾连"""
+
+
+def _struct_villain_errors(outline):
+    """只取结构类问题：V0 一个层级都没标、V1 缺层、V4 L3=L4。
+
+    V0 必须算结构不合格——实测 8 集那次四个角色一个【Lx】都没有（其中 C04 明写
+    「隐藏反派，失衡渊底操盘手」就是 L4，只是没标），只拦 V1 会整条漏过去。
+    这是 LLM 生成路径专用函数，用户上传的旧大纲不走这里，不会误伤。
+
+    V2（中反派没赢过）/ V3（隐藏反派没留痕）是「有没有落进剧情」的内容问题，
+    属于 ⑩ 质检范畴，不在这里拦——拦了会把结构阶段变成内容阶段。
+    """
+    if not isinstance(outline, dict):
+        return []
+    try:
+        import check_villains as _cv
+    except Exception:
+        import os as _os
+        _p = _os.path.join(_os.path.dirname(_os.path.abspath(__file__)), "..", "scripts")
+        if _p not in sys.path:
+            sys.path.insert(0, _p)
+        try:
+            import check_villains as _cv
+        except Exception:
+            return []
+    try:
+        iss = _cv.check_villains(outline)
+    except Exception:
+        return []
+    return [i for i in iss if i.get("code") in ("V0", "V1", "V4")]
+
+
+def _rewrite_characters(outline, novel_text, cfg, spec, issues=None):
+    """四层硬门不过时，只重写 characters 数组。
+
+    主大纲 8 集的输出要几十分钟且经常整份作废，而角色表只有 1~2k token；
+    结构不合格时重写这一项，代价小一个数量级。
+    """
+    cur = outline.get("characters") or []
+    cur_line = "；".join("%s=%s（%s）" % (c.get("id"), c.get("name"),
+                                        str(c.get("role") or "")[:40])
+                         for c in cur if isinstance(c, dict))
+    sc_line = "；".join("%s=%s" % (s.get("id"), s.get("name"))
+                        for s in (outline.get("scenes") or []) if isinstance(s, dict))
+    prompt = """这部剧的角色表没通过四层反派检查。**本次检查结果如下，必须逐条改掉**：
+%s
+
+%s
+
+现有角色（主角必须保留、名字和 id 尽量不变；已经合规的层级也保留——只补缺的那层）：
+%s
+现有场景（不要改，id 要能对上）：%s
+
+要求：
+- 只输出一个 JSON 数组，第一个字符是 [，最后一个字符是 ]，不要任何解释或前后缀
+- 数组长度 4~10，每项格式：{"id": "C01", "name": "2~4 字可当面称呼的名字", "role": "【L1】定位描述", "tier": "lead|support|functional", "arc": "人物弧", "from": ["原著对应内容"]}
+- 正派角色 role 不加层级前缀；反派必须标，L1~L4 各至少一个
+
+小说原文：
+%s""" % ("；".join(i.get("msg", "") for i in (issues or [])) or "（未指明具体缺哪层，请按四层规则自查）",
+           _VILLAIN_BRIEF, cur_line or "（无）", sc_line or "（无）", (novel_text or "")[:60000])
+    content = _llm_chat(prompt, cfg, spec, max_tokens=8192, temperature=0.5)
+    arr = _parse_episodes_array(content)  # 通用对象数组解析（先配对再包装）
+    if not arr:
+        return None, "角色数组解析失败（原始前120字符: %s）" % str(content or "")[:120]
+    out = [c for c in arr if isinstance(c, dict) and c.get("id") and c.get("name")]
+    if not out:
+        return None, "角色数组为空，或每项缺 id/name"
+    return out, None
+
+
 def _parse_episodes_array(content):
     """从响应里取出 episodes 数组。
 
@@ -479,6 +557,13 @@ def _parse_episodes_array(content):
     截出数组本体，再包一层 {"episodes": ...} 走修复器——让它按熟悉的对象路径处理。
     """
     s = str(content or "").strip()
+    if not s:
+        return None
+    # 模型有时直接吐对象、漏掉外层数组（实测 7~8 集那批：563 字节，只有 "warnings": []}）。
+    # 这种情况下 find("[") 会误命中字段值里的数组（如 "sceneIds": ["S01"]），
+    # 先补上外层方括号，括号配对才有正确起点。
+    if s.startswith("{"):
+        s = "[" + s + "]"
     i = s.find("[")
     if i < 0:
         return None
@@ -503,9 +588,10 @@ def _parse_episodes_array(content):
                 if depth == 0:
                     break
         j += 1
-    if j >= len(s):
-        return None
-    r = _repair_json('{"episodes": ' + s[i:j + 1] + "}")
+    # 顶层数组没闭合时不放弃：实测模型会写成 [{...}（结尾少一个 ]），
+    # 交给 _repair_json 的截断救援还能补回来。
+    frag = s[i:] if j >= len(s) else s[i:j + 1]
+    r = _repair_json('{"episodes": ' + frag + "}")
     if isinstance(r, dict) and isinstance(r.get("episodes"), list):
         return r["episodes"]
     return None
@@ -523,29 +609,35 @@ def _fill_episodes_staged(base, novel_text, cfg, spec, episodes_n, ep_sec):
     while start <= episodes_n:
         end = min(episodes_n, start + _STAGED_BATCH - 1)
         prompt = _staged_episodes_prompt(base, novel_text, start, end, ep_sec)
-        content = _llm_chat(prompt, cfg, spec, max_tokens=8192, temperature=0.6)
-        got = _parse_episodes_array(content)
-        if not got:
-            _s = str(content or "")
+        # 每批自带重试：单批偶发失败（只吐一个对象、漏数组、漏逗号）不能拖垮整条链，
+        # 前面几批已经花掉的调用不该白费。
+        picked = {}
+        last = ""
+        for _try in range(2):
+            content = _llm_chat(prompt, cfg, spec, max_tokens=8192, temperature=0.6)
+            last = str(content or "")
+            got = _parse_episodes_array(content)
+            if got:
+                # 只收本批范围内的集，防止模型重写前面几集导致重复
+                for e in got:
+                    if isinstance(e, dict) and isinstance(e.get("ep"), int) \
+                            and start <= e["ep"] <= end:
+                        picked[e["ep"]] = e
+            if len(picked) == end - start + 1:
+                break
+        missing = [i for i in range(start, end + 1) if i not in picked]
+        if missing:
             _dbg = "-"
             try:
                 import tempfile
                 from pathlib import Path as _P
                 _p = _P(tempfile.gettempdir()) / ("shuohao-staged-fail-%d-%d.txt" % (start, end))
-                _p.write_text(_s, encoding="utf-8")
+                _p.write_text(last, encoding="utf-8")
                 _dbg = str(_p)
             except Exception:
                 pass
-            return None, "第 %d~%d 集没写出数组（长度=%d 已存 %s 结尾=%r）" % (
-                start, end, len(_s), _dbg, _s[-80:])
-        # 只收本批范围内的集，防止模型重写前面几集导致重复
-        picked = {}
-        for e in got:
-            if isinstance(e, dict) and isinstance(e.get("ep"), int) and start <= e["ep"] <= end:
-                picked[e["ep"]] = e
-        missing = [i for i in range(start, end + 1) if i not in picked]
-        if missing:
-            return None, "第 %d~%d 集缺 %s" % (start, end, ",".join(str(m) for m in missing))
+            return None, "第 %d~%d 集缺 %s（长度=%d 已存 %s）" % (
+                start, end, ",".join(str(m) for m in missing), len(last), _dbg)
         eps.extend(picked[i] for i in range(start, end + 1))
         start = end + 1
     out = dict(base)
@@ -722,6 +814,27 @@ def _generate_outline_agnes(novel_text, cfg, outline_file, spec=None):
                                      ", ".join(f"{k}→第{v}集" for k, v in _added_ch.items()) + "\n")
                 if _dropped_ch:
                     sys.stderr.write(f"[outline-gen] 已移除 {len(_dropped_ch)} 个空转角色（无任何提及且非主角）：{', '.join(_dropped_ch)}\n")
+                # 四层反派硬门：放在修门之后、写盘之前。结构不合格只重写 characters
+                # 一项（几十秒），不让 8 集正文陪着推倒重来。实测真实 8 集那次：
+                # 同一套提示词 3 集时四层齐全、8 集时一个标都没留，纯看模型当次状态。
+                for _vtry in range(2):
+                    _viss = _struct_villain_errors(outline)
+                    if not _viss:
+                        break
+                    sys.stderr.write("[outline-gen] 四层反派不合格（%s），第 %d 次重写角色表\n"
+                                     % ("; ".join(i["code"] for i in _viss), _vtry + 1))
+                    _new_ch, _ch_err = _rewrite_characters(outline, text, cfg, spec, _viss)
+                    if not _new_ch:
+                        sys.stderr.write("[outline-gen] 角色表重写失败：%s\n" % _ch_err)
+                        break
+                    outline["characters"] = _new_ch
+                    # 重写后角色 id 会变，episodes 里的 characterIds 必须跟着对；
+                    # 交给已有的失业角色修门把新角色补回登场集，旧 id 由 shape 校验兜。
+                    _fix_orphan_characters(outline)
+                _vleft = _struct_villain_errors(outline)
+                if _vleft:
+                    sys.stderr.write("[outline-gen] 四层反派仍不合格，带缺陷落盘：%s\n"
+                                     % "; ".join(i["msg"] for i in _vleft))
                 outline_file.parent.mkdir(parents=True, exist_ok=True)
                 # 把「本次大纲吃的是原文还是逐章摘要」写进产物，事后排障不用猜
                 if _dig_meta:
