@@ -480,16 +480,18 @@ _VILLAIN_BRIEF = """四层反派规则（role 字段开头必须标【L1】~【L
 - 原文角色不够时，把原文里只被提一句的势力或关系（暗桩/旧敌/传功人/幕后话事人）晋升成 L2 或 L4；实在没有才新增，且必须与原文某个人或某件事有明确勾连"""
 
 
-def _struct_villain_errors(outline):
+def _struct_villain_errors(outline, l2_retry=True):
     """只取结构类问题：V0 一个层级都没标、V1 缺层、V4 L3=L4。
 
     V0 必须算结构不合格——实测 8 集那次四个角色一个【Lx】都没有（其中 C04 明写
     「隐藏反派，失衡渊底操盘手」就是 L4，只是没标），只拦 V1 会整条漏过去。
-    这是 LLM 生成路径专用函数，用户上传的旧大纲不走这里，不会误伤。
 
-    **缺 L2 不算**：用户已拍板「原文没有就没有」。实测同一篇原文，两次重写都拒绝
-    凭空造一个「赢过主角一次」的人——原文反派只有打手和大宗主两档，中间层不存在。
-    继续重试只是白烧两次调用。缺 L2 由 check_villains 在 ①反派四层校验里照常报出。
+    l2_retry 控制「缺 L2」算不算该重写一次：
+      True（默认 / 首次检查）→ 缺 L2 也报。原文本来有中反派、模型第一次漏掉的书，
+                               靠这一轮把它补回来；不报就直接漏一个层级。
+      False（重写之后）→ 缺 L2 不再拦。已经给过一次补层机会，仍缺说明原文里
+                         这个中间层结构性不存在（实测两次重写都拒绝凭空造人），
+                         再试只是白烧一次调用。缺 L2 仍由 check_villains 照常报出。
 
     V2（中反派没赢过）/ V3（隐藏反派没留痕）是「有没有落进剧情」的内容问题，
     属于 ⑩ 质检范畴，不在这里拦——拦了会把结构阶段变成内容阶段。
@@ -517,7 +519,7 @@ def _struct_villain_errors(outline):
         if code in ("V0", "V4"):
             out.append(i)
             continue
-        if code == "V1" and "缺 L2" not in str(i.get("msg") or ""):
+        if code == "V1" and (l2_retry or "缺 L2" not in str(i.get("msg") or "")):
             out.append(i)
     # V5 主角被标成反派：实测为凑满四层，模型把 C01 平安、C02 如意都标成【L1】。
     # 这是指标驱动的造假，比缺层更糟——主角同时是当集小反派，② 会写出主角自己打自己。
@@ -850,7 +852,9 @@ def _generate_outline_agnes(novel_text, cfg, outline_file, spec=None):
                 # 一项（几十秒），不让 8 集正文陪着推倒重来。实测真实 8 集那次：
                 # 同一套提示词 3 集时四层齐全、8 集时一个标都没留，纯看模型当次状态。
                 for _vtry in range(2):
-                    _viss = _struct_villain_errors(outline)
+                    # 首次检查：缺 L2 也当不合格，给原文本有中反派的书一次补层机会；
+                    # 重写之后：缺 L2 不再拦，原文结构性没有的层不该烧第二次调用。
+                    _viss = _struct_villain_errors(outline, l2_retry=(_vtry == 0))
                     if not _viss:
                         break
                     sys.stderr.write("[outline-gen] 四层反派不合格（%s），第 %d 次重写角色表\n"

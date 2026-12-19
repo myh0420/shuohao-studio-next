@@ -226,12 +226,24 @@ def _selftest():
         {"flow": [{"speaker": "C04", "line": "灰袍老者已重创你"}, {"action": "平安站着"}]}]}]}
     if not any(i["code"] == "B1" for i in check_beats(t, {"characters": chars})):
         fails.append("台词里的「重创」被当成损失证据")
+    # 现代题材：商战的「破产 / 被开除」也是实质损失，不能只认吐血断骨
+    modern_script = {"episodes": [
+        {"ep": 1, "scenes": [{"flow": [{"action": "暗处一道幽光掠过，老K的意志压下来"}]}]},
+        {"ep": 2, "scenes": [{"flow": [{"action": "裴正签下最后一份文件，陆沉公司破产、"
+                                                "被董事会当场开除，老K的影子在门口停了一秒"}]}]},
+        {"ep": 3, "scenes": [{"flow": [{"action": "深夜走廊，老K的身影一闪而过"}]}]},
+    ]}
+    modern_chars = [{"id": "C01", "name": "陆沉", "role": "主角"},
+                    {"id": "C04", "name": "裴正", "role": "【L2】竞对董事长"},
+                    {"id": "C05", "name": "老K", "role": "【L4】幕后"}]
+    if any(i["code"] == "B1" for i in check_beats(modern_script, {"characters": modern_chars})):
+        fails.append("现代题材「破产/开除」被判成中反派没赢过")
     if fails:
         print("反派落点自测：%d 项失败" % len(fails))
         for f in fails:
             print("  ✗ " + f)
         return 1
-    print("反派落点自测：%d 项通过，0 项失败" % 3)
+    print("反派落点自测：%d 项通过，0 项失败" % 4)
     return 0
 
 
