@@ -44,6 +44,18 @@ LOSS_WORDS_MODERN = ("破产", "破产清算", "被开除", "开除", "解雇", 
 LOSS_WORDS_SETBACK = ("计划落空", "落空", "泡汤", "泡了汤", "功亏一篑", "满盘皆输",
                       "溃败", "覆灭", "失利", "失守", "全线崩", "赔光", "输掉", "输了")
 LOSS_WORDS = LOSS_WORDS_ACTION + LOSS_WORDS_MODERN + LOSS_WORDS_SETBACK
+
+# ── 按题材取词（2026-12-19）──────────────────────────────────────────────
+# 武侠的「吐血断骨」和都市的「破产被开除」不是同一套判据：只用全集，
+# 仙侠剧本里写「被免职」也会算中反派赢（松但不错）；只用单组会漏判。
+# 所以分三组，题材到词组由 webapp/config.json 的 villain_loss 段决定，
+# 配置读不到 / 写错组名 → 一律退回全集，绝不因为配置缺失而漏判。
+LOSS_SETS = {
+    "action": LOSS_WORDS_ACTION,
+    "modern": LOSS_WORDS_MODERN,
+    "setback": LOSS_WORDS_SETBACK,
+}
+DEFAULT_LOSS_SETS = ("action", "modern", "setback")
 # 别名里不能当标识的泛称（「老者」保留：实测 L4 叫「无姓老者」，正文写「灰袍老者」）
 _STOP_ALIAS = {"弟子", "长老", "掌门", "宗主", "众人", "反派", "少年", "少女"}
 TIER_CN = {"1": "L1 每集级小反派", "2": "L2 中反派", "3": "L3 大反派", "4": "L4 隐藏反派"}
@@ -78,6 +90,50 @@ def _load(p):
         return json.loads(open(p, encoding="utf-8").read())
     except Exception:
         return None
+
+
+_VCACHE = {"done": False, "cfg": {}}
+
+
+def villain_cfg():
+    """读 webapp/config.json 的 villain_loss 段（缓存一次）。"""
+    if _VCACHE["done"]:
+        return _VCACHE["cfg"]
+    cfg = {}
+    try:
+        p = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
+                         "webapp", "config.json")
+        cfg = json.loads(open(p, encoding="utf-8").read()).get("villain_loss") or {}
+    except Exception:
+        cfg = {}
+    _VCACHE["cfg"] = cfg if isinstance(cfg, dict) else {}
+    _VCACHE["done"] = True
+    return _VCACHE["cfg"]
+
+
+def loss_words_for(genre=None, cfg=None):
+    """按题材挑损失词。
+
+    命中 genre_rules 里第一条（match 任一子串出现在 genre 里）就用它的 sets；
+    否则用 default_sets。配置缺失、sets 全是未知组名、extra_words 也为空时，
+    退回全集 LOSS_WORDS——宁可判松，不能让检查器因为配置问题变成瞎的。
+    """
+    c = cfg if isinstance(cfg, dict) else villain_cfg()
+    g = str(genre or "")
+    sets = None
+    for rule in (c.get("genre_rules") or []):
+        if not isinstance(rule, dict):
+            continue
+        if any(str(m) and str(m) in g for m in (rule.get("match") or [])):
+            sets = rule.get("sets")
+            break
+    if not sets:
+        sets = c.get("default_sets") or DEFAULT_LOSS_SETS
+    words = []
+    for name in sets:
+        words.extend(LOSS_SETS.get(name) or ())
+    words.extend(str(w).strip() for w in (c.get("extra_words") or []) if str(w).strip())
+    return tuple(words) or LOSS_WORDS
 
 
 def villains_of(outline):
@@ -122,21 +178,26 @@ def _episodes_mentioning(outline, name):
     return eps
 
 
-def _l2_win_evidence(outline, name):
+def _l2_win_evidence(outline, name, loss_words=None):
     """beats 里同时出现 L2 称呼与「失利词」的条目。"""
     hits = []
+    words = loss_words or LOSS_WORDS
     alias = _aliases(name)
     if not alias:
         return hits
     for b in (outline or {}).get("beats") or []:
         txt = "%s %s" % (b.get("setup") or "", b.get("payoff") or "")
-        if any(a in txt for a in alias) and any(w in txt for w in LOSS_WORDS):
+        if any(a in txt for a in alias) and any(w in txt for w in words):
             hits.append(b.get("id") or b.get("episode"))
     return hits
 
 
-def check_villains(outline):
-    """返回 issues：{level, code, msg}。level ∈ error/warn/info。"""
+def check_villains(outline, loss_words=None):
+    """返回 issues：{level, code, msg}。level ∈ error/warn/info。
+
+    loss_words 不传就按大纲 params.genre 从 config 的 villain_loss 段取；
+    取不到用全集。所以同一份大纲「仙侠」和「都市」的 V2 判据可以不同。
+    """
     issues = []
 
     def add(level, code, msg):
@@ -165,8 +226,9 @@ def check_villains(outline):
             }[k]))
 
     # V2 L2 必须赢过一次
+    _words = loss_words or loss_words_for(((outline or {}).get("params") or {}).get("genre"))
     for v in vs["2"]:
-        ev = _l2_win_evidence(outline, v["name"])
+        ev = _l2_win_evidence(outline, v["name"], _words)
         if not ev:
             add("warn", "V2", "%s（%s）在 beats 里没有「赢过主角」的记录："
                               "中反派一次都不赢，所谓威胁只是台词说的" % (v["name"], v["id"]))

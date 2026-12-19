@@ -34,7 +34,7 @@ if str(_HERE) not in sys.path:
     sys.path.insert(0, str(_HERE))
 
 try:
-    from check_villains import LOSS_WORDS, HINT_WORDS, _aliases
+    from check_villains import LOSS_WORDS, HINT_WORDS, _aliases, loss_words_for
 except Exception:                                    # 单文件运行时兜底
     LOSS_WORDS = ("重创", "重挫", "重伤", "受伤", "断裂", "断了", "断骨", "废", "吐血",
                   "血", "倒地", "跪", "失手", "输了", "落在下风", "压在")
@@ -49,6 +49,9 @@ except Exception:                                    # 单文件运行时兜底
             if tail not in _STOP_ALIAS:
                 out.add(tail)
         return {x for x in out if len(x) >= 2}
+
+    def loss_words_for(genre=None, cfg=None):
+        return LOSS_WORDS
 
 AMBIENT = ("暗", "幽", "黑", "远处", "背后", "雾", "阴影", "暗处", "深夜")
 L4_MIN_CLUES = 3
@@ -69,9 +72,14 @@ def _scene_action(scene):
                     for f in (scene.get("flow") or []) if isinstance(f, dict))
 
 
-def check_beats(script, outline):
-    """返回 [{code, level, msg}]。script 读 flow，outline 只提供「谁是 L2/L4」。"""
+def check_beats(script, outline, loss_words=None):
+    """返回 [{code, level, msg}]。script 读 flow，outline 只提供「谁是 L2/L4」+ 题材。
+
+    loss_words 不传就按大纲 params.genre 从 config 的 villain_loss 段取：
+    仙侠用「吐血/断骨」，都市用「破产/被开除」，各自成立。
+    """
     chars = [c for c in ((outline or {}).get("characters") or []) if isinstance(c, dict)]
+    _loss = loss_words or loss_words_for(((outline or {}).get("params") or {}).get("genre"))
     l2 = [c for c in chars if L2_RE.match(str(c.get("role") or ""))]
     l4 = [c for c in chars if L4_RE.match(str(c.get("role") or ""))]
     eps = [e for e in ((script or {}).get("episodes") or []) if isinstance(e, dict)]
@@ -92,7 +100,7 @@ def check_beats(script, outline):
                 if not act:
                     continue
                 for al in alias_sets:
-                    if al and any(a in act for a in al) and any(w in act for w in LOSS_WORDS):
+                    if al and any(a in act for a in al) and any(w in act for w in _loss):
                         found = True
                         break
                 if found:
