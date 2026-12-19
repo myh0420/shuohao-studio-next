@@ -2051,6 +2051,20 @@ def _S15_qc(ctx):
                 steps.append({"name": "⑩QC四层验收", "status": "warn",
                               "stderr": f"分层报告生成失败（不阻断原 QC 结论）：{str(e)[:160]}"})
                 _notify()
+            # ── 剧集级五维评分 + 台词去 AI 味（2026-12-19，只出报告、不阻断）──
+            # 帧级 qc-layers 只能回答「画面有没有硬伤」，回答不了「这一集成不成」。
+            # 两个脚本都是零依赖确定性规则，读 script/script.json 写 qc/story-score.json；
+            # 失败只记 warn，不改 QC 结论、不参与门禁，16 步顺序与 API 契约不变。
+            for _nm, _sc in (("⑩剧集五维评分", "score_story.py"),
+                             ("⑩台词去AI味", "humanize_dialogue.py")):
+                _sp = SCRIPTS_DIR / _sc
+                if not _sp.exists():
+                    steps.append({"name": _nm, "status": "skip",
+                                  "stderr": f"{_sc} 不存在，跳过"})
+                    _notify()
+                    continue
+                run(_nm, [sys.executable, str(_sp), "--run", str(output_path)],
+                    strict=False, timeout=180)
             # ── 闭环 B：门禁决策；block 模式阻断 ⑨/⑪（ctx 同一对象，跨 Step 传递）──
             decision = gate_decision(by_frame, cfg)
             ctx.qc_state = by_frame
