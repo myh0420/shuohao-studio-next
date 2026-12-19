@@ -1250,6 +1250,19 @@ def generate_videos_for_board(board_file, frames_dir, script_file, cast_dir, cfg
             _settle_video_async(frames_dir, _pending_async, cfg, steps, _notify,
                                 job_id=job_id, grade_one=_grade_one,
                                 tail_frame_on=_tail_frame_on)
+        # 异步是否真生效：参数下发 ≠ 上游接受。直连 agnes 会忽略/400 回调字段，
+        # 表面「提交即释放」，实际一段一段同步等，总耗时=段数×出片时间。
+        # 收尾做一次事实核对，下次别再把这件事当配置问题排查。
+        if _async_args and not _pending_async:
+            _adir = frames_dir.parent / ".img-async"
+            _has_rec = _adir.exists() and any(_adir.glob("*.json"))
+            if not _has_rec:
+                steps.append({"name": "⑨异步提交·未生效", "status": "warn",
+                              "stderr": ("已下发异步参数（video_submit_mode=%s），但本 run 没有任何"
+                                         "异步提交记录：上游未接受回调字段，全部回落同步串行。"
+                                         "总耗时≈段数×出片时间，这是 provider 能力限制，不是配置问题。"
+                                         % _submit_mode)})
+                _notify()
         # 参考模式优先生效时，首帧/尾帧分支本来就不执行，别再报「0 段用首帧」误导。
         if _ref_mode_on and _ref_ok:
             steps.append({"name": "⑨多图参考",

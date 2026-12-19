@@ -35,6 +35,11 @@ CUT_SEC_MIN = 4
 CUT_SEC_MAX = 10
 DUR_TOLERANCE = 0.6
 SHORT_SIDE = 720
+# B6 开幕镜：本集第 1 段第 1 镜负责交代空间，用特写开场观众不知道人站在哪。
+OPEN_BAD_SIZES = ("close", "close-up", "closeup", "extreme-close",
+                  "extreme close", "extreme closeup", "extreme-closeup")
+# B7 时长三段对照的容差：设定（用户填的单集秒数）→ 分镜规划 → 成片
+TARGET_TOL = 0.15
 
 
 # ── 基础读取 ──────────────────────────────────────────
@@ -105,6 +110,27 @@ def _read_json(path):
 
 
 # ── 主检查 ────────────────────────────────────────────
+def _ep_no(v):
+    """集号归一："E01" / 1 / "1" 统一成 1。board 的 ep 是 "E01"，script 的是 1。"""
+    m = re.search(r"\d+", str(v or ""))
+    return int(m.group(0)) if m else None
+
+
+def _target_seconds(run_dir):
+    """每集设定时长（script.json 的 targetSeconds）。读不到返回 {}。"""
+    d = _read_json(os.path.join(run_dir, "script", "script.json")) or {}
+    out = {}
+    for ep in d.get("episodes") or []:
+        n = _ep_no(ep.get("ep"))
+        try:
+            sec = float(ep.get("targetSeconds") or 0)
+        except (TypeError, ValueError):
+            sec = 0
+        if n and sec:
+            out[n] = sec
+    return out
+
+
 def check_board(board_path, frames_dir, ffprobe=None):
     """返回 issues 列表：{level, code, seg, msg}。level ∈ error/warn/skipped。"""
     issues = []
@@ -117,13 +143,19 @@ def check_board(board_path, frames_dir, ffprobe=None):
         add("error", "B0", "-", "board.json 读不出来或不是对象：%s" % board_path)
         return issues
 
-    run_dir = os.path.dirname(os.path.dirname(os.path.abspath(frames_dir)))
+    # frames 的上一级就是 run 根（output/run-xxx/frames → output/run-xxx）。
+    # 早前这里多剥了一层，run_dir 落到 output/，cast.json 与 script.json 一直读不到，
+    # B4 只能做「有没有 cast 图」的粗判，B7 则完全静默。
+    run_dir = os.path.dirname(os.path.abspath(frames_dir))
     aspect = board.get("aspectRatio") or "16:9"
     want_w, want_h = _expected_size(aspect)
     names = _cast_names(run_dir)
 
+    targets = _target_seconds(run_dir)
     for ep in board.get("episodes") or []:
-        for seg in ep.get("segments") or []:
+        _segs = ep.get("segments") or []
+        _first_sid = str((_segs[0] or {}).get("id") or "") if _segs else ""
+        for seg in _segs:
             sid = str(seg.get("id") or "")
             cuts = seg.get("cuts") or []
             if not sid:
@@ -211,6 +243,43 @@ def check_board(board_path, frames_dir, ffprobe=None):
                     add("error", "B5", sid, "负向块出现 %d 次（应为 1 次）" % cnt)
                 elif not prompt.rstrip().endswith("。"):
                     add("warn", "B5", sid, "负向块不在末尾（提示词结尾不是句号）")
+
+            # B6 开幕镜：本集第 1 段第 1 镜不用特写（要交代空间与人物站位）
+            if sid and sid == _first_sid and cuts:
+                _sz = str((cuts[0] or {}).get("size") or "").strip().lower()
+                if _sz in OPEN_BAD_SIZES:
+                    add("warn", "B6", sid,
+                        "本集第 1 镜是特写（%s）：开幕镜应先交代空间，用远景/全景/中景"
+                        % (cuts[0].get("size") or _sz))
+
+    # B7 时长三段对照：设定（script.targetSeconds）/ 分镜规划 / 已出片
+    # 分列的意义：只报一个数时，分不清「导演规划短了」还是「模型出片短了」。
+    for ep in board.get("episodes") or []:
+        epno = _ep_no(ep.get("ep"))
+        t = targets.get(epno) or 0.0
+        if not epno or not t:
+            continue
+        plan, real = 0.0, 0.0
+        for seg in ep.get("segments") or []:
+            for c in seg.get("cuts") or []:
+                try:
+                    plan += float(c.get("seconds") or 0)
+                except (TypeError, ValueError):
+                    pass
+            mp4 = os.path.join(frames_dir, str(seg.get("id") or "") + ".mp4")
+            if os.path.exists(mp4):
+                d = _ffprobe_duration(ffprobe, mp4)
+                if d:
+                    real += d
+        tag = "E%02d" % epno
+        if plan and abs(plan - t) / t > TARGET_TOL:
+            add("warn", "B7", tag,
+                "设定 %.0fs / 分镜规划 %.0fs（%+.0f%%，容差 ±%.0f%%）"
+                % (t, plan, (plan - t) / t * 100, TARGET_TOL * 100))
+        if real and abs(real - t) / t > TARGET_TOL:
+            add("warn", "B7", tag,
+                "设定 %.0fs / 成片 %.1fs（%+.0f%%）"
+                % (t, real, (real - t) / t * 100))
     return issues
 
 
@@ -288,6 +357,33 @@ def _selftest():
     ck(_expected_size("9:16") == (720, 1280), "9:16 推 720×1280")
     ck(_expected_size("4:5") == (720, 900), "4:5 短边（宽）取 720 → 720×900")
     ck(check_board(os.path.join(tmp, "nope.json"), frames)[0]["code"] == "B0", "坏 board 报 B0")
+
+    # B6/B7：特写开场 + 设定时长与规划偏离（这一段放最后，会改写 board/新增 script）
+    os.makedirs(os.path.join(tmp, "script"), exist_ok=True)
+    json.dump({"episodes": [{"ep": 1, "targetSeconds": 40}]},
+              open(os.path.join(tmp, "script", "script.json"), "w", encoding="utf-8"),
+              ensure_ascii=False)
+    b6 = json.loads(json.dumps(good))
+    b6["episodes"][0]["segments"][0]["cuts"][0]["size"] = "extreme-close"
+    json.dump(b6, open(os.path.join(tmp, "storyboard", "board.json"), "w", encoding="utf-8"),
+              ensure_ascii=False, indent=2)
+    iss3 = check_board(os.path.join(tmp, "storyboard", "board.json"), frames)
+    codes3 = {i["code"] for i in iss3}
+    ck("B6" in codes3, "能抓特写开场")
+    ck("B7" in codes3, "能抓设定时长与规划偏离（40s 设定 vs 8s 规划）")
+    ck(_ep_no("E01") == 1 and _ep_no(3) == 3, "集号归一")
+    ck(_target_seconds(tmp) == {1: 40.0}, "读到设定时长")
+
+    # 非特写开场不应误报 B6；设定与规划一致时不报 B7
+    b6["episodes"][0]["segments"][0]["cuts"][0]["size"] = "full"
+    json.dump(b6, open(os.path.join(tmp, "storyboard", "board.json"), "w", encoding="utf-8"),
+              ensure_ascii=False, indent=2)
+    json.dump({"episodes": [{"ep": 1, "targetSeconds": 8}]},
+              open(os.path.join(tmp, "script", "script.json"), "w", encoding="utf-8"),
+              ensure_ascii=False)
+    codes4 = {i["code"] for i in check_board(os.path.join(tmp, "storyboard", "board.json"), frames)}
+    ck("B6" not in codes4, "全景开场不误报 B6")
+    ck("B7" not in codes4, "设定与规划一致时不报 B7")
 
     print("\n检查器自测：%d 项通过，%d 项失败" % (passed, len(fails)))
     for f in fails:
