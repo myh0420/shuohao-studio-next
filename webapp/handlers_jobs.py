@@ -692,6 +692,87 @@ class Jobs_Mixin:
                          "plan_missing": plan_missing})
         return
 
+    def _h_post_confirm_plan(self, ctx):
+        """── ⑨ 段数重新确认：漂移闸门的人工出口 ──────────────────────────
+        POST /api/job/<id>/confirm-plan
+
+        投产清单确认的是提交那一刻的段数（如 75 段），⑦ 重切可能切到 92 段；⑨ 的
+        漂移闸门会整步停住、一段都不提交——这是对的，但此前没有任何入口把新段数再
+        确认一遍，用户只能改集数重切，等于把 ⑦ 的成果白扔。这里只改确认文件里的
+        segments（hash 对应的是参数组合，段数变化不影响它），旧值进 reconfirmed
+        历史，事后能查到「这次多花的钱是谁批的」。
+        """
+        jid = ctx.m.group(1)
+        with jobs_lock:
+            job = jobs.get(jid)
+        if not job:
+            self._send_json({"error": "任务不存在"}, 404)
+            return
+        out_dir = job.get("output_dir") or (
+            str(PROJECT_ROOT / job["output_rel"]) if job.get("output_rel") else "")
+        if not out_dir:
+            self._send_json({"error": "该任务没有产出目录"}, 400)
+            return
+        run_dir = Path(out_dir)
+        conf_path = run_dir / ".plan-confirm.json"
+        if not conf_path.is_file():
+            self._send_json({"error": "该任务没有投产确认记录（清单确认只对新流程生效），不需要此操作"}, 400)
+            return
+        board_path = run_dir / "storyboard" / "board.json"
+        if not board_path.is_file():
+            self._send_json({"error": "还没有分镜（board.json），无法确认段数"}, 400)
+            return
+        try:
+            board = json.loads(board_path.read_text(encoding="utf-8"))
+            actual = sum(len(e.get("segments") or []) for e in board.get("episodes") or [])
+        except Exception as e:
+            self._send_json({"error": "读取分镜失败: %s" % e}, 500)
+            return
+        if actual <= 0:
+            self._send_json({"error": "分镜里没有分段，无法确认"}, 400)
+            return
+        try:
+            conf = json.loads(conf_path.read_text(encoding="utf-8")) or {}
+            prev = int(conf.get("segments") or 0)
+            if prev >= actual:
+                # 已确认的额度本来就够，闸门不会拦；不改动，避免把「确认值」越写越小。
+                self._send_json({"ok": True, "segments": prev, "actual": actual, "previous": prev,
+                                 "msg": "已确认 %d 段，覆盖当前 %d 段，无需变更" % (prev, actual)})
+                return
+            hist = list(conf.get("reconfirmed") or [])[-9:]
+            hist.append({"from": prev, "to": actual, "at": time.strftime("%Y-%m-%d %H:%M:%S")})
+            conf["reconfirmed"] = hist
+            conf["segments"] = actual
+            conf["at"] = time.strftime("%Y-%m-%d %H:%M:%S")
+            tmp = conf_path.parent / (conf_path.name + ".tmp")
+            tmp.write_text(json.dumps(conf, ensure_ascii=False, indent=1), encoding="utf-8")
+            os.replace(tmp, conf_path)
+        except Exception as e:
+            self._send_json({"error": "写入确认记录失败: %s" % e}, 500)
+            return
+        print("   ⓘ 任务 %s ⑨ 段数由 %d 重新确认为 %d" % (jid, prev, actual))
+        # 步骤里那条闸门记录同步标成「已确认」：否则提示条会一直挂在详情页上，
+        # 用户会以为确认没生效（真实场景里 ⑨ 重跑后旧 error 步骤仍在列表里）。
+        try:
+            _ts = time.strftime("%Y-%m-%d %H:%M:%S")
+            with jobs_lock:
+                _j = jobs.get(jid)
+                _changed = False
+                for _s in (_j.get("steps") or []) if _j else []:
+                    if _s.get("name") == "⑨投产确认" and _s.get("plan_gate"):
+                        _s["status"] = "warn"
+                        _s["plan_gate"]["acked_at"] = _ts
+                        _s["stderr"] = ("%s（已于 %s 按 %d 段重新确认）"
+                                        % ((_s.get("stderr") or "").split("（已于")[0], _ts, actual))
+                        _changed = True
+                if _changed:
+                    _save_job(jid, _j)
+        except Exception:
+            pass
+        self._send_json({"ok": True, "segments": actual, "actual": actual, "previous": prev,
+                         "msg": "已确认 %d 段（原 %d 段），可以重跑 ⑨ 了" % (actual, prev)})
+        return
+
     def _h_post_render_board(self, ctx):
         """── 按需重渲分镜看板 board.html ─────────────────────────────────────
         POST /api/job/<id>/render-board

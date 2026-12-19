@@ -2172,6 +2172,7 @@ _POST_ROUTES = [
     ('regex', '^/api/job/([^/]+)/retry-failed-shots$', '_h_post_retry_failed_shots'),
     ('regex', '^/api/job/([^/]+)/regen-missing-videos$', '_h_post_regen_missing_videos'),
     ('regex', '^/api/job/([^/]+)/regen-video-seg$', '_h_post_regen_video_seg'),
+    ('regex', '^/api/job/([^/]+)/confirm-plan$', '_h_post_confirm_plan'),
     ('regex', '^/api/job/([^/]+)/keyframes$', '_h_post_job_keyframes'),
     ('regex', '^/api/job/([^/]+)/make-thumbs$', '_h_post_make_thumbs'),
     ('regex', '^/api/job/([^/]+)/render-board$', '_h_post_render_board'),

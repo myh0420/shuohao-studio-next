@@ -663,7 +663,7 @@ let _detailStatusHtml = null, _detailTreeHtml = null, _detailCountCache = null;
 let _detailStgInlineHtml = null, _detailOutLinksHtml = null;
 // 操作区（停止 / 重启）也走同样的缓存：任务从 running 翻到 cancelled 时，
 // 停止按钮要就地消失、重启按钮要就地出现，不能要求用户关弹窗重开。
-let _detailStopHtml = null, _detailRestartHtml = null;
+let _detailStopHtml = null, _detailRestartHtml = null, _detailPlanHtml = null;
 
 // 详情弹窗的停止入口：任务仍在跑（含步骤级假停止）才显示。
 // 与列表卡片共用 requestStopJob → 同一个 DELETE 语义，不会出现两处行为不一致。
@@ -694,6 +694,43 @@ function detailRestartHtml(job) {
     <div style="font-size:13px;color:var(--text2);margin-bottom:8px;">${esc(scope)}</div>
     <button class="btn btn-primary btn-sm" onclick="restartJob('${job.id}', this)">🔄 重启续跑</button>
   </div>`;
+}
+
+// ⑨ 段数漂移闸门的出口。闸门本身是对的（⑦ 重切把 75 段切成 92 段，多出的 17 段
+// 没人审过就不该花钱），但原来只留在步骤里报错、没有任何按钮能把新段数重新确认一遍，
+// 用户只能改集数重切，等于把 ⑦ 的成果白扔。这里读闸门写进步骤的 plan_gate 结构。
+function detailPlanSlotHtml(job) {
+  if (!job || !Array.isArray(job.steps)) return '';
+  // 已确认过的（acked_at）不再提示：真实场景里 ⑨ 重跑后旧 error 步骤仍留在列表里，
+  // 提示条不摘掉的话用户会以为「确认没生效」，反复确认同一个数字。
+  const g = job.steps.find((s) => s && s.plan_gate && !s.plan_gate.acked_at &&
+    (s.status === 'error' || s.status === 'fail' || s.status === 'timeout'));
+  if (!g) return '';
+  const want = Number(g.plan_gate.want) || 0;
+  const actual = Number(g.plan_gate.actual) || 0;
+  if (!actual || actual <= want) return '';
+  return `<div style="margin-bottom:16px;padding:10px;background:rgba(255,196,0,.12);border:1px solid rgba(255,196,0,.35);border-radius:6px;font-size:13px;color:var(--warn,#e6a700);">
+    <b>⑨ 段数超出确认：</b>清单确认的是 ${want} 段，分镜现在 ${actual} 段（多出 ${actual - want} 段），本次一段都没有提交。
+    <div style="margin-top:8px;display:flex;gap:8px;align-items:center;flex-wrap:wrap;">
+      <button class="btn btn-warning btn-sm" onclick="confirmPlanSegments('${job.id}', this)">按 ${actual} 段确认</button>
+      <span style="font-size:11px;color:var(--text2);">确认后回六步向导点 ▶ ⑨，或用「➕ 只补缺失视频」继续</span>
+    </div>
+  </div>`;
+}
+
+async function confirmPlanSegments(jid, btn) {
+  const old = btn ? btn.textContent : '';
+  if (btn) { btn.disabled = true; btn.textContent = '确认中…'; }
+  try {
+    const res = await fetch(API + '/api/job/' + jid + '/confirm-plan', { method: 'POST' });
+    const d = await res.json();
+    if (!res.ok || d.error) throw new Error(d.error || ('HTTP ' + res.status));
+    toast(d.msg || '已确认');
+    showJobDetail(jid);          // 重开详情：闸门提示消失，状态回到最新
+  } catch (e) {
+    if (btn) { btn.disabled = false; btn.textContent = old || '重试确认'; }
+    toast('确认失败：' + e.message, 'error');
+  }
 }
 
 // 站位报告入口只在「本阶段/历史步骤真的产出过」时该可点。文件在跑完后才出现，
@@ -765,7 +802,7 @@ function detailOutLinksHtml(job) {
 }
 function refreshDetail(job) {
   const box = document.getElementById('detailStepsBox');
-  if (box && box !== _detailStepsBoxRef) { _detailStatusHtml = null; _detailTreeHtml = null; _detailCountCache = null; _detailStgInlineHtml = null; _detailOutLinksHtml = null; _detailStopHtml = null; _detailRestartHtml = null; }
+  if (box && box !== _detailStepsBoxRef) { _detailStatusHtml = null; _detailTreeHtml = null; _detailCountCache = null; _detailStgInlineHtml = null; _detailOutLinksHtml = null; _detailStopHtml = null; _detailRestartHtml = null; _detailPlanHtml = null; }
   // 仅当「当前打开的详情恰好是向导正在盯的阶段任务、且其看板定时器 _wizWatch 还在跑」
   // 时才冻结本函数对步骤列表的刷新——此时由 _wizWatch 独占实时刷新，避免页面级轮询
   // 用旧步骤覆盖它。注意：必须是 _detailJid === _wizStageJob 的精确匹配，不能用全局
@@ -816,6 +853,12 @@ function refreshDetail(job) {
   if (restartSlot) {
     const h = detailRestartHtml(job);
     if (h !== _detailRestartHtml) { restartSlot.innerHTML = h; _detailRestartHtml = h; }
+  }
+  // ⑨ 段数闸门：弹窗开着的时候也可能刚被拦下，所以要跟着轮询重算，不能只在首帧渲染。
+  const planSlot = document.getElementById('detailPlanSlot');
+  if (planSlot) {
+    const h = detailPlanSlotHtml(job);
+    if (h !== _detailPlanHtml) { planSlot.innerHTML = h; _detailPlanHtml = h; }
   }
 }
 
@@ -1406,6 +1449,7 @@ async function showJobDetail(jid) {
         <div id="detailTreeBox">${jobTreeBlock(job)}</div>
         ${jobParamsBlock(job)}
         ${job.errors && job.errors.length ? `<div style="margin-bottom:16px;padding:10px;background:rgba(255,118,117,.1);border-radius:6px;font-size:13px;color:var(--danger);"><b>错误（致命，任务已失败）：</b>${job.errors.map(esc).join('<br>')}</div>` : ''}
+        <div id="detailPlanSlot">${detailPlanSlotHtml(job)}</div>
         ${job.warnings && job.warnings.length ? `<div style="margin-bottom:16px;padding:10px;background:rgba(255,196,0,.1);border-radius:6px;font-size:13px;color:var(--warn,#e6a700);"><b>告警（${job.warnings.length} 条，不影响任务完成）：</b><br>${job.warnings.map(esc).join('<br>')}</div>` : ''}
         <div style="font-size:13px;color:var(--text2);margin-bottom:8px;">步骤 (<span id="detailStepsCount">${job.steps?.length || 0}</span>) · <b style="color:var(--text1);">仅本任务本次执行</b>
           <div style="font-size:11px;margin-top:2px;">重启会清空并重写这里的步骤；下方节点圆点是同一 run 目录下所有任务合并后的完成度。</div>
