@@ -933,6 +933,21 @@ def _ep_villain_requirements(plan, ep_no):
     return reqs
 
 
+def _ep_has_substance(ep, min_beats=10):
+    """这一集是不是「真生成出来的」而不是骨架占位。
+
+    骨架（_fallback_episode）固定 4 条 action、没有台词拍；真剧本每集几十拍。
+    取 10 拍做门槛：既能排掉骨架，也不会把「写得偏短但完整」的集误判成骨架。
+    """
+    if not isinstance(ep, dict):
+        return False
+    n = 0
+    for sc in (ep.get("scenes") or []):
+        if isinstance(sc, dict):
+            n += len([f for f in (sc.get("flow") or []) if isinstance(f, dict)])
+    return n >= min_beats
+
+
 def _generate_script_agnes(outline_file, script_file, cfg, spec, should_stop=None, only_eps=None):
     """用 LLM（模型配置里的「对话模型」）从 outline.json 生成完整剧本（填充 scenes/beats）。
 
@@ -1063,6 +1078,23 @@ def _generate_script_agnes(outline_file, script_file, cfg, spec, should_stop=Non
     else:
         _target_numbers = list(ep_numbers)
     total = len(ep_numbers)
+
+    # ── 断点续跑：上一次跑到一半留下的集不重烧 ──
+    # 网关现在一集 1–3 分钟，8 集崩一次就全量重来代价太大。每集完成已即时落盘，
+    # 这里把「已有实质内容」的集从本轮目标里剔掉；要强制重生某一集，用 only_eps 指定。
+    _resumed = []
+    if not _only:
+        _have = {}
+        for _e in skel_eps:
+            try:
+                _n = int(_e.get("ep"))
+            except (TypeError, ValueError):
+                continue
+            if _ep_has_substance(_e):
+                _have[_n] = _e
+        if _have:
+            _resumed = [e for e in _target_numbers if e in _have]
+            _target_numbers = [e for e in _target_numbers if e not in _have]
 
     # ── 反派剧情计划：把 V2「中反派赢一次」和 V3「隐藏反派留痕」落到具体集号 ──
     # check_villains 只能事后判「没做到」；要在 ② 让它做到，就得告诉模型「你这集必须干什么」。
@@ -1368,6 +1400,68 @@ def _generate_script_agnes(outline_file, script_file, cfg, spec, should_stop=Non
     _conc = llm_concurrency(cfg)
     _log_lock = threading.Lock()
 
+    def _script_params():
+        # 口径不继承 skeleton：旧 run 的 script.json 钉的是当时的语速，reuse_from 会把它
+        # 原样带过来，把新代码的校准静默顶回去（实测：新 run 仍按 4.5 校验，108 字 / 22 拍
+        # 被判「79s 达标」，按 3.2 其实是 88.8s）。只继承与口径无关的排版参数。
+        return {
+            **(skeleton.get("params") or {}),
+            "charsPerSecond": SCRIPT_CPS,
+            "actionSeconds": SCRIPT_ACTION_SEC,
+            "tolerance": SCRIPT_TOL,
+            "maxLineChars": int((skeleton.get("params") or {}).get("maxLineChars") or 35),
+        }
+
+    _flush_lock = threading.Lock()
+
+    def _flush_ep(ep_no, ep_obj):
+        """每集成功即落盘（原子替换）：中途崩溃/停止/被杀，已完成的集不丢。
+
+        2026-12-19 实测：8 集跑了 11 分钟，网关每请求要 attempt 6 才成功，
+        中途停掉后 .tmp/full8 里一个文件都没有——和 ⑨ 当初「提交即释放、一崩就丢」
+        是同一个病。这里每集出来就写一次。
+
+        并发 worker 会同时进来：用锁串行化，且读-改-写而不是整份覆盖，
+        才不会把别的 worker 刚写进去的集冲掉。未完成的集补骨架占位——
+        否则下次续跑时 skeleton 只有已完成的几集，total 会被算成几集，越跑越少。
+        """
+        with _flush_lock:
+            try:
+                p = Path(script_file)
+                eps = {}
+                if p.exists():
+                    try:
+                        for e in (json.loads(p.read_text(encoding="utf-8")).get("episodes") or []):
+                            if isinstance(e, dict):
+                                try:
+                                    eps[int(e.get("ep"))] = e
+                                except (TypeError, ValueError):
+                                    pass
+                    except Exception:
+                        eps = {}
+                eps[ep_no] = ep_obj
+                sk = {}
+                for e in (skel_eps or []):
+                    try:
+                        sk[int(e.get("ep"))] = e
+                    except (TypeError, ValueError):
+                        continue
+                full = [eps.get(n) or sk.get(n) or _fallback_episode(out_eps.get(n) or {}, n)
+                        for n in ep_numbers]
+                payload = {
+                    "source": skeleton.get("source") or outline.get("source") or "",
+                    "lang": skeleton.get("lang") or "zh",
+                    "params": _script_params(),
+                    "episodes": full,
+                }
+                p.parent.mkdir(parents=True, exist_ok=True)
+                tmp = p.with_name(p.name + ".tmp")
+                tmp.write_text(json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8")
+                os.replace(str(tmp), str(p))
+            except Exception as _e:
+                # 落盘失败不能影响生成本身（盘满/权限），最终还会再整份写一次
+                _log(f"[script-gen] 第 {ep_no} 集落盘失败（不影响继续生成）：{str(_e)[:100]}")
+
     def _log(msg):
         # 同时写进程 stderr 与任务 run.log：前者给控制台看，后者让报告页/日志页
         # 能查到「哪一集失败、为什么失败」——以前只写 stderr，run.log 里搜不到
@@ -1497,10 +1591,15 @@ def _generate_script_agnes(outline_file, script_file, cfg, spec, should_stop=Non
             last_err = (f"结构体检 {rounds} 轮均不合格（{last_err}），"
                         f"保留最后一版可解析剧本，台词本可能不完整")
             _log(f"[script-gen] 第 {ep_no} 集结构体检始终不合格，保留最后一版可解析剧本（不用骨架顶替）")
+        if ep_obj:
+            # 每集一出来就落盘，不等整批（崩了/停了/被杀，前面的集还在）
+            _flush_ep(ep_no, ep_obj)
         return ep_obj, last_err
 
     _log(f"[script-gen] 并发路数={_conc}，共 {total} 集"
-         + (f"，本次只重生第 {'、'.join(map(str, _target_numbers))} 集" if _only else ""))
+         + (f"，本次只重生第 {'、'.join(map(str, _target_numbers))} 集" if _only else "")
+         + (f"，断点续跑跳过第 {'、'.join(map(str, _resumed))} 集（已有内容；要重生请指定 only_eps）"
+            if _resumed else ""))
     _res = parallel_map(_target_numbers, _gen_one, _conc, should_stop=should_stop)
     # 用户点「停止」：批间已停止提交新集，这里统一抛取消。已发出的 HTTP 请求
     # 无法中断，最多多跑当前这一批，不会像旧版那样继续把剩余集全部生成完。
@@ -1571,16 +1670,7 @@ def _generate_script_agnes(outline_file, script_file, cfg, spec, should_stop=Non
     script = {
         "source": skeleton.get("source") or outline.get("source") or "",
         "lang": skeleton.get("lang") or "zh",
-        # 口径不继承 skeleton：旧 run 的 script.json 钉的是当时的语速，reuse_from 会把它
-        # 原样带过来，把新代码的校准静默顶回去（实测：新 run 仍按 4.5 校验，108 字 / 22 拍
-        # 被判「79s 达标」，按 3.2 其实是 88.8s）。只继承与口径无关的排版参数。
-        "params": {
-            **(skeleton.get("params") or {}),
-            "charsPerSecond": SCRIPT_CPS,
-            "actionSeconds": SCRIPT_ACTION_SEC,
-            "tolerance": SCRIPT_TOL,
-            "maxLineChars": int((skeleton.get("params") or {}).get("maxLineChars") or 35),
-        },
+        "params": _script_params(),
         "episodes": episodes_out,
     }
     sf = Path(script_file) if not hasattr(script_file, 'write_text') else script_file
