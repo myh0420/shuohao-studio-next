@@ -28,9 +28,43 @@ DENSITY_MIN = 1.9
 DENSITY_MAX = 3.4
 LINE_MAX = 35
 MIN_LINES = 8
+HOOK_DUP_MAX = 0.45    # 相邻两集 hook 用词重叠 ≥ 45% → 同一钩子复用
+HOOK_HEAD_SAME = 6     # 或开头 6 字完全相同（同一套开场模板）
+HOOK_DUP_PENALTY = 2.0
 LEVEL_BLOCK = 4.0      # 五维均分 < 4 → ⛔
 LEVEL_WARN = 7.0       # < 7 → ⚠️
 _BLANK = re.compile(r"\s+")
+_NONCJK = re.compile(r"[^\u4e00-\u9fff]")
+
+
+def _kw(s):
+    """中文 2-gram 集合。
+    不用 {2,4} 贪婪切词：短句会切出「演武台上／长老扬鞭」这种长块，'
+    '相似度被稀释（改一个字就掉到 0.33），2-gram 才能稳定反映用词重合。"""
+    t = _NONCJK.sub("", str(s or ""))
+    return set(t[i:i + 2] for i in range(len(t) - 1))
+
+
+def _hook_jaccard(a, b):
+    """2-gram Jaccard，仅作参考指标。"""
+    ka, kb = _kw(a), _kw(b)
+    if not ka or not kb:
+        return 0.0
+    return len(ka & kb) / float(len(ka | kb))
+
+
+def _hook_overlap(a, b):
+    """重叠系数 = 交集 / 较短一方。
+    hook 常常一长一短，Jaccard 会被长句稀释（实测同源两段只有 0.38），
+    除以较短一方才能反映「短的那段有多少是复用来的」。"""
+    ka, kb = _kw(a), _kw(b)
+    if not ka or not kb:
+        return 0.0
+    return len(ka & kb) / float(min(len(ka), len(kb)))
+
+
+def _hook_head(a, n=HOOK_HEAD_SAME):
+    return str(a or "").strip()[:n]
 
 
 def _nz(s):
@@ -190,8 +224,8 @@ def score_episode(ep, params=None, prev_ep=None):
         else:
             notes.append("与上一集无任何共同角色（断线，观众会以为换剧）")
         # 钩子咬合：本集 hook 与上集 cliff 共享关键词
-        pk = set(re.findall(r"[\u4e00-\u9fff]{2,4}", str(prev_ep.get("cliff") or "")))
-        ck = set(re.findall(r"[\u4e00-\u9fff]{2,4}", str(ep.get("hook") or "")))
+        pk = _kw(prev_ep.get("cliff"))
+        ck = _kw(ep.get("hook"))
         if pk & ck:
             cont += 3
         else:
@@ -226,14 +260,25 @@ def score_story(script, outline=None):
     params = (script or {}).get("params") or {}
     rows = []
     prev = None
+    prev_hook = None
     for ep in eps:
         d = score_episode(ep, params, prev_ep=prev)
+        # 跨集「同一悬念连卡」检测（借 0xsline/short-drama 的弃剧红线）：
+        # 文案层判据——用词大幅复用、或开场照抄同一模板。语义层雷同仍需人看。
+        if prev_hook is not None:
+            j = _hook_overlap(prev_hook, ep.get("hook"))
+            same_head = _hook_head(prev_hook) and _hook_head(prev_hook) == _hook_head(ep.get("hook"))
+            if j >= HOOK_DUP_MAX or same_head:
+                d["continuity"] = round(max(0.0, d["continuity"] - HOOK_DUP_PENALTY), 1)
+                why = ("用词重叠 %.0f%%" % (j * 100)) if j >= HOOK_DUP_MAX else ("开场前 %d 字完全相同" % HOOK_HEAD_SAME)
+                d["notes"].append("本集 hook 与上集 %s（同一钩子连卡，应换视角或换场景）" % why)
         vals = [d[k] for k in ("pacing", "payoff", "dialogue", "format", "continuity")]
         avg = sum(vals) / len(vals)
         rows.append({"ep": ep.get("ep"), "targetSeconds": ep.get("targetSeconds"),
                      "dims": {k: d[k] for k in ("pacing", "payoff", "dialogue", "format", "continuity")},
                      "total": round(avg, 2), "level": _level(avg), "notes": d["notes"]})
         prev = ep
+        prev_hook = ep.get("hook")
     if not rows:
         return {"summary": {"episodes": 0, "total": 0.0, "level": "⛔",
                             "reason": "script.json 里没有 episodes"},
@@ -318,7 +363,20 @@ def _selftest():
     for sc in ep2["scenes"]:
         sc["characters"] = ["C09"]
     r4 = score_episode(ep2, {"charsPerSecond": 3.2}, prev_ep=good_ep)
-    ck(r4["continuity"] < 6, "与上集无共同角色 → 连贯性下降", str(r4["continuity"]))
+    # 丢掉「角色延续」那 4 分，最多只能拿 6（咬合 3 + 首尾呼应 3）
+    ck(r4["continuity"] <= 6, "与上集无共同角色 → 连贯性下降", str(r4["continuity"]))
+
+    # 同一 hook 连卡（P2：借 short-drama 的弃剧红线）
+    ep3 = json.loads(json.dumps(good_ep))
+    ep3["ep"] = 3
+    rep3 = score_story({"params": {"charsPerSecond": 3.2}, "episodes": [good_ep, ep3]})
+    c3 = rep3["episodes"][1]["dims"]["continuity"]
+    ck(c3 < 8.5, "相邻集 hook 相同 → 连贯性扣 2", str(c3))
+    ck(any("连卡" in n for n in rep3["episodes"][1]["notes"]), "提示同一悬念连卡")
+    ck(_hook_overlap("演武台上长老扬鞭", "演武台上长老扬刀") >= HOOK_DUP_MAX, "相似 hook 判重合",
+       str(_hook_overlap("演武台上长老扬鞭", "演武台上长老扬刀")))
+    ck(_hook_overlap("演武台上长老扬鞭", "雨夜巷口的脚步声") < 0.2, "无关 hook 判不重合")
+    ck(_hook_jaccard("演武台", "演武台") == 1.0, "完全相同 → 相似度 1")
 
     print("\n五维评分自测：%d 项通过，%d 项失败" % (passed, len(fails)))
     for f in fails:

@@ -1657,6 +1657,23 @@ def _S10_storyboard(ctx):
     else:
         _stage_skip("⑦分镜", "storyboard")
 
+    # 分镜.md 单向导出：⑨ 开工前就要能读到人审版，所以放在 ⑦ 末尾而不是 ⑩。
+    # 只写 storyboard/分镜.md，不读回、不改 board.json；失败只 warn，不阻断。
+    try:
+        _exp_md = SCRIPTS_DIR / "export_board_md.py"
+        if _exp_md.exists() and Path(board_file).exists():
+            run("⑦分镜表导出", [sys.executable, str(_exp_md),
+                             "--run", str(Path(board_file).parent.parent)],
+                strict=False, timeout=120)
+        else:
+            steps.append({"name": "⑦分镜表导出", "status": "skip",
+                          "stderr": "export_board_md.py 或 board.json 不存在，跳过"})
+            _notify()
+    except Exception as _e:
+        steps.append({"name": "⑦分镜表导出", "status": "warn",
+                      "stderr": "导出失败（不阻断）：%s" % str(_e)[:120]})
+        _notify()
+
     ctx.board_file = board_file
 
 
