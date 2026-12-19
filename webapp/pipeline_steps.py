@@ -362,6 +362,13 @@ def _S1_outline(ctx):
         run("①生成难点预警", [NODE, str(_mjs), "fix-warnings", str(outline_file)], strict=False)
         run("①大纲标注修复", [NODE, str(_mjs), "fix-gates", str(outline_file)], strict=False)
         run("①大纲校验", [NODE, str(_mjs), "checkup", str(outline_file)], strict=False)
+        # 反派四层（L1 小 / L2 中 / L3 大 / L4 隐藏）：结构问题在这里就暴露，
+        # 不要等到 ② 写完剧本才发现全剧没有一次「主角真的吃亏」。
+        # 旧大纲没有 【L1】~【L4】 标注时脚本只出一条 info，不会刷告警。
+        _cv = SCRIPTS_DIR / "check_villains.py"
+        if _cv.exists():
+            run("①反派四层校验", [sys.executable, str(_cv), "--run", str(outline_file.parent.parent)],
+                strict=False, timeout=60)
 
     ctx.episodes_n = episodes_n
     ctx.outline_file = outline_file
