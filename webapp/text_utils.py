@@ -256,6 +256,25 @@ def _escape_inner_quotes(text):
     return "".join(out)
 
 
+_COLON_IN_ARRAY_RE = re.compile(
+    r'\[\s*"[^"\n]{1,40}"\s*:\s*"[^"\n]{0,60}"\s*'
+    r'(?:,\s*"[^"\n]{1,40}"\s*:\s*"[^"\n]{0,60}"\s*)*\]')
+
+
+def _fix_colon_in_array(text):
+    """把 `["C01": "平安", "C02": "如意"]` 修成 `["C01", "C02"]`。
+
+    实测（.tmp/real-outline，真实 1.1 万字原文、8 集）LLM 把 id 数组写成了
+    「数组里塞键值对」的形式，整份大纲因此 JSONDecodeError 作废，5120 字节的
+    完整响应被判废。合法的 JSON 数组里不会出现 `"k": "v"`，所以这条替换不会
+    误伤正常结构；名字部分直接丢弃——下游只认 id。
+    """
+    def repl(m):
+        keys = re.findall(r'"([^"\n]{1,40})"\s*:\s*"', m.group(0))
+        return "[" + ", ".join('"%s"' % k for k in keys) + "]"
+    return _COLON_IN_ARRAY_RE.sub(repl, text)
+
+
 def _repair_json(text):
     """修复 LLM 输出的常见 JSON 错误，并尽力从截断/损坏的输出中恢复。"""
     if not text or not text.strip():
@@ -271,6 +290,9 @@ def _repair_json(text):
     # 修复尾逗号（,} 或 ,]）
     text = re.sub(r',\s*}', '}', text)
     text = re.sub(r',\s*]', ']', text)
+    # 修复「数组里写键值对」：["C01": "平安", ...] → ["C01", ...]
+    # 必须放在转义引号之前 —— 那一步会改写字符串边界，届时数组结构已不可辨。
+    text = _fix_colon_in_array(text)
     # ★ 转义「内容里的英文双引号」（2026-11-18）——必须放在所有解析尝试之前：
     # 不先修好引号边界，下面的括号配对、引号内标点判断全都会被带偏。
     text = _escape_inner_quotes(text)
