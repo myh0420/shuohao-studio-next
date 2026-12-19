@@ -291,6 +291,17 @@ def _outline_gen_shape_error(outline, expected_n):
     got_n = params.get("episodes") if isinstance(params, dict) else None
     if got_n != expected_n:
         return f"params.episodes={got_n!r} 与要求的 {expected_n} 不符"
+    # characters/scenes/beats 必须非空。实战（.tmp/real-outline，真实 1.1 万字原文）：
+    # free-llm-gateway 90s 超时截断，_rescue_truncated_json 只救回 episodes，
+    # characters 丢了却照样返回 True 写盘 -> ② 拿到 0 角色剧本。只查 episodes
+    # 等于只防了「缺尾巴」，没防「缺前半身」。
+    for key in ("characters", "scenes", "beats"):
+        arr = outline.get(key)
+        if not isinstance(arr, list) or not arr:
+            return f"缺 {key} 数组（或为空）"
+    for i, c in enumerate(outline.get("characters") or [], 1):
+        if not isinstance(c, dict) or not c.get("id") or not c.get("name"):
+            return f"characters 第 {i} 项缺 id/name"
     eps = outline.get("episodes")
     if not isinstance(eps, list):
         return "缺 episodes 数组"
@@ -522,8 +533,14 @@ def _generate_outline_agnes(novel_text, cfg, outline_file, spec=None):
     for attempt in range(3):
         try:
             # 10 集大纲固定 8192 必断在 beats（episodes 在 JSON 末位，轮不到）→ 按集数放大。
-            content = _llm_chat(prompt, cfg, spec,
-                                max_tokens=_outline_token_budget(episodes_n))
+            # 重试时加倍：实测真实 1.1 万字原文（.tmp/real-outline），网关上的模型会先写
+            # 「我需要仔细检查所有约束条件…」的推理前言，8192 被推理吃掉一半，三次都截断在
+            # JSON 中段。首轮保持旧预算（零副作用），失败后翻倍给推理留空间，封顶 16384
+            # 与 _call_agnes_text 默认一致，避免上游 maxOutputTokens 拒绝。
+            _budget = _outline_token_budget(episodes_n)
+            if attempt:
+                _budget = min(16384, _budget * 2)
+            content = _llm_chat(prompt, cfg, spec, max_tokens=_budget)
             if not isinstance(content, str):
                 content = str(content or "")
             outline = _repair_json(content)
