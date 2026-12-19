@@ -330,6 +330,94 @@ def _outline_token_budget(episodes_n):
     return min(16384, max(8192, 8192 + (n - 5) * 1600))
 
 
+# ── 超长原文：逐章抽提（2026-12-19）─────────────────────────────────
+# 旧行为是 novel_text[:60000] 硬截断：后半本的人物弧光、伏笔回收、结局全被静默丢掉，
+# 而且不告警，用户只会觉得「大纲怎么跟后半本没关系」。现在只要有章节结构，
+# 就先按章压成「每章一行功能摘要」，让整本都能进入大纲 prompt。
+CHAPTER_RE = re.compile(r"^\s*(第[0-9零〇一二三四五六七八九十百千两]{1,8}[章回节][^\n]{0,40})$", re.M)
+DIGEST_BATCH_CHARS = 6000
+DIGEST_MAX_BATCHES = 40
+
+
+def _split_chapters(text):
+    """按「第N章/回/节」标题切章；少于 3 章视为没有章节结构，返回 []（回落旧行为）。"""
+    text = text or ""
+    marks = list(CHAPTER_RE.finditer(text))
+    if len(marks) < 3:
+        return []
+    out = []
+    for i, m in enumerate(marks):
+        end = marks[i + 1].start() if i + 1 < len(marks) else len(text)
+        body = text[m.start():end].strip()
+        if body:
+            out.append({"title": m.group(1).strip(), "body": body})
+    return out
+
+
+def _batch_chapters(chapters, limit=DIGEST_BATCH_CHARS):
+    """按字数切批：单批不超过 limit 字，避免一次 prompt 太长被上游截断。"""
+    batches, cur, cur_len = [], [], 0
+    for ch in chapters:
+        n = len(ch["body"])
+        if cur and cur_len + n > limit:
+            batches.append(cur)
+            cur, cur_len = [], 0
+        cur.append(ch)
+        cur_len += n
+    if cur:
+        batches.append(cur)
+    return batches
+
+
+def _digest_chapters(chapters, cfg, spec):
+    """把章节批量压成「每章一行功能摘要」。任一批失败返回 None，由调用方回落截断原文。"""
+    batches = _batch_chapters(chapters)
+    if len(batches) > DIGEST_MAX_BATCHES:
+        step = len(batches) / float(DIGEST_MAX_BATCHES)
+        batches = [batches[int(i * step)] for i in range(DIGEST_MAX_BATCHES)]
+        sys.stderr.write("[outline] 章节批次 %d 超过上限 %d，已按等距抽样\n"
+                         % (len(chapters), DIGEST_MAX_BATCHES))
+    lines = []
+    for bi, batch in enumerate(batches, 1):
+        payload = "\n\n".join("### %s\n%s" % (c["title"], c["body"]) for c in batch)
+        prompt = f"""下面是长篇小说原文的第 {bi}/{len(batches)} 批章节。请逐章做「短剧改编用」的功能摘要，不要文学化复述。
+
+要求：
+1. 每章一行，严格按这个格式：章标题 | 60~120字梗概（谁做了什么、结果如何）| 关键转折 | 出场角色
+2. 只写对改编有用的：事件因果、人物关系变化、伏笔与回收、冲突升级
+3. 不评价文笔、不引用原句、不写「作者」之类
+4. 输出纯文本，一章一行，不要序号、不要 Markdown 标题
+
+原文：
+{payload}
+
+摘要（一章一行）："""
+        try:
+            out = _call_agnes_text(prompt, cfg, spec, max_tokens=4096) or ""
+        except Exception as e:
+            sys.stderr.write("[outline] 第 %d/%d 批章节抽提失败：%s\n" % (bi, len(batches), e))
+            return None
+        out = out.strip()
+        if not out:
+            sys.stderr.write("[outline] 第 %d/%d 批章节抽提返回空\n" % (bi, len(batches)))
+            return None
+        lines.append(out)
+    return "\n".join(lines)
+
+
+def _novel_digest(novel_text, cfg, spec=None):
+    """超长原文 → 逐章摘要。返回 (digest|None, meta)，meta 供排障与报告用。"""
+    text = novel_text or ""
+    chapters = _split_chapters(text)
+    if len(chapters) < 3:
+        return None, {"mode": "raw", "chars": len(text), "chapters": 0}
+    digest = _digest_chapters(chapters, cfg, spec or _llm_spec())
+    if not digest:
+        return None, {"mode": "raw-fallback", "chars": len(text), "chapters": len(chapters)}
+    return digest, {"mode": "chapter-digest", "chars": len(text),
+                    "chapters": len(chapters), "digestChars": len(digest)}
+
+
 def _generate_outline_agnes(novel_text, cfg, outline_file, spec=None):
     """用 LLM（模型配置里的「对话模型」）从小说原文生成 outline.json。"""
     episodes_n = int(cfg.get("default_episodes", 5) or 5)
@@ -342,8 +430,26 @@ def _generate_outline_agnes(novel_text, cfg, outline_file, spec=None):
         return False, ("未配置可用的对话模型（LLM）。请在「配置 → 模型选择 → 对话模型」选择一个 profile，"
                        "并在 API Key 管理中给它配置至少一个可用 Key。")
 
-    # 截断过长原文
-    text = novel_text[:60000]
+    # 超长原文：不再静默硬截断。有章节结构时先逐章抽提，整本进 prompt；
+    # 没有章节结构（或抽提失败）才回落 6 万字截断，并明确告警。
+    raw = novel_text or ""
+    text = raw[:60000]
+    _dig_meta = None
+    if len(raw) > 60000 and str(cfg.get("outline_digest", "auto")).strip().lower() != "off":
+        _dig, _dig_meta = _novel_digest(raw, cfg, spec=spec)
+        if _dig:
+            text = _dig
+            sys.stderr.write("[outline] 原文 %d 字 / %d 章 → 逐章抽提 %d 字\n"
+                             % (len(raw), _dig_meta.get("chapters", 0), len(_dig)))
+        else:
+            sys.stderr.write("[outline] 原文 %d 字，逐章抽提未成功（%s），回落 6 万字截断；"
+                             "后半本内容不会进入大纲\n"
+                             % (len(raw), (_dig_meta or {}).get("mode", "-")))
+    _src_note = ""
+    if _dig_meta and _dig_meta.get("mode") == "chapter-digest":
+        _src_note = ("\n注意：下面的输入不是原文，是整本小说按章压缩后的功能摘要（每章一行），"
+                     "覆盖全书直到结局。请按摘要的时间顺序完整改编，不要把结尾当成没写完，"
+                     "也不要因为摘要短就压缩集数或跳过后期人物弧光。\n")
 
     prompt = f"""你是一个短剧改编大纲师。请把下面的小说原文改编成 {episodes_n} 集、每集 {ep_sec} 秒（约 {ep_sec / 60:.1f} 分钟）的短剧大纲。
 
@@ -401,7 +507,7 @@ def _generate_outline_agnes(novel_text, cfg, outline_file, spec=None):
 - episodes 每集的 warnings 必须按该集梗概/钩子/悬念里实际写到的生成难点填写：雨或雨夜标「雨戏」，人群/围观/众人/满堂/集市标「人群」，手部/指尖/十指标「手部特写」，吻/拥抱/牵手/扭打标「肢体接触」；没有就给空数组。宁可多报不可漏报，漏报会让质量门不通过
 - 严格输出 JSON，不要任何前缀后缀
 
-小说原文：
+{_src_note}小说原文（无章节结构时）或逐章功能摘要：
 {text}"""
 
     last_err = "未知错误"
@@ -450,6 +556,9 @@ def _generate_outline_agnes(novel_text, cfg, outline_file, spec=None):
                 if _dropped_ch:
                     sys.stderr.write(f"[outline-gen] 已移除 {len(_dropped_ch)} 个空转角色（无任何提及且非主角）：{', '.join(_dropped_ch)}\n")
                 outline_file.parent.mkdir(parents=True, exist_ok=True)
+                # 把「本次大纲吃的是原文还是逐章摘要」写进产物，事后排障不用猜
+                if _dig_meta:
+                    outline["digest"] = _dig_meta
                 outline_file.write_text(json.dumps(outline, ensure_ascii=False, indent=2), encoding="utf-8")
                 return True, None
         except Exception as e:
