@@ -44,6 +44,73 @@ async function loadReuseCandidates() {
   }
 }
 
+// ── ⑨ 投产清单（prepare → 确认 → 才提交）──────────────────────────
+// 借 drama-skills 的纪律：先把「提多少段 / 什么画幅 / 什么模型 / 最坏等多久」摊开，
+// 用户勾选确认后才提交；参数一改，后端 409 打回并送新清单（旧确认作废）。
+let _phEsc = (s) => String(s == null ? '' : s)
+  .replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
+  .replace(/"/g, '&quot;').replace(/'/g, '&#39;');
+
+async function fetchPreparePlan(payload) {
+  const res = await fetch(API + '/api/prepare', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(payload),
+  });
+  const data = await res.json();
+  if (data.error) throw new Error(data.error);
+  return data;
+}
+
+// 返回确认后的 plan_hash；用户取消则返回 null
+function showPrepareSheet(plan) {
+  return new Promise((resolve) => {
+    const overlay = document.createElement('div');
+    overlay.style.cssText = 'position:fixed;inset:0;background:rgba(0,0,0,.6);z-index:99999;'
+      + 'display:flex;align-items:center;justify-content:center;padding:18px;';
+    const rows = (plan.items || []).map((it) => `
+      <div style="display:flex;gap:12px;padding:8px 0;border-bottom:1px solid rgba(255,255,255,.07);">
+        <div style="flex:0 0 170px;font-size:13px;color:var(--text2,#9aa3b5);">${_phEsc(it.label)}</div>
+        <div style="flex:1;min-width:0;">
+          <div style="font-size:13px;font-weight:600;">${_phEsc(it.value)}</div>
+          ${it.detail ? `<div style="font-size:12px;color:var(--text2,#9aa3b5);margin-top:2px;">${_phEsc(it.detail)}</div>` : ''}
+        </div>
+      </div>`).join('');
+    const notes = (plan.notes || []).map((n) =>
+      `<div style="font-size:12px;color:var(--text2,#9aa3b5);margin-top:6px;">· ${_phEsc(n)}</div>`).join('');
+    const warns = (plan.warnings || []).map((w) =>
+      `<div style="font-size:12px;color:#e0a33e;margin-top:6px;">△ ${_phEsc(w)}</div>`).join('');
+    overlay.innerHTML = `
+      <div style="background:var(--bg2,#171b24);border:1px solid rgba(255,255,255,.12);border-radius:14px;
+        max-width:760px;width:100%;max-height:86vh;overflow:auto;padding:20px;color:var(--text,#e8ecf5);">
+        <div style="font-size:16px;font-weight:700;">⑨ 投产清单 · 提交前确认</div>
+        <div style="font-size:12px;color:var(--text2,#9aa3b5);margin:6px 0 14px;">
+          下面这些数字决定这次要提交多少段。确认后按此参数提交；任何一项改动都会让本次确认作废。
+        </div>
+        ${rows}
+        ${notes}${warns}
+        <label style="display:flex;align-items:center;gap:8px;margin-top:16px;font-size:13px;cursor:pointer;">
+          <input type="checkbox" id="phOk"> 我已核对段数、画幅与视频模型
+        </label>
+        <div style="display:flex;gap:10px;justify-content:flex-end;margin-top:16px;">
+          <button class="btn btn-secondary" id="phCancel">取消</button>
+          <button class="btn btn-primary" id="phGo" disabled>确认并开始</button>
+        </div>
+      </div>`;
+    document.body.appendChild(overlay);
+    const close = (val) => {
+      if (overlay.parentNode) overlay.parentNode.removeChild(overlay);
+      resolve(val);
+    };
+    overlay.querySelector('#phOk').onchange = (e) => {
+      overlay.querySelector('#phGo').disabled = !e.target.checked;
+    };
+    overlay.querySelector('#phCancel').onclick = () => close(null);
+    overlay.querySelector('#phGo').onclick = () => close(plan.hash);
+    overlay.onclick = (e) => { if (e.target === overlay) close(null); };
+  });
+}
+
 async function submitJob() {
   if (getMode() === 'step') return submitStepJob();
   // 切回全自动时清掉步进内存标记，避免后面打开的任务详情被误判成步进
@@ -53,21 +120,55 @@ async function submitJob() {
   const outlineData = window._outlineData;
   const btn = document.getElementById('runBtn');
   btn.disabled = true;
-  btn.textContent = '⏳ 运行中...';
+  btn.textContent = '⏳ 生成投产清单...';
 
   document.getElementById('progressCard').style.display = 'block';
-  _resetProgressLog('正在提交任务...');
+  _resetProgressLog('正在核算段数与参数...');
+
+  const payload = Object.assign({}, collectRunParams(), {
+    novel_text: text,
+    outline_data: outlineData,
+  });
 
   try {
-    const res = await fetch(API + '/api/run', {
+    // ① 先要清单（只读，不建任务）。清单算不出来不阻断提交——宁可少一道确认，
+    //    也不能让「清单接口挂了 = 完全没法做片」。
+    let plan = null;
+    try { plan = await fetchPreparePlan(payload); } catch (e) {
+      console.warn('prepare 失败，跳过清单确认：', e && e.message);
+    }
+    // ② 用户确认（取消则整单不提交，按钮复位，什么都不烧）
+    if (plan) {
+      const confirmed = await showPrepareSheet(plan);
+      if (!confirmed) {
+        btn.disabled = false;
+        btn.textContent = '🚀 开始制作';
+        document.getElementById('progressCard').style.display = 'none';
+        toast('已取消，未提交任务');
+        return;
+      }
+      payload.plan_hash = confirmed;
+    }
+    btn.textContent = '⏳ 提交中...';
+
+    // ③ 提交（409 = 参数在清单之后又变了，按后端送来的新清单再确认一次）
+    let res = await fetch(API + '/api/run', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(Object.assign({}, collectRunParams(), {
-        novel_text: text,
-        outline_data: outlineData,
-      })),
+      body: JSON.stringify(payload),
     });
-    const data = await res.json();
+    let data = await res.json();
+    if (res.status === 409 && data.need_confirm && data.plan) {
+      const again = await showPrepareSheet(data.plan);
+      if (!again) throw new Error('参数已变化，未确认新清单，任务未提交');
+      payload.plan_hash = again;
+      res = await fetch(API + '/api/run', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(payload),
+      });
+      data = await res.json();
+    }
     if (data.error) throw new Error(data.error);
 
 currentJobId = data.id;

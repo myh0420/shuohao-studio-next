@@ -482,6 +482,58 @@ def quarantine_old_aspect_videos(frames_dir):
     return moved
 
 
+def _confirmed_segments(run_dir):
+    """读用户在投产清单里确认过的段数（<run>/.plan-confirm.json）。
+
+    创建任务时由 /api/run 落盘（只有前端带 plan_hash 的提交才有）。老任务没有
+    这个文件 → 返回 None → 不做漂移检查，行为与从前一字不差。
+    """
+    try:
+        p = Path(run_dir) / ".plan-confirm.json"
+        if not p.is_file():
+            return None
+        d = json.loads(p.read_text(encoding="utf-8"))
+        return d if isinstance(d, dict) else None
+    except Exception:
+        return None
+
+
+def _check_confirmed_segments(board_file, steps, _notify, only_eps=None, only_segs=None):
+    """⑨ 段数漂移闸门：实际段数 > 确认段数 → 阻断提交（返回 True 表示已阻断）。
+
+    为什么要有它（2026-12-19）：
+        清单里报的是「预估 12 段」，⑦ 切镜可能切成 20 段。用户是按 12 段点的确认，
+        多出的 8 段就是没人审过的花费。这里在提交前拦一次，差多少写得清清楚楚。
+        少花（actual < want）一律放行——省下的不算事故。
+    单集/单段重跑只提交子集，不与全量确认值比对，直接放行。
+    """
+    if only_eps or only_segs:
+        return False
+    try:
+        run_dir = Path(board_file).parent.parent
+        conf = _confirmed_segments(run_dir)
+        if not conf:
+            return False
+        want = int(conf.get("segments") or 0)
+        if want <= 0:
+            return False
+        board = json.loads(Path(board_file).read_text(encoding="utf-8"))
+        actual = sum(len(e.get("segments") or []) for e in board.get("episodes") or [])
+    except Exception:
+        return False
+    if actual <= want:
+        return False
+    steps.append({"name": "⑨投产确认", "status": "error",
+                  "stderr": ("实际段数 %d 超过确认时的 %d 段（多出 %d 段）：⑦ 切镜比清单多切了，"
+                             "为不超出确认过的花费，本次没有提交任何段。请重新查看清单确认后再跑本步。"
+                             % (actual, want, actual - want))})
+    try:
+        _notify()
+    except Exception:
+        pass
+    return True
+
+
 def generate_videos_for_board(board_file, frames_dir, script_file, cast_dir, cfg, vid_profile, env, steps, _notify, vid_fb="", only_eps=None, job_id=None, only_segs=None):
     """⑨ 视频生成：把 board 的 segments 导出 seedance manifest，再逐段出视频。
     only_eps 非空时只重出指定集的视频（用于单集重跑），其余集不动。
@@ -512,6 +564,11 @@ def generate_videos_for_board(board_file, frames_dir, script_file, cast_dir, cfg
     frames_dir = Path(frames_dir)
     frames_dir.mkdir(parents=True, exist_ok=True)
     if cfg.get("skip_video_generation", False):
+        return
+
+    # ⑨ 投产确认漂移：切镜后段数超过用户在清单里确认的值就停，一段都不提交。
+    if _check_confirmed_segments(board_file, steps, _notify,
+                                 only_eps=only_eps, only_segs=only_segs):
         return
 
     # ⑦ 画幅变更（标记由 pipeline_steps 在重切分镜时写）：旧段视频是旧画幅，与本次

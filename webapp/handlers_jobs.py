@@ -1435,6 +1435,35 @@ class Jobs_Mixin:
         })
         return
 
+    def _h_post_prepare(self, ctx):
+        """⑨ 投产清单（只读）：段数 / 画幅 / 模型 / 提交方式 / 最坏等待 + plan_hash。
+
+        借 drama-skills 的纪律：先把「要花多少钱、提多少段」摊开给人看，确认后才提交。
+        不建任务、不写盘、不调模型；入站参数与 /api/run 同口径（同一份白名单合并），
+        所以前端「先 prepare 再 run」两次算出来的 hash 天然一致。
+        """
+        data = ctx.data or {}
+        cfg = load_config()
+        for k in _PIPELINE_CFG_KEYS:
+            if k in data:
+                cfg[k] = data[k]
+        # 续跑/阶段运行时目录里已有 board.json，段数按实测报，不再估算。
+        run_dir = str(data.get("output_dir") or "").strip() or None
+        if run_dir:
+            try:
+                _resolved, _err = resolve_output_dir(run_dir)
+                run_dir = None if _err else str(_resolved)
+            except Exception:
+                run_dir = None
+        try:
+            import prepare_plan as _pp
+            plan = _pp.build_plan(data, cfg, load_models(), run_dir=run_dir)
+        except Exception as e:
+            self._send_json({"error": "投产清单生成失败：%s" % str(e)[:200]}, 500)
+            return
+        self._send_json(plan)
+        return
+
     def _h_post_run(self, ctx):
         data = ctx.data
         novel_text = data.get("novel_text", "")
@@ -1501,6 +1530,38 @@ class Jobs_Mixin:
         for k in _PIPELINE_CFG_KEYS:
             if k in data:
                 cfg[k] = data[k]
+        # ── ⑨ 投产闸门：参数一变，旧确认作废（借 drama-skills + printfilm 的报价校验）──
+        # 带了 plan_hash 就现场重算比对：改过集数/时长/画幅/模型/段数中任一项 → 409，
+        # 前端拿到新 plan 重开清单。配置 require_plan_confirm=true 时不许裸提交。
+        # 默认关闭，脚本/Electron 旧入口行为不变；前端新流程总会带 hash。
+        _plan_hash = str(data.get("plan_hash") or "").strip()
+        if _plan_hash or bool(cfg.get("require_plan_confirm")):
+            try:
+                import prepare_plan as _pp
+                _fresh = _pp.build_plan(data, cfg, load_models(), run_dir=output_dir)
+                _pok, _pmsg = _pp.check_confirmed(_plan_hash, _fresh)
+            except Exception as _pe:
+                # 清单算不出来不该挡住已有流程（宁可放过，也不能让所有任务提交失败）
+                _pok, _pmsg, _fresh = True, "", None
+                print("   ⚠ 投产清单校验异常，已放行：%s" % str(_pe)[:160])
+            if not _pok:
+                self._send_json({"error": _pmsg, "need_confirm": True,
+                                 "plan": _fresh}, 409)
+                return
+        # 确认结果落盘：⑨ 开工前拿它比对实际段数，超过确认值就整步停（不再多烧）。
+        if _plan_hash and _fresh:
+            try:
+                os.makedirs(output_dir, exist_ok=True)
+                with open(os.path.join(output_dir, ".plan-confirm.json"), "w",
+                          encoding="utf-8") as _f:
+                    json.dump({"hash": _plan_hash,
+                               "segments": int(_fresh.get("segments_total") or 0),
+                               "episodes": int(_fresh.get("episodes") or 0),
+                               "aspect": _fresh.get("aspect"),
+                               "at": time.strftime("%Y-%m-%d %H:%M:%S")},
+                              _f, ensure_ascii=False)
+            except Exception:
+                pass
         # P3-4.1：来源在起任务前就校验，避免“任务已创建、跑到 build_context 才炸”。
         if (str(cfg.get("reuse_from") or "").strip()
                 and not (Path(output_dir) / "reuse.json").is_file()):

@@ -2169,6 +2169,7 @@ _POST_ROUTES = [
     ('regex', '^/api/job/([^/]+)/render-board$', '_h_post_render_board'),
     ('regex', '^/api/job/([^/]+)/animatic$', '_h_post_animatic'),
     ('regex', '^/api/job/([^/]+)/submission$', '_h_post_submission'),
+    ('exact', '/api/prepare', '_h_post_prepare'),
     ('exact', '/api/run', '_h_post_run'),
 ]
 
