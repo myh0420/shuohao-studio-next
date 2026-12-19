@@ -524,8 +524,8 @@ def _check_confirmed_segments(board_file, steps, _notify, only_eps=None, only_se
     if actual <= want:
         return False
     steps.append({"name": "⑨投产确认", "status": "error",
-                  "stderr": ("实际段数 %d 超过确认时的 %d 段（多出 %d 段）：⑦ 切镜比清单多切了，"
-                             "为不超出确认过的花费，本次没有提交任何段。请重新查看清单确认后再跑本步。"
+                  "stderr": ("实际段数 %d 超过确认时的 %d 段（多出 %d 段）：⑦ 重切把段数放大了，"
+                             "为不超出确认过的花费，本次没有提交任何段。请先确认新的段数再跑本步。"
                              % (actual, want, actual - want))})
     try:
         _notify()

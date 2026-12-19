@@ -1447,7 +1447,9 @@ class Jobs_Mixin:
         for k in _PIPELINE_CFG_KEYS:
             if k in data:
                 cfg[k] = data[k]
-        # 续跑/阶段运行时目录里已有 board.json，段数按实测报，不再估算。
+        # 续跑/阶段运行才按目录里的 board.json 报实测段数。其它情况一律估算：
+        # /api/run 遇到「目录属于别的任务且不是有意复用」会给目录加 -<jid> 后缀另起，
+        # 这时沿用旧目录的 111 段去报清单，用户确认的就是一个不会发生的数字。
         run_dir = str(data.get("output_dir") or "").strip() or None
         if run_dir:
             try:
@@ -1455,6 +1457,12 @@ class Jobs_Mixin:
                 run_dir = None if _err else str(_resolved)
             except Exception:
                 run_dir = None
+            if run_dir:
+                _intended = (bool(data.get("reuse")) or bool(data.get("resume"))
+                             or bool(data.get("stage_plan")))
+                _owner = _dir_job_owner(run_dir)
+                if _owner and not _intended:
+                    run_dir = None
         try:
             import prepare_plan as _pp
             plan = _pp.build_plan(data, cfg, load_models(), run_dir=run_dir)
