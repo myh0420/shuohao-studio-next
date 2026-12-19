@@ -361,6 +361,31 @@ def _p15_retry_once(url, payload, cfg, base_hdrs, timeout, spec):
         return None
 
 
+# 复述检测（2026-12-19）：网关偶尔把 user 提示词原样复述回来。
+# 实测 ② 生成两集：正文 4987 字，首句「用户要求我作为短剧剧本师…」，结构、约束、
+# JSON 模板全被抄了一遍，真正的 JSON 一个字符都没有。同一个模型连试 3 次拿到的
+# 是同一份复述（缓存已用 X-EG-NoCache 绕过，是真的在复述），所以必须当「该模型
+# 失败」直接换下一个，原地重试只是把同一份废话拿三次。
+_ECHO_MARKS = ("用户要求我", "关键约束", "输出严格 JSON", "输出严格JSON",
+               "不要 Markdown 围栏", "你是一个短剧剧本师",
+               # 英文版复述（实测第 7 集第一次：「Let me analyze the requirements
+               # carefully. I need to write Episode 7 of a short drama series.」12738 字）
+               "Let me analyze the requirements", "I need to write Episode",
+               "Key constraints")
+
+
+def _looks_like_echo(text):
+    """响应是不是把提示词复述了一遍（而不是给正文）。"""
+    head = str(text or "")[:400].lstrip()
+    if not head:
+        return False
+    # 正常输出以 JSON 起始符或代码围栏开头；不以它们开头的整段中文，
+    # 只要带上提示词自己的措辞（哪怕一句），就是复述。阈值取 1 而不是 2：
+    # 实测有一份复述只抄了开篇「你是一个短剧剧本师。这次只写第 1 集」就继续往下抄，
+    # 命中 1 条同样得拦住；而「以下是第 1 集的剧本：{...}」这类正常前缀一条都不命中。
+    return any(m in head for m in _ECHO_MARKS)
+
+
 def _llm_chat(prompt, cfg, spec, max_tokens=8192, temperature=0.7, tries=3):
     """统一的 LLM 对话调用：大纲 / 剧本 / 角色设定 / 补拍裁剪全部走这里。
 
@@ -490,7 +515,13 @@ def _llm_chat(prompt, cfg, spec, max_tokens=8192, temperature=0.7, tries=3):
                             return _fb
                         sys.stderr.write("[llm:%s] P15 兜底未成功，沿用本次截断结果\n"
                                          % sp.get("name"))
-                    return _extract_llm_content(body)
+                    _out = _extract_llm_content(body)
+                    if _looks_like_echo(_out):
+                        last_err = "模型复述提示词、未输出正文（%d 字）" % len(str(_out))
+                        sys.stderr.write("[llm:%s] %s，换下一个模型\n"
+                                         % (sp.get("name"), last_err))
+                        break
+                    return _out
                 except urllib.error.HTTPError as e:
                     # P1：按状态记账（401/403/quota 立即冷却），不改重试/deadline 逻辑
                     _eb_full = e.read().decode("utf-8", "replace")
