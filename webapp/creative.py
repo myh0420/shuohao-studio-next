@@ -487,6 +487,10 @@ def _struct_villain_errors(outline):
     「隐藏反派，失衡渊底操盘手」就是 L4，只是没标），只拦 V1 会整条漏过去。
     这是 LLM 生成路径专用函数，用户上传的旧大纲不走这里，不会误伤。
 
+    **缺 L2 不算**：用户已拍板「原文没有就没有」。实测同一篇原文，两次重写都拒绝
+    凭空造一个「赢过主角一次」的人——原文反派只有打手和大宗主两档，中间层不存在。
+    继续重试只是白烧两次调用。缺 L2 由 check_villains 在 ①反派四层校验里照常报出。
+
     V2（中反派没赢过）/ V3（隐藏反派没留痕）是「有没有落进剧情」的内容问题，
     属于 ⑩ 质检范畴，不在这里拦——拦了会把结构阶段变成内容阶段。
     """
@@ -507,7 +511,25 @@ def _struct_villain_errors(outline):
         iss = _cv.check_villains(outline)
     except Exception:
         return []
-    return [i for i in iss if i.get("code") in ("V0", "V1", "V4")]
+    out = []
+    for i in iss:
+        code = i.get("code")
+        if code in ("V0", "V4"):
+            out.append(i)
+            continue
+        if code == "V1" and "缺 L2" not in str(i.get("msg") or ""):
+            out.append(i)
+    # V5 主角被标成反派：实测为凑满四层，模型把 C01 平安、C02 如意都标成【L1】。
+    # 这是指标驱动的造假，比缺层更糟——主角同时是当集小反派，② 会写出主角自己打自己。
+    _lead_bad = [c for c in (outline.get("characters") or [])
+                 if isinstance(c, dict)
+                 and str(c.get("tier") or "").strip().lower() in ("lead", "main", "主角")
+                 and re.match(r"^\s*(?:【|\[)\s*L\s*[1-4]\s*(?:】|\])", str(c.get("role") or ""))]
+    if _lead_bad:
+        out.append({"code": "V5", "level": "error",
+                    "msg": "主角/正派被标成了反派层级（%s）——要靠新增反派补层，不能把主角改标成小反派"
+                           % "、".join(str(c.get("name")) for c in _lead_bad)})
+    return out
 
 
 def _rewrite_characters(outline, novel_text, cfg, spec, issues=None):
@@ -535,11 +557,21 @@ def _rewrite_characters(outline, novel_text, cfg, spec, issues=None):
 - 只输出一个 JSON 数组，第一个字符是 [，最后一个字符是 ]，不要任何解释或前后缀
 - 数组长度 4~10，每项格式：{"id": "C01", "name": "2~4 字可当面称呼的名字", "role": "【L1】定位描述", "tier": "lead|support|functional", "arc": "人物弧", "from": ["原著对应内容"]}
 - 正派角色 role 不加层级前缀；反派必须标，L1~L4 各至少一个
+- **主角（tier=lead）和所有正派一律不许带【Lx】前缀**。凑不齐层就去新增反派角色，绝不许把平安、如意这类主角改标成【L1】小反派——那样分镜会变成主角自己打自己
+- **字数上限，必须遵守**：role 不超过 20 字、arc 不超过 30 字、from 每条不超过 15 字且最多 2 条。实测不限制时模型把 arc 写成 100 多字，整份响应在 JSON 字符串中间被截断，这次重写就白费了
 
 小说原文：
-%s""" % ("；".join(i.get("msg", "") for i in (issues or [])) or "（未指明具体缺哪层，请按四层规则自查）",
+%s
+
+直接开始输出 JSON 数组，不要复述上面的要求、不要分析、不要写「用户要求」。第一个字符是 [ ：[""" % ("；".join(i.get("msg", "") for i in (issues or [])) or "（未指明具体缺哪层，请按四层规则自查）",
            _VILLAIN_BRIEF, cur_line or "（无）", sc_line or "（无）", (novel_text or "")[:60000])
     content = _llm_chat(prompt, cfg, spec, max_tokens=8192, temperature=0.5)
+    # 末尾的 [ 是输出引导。实测模型有一次把整段要求复述了一遍（首字符是「用户要求我…」），
+    # 这里若响应没以数组开头，就把它自己那句引导接回去，让解析器至少拿到完整数组。
+    _s = str(content or "").lstrip()
+    if _s and not _s.startswith(("[", "{")):
+        _i = _s.find("[")
+        content = _s[_i:] if _i >= 0 else "[" + _s
     arr = _parse_episodes_array(content)  # 通用对象数组解析（先配对再包装）
     if not arr:
         return None, "角色数组解析失败（原始前120字符: %s）" % str(content or "")[:120]
