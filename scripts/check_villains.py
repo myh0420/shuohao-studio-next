@@ -56,6 +56,16 @@ LOSS_SETS = {
     "setback": LOSS_WORDS_SETBACK,
 }
 DEFAULT_LOSS_SETS = ("action", "modern", "setback")
+# 内置的题材规则。config.json 被 .gitignore 排除（里面有 key），新环境里没有
+# villain_loss 段——所以默认规则必须写进代码，配置只负责覆盖，不能是唯一来源。
+DEFAULT_GENRE_RULES = (
+    {"match": ("仙", "玄", "修", "武", "江湖", "古装", "奇幻", "末世", "宫斗"),
+     "sets": ("action", "setback")},
+    {"match": ("都市", "现代", "商战", "职场", "校园", "婚恋", "娱乐圈", "医", "家族"),
+     "sets": ("modern", "action", "setback")},
+    {"match": ("悬疑", "刑侦", "犯罪", "谍", "惊悚"),
+     "sets": ("action", "modern", "setback")},
+)
 # 别名里不能当标识的泛称（「老者」保留：实测 L4 叫「无姓老者」，正文写「灰袍老者」）
 _STOP_ALIAS = {"弟子", "长老", "掌门", "宗主", "众人", "反派", "少年", "少女"}
 TIER_CN = {"1": "L1 每集级小反派", "2": "L2 中反派", "3": "L3 大反派", "4": "L4 隐藏反派"}
@@ -121,7 +131,7 @@ def loss_words_for(genre=None, cfg=None):
     c = cfg if isinstance(cfg, dict) else villain_cfg()
     g = str(genre or "")
     sets = None
-    for rule in (c.get("genre_rules") or []):
+    for rule in (c.get("genre_rules") or DEFAULT_GENRE_RULES):
         if not isinstance(rule, dict):
             continue
         if any(str(m) and str(m) in g for m in (rule.get("match") or [])):
@@ -356,6 +366,14 @@ def _selftest():
     m_iss = check_villains(modern)
     ck(not any(i["code"] == "V2" for i in m_iss), "「破产/开除」算现代题材失利证据",
        str([i["msg"][:40] for i in m_iss]))
+
+    # 按题材取词：同一句「破产」，仙侠不算损失、都市算。
+    # cfg={} 模拟新克隆环境（config.json 被 gitignore，没这段配置），必须仍分题材。
+    ck("破产" not in loss_words_for("仙侠古风", cfg={}), "仙侠词表不含都市损失词")
+    ck("破产" in loss_words_for("都市商战", cfg={}), "都市词表含破产")
+    ck(len(loss_words_for("", cfg={})) == len(LOSS_WORDS), "题材未知 → 退回全集")
+    ck(len(loss_words_for("都市", cfg={"genre_rules": [{"match": ["都市"], "sets": ["无此组"]}]}))
+       == len(LOSS_WORDS), "组名写错 → 退回全集（不能变成零个词）")
 
     print("\n四层反派自测：%d 项通过，%d 项失败" % (passed, len(fails)))
     for f in fails:
