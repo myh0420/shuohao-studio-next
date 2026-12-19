@@ -42,13 +42,15 @@ VIDEO_FAIL_STREAK = 5
 # ⑨ 多图参考的图序说明（仅在「关键帧排第一」时加到 prompt 首行）。
 # 各家视频模型对无标注的多图输入理解不一，明确写出顺序比让模型自己猜稳。
 _REF_IMAGE_HINT = ("参考图顺序：第 1 张是本镜首帧构图，其后依次为人物形象与场景参考；"
-                   "人物长相、发型、服装、道具与场景陈设须与参考图保持一致。\n")
+                   "第 1 张继承构图、站位与起始姿态，其后的图只继承人物长相、发型、服装、"
+                   "道具与场景陈设；不继承各自原有的背景、人物姿势、光线与构图——这些一律按本段文字重新生成。\n")
 # 没有关键帧时的图序说明（人物+场景吃满预算，关键帧未加入）：
 # 不能再说「第 1 张是首帧构图」，否则模型会把第 1 张人物图当成首帧沿用。
-_REF_IMAGE_HINT_NO_KF = ("参考图依次为人物形象与场景参考；"
-                         "人物长相、发型、服装、道具与场景陈设须与参考图保持一致。\n")
+_REF_IMAGE_HINT_NO_KF = ("参考图依次为人物形象与场景参考；只继承人物长相、发型、服装、道具与场景陈设，"
+                         "不继承参考图里原有的背景、人物姿势、光线与构图——这些一律按本段文字重新生成。\n")
 # 只有场景图（空镜/该段无角色定妆）时的图序说明。
-_REF_IMAGE_HINT_SCENE = ("参考图为本镜场景参考；场景陈设、光线与色调须与参考图保持一致。\n")
+_REF_IMAGE_HINT_SCENE = ("参考图为本镜场景参考；继承场景陈设、光线与色调，"
+                         "不继承其中的人物与动作——人物按本段文字单独生成。\n")
 
 # 硬上限：agnes /v1/videos 的 images 最多 5 张（400 max_images:5，2026-12-17 实测）。
 # 与图片链路（6 张）不是同一预算；provider_gen 里还有一道 `_cap_video_refs` 兜底。
@@ -304,11 +306,17 @@ def _pick_split_prompt(prompt_kind, ref_kf_first, split, base):
 def _video_retry_on_result(streak, threshold, ok):
     """纯函数：一段视频结束后的调度决策 → (new_streak, requeue, cooldown)。
 
-    成功 → 连败清零、不再入队；失败 → 一定重新入队，连败到阈值时再清零并
-    触发一次冷却。抽成纯函数是为了让这条链能脱离 8765 独立单测。
+    失败 → 一定重新入队；失败**累计**到阈值再触发一次冷却（并非“连续”）。
+
+    为什么是累计而不是连续：2026-12-19 实测 13 段里 4 成 9 败，但成败交错
+    （03✗04✗05✗06✗07✓08✗09✗10✓11✗…），旧的「成功即清零」让 streak 永远到不了 5，
+    冷却重排一次都没触发，9 段素材直接作废。队列满的典型形态就是「大面积失败＋零星成功」，
+    连续计数在这个分布下等于永远不触发。
+    成功不清零：它不重排、不占额度，只是不能把已经攒下的失败账抹掉；冷却轮开始时由调用方置 0。
+    抽成纯函数是为了让这条链能脱离 8765 独立单测。
     """
     if ok:
-        return 0, False, False
+        return int(streak), False, False
     n = int(streak) + 1
     if n >= int(threshold):
         return 0, True, True
@@ -882,9 +890,25 @@ def generate_videos_for_board(board_file, frames_dir, script_file, cast_dir, cfg
         _give_up = False        # 到上限后：不再重排失败段，但剩余未试过的段照常跑
         _limit_notified = False  # 上限告警只写一次，避免后续失败刷屏
         _failed_segs = []       # 最终放弃的段（写进收尾告警）
+        # 上一次进程崩了/被取消，上游却可能还在出片：先找回这些任务去收口，不要当新任务重提。
+        _rec_segs = []
+        _recovered = _recover_pending_async(frames_dir.parent)
+        if _recovered:
+            _rec_segs = sorted(s for s, _ in _recovered)
+            steps.append({"name": "⑨视频·找回未完成", "status": "running",
+                          "started_at": time.strftime("%Y-%m-%d %H:%M:%S"),
+                          "stdout": "上次进程已提交但未落盘 %d 段：%s（本轮不重提，等回调）"
+                                    % (len(_rec_segs), "、".join(_rec_segs))})
+            _notify()
+            _pending_async.extend(_recovered)
         while _queue:
             seg = _queue.popleft()
             seg_id = seg.get("segment", "")
+            if seg_id in _rec_segs:
+                steps.append({"name": f"⑨视频-{seg_id}", "status": "ok",
+                              "stdout": "上游已在出片（上次进程遗留任务），跳过重提"})
+                _notify()
+                continue
             # 每段的显式检查点：即使某一步的异常被吞掉，也不会继续往下一段烧钱
             _check_cancelled(job_id or _current_job_id(), f"⑨视频-{seg_id}")
             seedance_md = frames_dir / seg_id / "seedance.md"
@@ -1452,6 +1476,42 @@ def _extract_tail_frame(frames_dir, seg_id, out_video):
     except Exception:
         pass
     return None
+
+
+def _recover_pending_async(run_dir):
+    """把上一次进程留下、已提交上游但还没落盘的视频任务找回来。
+
+    提交成功那一刻 img_cb 就把 `<run>/.img-async/<task_id>.json` 原子写到了磁盘
+    （task_id + poll_url + dest），所以进程崩了、任务被取消、机器重启，都还能凭它继续等。
+    重提的代价是双份：队满时大概率再失败一次，等于同一段钱花两遍（2026-12-18 现象）。
+
+    只挑 kind=视频、且 dest 还不存在的记录；空文件也算没完成。
+    """
+    try:
+        import img_cb
+    except Exception:
+        return []
+    try:
+        recs = img_cb.list_records(Path(run_dir))
+    except Exception:
+        return []
+    out, seen = [], set()
+    for r in recs:
+        if str(r.get("kind") or "") != "视频":
+            continue
+        seg = str(r.get("asset_id") or "").strip()
+        dest = str(r.get("dest") or "").strip()
+        if not seg or not dest or seg in seen:
+            continue
+        try:
+            p = Path(dest)
+            if p.exists() and p.stat().st_size > 0:
+                continue
+        except OSError:
+            pass
+        seen.add(seg)
+        out.append((seg, dest))
+    return out
 
 
 def _settle_video_async(frames_dir, pending, cfg, steps, _notify, job_id=None, grade_one=None,

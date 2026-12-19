@@ -301,6 +301,8 @@ def to_agnes_prompt(parsed, segment_id='', style=None):
         if shot_parts:
             parts.append(_sentence(shot_parts))
 
+    # 负向块固定放最后（理由见 NEGATIVE_BLOCK 注释），单独成段
+    parts.append(NEGATIVE_BLOCK)
     return "\n".join(parts)
 
 
@@ -309,8 +311,30 @@ def to_agnes_prompt(parsed, segment_id='', style=None):
 # ⑨ 有 keyframe 图时只发运动段（首帧已由图锁住），没图时两段都发。
 FRAME_TAIL = ("以上为首帧画面：动作尚未开始，人物保持起始姿态，画面清晰、无运动模糊，"
               "不含字幕、水印与镜头编号。")
-MOTION_TAIL = ("运动说明：以上动作按镜头顺序在本段时长内连续完成，速度自然、不跳切、"
-               "不新增人物，镜头运动与人物动作同时进行。")
+MOTION_TAIL = ("运动说明：以上动作按镜头顺序在本段时长内首尾相接、依次占满，"
+               "不重叠、不留空、不跳切、不新增人物，速度自然，"
+               "镜头运动与人物动作同时进行。")
+
+# 独立负向块（2026-12-19 采纳 awesome-seedance / printfilm 的铁律）：
+# 负向清单必须单独成块、固定放在最后，才对本条提示词整体生效；
+# 混在正文中间时，模型只会把它当成那一句的修饰，等于没写。
+# 另外「字幕/文字」要写明是画面内文字，不能写成「台词」——台词是要说的，不是要禁的。
+NEGATIVE_BLOCK = ("【不出现】画面字幕、字幕气泡、水印、logo、台标、画面内文字、分屏、黑边、"
+                  "多余手指、肢体畸变、面部崩坏、口型与配音不同步、镜头跳切、人物穿模。")
+
+# 会被上游判成「视频编辑 / 延长」任务的措辞（2026-12-19 实测确认）：
+# 提示词里出现「编辑/延长/续写/替换上一段」这类意图，异步接口会按 video edit/extend 处理，
+# 随后 duration / ratio 报错，等于这一段的钱花了却拿不到片。
+# 这里只做**检测**、不改写：文案源头是各切的 shot，程序自动改写会把分镜师的本意搞丢。
+FORBIDDEN_EDIT_WORDS = ("编辑视频", "延长视频", "续写视频", "替换人物", "替换背景",
+                        "把上一段", "接上一段", "在上一段基础", "基于上一段",
+                        "再生成一版", "重做这一镜")
+
+
+def find_forbidden_edit_words(text):
+    """返回命中的禁用措辞列表（空列表 = 干净）。供 ⑦ 落盘时告警，不阻断。"""
+    s = text or ""
+    return [w for w in FORBIDDEN_EDIT_WORDS if w in s]
 
 
 def to_agnes_prompts(parsed, style=None):
@@ -346,6 +370,7 @@ def to_agnes_prompts(parsed, style=None):
         if bits:
             fparts.append(_sentence(bits))
     fparts.append(FRAME_TAIL)
+    fparts.append(NEGATIVE_BLOCK)
     first_frame = "\n".join(fparts)
 
     mparts = [style_prefix]
@@ -362,6 +387,7 @@ def to_agnes_prompts(parsed, style=None):
     if parsed['music']:
         mparts.append(f"背景音乐：{parsed['music']}")
     mparts.append(MOTION_TAIL)
+    mparts.append(NEGATIVE_BLOCK)
     motion = "\n".join(mparts)
 
     return {'full': full, 'first_frame': first_frame, 'motion': motion}

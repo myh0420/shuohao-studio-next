@@ -180,7 +180,7 @@ class Runner:
                     # 取消来源（用户点停止 / 删除级联 / 看门狗）由 job_runtime 记在
                     # job["cancel_source"]；写进汇总步骤，用户不必再去猜「谁取消的」。
                     try:
-                        _src = _jr._job_cancel_source(job_id)
+                        _src = _jr._job_cancel_source(getattr(ctx, "job_id", "") or "")
                     except Exception:
                         _src = ""
                     _steps.append({
@@ -209,7 +209,7 @@ class Runner:
                 _steps = getattr(ctx, "steps", None)
                 if _steps is not None:
                     try:
-                        _src = _jr._job_cancel_source(job_id)
+                        _src = _jr._job_cancel_source(getattr(ctx, "job_id", "") or "")
                     except Exception:
                         _src = ""
                     _steps.append({

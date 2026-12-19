@@ -35,7 +35,7 @@ from job_runtime import (
     safe_name as _safe_name,
 )
 from creative import (
-    _episode_seconds, _extend_script_agnes, _fix_script_gates, _generate_outline_agnes, _generate_script_agnes, _outline_gen_shape_error, _parse_overrun, _parse_shortfall, _script_validate, _slim_script_agnes, _trim_script_agnes)
+    _episode_seconds, _extend_script_agnes, _fix_script_gates, _generate_outline_agnes, _generate_script_agnes, _outline_gen_shape_error, _parse_dialogue_short, _parse_overrun, _parse_shortfall, _redensify_script_agnes, _script_validate, _slim_script_agnes, _trim_script_agnes)
 from creative_flow import _apply_brief_top_to_outline  # noqa: E402
 from creative_cast import _ensure_en_text, _fill_cast_persona, _gen_intake_agnes, _gen_mob_members, _normalize_intake, _repair_intake_costume  # noqa: E402
 from creative_art import _fill_art_scenes  # noqa: E402
@@ -933,8 +933,24 @@ def _S7_script(ctx):
                         break
                     under = _parse_shortfall(val_txt)
                     over = _parse_overrun(val_txt)
-                    if not under and not over:
-                        break  # 不是时长问题，交给下面的正式校验记录
+                    dshort = _parse_dialogue_short(val_txt)
+                    if not under and not over and not dshort:
+                        break  # 不是时长/台词密度问题，交给下面的正式校验记录
+                    # 台词密度不够（动作占满半集、台词只说了几十字）：补台词，不是补拍。
+                    # 补拍会把画面塞得更满、信息更少——这正是要治的病。
+                    if not under and not over and dshort:
+                        try:
+                            _dfx, _dnote = _redensify_script_agnes(script_file, dshort, cfg, llm_spec)
+                        except Exception as _e:
+                            _dfx, _dnote = False, f"{type(_e).__name__}: {_e}"[:300]
+                        _dstep = {"name": f"⑤剧本补台词(第{attempt + 1}轮)",
+                                  "status": "ok" if _dfx else "warn"}
+                        _dstep["stdout" if _dfx else "stderr"] = str(_dnote)[:300]
+                        steps.append(_dstep)
+                        _notify()
+                        if not _dfx:
+                            break
+                        continue
                     progressed = False
                     # 先裁超（超时的集会连锁影响分镜时长与素材产出），再补欠
                     for label, problems, fn in (("裁剪", over, _trim_script_agnes),

@@ -20,7 +20,11 @@ import { fileURLToPath } from 'node:url';
  */
 
 export const DEFAULT_PARAMS = {
-  charsPerSecond: 4.5, // 中文口语偏快档
+  // 2026-12-19：4.5 → 3.2。4.5 是「中文口语偏快档」，比 run-1797427721 的 10 集成片
+  // 实测（900 秒 / 885 字 = 0.98 字/秒，最快段 3.38 字/秒）快 40%，导致时长估算系统性
+  // 偏短 → 系统误判「欠时长」→ 补动作拍 → 台词被进一步挤空。3.2 落在实测最快段
+  // 3.38 与 printfilm 口径 3.0 之间。
+  charsPerSecond: 3.2, // 台词估时：字/秒（标点也计时）
   actionSeconds: 2.5,  // 每个动作节拍的估时
   tolerance: 0.15,     // 时长容差 ±15%
   maxLineChars: 35,    // 单句台词上限——一口气说不完的台词也生成不了
@@ -189,7 +193,7 @@ export function gateReport(doc, ctx = {}) {
   const proseIdIdx = charIdIndex(ctx);
   const proseIdSeen = new Set();
   const stats = computeStats(doc);
-  const bad = { duration: [], lineLen: [], speaker: [], hook: [], hookOpen: [], noAction: [], prose: [], proseIds: [], beats: [], chars: [], scenes: [], flowCast: [] };
+  const bad = { duration: [], density: [], lineLen: [], speaker: [], hook: [], hookOpen: [], noAction: [], prose: [], proseIds: [], beats: [], chars: [], scenes: [], flowCast: [] };
 
   for (const [i, ep] of eps.entries()) {
     const st = stats.episodes[i];
@@ -203,6 +207,28 @@ export function gateReport(doc, ctx = {}) {
       const _over = overBy(st.est, hi);
       if (_under > 0) bad.duration.push(`${label}欠 ${r1(_under)} 秒（估 ${st.est}s / 目标 ${ep.targetSeconds}s）`);
       if (_over > 0) bad.duration.push(`${label}超 ${r1(_over)} 秒（估 ${st.est}s / 目标 ${ep.targetSeconds}s）`);
+    }
+
+    // 台词密度：台词太少 + 动作拍太多 = 时间被动作吃掉，成片只剩画面没有信息。
+    // 旧口径只看总时长，于是「26 拍动作 + 44 字台词」也能过（实测老片对白密度
+    // 只有行业基准的 1/3，观众听到的台词整整少三分之二）。
+    // 下限/上限由目标时长推导，与 webapp/creative.py 的 _min_chars / _max_beats 同源。
+    if (ep?.targetSeconds > 0) {
+      const minChars = Math.round(ep.targetSeconds * 1.9);
+      // 动作上限按「目标值 + 与时长门同一档 ±15% 容差」判：提示词给的是目标（0.5 占比），
+      // 模型少给一两拍是常态，卡死在整数值上会为了 1 拍反复重写整集。
+      const maxActs = Math.max(6, Math.floor(((ep.targetSeconds * 0.5) / params.actionSeconds)
+        * (1 + params.tolerance)));
+      let acts = 0;
+      let dchars = 0;
+      for (const sc of ep?.scenes ?? []) {
+        for (const b of sc?.flow ?? []) {
+          if (typeof b?.line === 'string') dchars += lineChars(b.line);
+          else if (typeof b?.action === 'string') acts += 1;
+        }
+      }
+      if (dchars < minChars) bad.density.push(`${label}台词只有 ${dchars} 字，下限 ${minChars} 字`);
+      if (acts > maxActs) bad.density.push(`${label}动作 ${acts} 拍，上限 ${maxActs} 拍`);
     }
 
     // 开场钩子与结尾悬念：说明必须落在纸面
@@ -323,6 +349,8 @@ export function gateReport(doc, ctx = {}) {
   const SKIP_ART = '未提供 art.json，本门跳过（视为通过）';
 
   add('duration', `每集时长在目标 ±${Math.round(params.tolerance * 100)}% 内`, eps.length > 0 && bad.duration.length === 0, bad.duration.join('；'));
+  add('dialogue-density', '台词字数是时长的 1.9 倍以上，动作拍不超过总时长 50%',
+    eps.length > 0 && bad.density.length === 0, bad.density.join('；'));
   add('line-length', `单句台词 ≤ ${params.maxLineChars} 字`, bad.lineLen.length === 0, bad.lineLen.join('；'));
   add('speaker', '说话人在本场人物里，或明确标画外音 VO', bad.speaker.length === 0, bad.speaker.join('；'));
   add('flow-cast', '动作文本里的角色名都属于本场人物（无角色串味／名字粘连）',
@@ -1008,7 +1036,11 @@ export function fixProse(doc, ctx = {}) {
     const hi = ep.targetSeconds * (1 + params.tolerance);
     return est >= lo - DUR_EPS && est <= hi + DUR_EPS;
   };
-  const otherSig = (gates) => gates.filter((g) => g.id !== 'action-prose').map((g) => `${g.id}:${g.ok}`).join('|');
+  // 与本次修复同源的门不参与「别的门退化」判定：搬台词本就会改动作叙述（action-prose）
+  // 和台词字数（dialogue-density），把它们算进去会让每一次合法的搬动都被判成退化而回滚。
+  const otherSig = (gates) => gates
+    .filter((g) => g.id !== 'action-prose' && g.id !== 'dialogue-density')
+    .map((g) => `${g.id}:${g.ok}`).join('|');
   const proseCount = (gates) => (gates.find((g) => g.id === 'action-prose')?.detail ?? '')
     .split('；').filter((s) => s.trim()).length;
 
@@ -1399,6 +1431,7 @@ export function slug(name) {
  * 动态阈值由门自己算，映射里只写固定语义；未命中的 id 回落到原标签。 */
 const GATE_LABELS_EN = {
   'duration': 'Episode duration within ±{0}% of target',
+  'dialogue-density': 'Dialogue at least 1.9× the target seconds; action beats under 50% of it',
   'line-length': 'Every line ≤ {0} characters',
   'speaker': 'Speaker is in the scene cast, or explicitly marked V.O.',
   'flow-cast': 'Character names in action text all belong to the scene cast (no role bleed / glued names)',

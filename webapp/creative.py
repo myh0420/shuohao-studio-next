@@ -39,6 +39,16 @@ from creative_flow import ensure_scene_action, dedupe_scene_flow, merge_new_beat
 
 _DUR_EPS = 0.05
 
+# ── 剧本估时口径（全文件唯一来源，2026-12-19 按实测校准）──────────────────────
+# 旧值 4.5 字/秒比这批成片的实测快 40%（实测全剧 885 字 / 817 秒 = 0.98 字/秒，
+# 单集最快段 3.38），导致「允许写的台词念不完」+「写少了又判欠时长去加动作」两个连锁错误。
+# 3.2 落在「实测最快 3.38」与「printfilm 口径 3.0」之间。
+# 任何地方要算「台词几秒」都必须引用这三个常量，不要再写字面量——曾经因为
+# script.json 继承旧 run 的 params、提示词另写一套 4.5，两套口径同时生效互相拆台。
+SCRIPT_CPS = 3.2
+SCRIPT_ACTION_SEC = 2.5
+SCRIPT_TOL = 0.15
+
 
 _SHORTFALL_RE = re.compile(
     r'第\s*(\d+)\s*集欠\s*([\d.]+)\s*秒\s*[（(]\s*估\s*([\d.]+)s\s*/\s*目标\s*(\d+)s', re.I)
@@ -46,6 +56,11 @@ _SHORTFALL_RE = re.compile(
 
 _OVERRUN_RE = re.compile(
     r'第\s*(\d+)\s*集超\s*([\d.]+)\s*秒\s*[（(]\s*估\s*([\d.]+)s\s*/\s*目标\s*(\d+)s', re.I)
+
+# 台词密度门的诊断文案（skills/novel-script 的 dialogue-density 门）：
+#   「第 1 集台词只有 116 字，下限 171 字」
+_DIALOGUE_SHORT_RE = re.compile(
+    r'第\s*(\d+)\s*集台词只有\s*(\d+)\s*字，下限\s*(\d+)\s*字')
 
 
 _ACTION_EMBEDDED_SPEECH_RE = re.compile(
@@ -473,10 +488,29 @@ def _generate_script_agnes(outline_file, script_file, cfg, spec, should_stop=Non
     # 每集目标秒数统一由 _episode_seconds() 给出（秒），不再自己 ×60。
     # 旧代码读 outline 根级的 minutesPerEpisode（实际在 params 里）恒为 0 → 一直回退 cfg。
     _target = _episode_seconds(cfg, outline)
-    # 校验器估时方式：动作节拍约 2.5s/拍、台词约 4.5 字/秒；按 0.9 折算动作节拍下限，
-    # 实测 0.75 算出来的下限偏小会欠时长（落在 ±15% 门之外），0.9 能进 102~138s 的通过区间。
-    _min_beats = max(4, int(_target / 2.5 * 0.9))
-    _max_beats = max(_min_beats + 2, int(_target / 2.5 * 1.1))
+    # 校验器估时方式：动作节拍约 2.5s/拍、台词约 3.2 字符/秒（2026-12-19 起）。
+    #
+    # 为什么把 4.5 改成 3.2：4.5 是「中文口语偏快档」，比这批成片的实测快 40%，引发两个
+    # 连锁错误 ——
+    #   ① 同样时长预算里，模型被允许写更多台词，实际念不完 → 赶词、字幕跟不上；
+    #   ② 反过来，剧本只写几十个字时，4.5 又把 90 秒估成 70 秒，系统判「欠时长」去补
+    #      动作拍，越补动作越多、台词越少。
+    # 实测（run-1797427721-5c72a912，10 集 / 900 秒）：全剧台词 885 字 = 0.98 字/秒
+    # = 59 字/分，只有行业基准（3 字/秒 / 180 字/分）的三分之一；单集最快段 3.38 字/秒。
+    # 3.2 落在「实测最快 3.38」与「printfilm 口径 3.0」之间。
+    _cps = SCRIPT_CPS
+    _min_chars = int(_target * 1.9)          # 台词字符数硬下限（90s → 171）
+
+    # 动作拍上限：最多占总时长 50%（90s → 18 拍）。
+    # 旧版按 1.1 倍目标时长算到 39 拍，等于默认「这一集几乎没有对白」，模型为凑拍数会
+    # 疯狂写动作 —— 这是台词被挤空的主因（实测每集 20~29 拍，吃掉 65~72 秒）。
+    # 取 50% 而不是更狠的 35%：台词下限 171 字已经要 53 秒，若动作只给 30 秒，
+    # 两者相加 83 秒贴着目标下限走，模型几乎必然判「欠时长」→ 又要补拍，形成来回拉锯。
+    # 50%（18 拍 / 45 秒）+ 171 字（53 秒）= 98 秒，正好落在 90±15% 带内，两条约束才互不打架。
+    _max_beats = max(6, int(_target * 0.5 / SCRIPT_ACTION_SEC))
+
+    # 总拍数下限仍按「动作 + 台词合计」：动作被限死 12 拍后，这条会强制补约 20 句台词。
+    _min_beats = max(4, int(_target / SCRIPT_ACTION_SEC * 0.9))
     _lo = int(round(_target * 0.85))
     _hi = int(round(_target * 1.15))
 
@@ -616,13 +650,14 @@ def _generate_script_agnes(outline_file, script_file, cfg, spec, should_stop=Non
 2. 必须有 hook（开场钩子效果说明）和 cliff（结尾悬念说明）
 3. 至少 1 个 scene，每个 scene 至少 1 个动作节拍
 3b. 【本集时长预算 {_lo}~{_hi} 秒（目标 {_target} 秒 ±15%），必须落在这个区间】
-    估时口径：动作拍 2.5 秒/拍；台词 4.5 字/秒（1 秒 ≈ 4.5 字）。
-    动作拍与台词要**互相让路**，不许两样都写满。配比示例（都落在 90 秒上下）：
-      · 动作 24 拍（60 秒） + 台词 135 字（30 秒）
-      · 动作 18 拍（45 秒） + 台词 200 字（45 秒）   ← 对话/对峙戏按这个配
-      · 动作 30 拍（75 秒） + 台词 60 字（13 秒）
-    动作拍写满 20 多个、台词又写成一大段 → 必然超上限（实测 30 句台词 + 6 个动作拍就 105 秒，
-    过不了时长门）。动作拍总数上限 {_max_beats} 拍；台词总字数上限 =（{_hi} − 动作拍数 × 2.5）× 4.5。
+    估时口径：动作拍 2.5 秒/拍；台词 3.2 字/秒（1 秒 ≈ 3.2 字，标点也占时间）。
+    动作拍**最多 {_max_beats} 拍**（不超过总时长三分之一），剩下的时间必须给台词。
+    台词字符数**不得少于 {_min_chars}**（硬下限，不是建议）。
+    两档推荐配比（都落在 {_target} 秒上下）：
+      · 动作 {_max_beats} 拍 + 台词 {_min_chars}~{_min_chars + 40} 字          ← 标准集
+      · 动作 {_max_beats - 4} 拍 + 台词 {_min_chars + 40}~{_min_chars + 80} 字  ← 对峙/辩驳戏
+    严禁「动作 20 多拍 + 台词几十字」：那是动作展示片，不是短剧。动作拍超上限、
+    或台词不足 {_min_chars} 字的输出，会被直接判不合格要求重写。
 3c. 本集至少 3 个 scene（同一场景内的连续戏可拆成 2-3 个机位场次），**每场至少 1 个动作拍**；
     拆出的多场全部写同一个 sceneId，不要用 A/B/C 之类后缀去区分场次。
     单场一次性堆 20 拍以上不算合格（超过 20 拍的场会被系统拆开，你的分场意图就丢了）。
@@ -633,9 +668,11 @@ def _generate_script_agnes(outline_file, script_file, cfg, spec, should_stop=Non
 3d. 若大纲只给了 1 个 sceneId，就重复用这个 sceneId 写满预算（拆成多个连续场次，全部用同一个 sceneId，严禁加 A/B/C 后缀），
     不要因为"只有一个场景"就只写十几拍。但**若本集梗概/crowdPlan 出现了大纲没给 sceneId 的地点，
     那个地点不要写**——宁可只写给出的场景，也不要硬塞进别的场景里。
-3e. 输出前自检（必须按口径算一遍）：动作拍数 × 2.5 + 台词总字数 ÷ 4.5 = 本集秒数。
-    若 > {_hi}，先压台词（爽点、钩子、悬念不许删），再砍动作拍；若 < {_lo}，补动作拍。
-    必须落在 {_lo}~{_hi} 之间，同时全集节拍（动作 + 台词）不少于 {_min_beats} 拍。
+3e. 输出前自检（必须按口径算一遍）：动作拍数 × 2.5 + 台词总字数 ÷ 3.2 = 本集秒数。
+    若 > {_hi}，先砍动作拍（动作必须 ≤ {_max_beats} 拍），再微压台词；
+    若 < {_lo}，优先补台词（不要靠加动作拍，动作已近上限），仍不足才补到 {_max_beats} 拍。
+    必须落在 {_lo}~{_hi} 之间，同时满足：台词 ≥ {_min_chars} 字、动作 ≤ {_max_beats} 拍、
+    全集节拍（动作 + 台词）不少于 {_min_beats} 拍。
 4. 动作节拍一拍一件事，纯叙述体，**只写画面里发生的事**；人物说的每一句话都必须单独写成台词拍（见上面 flow 说明），**绝不许把人物对白用冒号、引号、"开口"、"吐出几个字"等任何方式夹进 action**（画面里写着的字属于画内文字，可留在 action，但那不是人物对白）
 5. 台词节拍：speaker 是角色 id（C01 格式），line 单句 ≤35 字
 6. 最后一拍必须是悬念（没说完的话、没解释的动作、来历不明的响）
@@ -711,7 +748,7 @@ def _generate_script_agnes(outline_file, script_file, cfg, spec, should_stop=Non
                 #（{"action": "...", "speaker": "C01", "line": "..."}）。
                 # schema 规定 action 与 line 二选一（下游只认「动作拍」或「台词拍」），
                 # 同拍会让 validate 报「既不是动作也不是台词」、也让估时算不准
-                #（动作拍 2.5s 与台词字数÷4.5 混在一拍里）。这里确定性拆成两拍：
+                #（动作拍 2.5s 与台词字数÷SCRIPT_CPS 混在一拍里）。这里确定性拆成两拍：
                 # 动作拍在前、台词拍紧随其后（台词紧贴触发它的动作，语义不变）。
                 if isinstance(f.get("action"), str) and f.get("action").strip() \
                         and isinstance(f.get("line"), str) and f.get("line").strip():
@@ -1047,9 +1084,15 @@ def _generate_script_agnes(outline_file, script_file, cfg, spec, should_stop=Non
     script = {
         "source": skeleton.get("source") or outline.get("source") or "",
         "lang": skeleton.get("lang") or "zh",
-        "params": skeleton.get("params") or {
-            "charsPerSecond": 4.5, "actionSeconds": 2.5,
-            "tolerance": 0.15, "maxLineChars": 35,
+        # 口径不继承 skeleton：旧 run 的 script.json 钉的是当时的语速，reuse_from 会把它
+        # 原样带过来，把新代码的校准静默顶回去（实测：新 run 仍按 4.5 校验，108 字 / 22 拍
+        # 被判「79s 达标」，按 3.2 其实是 88.8s）。只继承与口径无关的排版参数。
+        "params": {
+            **(skeleton.get("params") or {}),
+            "charsPerSecond": SCRIPT_CPS,
+            "actionSeconds": SCRIPT_ACTION_SEC,
+            "tolerance": SCRIPT_TOL,
+            "maxLineChars": int((skeleton.get("params") or {}).get("maxLineChars") or 35),
         },
         "episodes": episodes_out,
     }
@@ -1089,10 +1132,11 @@ def _dur_params(script):
         except (TypeError, ValueError):
             return dflt
 
-    return _num("charsPerSecond", 4.5), _num("actionSeconds", 2.5), _num("tolerance", 0.15)
+    return _num("charsPerSecond", SCRIPT_CPS), _num("actionSeconds", SCRIPT_ACTION_SEC), \
+        _num("tolerance", SCRIPT_TOL)
 
 
-def _episode_est(ep, cps=4.5, asec=2.5):
+def _episode_est(ep, cps=SCRIPT_CPS, asec=SCRIPT_ACTION_SEC):
     """复刻 novel-script.mjs 的 computeStats() 集估时——逐场 r1 后汇总再 r1，
     与「每集时长」质量门的判定口径逐位对齐。
 
@@ -1109,7 +1153,7 @@ def _episode_est(ep, cps=4.5, asec=2.5):
             if not isinstance(b, dict):
                 continue
             if isinstance(b.get("line"), str):
-                s_d += len(re.sub(r"\s+", "", b["line"])) / (cps or 4.5)
+                s_d += len(re.sub(r"\s+", "", b["line"])) / (cps or SCRIPT_CPS)
             elif isinstance(b.get("action"), str):
                 s_a += asec
         dlg += _r1(s_d)
@@ -1155,6 +1199,17 @@ def _script_validate(script_file, skills_dir, outline_file=None, art_file=None):
         return r.returncode == 0, ((r.stdout or "") + "\n" + (r.stderr or ""))
     except Exception as e:
         return False, str(e)
+
+
+def _parse_dialogue_short(text):
+    """从 validate 输出里解析「第 N 集台词只有 X 字，下限 Y 字」——台词密度门的缺口。"""
+    out = []
+    for m in _DIALOGUE_SHORT_RE.finditer(text or ""):
+        try:
+            out.append({"ep": int(m.group(1)), "chars": int(m.group(2)), "min": int(m.group(3))})
+        except (TypeError, ValueError):
+            continue
+    return out
 
 
 def _parse_shortfall(text):
@@ -1277,7 +1332,7 @@ def _trim_script_agnes(script_file, problems, cfg, spec):
 超出情况（**逐集独立，删够本集就停**）：
 {need}
 
-估时口径：动作节拍约 2.5 秒/拍，台词约 4.5 字/秒（每字约 0.22 秒）。
+估时口径：动作节拍约 {SCRIPT_ACTION_SEC} 秒/拍，台词约 {SCRIPT_CPS} 字/秒（每字约 {1 / SCRIPT_CPS:.2f} 秒）。
 全剧合计最多删 {total_cap} 拍；每集上限见上，宁可少删也不要删过头——少删下一轮再补，多删会掉进「欠时长」要另行补拍。
 
 下面是**仅超标集**的「场次 → 节拍下标」清单（没列出来的集达标或偏短，一个字都不许删）：
@@ -1536,13 +1591,13 @@ def _slim_script_agnes(script_file, problems, cfg, spec):
         return False, f"读取 script.json 失败: {e}"
 
     cps, _asec, _tol = _dur_params(script)
-    cps = cps or 4.5
+    cps = cps or SCRIPT_CPS
     try:
         max_line = int((script.get("params") or {}).get("maxLineChars") or 35)
     except (TypeError, ValueError):
         max_line = 35
 
-    # 逐集算「至少要压掉多少字」：need = 超出秒数 × 4.5 字/秒，再留 20% 余量
+    # 逐集算「至少要压掉多少字」：need = 超出秒数 × SCRIPT_CPS 字/秒，再留 20% 余量
     #（模型一般只压到要求的七成，实测裁剪端也是这个规律）。
     plan = []
     for p in problems or []:
@@ -1587,7 +1642,7 @@ def _slim_script_agnes(script_file, problems, cfg, spec):
 
 {need_txt}
 
-估时口径：台词约 4.5 字/秒（每 1 秒 ≈ 4.5 字）；动作拍 2.5 秒/拍。
+估时口径：台词约 {SCRIPT_CPS} 字/秒（每 1 秒 ≈ {SCRIPT_CPS} 字）；动作拍 {SCRIPT_ACTION_SEC} 秒/拍。
 
 下面是**仅超标集**的台词清单（"拍 N" 是该场 flow 的 0 起下标，照抄别改）：
 {lines_txt}
@@ -1779,7 +1834,7 @@ def _split_mixed_beats(script):
     模型偶尔把画面动作和人物台词塞进同一拍（{"action": ..., "speaker": ..., "line": ...}）。
     下游只认「动作拍」或「台词拍」两种节拍，同拍会同时触发：
       · validate 报「有节拍既不是动作也不是台词」；
-      · 估时算不准（动作拍按 2.5s 定额，台词按字数 ÷ 4.5，混在一拍里无法拆算）。
+      · 估时算不准（动作拍按 2.5s 定额，台词按字数 ÷ SCRIPT_CPS，混在一拍里无法拆算）。
     确定性修法：动作拍在前、台词拍紧随其后（台词紧贴触发它的动作，语义不变）。
     返回拆开的拍数。"""
     split = 0
@@ -2218,7 +2273,7 @@ def _extend_script_agnes(script_file, problems, cfg, spec):
 **每集补拍上限（硬上限，超了会被系统丢弃整集补拍）**：
 {chr(10).join(cap_lines)}
 
-估时口径：动作节拍约 2.5 秒/拍，台词约 4.5 字/秒（即每字约 0.22 秒）。
+估时口径：动作节拍约 {SCRIPT_ACTION_SEC} 秒/拍，台词约 {SCRIPT_CPS} 字/秒（即每字约 {1 / SCRIPT_CPS:.2f} 秒）。
 据此把上面欠的秒数换算成要补的节拍数（一般补 {int(round(max(p['short'] for p in problems) / 2.5)) + 2} 拍左右起步，
 但**不得超过上面列出的每集上限**——补超了本集就从「欠时长」变成「超时长」，比现在更糟）。
 
@@ -2354,5 +2409,208 @@ def _extend_script_agnes(script_file, problems, cfg, spec):
     if rolled_back:
         return True, f"追加 {added} 个节拍{_dup_note}；{'；'.join(rolled_back)}"
     return True, f"追加 {added} 个节拍{_dup_note}"
+
+
+def _redensify_script_agnes(script_file, problems, cfg, spec):
+    """⑤剧本「有画面没信息」时，按实测缺口把台词补进去（只加台词拍，不动动作拍）。
+
+    与 _extend_script_agnes 的区别：那个补的是动作（治「时长欠」），这个补的是台词
+    （治「密度低」）。动作已经占掉半集的集，再加动作只会让画面更满、信息更少——
+    实测老片就是这么走到「26 拍动作 + 44 字台词」的，最后成片像没有声音的幻灯片。
+
+    problems: [{"ep": "1", "chars": 116, "min": 171}]
+    """
+    if not spec:
+        return False, "未配置可用的对话模型（LLM）"
+    try:
+        script = json.loads(Path(script_file).read_text(encoding="utf-8"))
+    except Exception as e:
+        return False, f"读取 script.json 失败: {e}"
+
+    eps = script.get("episodes") or []
+    caps = {}
+    need_lines = []
+    for p in problems:
+        try:
+            ep_no = int(p["ep"])
+            short = int(p["min"]) - int(p["chars"])
+        except (KeyError, TypeError, ValueError):
+            continue
+        if short <= 0:
+            continue
+        want = int(short * 1.2) + 10     # 缺口 + 20% 余量：模型很少刚好写够
+        caps[ep_no] = want
+        need_lines.append(
+            f"- 第 {ep_no} 集：现在 {p['chars']} 字，至少要 {p['min']} 字，还差 {short} 字（补约 {want} 字）")
+    if not need_lines:
+        return False, "台词缺口为 0，无需补台词"
+
+    # 只把要补的集喂进去，避免模型顺手改别的集
+    slim = {"episodes": [e for e in eps if int(e.get("ep", -1)) in caps]}
+    script_json = json.dumps(_with_scene_index(slim), ensure_ascii=False, indent=2)
+
+    prompt = f"""你写的短剧剧本有「画面太多、台词太少」的问题，需要在**不改动已有动作拍**的前提下补台词。
+
+缺口：
+{chr(10).join(need_lines)}
+
+这不是「时长不够」，而是**观众听到的信息太少**：这些集动作拍占了一半时长，人物却没说过几句
+完整的话，成片看起来像没有声音的幻灯片。
+
+估时口径：台词 {SCRIPT_CPS} 字/秒，动作 {SCRIPT_ACTION_SEC} 秒/拍。补进去的台词若让本集超出
+目标时长上限，系统会整段丢弃这一集的所有插入。
+
+下面是相关集的剧本原文（sceneIndex 是该场在集内的 1-based 序号；flow 是节拍序列，**拍位从 1 数起**）：
+{script_json}
+
+只输出要**插入的台词**，严格 JSON，不要 Markdown 围栏、不要解释。结构：
+{{
+  "insert": [
+    {{
+      "ep": 1,
+      "sceneIndex": 1,
+      "sceneId": "S01",
+      "afterIndex": 3,
+      "lines": [
+        {{"speaker": "C01", "line": "台词本体，单句≤35字", "delivery": "表演提示（可省略）"}}
+      ]
+    }}
+  ]
+}}
+
+硬规则：
+1. ep / sceneId / sceneIndex 必须照抄原文；afterIndex 指向该场 flow 里已有的一拍（1 起），
+   台词会插在它后面
+2. 只写台词，不要写 action；也不要重复原文已有的句子
+3. speaker 必须是原文里出现过的角色 id（C01 格式）
+4. 单句 ≤35 字；一段连续对白不超过四句，超出了就换一个 afterIndex 接着写
+5. 台词要推进冲突、交代信息或翻转情绪；不要写「你来了」「小心」这类没有信息量的寒暄
+6. 台词必须**顺着前后画面**说得通：插在 afterIndex 之后，就要接得住那一拍的动作
+"""
+
+    try:
+        content = _llm_chat(prompt, cfg, spec, max_tokens=8192)
+    except urllib.error.HTTPError as e:
+        return False, f"HTTP {e.code}: {e.read().decode('utf-8', errors='replace')[:300]}"
+    except Exception as e:
+        return False, str(e)[:300]
+
+    data = _loads_llm(content)
+    items = data.get("insert") if isinstance(data, dict) else None
+    if not isinstance(items, list) or not items:
+        return False, f"补台词 JSON 解析失败或为空（原文前120字符: {str(content)[:120]}）"
+
+    def _ch(line):
+        return len(re.sub(r"\s+", "", str(line)))
+
+    snap_len = {}          # ep_no -> {id(scene): 插入前 flow 长度}，回滚用
+    by_scene = {}          # (ep_no, id(scene)) -> [(pos, [beat, ...])]
+    scene_idx = {}         # (ep_no, id(scene)) -> scene 对象
+    used = {}              # ep_no -> 已插入字数
+    dropped_long = 0
+
+    for item in items:
+        if not isinstance(item, dict):
+            continue
+        try:
+            ep_no = int(item.get("ep"))
+        except (TypeError, ValueError):
+            continue
+        tgt_ep = next((e for e in eps if int(e.get("ep", -1)) == ep_no), None)
+        if tgt_ep is None:
+            continue
+        scenes = tgt_ep.get("scenes") or []
+        if not scenes:
+            continue
+        sid = str(item.get("sceneId", "")).strip()
+        try:
+            sidx = int(item.get("sceneIndex"))
+        except (TypeError, ValueError):
+            sidx = None
+        tgt_scene = _match_scene_by_idx(scenes, sid, sidx)
+        if tgt_scene is None:
+            continue
+        flow = tgt_scene.get("flow")
+        if not isinstance(flow, list) or not flow:
+            continue
+        key = (ep_no, id(tgt_scene))
+        if ep_no not in snap_len:
+            snap_len[ep_no] = {}
+        snap_len[ep_no][id(tgt_scene)] = len(flow)
+        scene_idx[key] = tgt_scene
+        by_scene.setdefault(key, [])
+
+        try:
+            pos = int(item.get("afterIndex"))
+        except (TypeError, ValueError):
+            pos = len(flow)
+        pos = max(0, min(pos, len(flow)))     # 越界夹到首尾，不因为一个坏下标丢掉整批
+
+        budget = caps.get(ep_no, 0) - used.get(ep_no, 0)
+        beats = []
+        for ln in (item.get("lines") or []):
+            if not isinstance(ln, dict):
+                continue
+            text = str(ln.get("line") or "").strip()
+            speaker = str(ln.get("speaker") or "").strip()
+            if not text or not speaker:
+                continue
+            n = _ch(text)
+            if n > 35:                        # 超长句进不了台词拍，也不截断（截断会改语义）
+                dropped_long += 1
+                continue
+            if budget <= 0:
+                break
+            if n > budget:
+                continue
+            beat = {"speaker": speaker, "line": text}
+            if ln.get("delivery"):
+                beat["delivery"] = str(ln["delivery"])[:40]
+            beats.append(beat)
+            budget -= n
+            used[ep_no] = used.get(ep_no, 0) + n
+        if beats:
+            by_scene[key].append((pos, beats))
+
+    # 同场多个插入点：从后往前插，前面的 afterIndex 才不会因为长度变化而漂移
+    added = 0
+    for key, groups in by_scene.items():
+        if not groups:
+            continue
+        scene = scene_idx[key]
+        flow = scene["flow"]
+        for pos, beats in sorted(groups, key=lambda g: -g[0]):
+            flow[pos:pos] = beats
+            added += len(beats)
+
+    if not added:
+        why = f"（丢弃 {dropped_long} 句超 35 字）" if dropped_long else ""
+        return False, f"补台词没能合并进剧本（场景/拍位对不上，或没有合法台词）{why}"
+
+    # ── 合并后复检：补台词不能把本集顶出目标上限 ──
+    # 与补拍同一套护栏：宁可留着「台词偏少」，也不能把「密度不够」修成「超时长」。
+    rolled_back = []
+    for ep_no, scene_map in snap_len.items():
+        tgt_ep = next((e for e in eps if int(e.get("ep", -1)) == ep_no), None)
+        if tgt_ep is None:
+            continue
+        est_after, _lo_after, hi_after = _episode_band(tgt_ep, script)
+        if hi_after is None or est_after <= hi_after:
+            continue
+        for sc in tgt_ep.get("scenes") or []:
+            keep = scene_map.get(id(sc))
+            if keep is not None and isinstance(sc.get("flow"), list):
+                sc["flow"] = sc["flow"][:keep]
+        est_back, _lo2, _hi2 = _episode_band(tgt_ep, script)
+        rolled_back.append(f"第 {ep_no} 集（补后达 {est_after}s，超上限 {round(hi_after, 1)}s → 回滚，估时回到 {est_back}s）")
+
+    # 补进来的台词可能来自本场 characters 名单里没有的角色，顺手对齐，避免触发说话人门
+    _sync_scene_characters(script)
+
+    Path(script_file).write_text(json.dumps(script, ensure_ascii=False, indent=2), encoding="utf-8")
+    _long_note = f"（丢弃 {dropped_long} 句超 35 字）" if dropped_long else ""
+    if rolled_back:
+        return True, f"补 {added} 句台词{_long_note}；{'；'.join(rolled_back)}"
+    return True, f"补 {added} 句台词{_long_note}"
 
 

@@ -56,9 +56,14 @@
         "video": {
           "delivery": "poll",
           "response": {
-            "taskId": ["id"],
+            "taskId": [
+              "id"
+            ],
             "status": "status",
-            "videos": ["video.url", "url"]
+            "videos": [
+              "video.url",
+              "url"
+            ]
           }
         }
       },
@@ -85,9 +90,16 @@
         "video": {
           "delivery": "poll",
           "response": {
-            "taskId": ["id", "video_id"],
+            "taskId": [
+              "id",
+              "video_id"
+            ],
             "status": "status",
-            "videos": ["video_url", "video.url", "url"]
+            "videos": [
+              "video_url",
+              "video.url",
+              "url"
+            ]
           }
         }
       },
@@ -110,9 +122,16 @@
         "video": {
           "delivery": "poll",
           "response": {
-            "taskId": ["id", "video_id"],
+            "taskId": [
+              "id",
+              "video_id"
+            ],
             "status": "status",
-            "videos": ["video_url", "video.url", "url"]
+            "videos": [
+              "video_url",
+              "video.url",
+              "url"
+            ]
           }
         }
       },
@@ -332,16 +351,16 @@
       "tag": "本地·免Key",
       "api_base": "http://127.0.0.1:8797",
       "provider": "openai",
-    "llm": {
-      "model_id": "auto",
-      "endpoint": "/v1/chat/completions",
-      "env_key": null,
-      "vision": true
+      "llm": {
+        "model_id": "auto",
+        "endpoint": "/v1/chat/completions",
+        "env_key": null,
+        "vision": true
+      },
+      "image": null,
+      "video": null
     },
-    "image": null,
-    "video": null
-  },
-  "media-gateway-image": {
+    "media-gateway-image": {
       "label": "媒体网关·图片（本机 8798）",
       "manifest": {
         "apiVersion": "shuohao/v1",
@@ -498,7 +517,7 @@
   },
   "defaults": {
     "image_profile": "media-gateway-image",
-    "video_profile": "agnes-cn",
+    "video_profile": "media-gateway-video",
     "llm_profile": "free-llm-gateway",
     "vision_profile": "free-llm-gateway",
     "tts_profile": "tts-gateway"

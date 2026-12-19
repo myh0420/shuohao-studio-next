@@ -95,5 +95,24 @@ check(split2["motion"] == mo, "运动段逐字一致")
 empty = agn.to_agnes_prompts({"shots": [], "blocking": "", "soundscape": "", "music": ""}, style=STYLE)
 check(empty["first_frame"].strip() and empty["motion"].strip(), "空段也能产出两段非空提示词")
 
+# F. 独立负向块（2026-12-19 借 awesome-seedance 铁律：必须单独成块、固定放最后）
+NB = agn.NEGATIVE_BLOCK
+check(NB.startswith("【不出现】"), "负向块有独立标记")
+check(full.rstrip().endswith(NB), "整段提示词以负向块结尾")
+check(ff.rstrip().endswith(NB), "首帧段以负向块结尾")
+check(mo.rstrip().endswith(NB), "运动段以负向块结尾")
+check(full.count("【不出现】") == 1 and ff.count("【不出现】") == 1 and mo.count("【不出现】") == 1,
+      "负向块不重复出现")
+check("字幕" in NB and "水印" in NB, "负向块覆盖字幕/水印")
+
+# G. 禁用「编辑/延长/替换」措辞（会被上游判成 video edit/extend）
+find_fw = getattr(agn, "find_forbidden_edit_words", None)
+check(find_fw is not None, "提供禁用措辞检测函数")
+if find_fw:
+    check(set(find_fw("把上一段的画面延长视频")) >= {"延长视频", "把上一段"},
+          "能命中编辑/延长措辞")
+    check(find_fw(mo) == [], "正常运动段不误报")
+    check(find_fw("") == [], "空文本安全")
+
 print(f"\n{PASS} 通过 / {FAIL} 失败")
 sys.exit(0 if FAIL == 0 else 1)

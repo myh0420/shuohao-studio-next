@@ -53,7 +53,13 @@ import { findVaguePeople, replaceVaguePeople } from './vague-quantifiers.mjs';
 
 const here = dirname(fileURLToPath(import.meta.url));
 const FIXTURE_RAW = JSON.parse(readFileSync(join(here, '../examples/渡口-storyboard.json'), 'utf8'));
-const SCRIPT = JSON.parse(readFileSync(join(here, '../references/test-fixtures/upstream/渡口-script.json'), 'utf8'));
+// 这份上游样例剧本是按旧口径 4.5 字/秒写的；代码默认值 2026-12-19 起改为 3.2。
+// 分镜各门的期望值都按 4.5 校准，为让它们继续只测「门本身」，这里显式钉住旧参数。
+const LEGACY_PARAMS = { charsPerSecond: 4.5, actionSeconds: 2.5, tolerance: 0.15 };
+const SCRIPT = {
+  ...JSON.parse(readFileSync(join(here, '../references/test-fixtures/upstream/渡口-script.json'), 'utf8')),
+  params: LEGACY_PARAMS,
+};
 const OUTLINE = JSON.parse(readFileSync(join(here, '../references/test-fixtures/upstream/渡口-outline.json'), 'utf8'));
 const CAST = JSON.parse(readFileSync(join(here, '../references/test-fixtures/upstream/渡口-cast.json'), 'utf8'));
 const ART = JSON.parse(readFileSync(join(here, '../references/test-fixtures/upstream/渡口-art.json'), 'utf8'));

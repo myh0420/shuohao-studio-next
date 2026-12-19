@@ -335,7 +335,9 @@ export function seedancePrompt(seg, { scene = null, names = {}, image = null, co
  * 的 params 里读，两边天然一致。
  */
 
-const SCRIPT_DEFAULTS = { charsPerSecond: 4.5, actionSeconds: 2.5 };
+// 与 novel-script 的 DEFAULT_PARAMS 同步（2026-12-19：4.5 → 3.2，见那边的注释）。
+// 只在 script.json 没带 params 时兜底；正常情况两处读到的都是同一个值。
+const SCRIPT_DEFAULTS = { charsPerSecond: 3.2, actionSeconds: 2.5 };
 const lineChars = (line) => String(line ?? '').replace(/\s+/g, '').length;
 
 /** 把 script.json 展开成分镜要认领的节拍清单：ep → scenes → beats。 */

@@ -407,6 +407,14 @@ def _enrich_agnes_prompts(board, sb, cfg=None):
                 scene = None
             try:
                 seg["agnesPrompt"] = agnes_prompt_from_segment(seg, scene, style=_style)
+                # 「编辑/延长/替换上一段」这类措辞会被上游判成 video edit/extend 任务，
+                # 接着 duration / ratio 直接报错（2026-12-19 实测）。源头在 shot 正文，
+                # 这里只报出命中位置、不改写文案（自动改写会把分镜师本意搞丢）。
+                _fb = getattr(agn, "find_forbidden_edit_words", None)
+                _hits = _fb(seg.get("agnesPrompt") or "") if _fb else []
+                if _hits:
+                    print("[agnes] 段 %s 提示词含禁用措辞「%s」，可能被上游判成视频编辑/延长任务"
+                          % (seg.get("id"), "」「".join(_hits)), file=sys.stderr)
                 # 双段提示词（借鉴 canvas-director 的「首帧/运动分开下单」）：
                 # 首帧段只写第 0 秒静态画面，运动段只写这几秒怎么动。
                 # ⑨ 有 keyframe 参考图时只发运动段（构图已由图锁住）；

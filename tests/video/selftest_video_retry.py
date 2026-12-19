@@ -7,8 +7,9 @@
 
 判据：
   [1] 冷却默认 1200s；cfg.video_fail_cooldown_sec 可覆盖，非法/<=0 回落
-  [2] 调度纯函数：成功清零不重排、失败累加、第 5 次失败触发冷却并清零、
-      中途成功重置连败
+  [2] 调度纯函数：成功不重排也不清零、失败累计，第 5 次失败触发冷却并清零
+      （2026-12-19 起，中途成功不再重置累计——队列满时是「大面积失败＋零星成功」，
+       按连续计数永远到不了阈值，实测 13 段 9 败一次冷却都没触发）
   [3] 多轮模拟：失败段不丢、队列最终清空、冷却轮次正确
   [4] 冷却等待：分片 sleep、刷心跳（看门狗 45min 无进度会杀任务）、
       倒计时可见、step 完成态
@@ -85,8 +86,9 @@ for _bad in (0, -5):
 
 print("[2] 调度纯函数")
 f = board._video_retry_on_result
-check(f(0, 5, True) == (0, False, False), "成功 → 清零、不重排")
-check(f(3, 5, True) == (0, False, False), "中途成功 → 连败清零")
+check(f(0, 5, True) == (0, False, False), "成功 → 不重排")
+check(f(3, 5, True) == (3, False, False),
+      "中途成功 → 不重排、也不清零累计失败数（队列满时成败交错，清零会让冷却永不触发）")
 check(f(0, 5, False) == (1, True, False), "第 1 次失败 → streak=1、重排队、不冷却")
 check(f(3, 5, False) == (4, True, False), "第 4 次失败 → streak=4、不冷却")
 check(f(4, 5, False) == (0, True, True), "第 5 次失败 → 重排队 + 触发冷却 + 清零")
@@ -276,6 +278,25 @@ check("_video_max_rounds(cfg)" in body and "_hit_limit" in body,
 check("⑨视频·重试上限" in body and "⑨视频·未完成段" in body,
       "上限与未完成段都有明确告警 step")
 check("_limit_notified" in body, "上限告警有一次性标记")
+
+# ── [7] 崩溃找回：上次进程已提交上游、但没落盘的段，重启后不能再提一遍 ──
+import tempfile  # noqa: E402
+import img_cb    # noqa: E402
+
+_tmp = Path(tempfile.mkdtemp(prefix="vh-recover-"))
+(_tmp / "frames").mkdir()
+img_cb.async_dir(_tmp).mkdir(parents=True, exist_ok=True)
+(_tmp / "frames" / "E01-02.mp4").write_bytes(b"x" * 32)   # 已落盘：不该再等
+img_cb.write_record(_tmp, {"task_id": "r@1", "run_id": "r", "asset_id": "E01-01",
+                           "kind": "视频", "dest": str(_tmp / "frames" / "E01-01.mp4")})
+img_cb.write_record(_tmp, {"task_id": "r@2", "run_id": "r", "asset_id": "E01-02",
+                           "kind": "视频", "dest": str(_tmp / "frames" / "E01-02.mp4")})
+img_cb.write_record(_tmp, {"task_id": "r@3", "run_id": "r", "asset_id": "E01-01",
+                           "kind": "关键帧", "dest": str(_tmp / "frames" / "E01-01-c1.png")})
+_got = board._recover_pending_async(_tmp)
+check(_got == [("E01-01", str(_tmp / "frames" / "E01-01.mp4"))],
+      "找回已提交未落盘的视频段（已落盘、非视频不返回）", str(_got))
+check(board._recover_pending_async(_tmp / "nope") == [], "无 .img-async 目录时安全返回空")
 
 print("\n结果：%d 项通过，%d 项失败" % (passed, len(failures)))
 if failures:

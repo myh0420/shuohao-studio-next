@@ -29,7 +29,13 @@ import {
 } from './novel-script.mjs';
 
 const here = dirname(fileURLToPath(import.meta.url));
-const FIXTURE = JSON.parse(readFileSync(join(here, '../examples/渡口-script.json'), 'utf8'));
+// 样例剧本是按旧口径 4.5 字/秒写的，而代码默认值 2026-12-19 起改为 3.2。
+// 本文件里大量用例（全绿基线、浮点边界、逐门击穿）的期望值都是按 4.5 校准的，测的是
+// 「门本身」而不是「样例质量」。所以 FIXTURE 显式钉住旧参数，让它们继续有效；
+// 新默认口径的效果由下方 statsNew 单独验证（同一份剧本应被估得明显更长）。
+const LEGACY_PARAMS = { charsPerSecond: 4.5, actionSeconds: 2.5, tolerance: 0.15 };
+const FIXTURE_RAW = JSON.parse(readFileSync(join(here, '../examples/渡口-script.json'), 'utf8'));
+const FIXTURE = { ...FIXTURE_RAW, params: LEGACY_PARAMS };
 const OUTLINE = JSON.parse(readFileSync(join(here, '../references/test-fixtures/upstream/渡口-outline.json'), 'utf8'));
 const ART = JSON.parse(readFileSync(join(here, '../references/test-fixtures/upstream/渡口-art.json'), 'utf8'));
 const CAST = JSON.parse(readFileSync(join(here, '../references/test-fixtures/upstream/渡口-cast.json'), 'utf8'));
@@ -63,8 +69,9 @@ const sc = {
 };
 const sec = sceneSeconds(sc);
 eq(sec.action, 5, '两个动作节拍 × 2.5 秒');
-eq(sec.dialogue, 2, '9 字 ÷ 4.5 字每秒 = 2 秒');
-eq(sec.total, 7, '总时长 = 台词 + 动作');
+// 语速参数已改成 3.2（2026-12-19 实测校准），期望值按默认参数推导，不再写死 4.5 的旧结果。
+eq(sec.dialogue, Math.round((9 / DEFAULT_PARAMS.charsPerSecond) * 10) / 10, '9 字 ÷ 默认语速');
+eq(sec.total, Math.round((sec.action + sec.dialogue) * 10) / 10, '总时长 = 台词 + 动作');
 eq(sceneSeconds({ flow: [] }).total, 0, '空节拍流为零秒');
 
 eq(paramsOf({}).charsPerSecond, DEFAULT_PARAMS.charsPerSecond, '默认参数生效');
@@ -74,6 +81,7 @@ eq(sceneSeconds(sc, { ...DEFAULT_PARAMS, charsPerSecond: 9 }).dialogue, 1, '语�
 
 /* ---------------- computeStats ---------------- */
 
+// computeStats 的纯计算逻辑回归（口径已由顶部 FIXTURE 钉成旧值 4.5）。
 const stats = computeStats(FIXTURE);
 eq(stats.totals.episodes, 6, '样例全六集');
 eq(stats.totals.scenes, 9, '样例九场');
@@ -92,11 +100,21 @@ ok(voEntry, '画外音单独成组');
 eq(voEntry.lines[0].ep, 1, '台词条目带集号');
 ok(voEntry.lines[0].sceneId === 'S01', '台词条目带场景');
 
+// 新默认口径对照：同一个 4.5 口径写成的剧本，按 3.2 估时会明显更长。
+// 3.2 比 4.5 慢 40.6%，估算秒数应同比例上涨；证明参数确实生效、且方向正确。
+const statsNew = computeStats(FIXTURE_RAW);
+ok(statsNew.totals.estSeconds > stats.totals.estSeconds * 1.2,
+  '新口径 3.2 会把同一份剧本估得明显更长（旧剧本因此会超时长，需重写台词密度）');
+
 /* ---------------- 质量门：全绿基线 ---------------- */
 
-ok(gateReport(FIXTURE, CTX).every((g) => g.ok), '样例带上游全部门通过');
-ok(gateReport(FIXTURE).every((g) => g.ok), '不带上游也全部通过（对账门跳过）');
-eq(gateReport(FIXTURE).length, 12, '十二道门');
+// 基线用「样例自带的旧口径」回归十三道门的判定逻辑本身。
+// 不这么钉的话，2026-12-19 把默认语速改成 3.2 后，这份按 4.5 写的老样例会被 duration 门
+// 判超时长，「全绿基线」就成了一条与口径绑定的假绿灯——它测的应该是门，不是样例。
+const BASE = { ...FIXTURE, params: LEGACY_PARAMS };
+ok(gateReport(BASE, CTX).every((g) => g.ok), '样例带上游全部门通过（旧口径基线）');
+ok(gateReport(BASE).every((g) => g.ok), '不带上游也全部通过（对账门跳过）');
+eq(gateReport(BASE).length, 13, '十三道门');
 
 /* ---------------- 质量门：逐门击穿 ---------------- */
 
@@ -142,6 +160,28 @@ eq(gateReport(FIXTURE).length, 12, '十二道门');
   ok(underBy(115, 100 * 0.85) === 0, 'underBy 吃掉浮点噪声，不判欠');
   ok(gate(doc, 'duration').ok, '边界样例不再被时长门误拦（不会报「超 0 秒」）');
 }
+// dialogue-density — 台词太少（动作一拍不加，只把台词清空）
+// 这道门对付的就是「26 拍动作 + 44 字台词也能过时长门」的老毛病
+{
+  const doc = clone(FIXTURE);
+  for (const sc of doc.episodes[0].scenes) {
+    sc.flow = sc.flow.filter((b) => typeof b.action === 'string');
+  }
+  const g = gate(doc, 'dialogue-density');
+  ok(!g.ok, '台词清空后密度门拦住');
+  ok(g.detail.includes('台词只有'), '报出台词字数');
+  ok(g.detail.includes('下限'), '报出下限，便于按缺口补台词');
+}
+// dialogue-density — 动作拍超上限
+{
+  const doc = clone(FIXTURE);
+  const ep = doc.episodes[0];
+  ep.scenes[0].flow.unshift(...Array.from({ length: 24 }, (_, i) => ({ action: `堆拍第 ${i} 拍。` })));
+  const g = gate(doc, 'dialogue-density');
+  ok(!g.ok, '动作拍超上限被拦');
+  ok(g.detail.includes('拍，上限'), '报出动作拍数与上限');
+}
+
 // line-length
 {
   const doc = clone(FIXTURE);
@@ -841,7 +881,7 @@ ok(html.includes('分集剧本'), '02 分集剧本');
 ok(html.includes('场次总表'), '03 场次总表');
 ok(html.includes('台词本'), '04 台词本');
 ok(html.includes('质量门'), '05 质量门');
-ok(html.includes('✓ 质量门 12 / 12'), '页眉徽章全绿');
+ok(html.includes('✓ 质量门 13 / 13'), '页眉徽章全绿');
 ok(html.includes('class="band"'), '时长条带目标区间');
 ok(html.includes('导出 JSON'), '导出按钮在');
 ok(html.includes('id="script-data"'), '数据内嵌');
@@ -884,7 +924,7 @@ ok(html.includes('lang="zh"'), '默认报告 html lang 是 zh');
   const en = renderHtml(FIXTURE, { ...CTX, lang: 'en' });
   ok(en.includes('lang="en"'), 'en 报告的 html lang 属性正确');
   ok(en.includes('Export JSON'), 'en 导出按钮标签');
-  ok(en.includes('Quality gates 12 / 12'), 'en 页眉徽章全绿');
+  ok(en.includes('Quality gates 13 / 13'), 'en 页眉徽章全绿');
   ok(en.includes('Line book'), 'en 台词本标题');
   ok(en.includes('Duration gauge'), 'en 时长仪表标题');
   ok(!en.includes('导出 JSON'), 'en 报告不含中文导出标签');
