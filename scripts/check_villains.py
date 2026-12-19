@@ -28,10 +28,38 @@ import re
 import sys
 
 ROLE_RE = re.compile(r"^\s*(?:【|\[)\s*L\s*([1-4])\s*(?:】|\])")
-LOSS_WORDS = ("重创", "受伤", "失手", "落败", "败退", "夺走", "被夺", "落入", "被俘",
-              "压制", "击退", "重挫", "失去", "断了", "废了", "吃瘪", "吃亏")
+# 失利词：必须收「主角真的吃亏」的说法。首版只有「断了/废了」，
+# 实测 B02 写的是「肋骨断裂，右手废」，两个都没匹配上 → 误报 V2。宁可多收几个同义词。
+LOSS_WORDS = ("重创", "重挫", "重伤", "受伤", "断裂", "断了", "断骨", "废", "吐血",
+              "失手", "落败", "败退", "夺走", "被夺", "落入", "被俘", "压制",
+              "击退", "失去", "吃瘪", "吃亏", "压在")
+# 别名里不能当标识的泛称（「老者」保留：实测 L4 叫「无姓老者」，正文写「灰袍老者」）
+_STOP_ALIAS = {"弟子", "长老", "掌门", "宗主", "众人", "反派", "少年", "少女"}
 TIER_CN = {"1": "L1 每集级小反派", "2": "L2 中反派", "3": "L3 大反派", "4": "L4 隐藏反派"}
 L4_MIN_CLUES = 3
+
+
+# 暗示型伏笔天然不点名（实测 LLM 写的是「影子中隐含第二人轮廓」）。这些词只能算线索，
+# 不能算实名命中——所以纯代称命中最高只给 info，不替人下结论。
+HINT_WORDS = ("第二人", "影子", "阴影", "轮廓", "身影")
+
+
+def _episodes_hinting(outline):
+    """梗概里出现强暗示词（疑似 L4 痕迹、但没点名）的集号。"""
+    eps = set()
+    for ep in (outline or {}).get("episodes") or []:
+        txt = "%s %s %s" % (ep.get("synopsis") or "", ep.get("hook") or "",
+                            ep.get("suspense") or "")
+        if any(h in txt for h in HINT_WORDS):
+            eps.add(ep.get("ep"))
+    return eps
+
+
+def _l4_min(outline):
+    """短剧只有 2~3 集时，「≥3 集」等于要求每集都有痕迹——这是合理的，不是苛刻。
+    取 min(3, 集数)：3 集剧要求 3 处，10 集剧也只要求 3 处。"""
+    n = len((outline or {}).get("episodes") or [])
+    return min(L4_MIN_CLUES, n) if n else L4_MIN_CLUES
 
 
 def _load(p):
@@ -55,28 +83,43 @@ def villains_of(outline):
     return out
 
 
+def _aliases(name):
+    """角色的可匹配称呼。全名之外补一个两字尾名：
+    实测 L4 叫「无姓老者」，正文写「灰袍老者」，只按全名统计会得到 0 集 → 误报 V3。"""
+    name = str(name or "").strip()
+    out = {name} if name else set()
+    if len(name) >= 4:
+        tail = name[-2:]
+        if tail not in _STOP_ALIAS:
+            out.add(tail)
+    return {x for x in out if len(x) >= 2}
+
+
 def _episodes_mentioning(outline, name):
-    """梗概里提到该角色名的集号集合（伏笔计数用）。"""
+    """梗概里提到该角色的集号集合（伏笔计数用）。"""
     eps = set()
-    if not name:
+    alias = _aliases(name)
+    if not alias:
         return eps
     for ep in (outline or {}).get("episodes") or []:
         epno = ep.get("ep")
         for key in ("synopsis", "hook", "suspense"):
-            if name in str(ep.get(key) or ""):
+            txt = str(ep.get(key) or "")
+            if any(a in txt for a in alias):
                 eps.add(epno)
                 break
     return eps
 
 
 def _l2_win_evidence(outline, name):
-    """beats 里同时出现 L2 名字与「失利词」的条目。"""
+    """beats 里同时出现 L2 称呼与「失利词」的条目。"""
     hits = []
-    if not name:
+    alias = _aliases(name)
+    if not alias:
         return hits
     for b in (outline or {}).get("beats") or []:
         txt = "%s %s" % (b.get("setup") or "", b.get("payoff") or "")
-        if name in txt and any(w in txt for w in LOSS_WORDS):
+        if any(a in txt for a in alias) and any(w in txt for w in LOSS_WORDS):
             hits.append(b.get("id") or b.get("episode"))
     return hits
 
@@ -117,13 +160,25 @@ def check_villains(outline):
             add("warn", "V2", "%s（%s）在 beats 里没有「赢过主角」的记录："
                               "中反派一次都不赢，所谓威胁只是台词说的" % (v["name"], v["id"]))
 
-    # V3 L4 伏笔数
+    # V3 L4 伏笔数。分两档：
+    #   实名命中 ≥ need          → 不报
+    #   实名不足但「实名+代称」够 → info（替人判断会假阴，必须人工确认代称指谁）
+    #   连代称都不够            → warn（真缺）
+    need = _l4_min(outline)
+    hint = _episodes_hinting(outline)
     for v in vs["4"]:
-        eps = _episodes_mentioning(outline, v["name"])
-        if len(eps) < L4_MIN_CLUES:
-            add("warn", "V3", "%s（%s）只在前 %d 集被提到（需 ≥%d 集），"
+        named = _episodes_mentioning(outline, v["name"])
+        eff = named | hint
+        if len(named) >= need:
+            continue
+        if len(eff) >= need:
+            add("info", "V3", "%s（%s）实名只命中 %d 集，另有代称疑似指它（合计 %d 集）——"
+                             "请人工确认这些痕迹确指它，否则揭开时观众回溯不到"
+                % (v["name"], v["id"], len(named), len(eff)))
+        else:
+            add("warn", "V3", "%s（%s）只在 %d 集留下痕迹（需 ≥%d 集，含代称），"
                               "揭开时观众无法回溯，反转会显得硬凑"
-                % (v["name"], v["id"], len(eps), L4_MIN_CLUES))
+                % (v["name"], v["id"], len(eff), need))
 
     # V4 L4 与 L3 不能同一人（按 id 和名字双判：LLM 常给同一角色两个 id）
     l3_ids = {v["id"] for v in vs["3"]}
@@ -198,6 +253,23 @@ def _selftest():
     ck(check_villains(None)[0]["code"] == "V0", "坏输入报 V0")
     ck(ROLE_RE.match("【L2】x") and ROLE_RE.match("[L4] y") and not ROLE_RE.match("【L5】z"),
        "前缀解析（全角/半角，只认 L1~L4）")
+
+    # 实测回归：这两个误报是真实跑出来的，钉住防止再犯
+    ck("老者" in _aliases("无姓老者"), "别名：无姓老者 → 老者",
+       str(_aliases("无姓老者")))
+    ck(not any(a in _aliases("执法长老") for a in ("长老",)), "泛称不当别名",
+       str(_aliases("执法长老")))
+    re_out = {"characters": [{"id": "C04", "name": "裴照", "role": "【L2】敌宗天才"},
+                             {"id": "C05", "name": "无姓老者", "role": "【L4】幕后"}],
+              "beats": [{"id": "B02", "setup": "裴照突袭", "payoff": "沈砚肋骨断裂，右手废"}],
+              "episodes": [{"ep": 1, "synopsis": "碑前有个灰袍老者讨水"},
+                           {"ep": 2, "synopsis": "灰袍老者夜访柴房"},
+                           {"ep": 3, "synopsis": "老者现身"}]}
+    re_iss = check_villains(re_out)
+    ck(not any(i["code"] == "V2" for i in re_iss), "「断裂/废」算失利证据",
+       str([i["msg"][:40] for i in re_iss]))
+    ck(not any(i["code"] == "V3" for i in re_iss), "「灰袍老者」算 L4 伏笔",
+       str([i["msg"][:40] for i in re_iss]))
 
     print("\n四层反派自测：%d 项通过，%d 项失败" % (passed, len(fails)))
     for f in fails:
