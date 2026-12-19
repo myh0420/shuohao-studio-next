@@ -354,6 +354,33 @@ class JobDB:
         rows = self._query("SELECT COUNT(*) AS n FROM jobs WHERE archived=0")
         return rows[0]["n"] if rows else 0
 
+    def reap_orphan_rows(self, note=""):
+        """收掉库里两类启动清理摸不到的脏记录，返回 (收掉的running, 删掉的空id行)。
+
+        ① 归档记录不进内存（jobs.reload 只加载 active），server.py 那段「僵尸 running
+           标 error」的循环遍历的是内存，永远碰不到它们 —— 2025-11 那 3 条就是这么
+           在库里躺了一个月，统计/看板上一直算「运行中」。
+        ② 主键为空的记录不可能被任何 API 引用到，纯垃圾行（曾有一次 upsert 传了空 id）。
+        """
+        note = note or "任务在上一次服务进程退出时被中断（非正常结束），进度已保留，可重新发起"
+        reaped = 0
+        for row in self._query("SELECT id, errors_json FROM jobs WHERE status='running' AND archived=1"):
+            try:
+                errs = json.loads(row.get("errors_json") or "[]")
+                if not isinstance(errs, list):
+                    errs = []
+            except Exception:
+                errs = []
+            errs.append(note)
+            if self._exec(
+                "UPDATE jobs SET status='error', "
+                "finished_at=COALESCE(NULLIF(finished_at,''), ?), errors_json=? WHERE id=?",
+                (time.strftime("%Y-%m-%d %H:%M:%S"), json.dumps(errs, ensure_ascii=False), row["id"]),
+            ):
+                reaped += 1
+        dropped = 1 if self._exec("DELETE FROM jobs WHERE id='' OR id IS NULL") else 0
+        return reaped, dropped
+
     # ── meta（一次性迁移标记）────────────────────────────
     def get_meta(self, key, default=""):
         rows = self._query("SELECT value FROM meta WHERE key=?", (key,))

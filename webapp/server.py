@@ -1190,6 +1190,14 @@ def _load_jobs():
             reaped += 1
     if reaped:
         print(f"   ⚠ 清理了 {reaped} 个上次进程遗留的「运行中」任务（已标记为失败）")
+    # 归档记录不进 jobs 内存，上面的循环够不着它们，只能直接在库层面收。
+    if JOBDB.ok:
+        try:
+            _reaped2, _dropped = JOBDB.reap_orphan_rows()
+            if _reaped2 or _dropped:
+                print(f"   ⚠ 库层清理：{_reaped2} 条归档「运行中」已标失败，{_dropped} 条空 id 脏记录已删")
+        except Exception as _e:
+            print(f"   ⚠ 库层脏记录清理失败：{str(_e)[:120]}")
     _backfill_job_tree()
     if JOBDB.ok:
         try:
