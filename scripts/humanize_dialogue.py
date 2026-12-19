@@ -274,7 +274,8 @@ def main():
             return
         try:
             sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(__file__)), "webapp"))
-            from creative import _call_agnes_text, _llm_spec
+            from creative import _call_agnes_text
+            from llm import _llm_spec
         except Exception as e:
             print("无法加载 LLM（%s）；本步只做检测，不改写" % e)
             return
