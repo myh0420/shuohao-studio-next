@@ -258,6 +258,10 @@ class JobDB:
     # ── jobs ──────────────────────────────────────────────
     def upsert_job(self, job):
         """job 为 server.py 中内存 job dict 的脱敏子集。"""
+        if not str(job.get("id") or "").strip():
+            # id 是主键，空 id 写进去就是一行谁也用不到的脏数据（列表/统计里还有它）。
+            self._last_error = "upsert_job: empty id"
+            return False
         data = {
             "id": job.get("id", ""),
             "status": job.get("status"),
@@ -378,7 +382,12 @@ class JobDB:
                 (time.strftime("%Y-%m-%d %H:%M:%S"), json.dumps(errs, ensure_ascii=False), row["id"]),
             ):
                 reaped += 1
-        dropped = 1 if self._exec("DELETE FROM jobs WHERE id='' OR id IS NULL") else 0
+        # _exec 只回「语句跑没跑成功」，不代表删到了行；先数一遍再删，否则日志会
+        # 永远谎报「1 条空 id 已删」（本轮实测踩到：库里其实早就没有空 id 了）。
+        _cnt = self._query("SELECT COUNT(*) AS n FROM jobs WHERE id='' OR id IS NULL")
+        dropped = 0
+        if _cnt and _cnt[0]["n"]:
+            dropped = 1 if self._exec("DELETE FROM jobs WHERE id='' OR id IS NULL") else 0
         return reaped, dropped
 
     # ── meta（一次性迁移标记）────────────────────────────

@@ -527,7 +527,18 @@ def _save_job(jid, job):
     SQLite 写失败时回退 JSON 镜像（启动对账会补回 SQLite）；两者都失败才真丢，
     此时会告警。不再静默吞掉写库异常。
     """
-    job.setdefault("id", jid)
+    jid = str(jid or job.get("id") or "").strip()
+    if not jid:
+        # 空 id 会在库里写出一行「永远不可能被 API 引用到」的记录（id 是主键），
+        # 每次启动清理都要再删一遍。直接拒绝并打印调用栈，免得脏行反复出现。
+        try:
+            import traceback as _tb
+            print("   ⚠ _save_job 拒绝空 id 写入，调用栈：%s"
+                  % "".join(_tb.format_stack()[-5:-1]))
+        except Exception:
+            pass
+        return False
+    job["id"] = jid
     _maybe_attach_usage(job)
     db_ok = False
     try:
@@ -2179,6 +2190,7 @@ _POST_ROUTES = [
     ('regex', '^/api/job/([^/]+)/animatic$', '_h_post_animatic'),
     ('regex', '^/api/job/([^/]+)/submission$', '_h_post_submission'),
     ('exact', '/api/prepare', '_h_post_prepare'),
+    ('exact', '/api/runs/gc', '_h_post_runs_gc'),
     ('exact', '/api/run', '_h_post_run'),
 ]
 

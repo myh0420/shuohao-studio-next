@@ -773,6 +773,95 @@ class Jobs_Mixin:
                          "msg": "已确认 %d 段（原 %d 段），可以重跑 ⑨ 了" % (actual, prev)})
         return
 
+    def _h_post_runs_gc(self, ctx):
+        """── 清理旧 run：先 dry_run 预览，确认后才删 ────────────────────
+        POST /api/runs/gc {dry_run:true, keep:5, older_than_days:30, include_referenced:false}
+
+        为什么放进界面：output 已经 10.4 GB / 32 个 run，而 scripts/runs_gc.py 只能在
+        终端敲，多数时候没人愿意为清磁盘再开一个窗口。两条硬保护不改：① 有 running
+        任务的目录一律跳过（哪怕勾了 include_referenced，删掉正在写的 run 等于毁任务）；
+        ② 每个目录删除前过 is_safe_run_dir，只认 output/ 下 run-* 这一层。
+        被 jobs.db 引用的 run 默认不删，勾了才会进来（删除后任务卡里的链接会失效）。
+        """
+        data = ctx.data or {}
+        dry = data.get("dry_run") is not False
+        try:
+            keep = int(data.get("keep", 5))
+            days = float(data.get("older_than_days", 30))
+        except Exception:
+            self._send_json({"error": "keep / older_than_days 必须是数字"}, 400)
+            return
+        if keep < 0 or days < 0:
+            self._send_json({"error": "keep / older_than_days 不能为负"}, 400)
+            return
+        try:
+            import importlib.util as _iu
+            _spec = _iu.spec_from_file_location("_runs_gc", str(SCRIPTS_DIR / "runs_gc.py"))
+            _gc = _iu.module_from_spec(_spec)
+            _spec.loader.exec_module(_gc)
+        except Exception as e:
+            self._send_json({"error": "清理工具加载失败: %s" % e}, 500)
+            return
+        try:
+            cand = _gc.select_candidates(
+                _gc.scan("runs"), keep=keep, older_than_days=days,
+                include_referenced=bool(data.get("include_referenced")))
+        except Exception as e:
+            self._send_json({"error": "扫描 output 失败: %s" % e}, 500)
+            return
+        live = set()
+        with jobs_lock:
+            for _j in jobs.values():
+                if _j.get("status") == "running" and _j.get("output_dir"):
+                    try:
+                        live.add(str(Path(_j["output_dir"]).resolve()).lower())
+                    except Exception:
+                        pass
+        rows, blocked = [], []
+        for x in cand:
+            try:
+                key = str(Path(x["path"]).resolve()).lower()
+            except Exception:
+                key = ""
+            if key in live:
+                blocked.append(x["name"])
+                continue
+            rows.append({"name": x["name"], "size": int(x["size"]),
+                         "size_h": _gc.human_size(x["size"]),
+                         "age_days": round(float(x["age_days"]), 1),
+                         "refs": len(x.get("refs") or [])})
+        total = sum(r["size"] for r in rows)
+        if dry:
+            self._send_json({"ok": True, "dry_run": True, "items": rows, "count": len(rows),
+                             "total": total, "total_h": _gc.human_size(total),
+                             "blocked": blocked, "keep": keep, "older_than_days": days})
+            return
+        import shutil as _sh
+        # only：白名单（可选）。传了就只删点名的这些，用于「只清这一个」和自动化测试，
+        # 避免一次误点把整批老 run 带走。
+        _only = data.get("only")
+        _only = set(str(x) for x in _only) if isinstance(_only, (list, tuple)) else None
+        deleted, failed = [], []
+        for r in rows:
+            if _only is not None and r["name"] not in _only:
+                continue
+            p = Path(_gc.OUTPUT_ROOT) / r["name"]
+            if not _gc.is_safe_run_dir(p):
+                failed.append({"name": r["name"], "error": "路径安全检查未通过"})
+                continue
+            try:
+                _sh.rmtree(str(p))
+                deleted.append(r)
+            except Exception as e:
+                failed.append({"name": r["name"], "error": str(e)[:160]})
+        freed = sum(r["size"] for r in deleted)
+        print("   ⓘ 清理旧 run：删除 %d 个，释放 %s，跳过在跑 %d 个"
+              % (len(deleted), _gc.human_size(freed), len(blocked)))
+        self._send_json({"ok": True, "dry_run": False, "deleted": deleted, "failed": failed,
+                         "count": len(deleted), "freed": freed,
+                         "freed_h": _gc.human_size(freed), "blocked": blocked})
+        return
+
     def _h_post_render_board(self, ctx):
         """── 按需重渲分镜看板 board.html ─────────────────────────────────────
         POST /api/job/<id>/render-board

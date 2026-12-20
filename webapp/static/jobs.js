@@ -1617,3 +1617,125 @@ async function retryFailedShots(jid, btn) {
   }
 }
 
+
+// ── 旧 run 清理（output/run-*）──────────────────────────────────────────
+// output 已经 10 GB 出头、32 个 run 目录，scripts/runs_gc.py 只能在终端敲，多数时候
+// 没人愿意为清磁盘再开一个窗口。这里先 dry_run 预览、再两步确认；后端还会跳过正在
+// 跑的任务目录，并对每个目录过 is_safe_run_dir。
+let _runsGcState = { keep: 5, days: 30, incl: false, items: [], total: 0 };
+
+function closeRunsGc() {
+  const m = document.getElementById('runsGcModal');
+  if (m) m.remove();
+}
+
+async function openRunsGc() {
+  closeRunsGc();
+  const ov = document.createElement('div');
+  ov.id = 'runsGcModal';
+  ov.style.cssText = 'position:fixed;inset:0;background:rgba(0,0,0,.6);z-index:1000;display:flex;align-items:center;justify-content:center;padding:20px;';
+  ov.innerHTML = `
+    <div style="background:var(--surface);border:1px solid var(--border);border-radius:var(--radius);max-width:620px;width:100%;max-height:80vh;overflow-y:auto;padding:22px;">
+      <h3 style="margin:0 0 10px;font-size:16px;color:var(--text1);">🧹 清理旧 run</h3>
+      <p style="font-size:12px;color:var(--text2);line-height:1.7;margin:0 0 14px;">
+        只删 <code style="font-size:11px;">output/run-*</code> 这一层。<b>有任务正在跑的目录一律跳过</b>；
+        被任务引用的目录默认不删（删了任务详情里的产物链接会失效）。
+      </p>
+      <div style="display:flex;gap:12px;align-items:center;font-size:13px;flex-wrap:wrap;margin-bottom:12px;color:var(--text1);">
+        <label>保留最新 <input id="gcKeep" type="number" min="0" value="${_runsGcState.keep}" style="width:60px;padding:2px 6px;background:var(--bg);border:1px solid var(--border);border-radius:4px;color:var(--text1);"> 个</label>
+        <label>只删超过 <input id="gcDays" type="number" min="0" value="${_runsGcState.days}" style="width:60px;padding:2px 6px;background:var(--bg);border:1px solid var(--border);border-radius:4px;color:var(--text1);"> 天</label>
+        <label><input id="gcIncl" type="checkbox" ${_runsGcState.incl ? 'checked' : ''}> 连被引用的也删</label>
+        <button class="btn btn-secondary btn-sm" onclick="runsGcPreview()">重新预览</button>
+      </div>
+      <div id="runsGcBody" style="font-size:12px;color:var(--text2);">扫描中…</div>
+      <div style="margin-top:16px;display:flex;gap:10px;justify-content:flex-end;">
+        <button class="btn btn-secondary btn-sm" onclick="closeRunsGc()">取消</button>
+        <button class="btn btn-danger btn-sm" id="runsGcGo" disabled onclick="runsGcRun(this)">删除</button>
+      </div>
+    </div>`;
+  document.body.appendChild(ov);
+  await runsGcPreview();
+}
+
+async function runsGcPreview() {
+  const keep = Math.max(0, parseInt(document.getElementById('gcKeep')?.value || '5', 10) || 0);
+  const days = Math.max(0, parseFloat(document.getElementById('gcDays')?.value || '30') || 0);
+  const incl = !!document.getElementById('gcIncl')?.checked;
+  _runsGcState = { keep, days, incl, items: [], total: 0 };
+  const body = document.getElementById('runsGcBody');
+  if (body) body.textContent = '扫描中…';
+  try {
+    const res = await fetch(API + '/api/runs/gc', {
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ dry_run: true, keep, older_than_days: days, include_referenced: incl }),
+    });
+    const d = await res.json();
+    if (!res.ok || d.error) throw new Error(d.error || ('HTTP ' + res.status));
+    _runsGcState.items = d.items || [];
+    _runsGcState.total = d.total || 0;
+    const go = document.getElementById('runsGcGo');
+    if (go) {
+      go.disabled = _runsGcState.items.length === 0;
+      go.textContent = _runsGcState.items.length ? `删除 ${_runsGcState.items.length} 个（${d.total_h}）` : '删除';
+      go.dataset.armed = '0';
+    }
+    if (!body) return;
+    const blk = (d.blocked || []).length
+      ? `<div style="margin-top:8px;color:var(--warn,#e6a700);">跳过 ${d.blocked.length} 个正在跑的任务目录：${d.blocked.map(esc).join('、')}</div>` : '';
+    if (!_runsGcState.items.length) {
+      body.innerHTML = `<div style="padding:10px 0;">没有符合条件（保留最新 ${keep} 个、超过 ${days} 天）的目录可删。${blk}</div>`;
+      return;
+    }
+    body.innerHTML = `
+      <table style="width:100%;border-collapse:collapse;color:var(--text1);">
+        <thead><tr style="color:var(--text2);font-size:11px;">
+          <th style="text-align:left;padding:4px 8px;">目录</th>
+          <th style="text-align:right;padding:4px 8px;">大小</th>
+          <th style="text-align:right;padding:4px 8px;">年龄</th>
+          <th style="text-align:right;padding:4px 8px;">引用任务</th></tr></thead>
+        <tbody>${_runsGcState.items.map((it) => `<tr style="border-top:1px solid var(--border);">
+          <td style="padding:5px 8px;">${esc(it.name)}</td>
+          <td style="padding:5px 8px;text-align:right;">${it.size_h}</td>
+          <td style="padding:5px 8px;text-align:right;">${it.age_days} 天</td>
+          <td style="padding:5px 8px;text-align:right;${it.refs ? 'color:var(--warn,#e6a700);' : ''}">${it.refs || '—'}</td>
+        </tr>`).join('')}</tbody>
+      </table>
+      <div style="margin-top:10px;font-size:12px;color:var(--text2);">合计释放 <b style="color:var(--text1);">${d.total_h}</b> / ${_runsGcState.items.length} 个目录</div>
+      ${blk}`;
+  } catch (e) {
+    if (body) body.innerHTML = `<span style="color:var(--danger);">预览失败：${esc(e.message)}</span>`;
+  }
+}
+
+async function runsGcRun(btn) {
+  // 两步确认：第一次只把按钮改成「再点一次」，3 秒内没再点就复位。
+  if (!_runsGcState.items.length) return;
+  if (btn && btn.dataset.armed !== '1') {
+    btn.dataset.armed = '1';
+    const old = btn.textContent;
+    btn.textContent = `⚠ 再点一次，删除 ${_runsGcState.items.length} 个目录`;
+    setTimeout(() => {
+      if (btn && btn.dataset.armed === '1') { btn.dataset.armed = '0'; btn.textContent = old; }
+    }, 3000);
+    return;
+  }
+  if (btn) { btn.disabled = true; btn.textContent = '删除中…'; }
+  try {
+    const res = await fetch(API + '/api/runs/gc', {
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ dry_run: false, keep: _runsGcState.keep,
+                             older_than_days: _runsGcState.days,
+                             include_referenced: _runsGcState.incl }),
+    });
+    const d = await res.json();
+    if (!res.ok || d.error) throw new Error(d.error || ('HTTP ' + res.status));
+    const fail = (d.failed || []).length
+      ? `；${d.failed.length} 个失败：${d.failed.map((f) => f.name).slice(0, 3).join('、')}` : '';
+    toast(`已删除 ${d.count} 个目录，释放 ${d.freed_h}${fail}`, (d.failed || []).length ? 'error' : 'success');
+    closeRunsGc();
+    if (typeof loadDashboard === 'function') loadDashboard(false);
+  } catch (e) {
+    if (btn) { btn.disabled = false; btn.dataset.armed = '0'; btn.textContent = '重试删除'; }
+    toast('删除失败：' + e.message, 'error');
+  }
+}
