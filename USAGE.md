@@ -1,5 +1,12 @@
 # shuohao-studio-next 使用说明
 
+本文有两条主线，先认门：
+
+- **剧情短剧（主线）**：一本小说进、一集成片出，十二步顺序跑 —— 见 [完整管线](#完整管线)、[Step 1–13](#快速开始从小说到分镜报告)。
+- **支路工作台（`/lanes`）**：手里已经有一份东西（口播稿 / 参考片 / 剪辑单），只把它做成片子 —— 见 [支路工作台](#另一条主线支路工作台lanes2026-01-01-补)。
+
+其余章节（多模型配置、故障排查、桌面版、config.json 速查、历史续修）两条主线共用。
+
 ## 环境变量参考（速查）
 
 多数变量在对应技能章节也有提到，这里集中列出全部**实际生效**的环境变量，方便排查「某功能找不到 key / 找不到解释器」之类的问题。  
@@ -775,6 +782,270 @@ python scripts/check_parity.py --json     # 机器可读
 > 本轮就靠它抓到 `.sh` 缺 `--seg-duration` 与 `--skip-scene-props`，以及 `.sh` 根本没有 ④b 场景出图步骤——都已补齐。
 
 ---
+
+## 另一条主线：支路工作台（/lanes）（2026-01-01 补）
+
+上面 Step 1–13 讲的是**剧情短剧**那条主线：一本小说进、一集成片出、十二步顺序跑。
+但还有一类活——**手里已经有一份东西（口播稿、参考片、剪辑单），只想把它做成片子**。
+这类活不需要大纲、角色、圣经卡，走十二步纯属浪费。它们走 `/lanes` 支路工作台。
+
+**一条硬规矩先说在前面**：支路的配置键必须同时出现在 `webapp/server.py` 的
+`_PIPELINE_CFG_KEYS` 白名单里，否则 `_sanitize_cfg` 会直接把它丢掉——表现是
+「表单里填了，跑起来还是默认值」，而且一句报错都没有。P86（插画四键）、P87（对账出 9 个两路都进不来的键）、
+P129（4K 降噪）都在这个坑里摔过。加键顺手加白名单，别只加前端。
+
+### 六条支路
+
+| 支路 | 中文名 | 一句话 | 出片 | 产物子目录 |
+|---|---|---|---|---|
+| `drama` | 剧情短剧 | 小说 → 大纲 → 分镜 → 关键帧 → 视频 → 成片 | 是 | 走主线，不在工作台里 |
+| `talk` | 图形口播 | 口播稿 → 语音轨 → 图形编排 → 图板 → 合成（0 次 AI 视频调用） | 是 | `voice/ frames/ final/ boards/` |
+| `codev` | 代码视频 | 剪辑表 → 场景 → 逐帧 → 接触表 → 配乐 → 合成（0 次模型调用、0 份素材） | 是 | `frames/ final/ audio/` |
+| `reverse` | 拆片分析 | 参考片 → 切镜/响度/语速画像 → `pace_baseline.json` | 否（只出画像） | `probe/` |
+| `cut` | 轻剪辑 | 源片 + 剪辑单 → 真切/真拼 | 是（唯一会写盘的支路） | `parts/ final/ bundle/` |
+| `persona` | 数字人出镜 | 口播稿 + AI 人物 + 口型同步 | 未开放 | `voice/ cast/ shots/ final/` |
+
+`drama` 登记在注册表里是为了让「有几个支路」只有一份真源，但它**不在工作台里**：
+入口还是 `/`，`GET /api/lanes/jobs` 缺省就不含它（口径表 `lanes.jobs = lanes`）。
+
+真源：`webapp/lanes/registry.py`（有哪些支路、每支路跑哪些 step），
+`webapp/lane_scope.py`（中文名与顺序、口径）。**别在别处再抄一份步骤表。**
+
+### 打开
+
+- 浏览器：`http://localhost:8765/lanes`；控制台左侧「口播支路」也进这里。
+- 桌面壳：同一页面，同一份皮肤定义。
+- 创作库：`/lanes/studio`（数字人形象库 + 模板模型，P163）。
+- 顶部六个 tab 切支路，`数字人出镜` 带「· 待开放」；皮肤按钮与主管线共用。
+
+### 共同界面
+
+三块，从左到右、从上到下：
+
+1. **提交表单**（左侧）：每条支路一组字段，底部「分镜提案 / 开始配音出片 / 批量提交」。
+2. **任务列表**（右侧）：搜索框、清空、全选筛出的 N 条、删除选中。
+3. **详情页**（点开任意一行）：上层播放器、右侧分镜缩略图（点一格跳一镜）、左侧这一跑的账。
+
+列表行上标的东西（都能当筛选词用）：缩略图、状态、任务号、时间、画幅、
+时长/句数/图板数、TTS 与语速、校验结论、体检标签。
+三类诊断块（耗时统计、告警聚合、失败聚类）**默认收起**，点「诊断 N」才展开——
+它们不该夹在操作条与第一行数据之间。
+
+顶部还有三条只读账：
+
+- **启动预热条**：启动时先算摘要与缩略图，滚到时不再等。
+- **冷成本盘点**（`GET /api/lanes/coldcost`，`?run=1` 起一轮，约 30–60 秒）：
+  每档「多少秒 / 多少 MB」，提交前就能知道这一档的代价。
+- **列表耗时账**（`GET /api/lanes/list-time`）：六支路冷/热耗时，哪支慢了三倍会明说。
+
+### 图形口播（talk）
+
+**输入**：把口播稿粘进文本框，一句一行（一句一块图板）。表单实时算字数 / 句数 /
+预计时长 / 预计图板 / 批量篇数。
+
+**表单能填的键**（也就是后端会收的键，其余一律丢弃）：
+
+| 键 | 默认 | 说明 |
+|---|---|---|
+| `talk_engine` | `edge-tts` | 不可用时 `voice_track` 自动降级为 stub，不阻断 |
+| `talk_voice` | `zh-CN-YunxiNeural` | 14 个中文音色，带出处（`GET /api/lanes/voices`） |
+| `talk_rate` | `+18%` | 实测 `+0%` 仅 244 字/分，`+18%` ≈ 275 字/分 |
+| `talk_style` | `mystery-dossier` | 八套美术风格，各自带安全区说明 |
+| `talk_render` | `auto` | `auto`=能起 Chrome 走 html、否则 pil；`pil`=静帧（快、稳）；`html`=Chrome 逐帧（板会动，约 2 分钟/40 秒片） |
+| `talk_shot` | `jpg` | 只对 html 生效：jpg 约 99–197ms/帧，png 约 3 倍慢但边缘更净 |
+| `talk_motion` | `kenburns` | 只对 pil 生效：每镜 3% 缓慢推/拉交替；`still`=纯静帧 |
+| `talk_min_shot` / `talk_max_shot` | `4.5` / `12.0` | 单镜时长上下限（碎镜并镜按它） |
+| `talk_art` / `talk_art_dir` | 1 / 空 | 背景层插画；缺图自动回落纯色底 |
+| `talk_art_max` | `6` | 一条片最多配几张插画（`0`=不限）。这是「张数上限」不是「花费开关」 |
+| `talk_art_scrim` / `talk_art_auto` | 空 / 1 | 压暗值显式钉住 / 关掉自适应 |
+| `talk_scene` / `talk_scene_strength` / `talk_scene_seed` | 1 / 0.6 / 7 | 程序化氛围层（光斑+颗粒+扫描线）与种子 |
+| `talk_recipe` / `talk_zoom` / `talk_dir` | 空 | 镜头配方 id 会展开成显式键落进 job.config（只存 id 会让旧任务跟着新配方变） |
+| `talk_align` / `talk_align_gap` / `talk_sub_align` | 1 / 空 / 1 | 稿声对齐（T3.5）与字幕断行是否用它 |
+| `talk_baseline` | 空 | 套用某份演算基线（`GET /api/lanes/baselines`） |
+| `talk_proposal` | 空 | 前端确认过的分镜提案整份塞进来，落 `proposal.json` 并核对句数 |
+
+**三个「重算还是沿用」**（最容易踩的坑）：
+
+- 每步默认「产物比上游新就沿用」。同一目录只改语速/音色再交一次，会整条 skip——
+  2 秒完成、数字一个没变，看着像「没生效」。
+- `talk_force=1`：整条重算。
+- `talk_force_step`：只关某一步的判据。图板缺一张时用这个，别整条 force
+  （整条会把稿子、语音一起重做，很贵）。
+
+**产物**：`final/E01.mp4` + `voice/*.mp3` + `boards/` + `frames/*.jpg`。
+详情页会说这次哪几步真跑了，以及目录里每件是什么、多大、重算还是复用。
+
+### 代码视频（codev）
+
+**输入是一张结构化剪辑表（JSON）**。它不吃「一句话」「简报」——那两档要先把话拆成镜头，
+是上游的事；看不懂的表宁可整表拒收，也不渲一条「默认片」。
+
+表长这样（字段名与必备项以 `scripts/codev_plan.py` 的 `SHOT_TYPES` 为准）：
+
+```json
+{
+  "title": "一条口播的账",
+  "fps": 30,
+  "shots": [
+    {"type": "title", "dur": 4, "title": "0 次 AI 视频调用", "kicker": "lanes", "sub": "图形口播"},
+    {"type": "kpi", "dur": 5, "num": "7.8", "unit": "s", "label": "点开一条要多久", "cap": "P179 实测"},
+    {"type": "bars", "dur": 6, "title": "两条支路的模型调用", "items": [{"k": "口播", "v": 0.0}, {"k": "主线", "v": 1.0}]},
+    {"type": "line", "dur": 6, "title": "帧耗时", "points": [12, 9, 15, 8], "labels": ["c1", "c2", "c3", "c4"]},
+    {"type": "steps", "dur": 6, "title": "四步出片", "items": ["稿", "语音", "图板", "合成"]},
+    {"type": "quote", "dur": 5, "text": "断网也能出片。", "by": "lanes"}
+  ]
+}
+```
+
+六种镜头与必备字段：
+
+| type | 必备 | 可选 |
+|---|---|---|
+| `title` | `title` | `kicker` `sub` |
+| `kpi` | `num` | `label` `unit` `cap` |
+| `bars` | `items[{k,v}]`（v 是 0–1 占比） | `title` |
+| `line` | `points[]`（按最大最小值归一） | `title` `labels` |
+| `steps` | `items[文字]` | `title` |
+| `quote` | `text` | `by` |
+
+**硬边界**：总时长 15–60 秒、单镜 1–12 秒、最多 30 镜。越界整表拒收，报的是哪一条越界。
+
+**逐镜转场**：每镜可带 `trans`——`dissolve`（默认，0.25s 交叉溶解）/ `cut`（硬切）/
+`wipe`（从左擦过）。连着三个 `kpi` 必须用 `cut`：交叉溶解会让两个数字在 0.25 秒里
+叠成一个「两个数都看得见」的错帧，成片看着像花屏。转场是逐镜属性，所以它在表里，不在配置里。
+
+**关键配置**（都进白名单）：
+
+| 键 | 默认 | 说明 |
+|---|---|---|
+| `codev_style` | `signal` | `signal` / `archive` / `cold` 三套配色 |
+| `codev_fps` | 30 | 帧率 |
+| `codev_shot` | `jpg` | jpg 约 60–90ms/帧；png 更清楚但慢三倍 |
+| `codev_reuse` / `codev_max_copy` | 1 / 6 | 静帧复用开关与上限（上限 6 帧 = 0.2s，防进度条被冻住） |
+| `codev_music` / `codev_music_seed` | 1 / 20261224 | numpy 合成底乐与种子（同种子同波形，才敢说「只差在画面」） |
+| `codev_music_bed` / `codev_music_intensity` | `pad` / 0.6 | 铺底方式（pad/piano/pulse）与卡点强度（0–1） |
+| `codev_sfx` / `codev_sfx_kit` / `codev_sfx_gain` | 1 / `auto` / 空 | 三个动作音、音效套子（auto/pad/data/soft）与总增益（0–2） |
+| `codev_voice` / `codev_voice_name` / `codev_voice_rate` | 1 / 空 / 空 | 旁白开关与音色（`voice=0` 退回只有配乐） |
+| `codev_voice_fit` / `codev_voice_gap_ms` | 1 / 空 | 语速按句占镜长自适应、句前留白（毫秒） |
+| `codev_contact` | 1 | 渲后接触表（20 秒看完 30 镜） |
+| `codev_gate` / `codev_gate_wait` | 0 / 900 | **接触表当门**：渲完停在这儿等人点头，最多等 900 秒 |
+| `codev_preview` | 0 | 试片秒数（`0`=整段）。想先看一眼就填 3 |
+| `codev_scale` / `codev_hi_shots` / `codev_denoise` | 1 / 空 / `light` | 输出倍率、按镜 4K（`"2,5,7"` / `"2-4"`）、4K 降噪 |
+| `codev_prev_keep` | `1h` | 上一版对照片留多久（`off` 省体积 / `manual` 30 天） |
+| `codev_ssim_budget_sec` | 空 | 逐镜 SSIM 的预算（秒），空=不设上限 |
+| `codev_sheet_rows` / `codev_sample_keep` | 6 / 6 | 判不了的点附表最多几行、采样表留几份 |
+
+**门怎么用**：`codev_gate=1` 时管线渲完接触表就停下，页面出现「确认/改表」；
+点头走 `POST /api/job/<jid>/confirm`，改一镜走 `POST /api/job/<jid>/codev/patch`
+（改的是 `edit_src.json` 源表，重采受影响的镜，不新建任务）。改表最多给门续期 3 次——
+「人在场」不能变成「门永不关门」。
+
+**产物**：`final/*.mp4` + `frames/` + `audio/`（含 `sfx.wav`、`voice_text.json`）
++ `edit_src.json`（源表）/ `edit.json`（算出来的时间轴）+ `edit_log.json`（改了哪一镜、旧值是什么）。
+
+### 拆片分析（reverse）
+
+**只读支路**：给它一段参考片，它切镜、量响度、算语速，出 `pace_baseline.json`。
+这份画像之后能被口播支路的「参考基线」下拉直接套用——用真实的镜长与语速，
+而不是凭感觉说「这条太快了」。
+
+| 键 | 默认 | 说明 |
+|---|---|---|
+| `reverse_src` | 空 | 参考片路径（也可走 `input.txt`） |
+| `reverse_scene` | 0.30 | 场景切换阈值（实拍换景靠它） |
+| `reverse_sheet` | 8 | 接触表最多画几镜（每镜 3 帧） |
+| `reverse_sheet_on` / `reverse_compare` | 1 / 1 | 触表开关与前后的对照 |
+| `reverse_force` / `reverse_force_step` | 0 | 忽略已有产物重算（改了切镜灵敏度要复核时用） |
+| `sheet_pool` | 4 | 触表抽帧的总池；`lanes/reverse.py` 按「池 ÷ 支路上限」算出 `--sheet-workers` 发下去 |
+
+产物落 `probe/`。**它不写别的目录、不出片**——这条支路的产物是「一份可以复用的判断依据」。
+
+### 轻剪辑（cut）
+
+**唯一会写盘的支路**，但只写自己的 `output_dir`；源目录靠前后指纹比对兜住。
+
+| 键 | 默认 | 说明 |
+|---|---|---|
+| `cut_src` | 空 | 源片路径 |
+| `cut_edits` | 空 | 剪辑单，一行一条：`0-3.2` / `0:03.2-0:07.8` / `20.4-end` |
+| `cut_crf` | 20 | 片段重编码质量（统一重编码是为了 copy 拼接不断） |
+| `cut_workers` | 3 | 片段并发编码名额（0=不限） |
+
+产物：`final/E01.mp4` + `bundle/edit.json` + `parts/`。
+坏单在提交那一刻就退，不会渲到第 4 段才报错。
+
+### 数字人出镜（persona）
+
+`enabled=False`，注册表里写清原因：**高风险；2026-12-20 单句门禁未通过
+（嘴唇不张合、280× 实时），暂不立项。** 页面 tab 上标「· 待开放」。
+
+形象库与模板（`/lanes/studio`、`/api/lanes/persona`、`/api/lanes/templates`）已经能用：
+`POST /api/lanes/persona/clip` 可以渲一条形象试片（写盘，同步十几秒）。
+这条支路的管线在，只是不放行。
+
+### 支路之间谁能看见谁（口径）
+
+`jobs` 是一张表、四个工作台共用。谁读这张表、缺省拿多少，全在 `webapp/lane_scope.py`
+的 `ENDPOINTS` 里表过态：
+
+| 入口 | 缺省口径 | 含义 |
+|---|---|---|
+| `jobs.list` | `all` | `GET /api/jobs` 公用接口（桌面壳/脚本在用），不能改缺省 |
+| `lanes.jobs` | `lanes` | `GET /api/lanes/jobs` 支路工作台，缺省不含剧情短剧 |
+| `jobs.delete` | `all` | `DELETE /api/jobs` 只有显式传 `lane` 才收窄 |
+| `job.restart` | `drama` | 支路一律拒（支路走自己的 `rerun`） |
+| `watchdog` | `drama` | 兜底看门狗不许自动拉起支路任务 |
+| `runs.gc` | `all` | `POST /api/runs/gc` 清盘全局，行上标 lane |
+| `trend` | `drama` | ⑩ 质量趋势只算主线 run |
+
+新增消费点必须来这张表加一行，否则 `tests/lanes/selftest_p80_batch.py` 的守卫项会失败。
+取数口径每读一次都记一行到 `webapp/.jobs/list_scope.jsonl`（滚动上限 400 行，
+同入口同口径 30 秒内不重复落盘，可用 `SHUOHAO_SCOPE_LOG_SEC` 覆盖，0=每行都写）——
+排查「列表怎么突然少了」时先看这笔账：是口径变了，还是数据变了。
+
+### HTTP 接口一览（够脚本化用）
+
+| 方法与路径 | 用途 |
+|---|---|
+| `GET /lanes` | 工作台页面 |
+| `GET /api/lanes` | 支路注册表（label / desc / enabled / default_cfg） |
+| `GET /api/lanes/jobs?lane=talk` | 任务列表，带口播摘要（时长/镜数/是否通过） |
+| `POST /api/run` | **提交入口**（所有支路共用，body 带 `lane` 与上面那张字段表） |
+| `GET /api/job/<jid>/talk` `…/codev` `…/reverse` `…/cut` | 各支路详情（**不复用同一条**：talk 读句子/图板/音轨，codev 没有句子也没有音轨，硬塞只会得到一屏空值） |
+| `POST /api/job/<jid>/rerun` | 支路续跑（只认 `job.config`，挂了照原样再来） |
+| `POST /api/job/<jid>/codev/reopen` | 改完再出：收走旧门票、从 C1 重跑到 C6，不新建任务 |
+| `POST /api/job/<jid>/confirm` | 接触表门的「点头」 |
+| `POST /api/job/<jid>/codev/patch` | 门停着时就地改一镜 |
+| `DELETE /api/job/<jid>`、`DELETE /api/jobs` | 删一条 / 按口径批量删（`clear_lane` 可收窄到某支路） |
+| `GET /api/lanes/voices`、`…/recipes`、`…/baselines` | 音色表、镜头配方、基线模板 |
+| `POST /api/lanes/baselines/save`、`…/delete` | 基线模板存/删 |
+| `POST /api/lanes/codev/draft`、`…/voice-try` | 一句话 → 剪辑表草稿（只回文本、不建任务）/ 音色试听 |
+| `GET /api/lanes/codev-cost`、`GET /api/lanes/coldcost?run=1` | 成本账 / 冷成本盘点（起一轮约 30–60 秒，后台线程） |
+| `GET /api/lanes/precheck?lane=talk&output_dir=…` | 提交前预检 |
+| `POST /api/runs/gc` | 清盘（标 lane） |
+
+提交仍然**只走 `POST /api/run`**：工作台的接口全是只读 + 这几个写口，没有第二套提交路径。
+
+### 支路常见问题
+
+**1. 表单填了没生效** → 先查这个键在不在 `_PIPELINE_CFG_KEYS` 白名单里；不在就是被静默丢了。
+
+**2. 交了两次，第二次 2 秒就完成、数字没变** → 每步「产物比上游新就沿用」。要重算用 `talk_force` / `reverse_force`，只重一步用 `*_force_step`。
+
+**3. 口播没声音** → ⑫ 的 TTS 有两种 engine，`edge-tts` 要能联网（或本地包），网关模式要 8796 在跑。页面判据是「整条轨没声音就算失败」，不会给静音片装成功。
+
+**4. 图板是纯色块** → `talk_render` 落到了 `pil` 且关掉了 `kenburns`，或插画上限压得很低。
+
+**5. 代码视频渲出一条「默认片」** → 不会发生：看不懂的表整表拒收。真出现了，说明表被上游改写成了合法表，去看 `edit_src.json`。
+
+**6. 门一直停着** → 默认等 900 秒，超时判定人不在、把工作槽让出来；改表最多续期 3 次。
+
+**7. 点开一条很慢** → 先看列表耗时账与详情页的账（P179 后划过再点 23 ms）；8 秒内再点同一条是零重拼。
+
+**8. 支路任务在主管线列表里看不见 / 混进来一堆** → 这是口径问题，不是数据丢了：`/api/lanes/jobs` 缺省不含 `drama`，`/api/jobs` 缺省全量。看 `list_scope.jsonl` 那一笔账。
+
+**9. 想加一条新支路** → `registry.py` + `lane_scope.py` + `handlers_lanes.py` + `static/lanes.js`，
+再把新键写进 `server.py` 白名单；顺序别倒，中间缺一步页面会拿 400 而不是渲染空壳。
 
 ## 运行可回溯与磁盘清理（2026-12-06）
 

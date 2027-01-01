@@ -27,7 +27,7 @@
 - [九、架构](#九架构)
 - [十、目录地图](#十目录地图)
 - [十一、数据与状态](#十一数据与状态)
-- [十二、加一条支路要改哪几处](#十二加一条支路要改哪几处)
+- [十二、加一条支路要改哪六处](#十二加一条支路要改哪六处)
 - [十三、测试](#十三测试)
 - [十四、环境变量](#十四环境变量)
 - [十五、脱敏与公开准备](#十五脱敏与公开准备)
@@ -376,15 +376,16 @@ webapp/.jobs/          jobs.db（SQLite，唯一数据源）+ 历史 json 镜像
 
 ---
 
-# 十二、加一条支路要改哪几处
+# 十二、加一条支路要改哪六处
 
-以新增 `foo` 支路为例（依据 `lane_scope.py` 顶部注释与 `selftest_p80_batch.py` 的守卫）：
+以新增 `foo` 支路为例（依据 `lane_scope.py` 顶部注释、`server.py` 白名单与 `selftest_p80_batch.py` 的守卫）：
 
 1. **`webapp/lanes/registry.py`**：往 `LANES` 加一项——`label`、`desc`、`enabled`、`steps`（指向 `<module>:PIPELINE`）、`dirs`、`checks`、`default_cfg`。
 2. **`webapp/lane_scope.py`**：`LANE_ORDER` 加位置、`LANE_LABELS` 加中文名、`ENDPOINTS` 里每个消费点表态（这一行不写，守卫测试会失败）。
-3. **`webapp/handlers_lanes.py`**：提交与详情分支（`detailSub` 那一套），以及要进列表摘要就加 `_<lane>_summary`。
-4. **`webapp/static/lanes.js`**：提交表单、行摘要、详情渲染三块。
-5. **`tests/lanes/selftest_p80_batch.py`**：口径守卫会检查新入口是否在表里表过态。
+3. **`webapp/handlers_lanes.py`**：提交字段归一与详情分支（各支路一条 `GET /api/job/<jid>/<lane>`，不复用同一条），要进列表摘要就加 `_<lane>_summary`。
+4. **`webapp/static/lanes.js`**：提交表单、行摘要、详情渲染三块（详情那块按 `detailSub` 分流）。
+5. **`webapp/server.py` 的 `_PIPELINE_CFG_KEYS` 白名单**：新支路的每个配置键都要列进去。**不列 = 表单填了静默失效**，一句报错都没有（P86 / P87 / P129 反复踩）。这条最容易漏，因为它不在 `lanes/` 目录里。
+6. **`tests/lanes/selftest_p80_batch.py`**：口径守卫会检查新入口是否在表里表过态。
 
 顺序别倒过来：先 registry + lane_scope，再 handler，最后前端——中间任何一步缺了，页面会拿到 400 而不是默默渲染一个空壳。
 
@@ -395,22 +396,30 @@ webapp/.jobs/          jobs.db（SQLite，唯一数据源）+ 历史 json 镜像
 ```bash
 python tests\run_all.py                 # 全跑
 python tests\run_all.py --only lanes,webapp   # 只跑两类
-python tests\run_all.py --list          # 只看清单
+python tests\run_all.py --list          # 只看清单（不跑，秒级）
 python tests\run_all.py -q              # 只打失败明细 + 汇总
 python tests\run_all.py --timeout 900   # 单个测试超时秒数（默认 600）
 ```
 
-- 规模：**287 项，约 30 分钟**（2027-01-01 计）。分类：pipeline / script / stage / image / video / finalize / model / webapp / canvas / lanes / skills。
-- 三条支路另有独立入口（要跑真 ffmpeg / edge-tts，耗时且依赖样本片）：`tests/test_talk_plan.py`、`test_reverse_baseline.py`、`test_lane_concurrency.py` 等。
-- **真机项必须设 `NODE_PATH`**：
+- 规模：**287 项，实测 1175 秒（19.6 分钟）**（2026-01-01 全量）。分类：pipeline / script / stage / image / video / finalize / model / webapp / canvas / lanes / skills。
+- 根级 `tests/test_*.py`（8 个：talk 切句/动效、reverse 基线、并发闸门、模板库、两条渲染通道）**已进套件**，归 `lanes` 分类（166 项）；只有 `smoke_*.py` 两个是真起任务跑片的冒烟脚本，要手动跑。
+- **两条环境变量缺一条就出一批假红**：
 
 ```powershell
-$env:NODE_PATH = '<装着 playwright 的 node_modules 目录>'
+$env:NODE_PATH   = '<装着 playwright 的 node_modules 目录>'   # 真机项；不设则断言全 None、rc=1
+$root = (Get-Location).Path
+$env:PYTHONPATH  = "$root\scripts;$root\webapp;$root\webapp\lanes;$root\tests\lanes;$root\tests;$root\canvas"
 ```
 
-  不设的话测试会 `rc=1` 且断言全成 `None`——看着像代码坏了，其实是环境。
+  第二条是因为 `run_all.py` 起子进程时只补了 `SHUOHAO_SKILLS_DIR`、**不注入 `webapp`/`scripts` 路径**。
+  实测：`selftest_p127_batch` / `selftest_p128_batch` 缺它时 `No module named 'handlers_lanes' / 'codev_hi'`，
+  补上后 163 项全过——那不是回归。
 
-- 常年红（与本机环境相关，不是回归）：`selftest_qc_timeout_resume`、`selftest_outline_token_budget`、`selftest_grade_concat`、`selftest_video_p1`、`selftest_video_theme_and_ref_fallback`、`selftest_model_manifest`、`selftest_p15_fallback`、`canvas/selftest_api`、`selftest_canvas_writeback`、`selftest_writeback_impact`。另有间歇项 `selftest_video_async_e2e`（挂在「回调接收端回 2xx」）与 `selftest_p165_batch` 的分段账时序项。
+- **红项会浮动，别把清单当契约。** 本轮（两条变量都按上法）实测 276 过 / 11 败，其中 2 项是上面那条环境假红；
+  真正红的 9 项：`selftest_outline_token_budget`、`selftest_video_p1`、`selftest_video_theme_and_ref_fallback`、
+  `selftest_model_manifest`、`selftest_p15_fallback`、`canvas/selftest_api`、`selftest_canvas_writeback`、
+  `selftest_writeback_impact`、`selftest_p165_batch`（分段账时序）。判断回归看「本轮比上轮多了谁」：
+  P179 那轮红的 `selftest_qc_timeout_resume`、`selftest_grade_concat`、`selftest_video_async_e2e`、`selftest_p178_batch` 本轮已通过。
 
 ---
 
@@ -425,6 +434,7 @@ $env:NODE_PATH = '<装着 playwright 的 node_modules 目录>'
 | `FFMPEG_BIN` | ffmpeg 可执行文件 | `vendor/ffmpeg/` → `ffmpeg-static` → 系统 PATH |
 | `ELECTRON_USERDATA` | 桌面壳数据目录（缓存清理脚本用） | 系统默认用户数据目录 |
 | `TEN_VIEW_DIRECT_PRIORITY` | 十视图直出优先级 `img2img` / `txtonly` | `img2img`（非法值自动归一回默认，不会停摆） |
+| `SHUOHAO_SCOPE_LOG_SEC` | 列表口径账 `list_scope.jsonl` 的节流秒数（`0` = 每行都写） | `30` |
 
 ---
 
