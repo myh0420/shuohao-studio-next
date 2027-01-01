@@ -1,7 +1,7 @@
 # 口型同步与对话式 TTS 方案
 
 日期：2026-12-09
-适用项目：`E:\mayuh\AI\shuohao-studio-next`
+适用项目：`<本机路径>\AI\shuohao-studio-next`
 
 ## 0. 先给结论
 
@@ -11,7 +11,7 @@
   - **MuseTalk 1.0 已实测可跑**，FP32、batch_size=1，约 0.48 秒/帧（2.4 fps），6GB 显存占用约 5.8–6.0GB；模型加载约 7 分钟（E 盘机械盘读 3.17GB 权重），加载后单进程连续跑才划算；
   - Wav2Lip + GFPGAN 更稳，但官方许可证仅限个人/研究/非商用，商业短剧不应采用；
   - LatentSync、VideoReTalking 这类 512/高显存方案不建议在本机硬上；
-  - SadTalker 本机已经有一套（`E:\mayuh\AI\sadtalker-env`），但它生成的是“说话头”，不适合保留原全景/半身镜头，只适合特写。
+  - SadTalker 本机已经有一套（`<本机路径>\AI\sadtalker-env`），但它生成的是“说话头”，不适合保留原全景/半身镜头，只适合特写。
 - **TTS 商用不要用 ChatTTS**：它是 CC BY-NC 4.0，非商用。你要做可变现短剧，直接排除。
 - **本地对话式 TTS 首选 GPT-SoVITS 零样本**：3–10 秒参考音就能克隆音色，推理 6GB 可跑，代码 MIT；但参考音必须是“口语说话”，拿 Edge 播音当参考，克隆出来还是播音腔。
 - **最省事的商用路线是云端 TTS + 云端对口型**：不用装模型，按量付费，质量稳定；缺点是持续成本和数据出境/合规要确认。
@@ -26,7 +26,7 @@
 | CPU/内存 | 16GB RAM |
 | E 盘空闲 | 约 97.5GB |
 | 当前 Python | 3.13（项目运行环境）；SadTalker 已有独立 Python 3.10 |
-| 现有可复用 | `E:\mayuh\AI\sadtalker-env\SadTalker`、`py310`、torch 2.5.1+cu121 |
+| 现有可复用 | `<本机路径>\sadtalker-env\SadTalker`、`py310`、torch 2.5.1+cu121 |
 | 不适合 | 512×512 高显存 lip-sync、需要 12GB+ 的模型、全量训练 9 个音色 |
 
 结论：**推理可以，训练要克制**。GPT-SoVITS 用零样本推理，不要为 9 个角色逐个微调；Wav2Lip 用现成权重，不要自己训练。
@@ -218,11 +218,11 @@ python scripts/lipsync.py \
 
 ### 9.1 做了什么
 
-- 代码：Gitee 镜像 `https://gitee.com/TF-boy/MuseTalk.git`，落在 `E:\mayuh\AI\MuseTalk`；
-- 环境：`E:\mayuh\AI\lipsync-env`（Python 3.10.11，torch 2.5.1+cu121，FP32）；
+- 代码：Gitee 镜像 `https://gitee.com/TF-boy/MuseTalk.git`，落在 `<本机路径>\AI\MuseTalk`；
+- 环境：`<本机路径>\AI\lipsync-env`（Python 3.10.11，torch 2.5.1+cu121，FP32）；
 - 权重：`models\musetalk\pytorch_model.bin`（3.17GB）、`sd-vae-ft-mse`、`whisper\tiny.pt`、`face-parse-bisent`；
 - 试点素材：`output\run-1795759960-e4fe72ca\frames\E01-02.mp4` 的前 2 秒，配合同段成片音轨；
-- 结果：`E:\mayuh\AI\MuseTalk\pilot\E01-02_lipsync_2s.mp4`（1280×720，24fps，2.08s，带原声）。
+- 结果：`<本机路径>\pilot\E01-02_lipsync_2s.mp4`（1280×720，24fps，2.08s，带原声）。
 
 ### 9.2 三个卡点与处理
 
@@ -260,11 +260,11 @@ python scripts/lipsync.py \
 
 ### 10.1 落地位置
 
-- 代码：Gitee 镜像 `https://gitee.com/mirrors/GPT-SoVITS.git`，落在 `E:\mayuh\AI\GPT-SoVITS`；
-- 环境：`E:\mayuh\AI\gptsovits-env`（Python 3.10.11，torch 2.5.1+cu121，FP32）；
+- 代码：Gitee 镜像 `https://gitee.com/mirrors/GPT-SoVITS.git`，落在 `<本机路径>\AI\GPT-SoVITS`；
+- 环境：`<本机路径>\AI\gptsovits-env`（Python 3.10.11，torch 2.5.1+cu121，FP32）；
 - 权重：`GPT_SoVITS\pretrained_models` 下 v2 的 hubert、roberta、s1、s2G 齐全；
 - 辅助模型：`GPT_SoVITS\pretrained_models\fast_langdetect\lid.176.bin`、根目录 `G2PWModel`（g2pW.onnx 约 635MB）；
-- 推理脚本：`E:\mayuh\AI\GPT-SoVITS\tools\gsv_tts.py`，支持 `--text-file`、`--ref`、`--prompt-text`、`--config`。
+- 推理脚本：`<本机路径>\tools\gsv_tts.py`，支持 `--text-file`、`--ref`、`--prompt-text`、`--config`。
 
 ### 10.2 搭建中实际踩到的坑
 
@@ -287,7 +287,7 @@ python scripts/lipsync.py \
 
 ### 10.4 一个必须记住的坑：参考音语言
 
-第一次 B 用了 `E:\mayuh\AI\MuseTalk\data\audio\yongen.wav`。这条 demo 音被 Whisper 判定为 **英文**（`Before I chased a weward gale...`），配上 `prompt_text=""` 去合成中文，结果出现增字、吞字、音素错乱，A/B 不成立。
+第一次 B 用了 `<本机路径>\audio\yongen.wav`。这条 demo 音被 Whisper 判定为 **英文**（`Before I chased a weward gale...`），配上 `prompt_text=""` 去合成中文，结果出现增字、吞字、音素错乱，A/B 不成立。
 
 结论：**中文合成必须用中文参考音**；跨语种零样本在 v2 上不稳定，不能拿英文 demo 凑数。参考音还必须满足：
 

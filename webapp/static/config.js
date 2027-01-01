@@ -232,9 +232,37 @@ function renderDeps(d) {
 }
 
 // ── 概览 ───────────────────────────────────────────
-async function loadDashboard(withDeps = true) {
+// P165：首屏先画「上次打开时」的四张卡，再等请求回来覆盖。
+// 这台机器上 /api/jobs 要 0.2–2.7 秒（491 条 / 341 KB），列表摘要冷的时候更久；
+// 等它回来才画，页面就是四张空卡 + 一片空白，看着像没加载出来。
+// 只缓存四个整数，不存任务正文（不占 localStorage、也不会有隐私问题）。
+const STATS_KEY = 'shuohao.stats.v1';
+function paintStatsSnapshot() {
   try {
-    const res = await fetch(API + '/api/jobs?with_steps=1');
+    const raw = localStorage.getItem(STATS_KEY);
+    if (!raw) return false;
+    const s = JSON.parse(raw);
+    if (!s || typeof s.total !== 'number') return false;
+    const set = (id, v) => { const el = document.getElementById(id); if (el && v != null) el.textContent = v; };
+    set('statTotal', s.total);
+    set('statDone', s.done);
+    set('statRunning', s.running);
+    set('statError', s.error);
+    return true;
+  } catch (e) { return false; }
+}
+function saveStatsSnapshot(total, done, running, error) {
+  try {
+    localStorage.setItem(STATS_KEY, JSON.stringify({ total, done, running, error, at: Date.now() }));
+  } catch (e) { /* 配额满/隐私模式 → 下次照样能算，只是没有快照可用 */ }
+}
+
+async function loadDashboard(withDeps = true) {
+  paintStatsSnapshot();   // P165：同步执行，先让四张卡有数字
+  try {
+    // P79：概览与任务列表同一个 scope（core.js::jobsUrl），四张卡与「最近任务」
+    // 都只统计当前范围，不再把支路任务算进剧情短剧的完成率里。
+    const res = await fetch(jobsUrl('with_steps=1'));
     const jobs = await res.json();
     const total = jobs.length;
     const done = jobs.filter(j => j.status === 'done').length;
@@ -244,6 +272,13 @@ async function loadDashboard(withDeps = true) {
     document.getElementById('statDone').textContent = done;
     document.getElementById('statRunning').textContent = running;
     document.getElementById('statError').textContent = error;
+    saveStatsSnapshot(total, done, running, error);
+    // P80：四张卡的标题直接写出范围（「已完成 · 剧情短剧」）。以前只在卡片区上方
+    // 有个小开关，截个图发出去就只剩下"总任务 39"——看的人不知道是不是全库。
+    const _scopeNow = res.headers.get('X-Jobs-Lane') || jobScope();
+    document.querySelectorAll('[data-scope-label]').forEach((el) => {
+      el.textContent = ' · ' + scopeLabel(_scopeNow);
+    });
 
     if (withDeps) loadDeps();  // 运行环境预检（60s 内复用上次结果，不拖慢概览）
     patchJobProgress(jobs);     // 概览卡片同样走增量静默更新

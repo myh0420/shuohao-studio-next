@@ -1,0 +1,70 @@
+{
+ "shots": [
+  "ui-p139-costwin.png",
+  "ui-p139-costwin-d3.png",
+  "ui-p139-probe.png",
+  "ui-p139-trace.png",
+  "ui-p139-absorb.png",
+  "ui-p139-skel.png"
+ ],
+ "say": {
+  "win_n5": {
+   "hint": "1080 档这一档一般 25 秒 / 不到 0.01 MB（近 5 条中位数）　·降噪只在 4K 生效，这一档不分降噪档\n最近一次 25 秒 / 不到 0.01 MB · 12-28 18:44",
+   "bar": "「这一档一般」取哪一段：近 5 条近 10 条近 3 天桶里最多留 10 条",
+   "links": [
+    {
+     "win": "n5",
+     "txt": "近 5 条",
+     "on": "rgb(232, 234, 237)"
+    },
+    {
+     "win": "n10",
+     "txt": "近 10 条",
+     "on": "rgb(152, 163, 176)"
+    },
+    {
+     "win": "d3",
+     "txt": "近 3 天",
+     "on": "rgb(152, 163, 176)"
+    }
+   ]
+  },
+  "win_d3": {
+   "hint": "1080 档这一档一般 25 秒 / 不到 0.01 MB（近 3 天 10 条中位数）　·降噪只在 4K 生效，这一档不分降噪档\n最近一次 25 秒 / 不到 0.01 MB · 12-28 18:44",
+   "bar": "「这一档一般」取哪一段：近 5 条近 10 条近 3 天三天里一条都没有时，退回最近那一条并说明",
+   "cur": "d3"
+  },
+  "probe_btn": "语音引擎：最近 3 次探活里 3 次不通（tls 段 3 次），点开看",
+  "probe_rows": {
+   "n": 3,
+   "txt": "12-29 08:28:32 · 不通 · tls 段 · 331ms　[WinError 10054] 远程主机强迫关闭了一个现有的连接。\n12-29 08:28:32 · 不通 · tls 段 · 318ms　[WinError 10054] 远程主机强迫关闭了一个现有的连接。\n12-29 08:28:31 · 不通 · tls 段 · 1471ms　[WinError 10054] 远程主机强迫关闭了一个现有的连接。"
+  },
+  "anon_label": "另有 14 条离线账（不算这一档），点开看",
+  "anon_list": {
+   "rows": 14,
+   "first": "哪一趟？"
+  },
+  "trace_0": {
+   "open": "1",
+   "txt": "离线账里没有工作号，这个时刻前后 5 分钟里也没有起过跑——多半是单测 / 试片脚本写的账：它们不走提交口，所以不落 run 目录",
+   "color": "rgb(224, 168, 74)",
+   "title": "扫了 190 个产出目录，时间窗口 ±5 分钟；只读目录名，不写盘",
+   "link": "收起"
+  },
+  "absorb_preview": {
+   "clicked": "全部并入真账（14 条）",
+   "tip": "将要并 13 条进真账（1 条真账里已经有了，跳过）；各桶只留 10 条，会挤掉 13 条旧的，并完各桶：1080|na|full 10 / 1080|na|try 10 / 4K|off|full 2　· 再点一下「确认并进来」才动盘",
+   "bar": "全选全部剔掉（14 条）确认并 13 条并入后各桶照旧只留最近 10 条"
+  },
+  "skel": {
+   "seen": 1,
+   "rows": 8,
+   "ms": 44,
+   "hint": "正在切到「图形口播」…",
+   "html": "<div class=\"job skel\"><div class=\"thumb\"></div><div class=\"body\"><div class=\"l1\"><div class=\"skel-b w46\"></div></div><div class=\"l2\"><div class=\"skel-b w72\"></div></div></div></div><div class=\"job skel\"><div class=\"thumb\"></div><div class=\"body\"><div class=\"l1"
+  },
+  "skel_html": "<div class=\"job skel\"><div class=\"thumb\"></div><div class=\"body\"><div class=\"l1\"><div class=\"skel-b w46\"></div></div><div class=\"l2\"><div class=\"skel-b w72\"></div></div></div></div><div class=\"job skel\"><div class=\"thumb\"></div><div class=\"body\"><div class=\"l1",
+  "list_rows": 61
+ },
+ "consoleErrors": []
+}

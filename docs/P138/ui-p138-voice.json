@@ -1,0 +1,22 @@
+{
+ "shots": [
+  "ui-p138-anonbar2.png",
+  "ui-p138-voicefail.png"
+ ],
+ "say": {
+  "absorbDry": {
+   "tip": "将要并 8 条进真账；各桶只留 10 条，会挤掉 8 条旧的，并完各桶：1080|na|full 10 / 1080|na|try 10 / 4K|off|full 2　· 再点一下「确认并进来」才动盘",
+   "btn": "确认并 8 条",
+   "drop": "全部剔掉（8 条）"
+  },
+  "voiceNote": {
+   "text": "网络不通，不是片子的问题：这台机器现在连不上语音引擎。端口能连上、加密握手没成（多半是本机网络代理或防火墙把它掐了）：[WinError 10054] 远程主机强迫关闭了一个现有的连接。 旁白这一轨先空着，画面一个字节都没动；等网通了再点一次就行。",
+   "hidden": false,
+   "cls": "hint bad",
+   "inline": "网络不通，不是片子的问题：这台机器现在连不上语音引擎。端口能连上、加密握手没成（多半是本机网络代理或防火墙把它掐了）：[WinError 10054] 远程主机强迫关闭了一个现有的连接。 旁白这一轨先空着，画面一个字节都没动；等网通了再点一次就行。"
+  }
+ },
+ "consoleErrors": [
+  "Failed to load resource: the server responded with a status of 503 (Service Unavailable)"
+ ]
+}

@@ -108,7 +108,7 @@ def main():
         dur = 0.0
         ffp = shutil.which("ffprobe") or shutil.which("ffprobe.EXE")
         if not ffp:
-            cand = Path(r"E:\mayuh\AI\OpenMontage\tools\ffmpeg\ffprobe.EXE")
+            cand = ROOT.parent / "OpenMontage" / "tools" / "ffmpeg" / "ffprobe.EXE"
             ffp = str(cand) if cand.is_file() else ""
         if ffp and out.is_file():
             r = subprocess.run([ffp, "-v", "error", "-show_entries", "format=duration",

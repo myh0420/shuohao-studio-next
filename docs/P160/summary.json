@@ -1,0 +1,153 @@
+{
+  "batch": "P160",
+  "title": "体检结论上列表、体检账单独开一份、一键重检、单镜过短进体检、代码视频主题上详情、体检门限可配",
+  "at": "2026-12-31 09:30",
+  "items": [
+    {
+      "no": 1,
+      "what": "体检结论上列表行（口播与代码视频两条支路各一颗胶囊）",
+      "where": "webapp/handlers_lanes.py：_media_into() + _talk_summary / _codev_summary 两处调用；webapp/static/lanes.js：两个 bits 分支 + 渲染 case + 点击委托；webapp/static/lanes.html：.media-pill 样式",
+      "now": "代码视频第 8846b83 行「体检没过」，悬停「有 16.5 秒彻底没声（占全片 100%）：第 0.0s 起 16.5s · 体检于 2026-12-31 09:02:45」；口播第 2cd6c974 行「画面全黑了一段：第 59.2s 起 1.3s、第 61.8s 起 1.3s、第 66.1s 起 0.9s」",
+      "rule": "只读 final_checks.json，列表接口不重探片；没有这份账就整块不挂——不拿「没验过」冒充「验过了没问题」",
+      "proof": "真机截图 ui-p160-codev-row.png / ui-p160-talk-row.png；browser.json 记 rowsWithPill=6、rowsBad=2/3"
+    },
+    {
+      "no": 2,
+      "what": "体检账单独一份 final_checks.json（不改报告、覆盖不追加、原子写）",
+      "where": "webapp/lanes/mediacheck.py：write_record()；talk.py 的 _t6_check 与 codev.py 的 _c6_final 各调一次",
+      "now": "键：at / ok / problems / warnings / media（探针原文）/ cfg（这次生效的门限）/ cfg_file / cfg_bad",
+      "rule": "报告答「这一趟跑成什么样」，体检答「这条片此刻什么状态」——两件事会被不同动作刷新，不能挤一份",
+      "proof": "单测 10 项：落盘、无临时文件残留、problems 原样、门限进账、不带内部键、覆盖而非追加"
+    },
+    {
+      "no": 3,
+      "what": "一键重检：POST /api/job/<id>/media-check + 详情「重新体检」",
+      "where": "webapp/server.py 路由表一行；webapp/handlers_lanes.py 的 _h_post_job_media_check；lanes.js 文档级委托 + 两处 mediaBlock",
+      "now": "真机点一次 9.5 秒回来：「没过 · 09:05:58 · 有 16.5 秒彻底没声（占全片 100%）：第 0.0s 起 16.5s」，按钮回到「再量一次」",
+      "rule": "只量不做：不重渲、不改报告、不动成片；有没有旁白看 voice.json，不猜",
+      "proof": "真机截图 ui-p160-recheck.png + browser.json 的 recheck.ms=9475"
+    },
+    {
+      "no": 4,
+      "what": "单镜过短进体检（默认 1.6 秒）",
+      "where": "webapp/lanes/mediacheck.py：probe_shots() + judge 新增一段；talk 用 shot_plan.json、codev 用 edit.json",
+      "now": "problems 写「有 2 镜短于 1.6 秒（第 1 镜 1.2s、第 2 镜 0.8s）：字幕会一闪就没」",
+      "rule": "三种表都认（dur / sec / t0 与 t1），读不出时长的镜跳过不猜——「第 3 镜 0.0 秒」比不报更糟",
+      "proof": "单测 8 项：五种输入混喂、t0/t1 算得对、缺时长跳过、空表返回空；真跑两镜片进 problems"
+    },
+    {
+      "no": 5,
+      "what": "代码视频详情显示主题",
+      "where": "webapp/static/lanes.js：成片体检行之前加「主题」一行",
+      "now": "「主题 signal（换主题在剪辑表上方那个下拉里，换完要重新渲一遍才生效）」",
+      "rule": "只报这一版用的哪套 + 在哪换 + 换完要重渲；不解释配色设计",
+      "proof": "真机截图 ui-p160-codev-theme.png"
+    },
+    {
+      "no": 6,
+      "what": "体检门限可配（config/media_check.json，11 键）",
+      "where": "config/media_check.json（新）；webapp/lanes/mediacheck.py 的 DEFAULTS / CFG_FILE / _CFG / load_cfg；judge 改为吃 cfg",
+      "now": "black_bad 0.8 / black_warn 0.3 / sil_long_bad 3 / sil_long_warn 1.5 / sil_ratio_bad 0.6 / sil_ratio_warn 0.35 / av_bad 0.35 / av_warn 0.15 / hum_zcr 0.02 / hum_rms_db -38 / shot_min 1.6",
+      "rule": "按修改时间缓存，改完即时生效不用重启；缺键坏值坏文件逐键回落并记账，不因为配置写坏让出好的片报错",
+      "proof": "单测 12 项：键齐、与默认表同值、文件不在回落、坏值回落并记、坏文件不抛错；再接判据——同一份探针换门限结论翻转"
+    }
+  ],
+  "fixed_bugs": [
+    {
+      "what": "一键重检接口第一版把「产出目录」读成空串，Path 把空串当当前目录，校验一路通过，报「成片目录下没有成片」",
+      "how": "真机 POST 两条任务都 404，而磁盘上两条都真有成片；错误文案看着像「你没出片」，其实在说「我没找对地方」",
+      "fix": "改成先认运行表里的 output_dir，再退列表接口吐的 output_rel / output；真机两条一次就通，并抓到一条 16.5 秒 100% 没声的片子"
+    },
+    {
+      "what": "详情里「体检账」标签与结论粘连，读成「体检账没过」；主题行也读成「主题signal」",
+      "how": "真机截图 ui-p160-recheck.png / ui-p160-codev-theme.png 第一版肉眼可见",
+      "fix": "结果与主题那两处各加 6px 左间距（inline style），重截后分开"
+    },
+    {
+      "what": "截图脚本打开详情后固定等 2.5 秒，本机负载高时详情还没回来，#mediaBlock 找不到，两张详情图没拍成",
+      "how": "第一轮 6 张只出 2 张，日志「没找到 #mediaBlock」",
+      "fix": "改成等元素真出现（上限 90 秒）再截；一次就过。页面上的「点了没反应」多半也是这种固定等待"
+    }
+  ],
+  "tests": {
+    "file": "tests/lanes/selftest_p160_batch.py",
+    "sections": 6,
+    "asserts": 62,
+    "passed": 62,
+    "failed": 0,
+    "log": "selftest.log",
+    "preexisting": []
+  },
+  "readouts": {
+    "codev_row": {
+      "found": true,
+      "jid": "b8846b83",
+      "bad": true,
+      "pill": "体检没过",
+      "pillTitle": "有 16.5 秒彻底没声（占全片 100%）：第 0.0s 起 16.5s　· 体检于 2026-12-31 09:09:54　· 门限在 config/media_check.json；改完点详情里的「重新体检」即时复量（不重跑管线）",
+      "bits": "16.5s 3 镜 signal 495/495 真渲 全覆盖 495 末次真算 12-28 16:16 表 12-28 16:23 · 片 12-28 16:23 接触表 3x1 ⟲ SSIM 1.0000 条没在动 台阶 3.62 px/帧 · 冻 0.0% · 填 97.4% 体检没过",
+      "rows": 65,
+      "rowsWithPill": 6,
+      "rowsBad": 2
+    },
+    "talk_row": {
+      "found": true,
+      "jid": "2cd6c974",
+      "bad": true,
+      "pill": "体检没过",
+      "pillTitle": "画面全黑了一段：第 59.2s 起 1.3s、第 61.8s 起 1.3s、第 66.1s 起 0.9s　· 体检于 2026-12-31 09:00:21　· 门限在 config/media_check.json；改完点详情里的「重新体检」即时复量（不重跑管线）",
+      "bits": "2:07.6 29 句 19 板 edge-tts +8% 校验通过 插画 12 镜 · 压暗 0.85 其中 8 镜降级纯色底 体检没过",
+      "rows": 226,
+      "rowsWithPill": 6,
+      "rowsBad": 3
+    },
+    "codev_block": "体检账结论已落 final_checks.json；门限在 config/media_check.json，改完点右边按新门限量一遍（不重渲、不改报告） 重新体检",
+    "codev_theme": "主题signal（换主题在剪辑表上方那个下拉里，换完要重新渲一遍才生效）",
+    "talk_block": "体检账结论已落 final_checks.json；门限在 config/media_check.json，改完点右边按新门限量一遍（不重渲、不改报告） 重新体检",
+    "recheck": {
+      "text": "没过 · 09:11:02 · 有 16.5 秒彻底没声（占全片 100%）：第 0.0s 起 16.5s",
+      "btn": "再量一次",
+      "btnEnabled": true,
+      "ms": 8472
+    },
+    "console_errors": 0
+  },
+  "artifacts": [
+    "docs/P160-体检结论上列表-体检账单独开一份.md",
+    "docs/P160/summary.json",
+    "docs/P160/ui-p160-codev-row.png",
+    "docs/P160/ui-p160-media-block.png",
+    "docs/P160/ui-p160-codev-theme.png",
+    "docs/P160/ui-p160-recheck.png",
+    "docs/P160/ui-p160-talk-row.png",
+    "docs/P160/ui-p160-talk-block.png",
+    "docs/P160/ui-p160-browser.json",
+    "docs/P160/p160-six.png",
+    "docs/P160/p160-chain.png",
+    "docs/P160/selftest.log",
+    "docs/P160/regression-round1.log",
+    "docs/P160/regression-round2.log"
+  ],
+  "service": {
+    "port": 8799,
+    "pid": 36252,
+    "up_after_s": 2.0,
+    "codev_jobs": 0
+  },
+  "regression": {
+    "round1": {
+      "log": "regression-round1.log",
+      "total": 197,
+      "passed": 197,
+      "failed": 0,
+      "elapsed_s": 1617.3
+    },
+    "round2": {
+      "log": "regression-round2.log",
+      "total": 197,
+      "passed": 197,
+      "failed": 0,
+      "elapsed_s": 1386.8
+    }
+  }
+}

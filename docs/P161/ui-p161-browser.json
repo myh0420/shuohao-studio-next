@@ -1,0 +1,21 @@
+{
+ "shots": [
+  "ui-p161-skinbar.png",
+  "ui-p161-neon.png",
+  "ui-p161-paper.png",
+  "ui-p161-filter.png",
+  "ui-p161-mediablock.png"
+ ],
+ "consoleErrors": [],
+ "notes": {
+  "filtered": 3,
+  "hint": "这一屏 3 条里 3 条体检没过（搜「体检:没过」只看它们）",
+  "jid": "2cd6c974",
+  "mediaRec": "结论已落 final_checks.json；门限在 config/media_check.json，改完点右边按新门限量一遍（不重渲、不改报告）",
+  "pill": {
+   "text": "体检没过",
+   "title": "画面全黑了一段：第 59.2s 起 1.3s、第 61.8s 起 1.3s、第 66.1s 起 0.9s　· 体检于 2026-12-31 09:00:21　· 门限在 config/media_check.json；改完点详情里的「重新体检」即时复量（不重跑管线）"
+  }
+ },
+ "rows": 226
+}

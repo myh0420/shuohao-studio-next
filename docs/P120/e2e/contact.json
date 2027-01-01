@@ -1,0 +1,44 @@
+{
+ "at": "2026-12-26 20:13:55",
+ "shots": 3,
+ "cols": 3,
+ "rows": 1,
+ "tile": [
+  300,
+  533
+ ],
+ "label_h": 46,
+ "cells": [
+  {
+   "i": 1,
+   "type": "title",
+   "dur": 6.0,
+   "idx": 22,
+   "file": "00022.jpg",
+   "dhash": "1d1f175343030101",
+   "dist_prev": null
+  },
+  {
+   "i": 2,
+   "type": "bars",
+   "dur": 6.0,
+   "idx": 226,
+   "file": "00226.jpg",
+   "dhash": "1f1f6f0d0d0f0919",
+   "dist_prev": 19
+  },
+  {
+   "i": 3,
+   "type": "quote",
+   "dur": 3.5,
+   "idx": 406,
+   "file": "00406.jpg",
+   "dhash": "1d1f0f0303030303",
+   "dist_prev": 16
+  }
+ ],
+ "min_dist": 16,
+ "dupes": [],
+ "missing": [],
+ "bytes": 41103
+}

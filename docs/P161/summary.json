@@ -1,0 +1,174 @@
+{
+ "batch": "P161",
+ "title": "六套皮肤（结构信号各异、就地切换、颜色收尽）+ 体检:前缀筛选、批次面板带体检、门限按片型分档",
+ "at": "2026-12-31 12:05",
+ "items": [
+  {
+   "no": 1,
+   "what": "六套皮肤（原样 / 机房监视 / 暗房胶片 / 霓虹赛博 / 纸上档案 / 琥珀巡航），每套改的是结构信号不是配色",
+   "where": "webapp/static/lanes.html：:root 变量层 + 六块 html[data-skin=…] 规则（圆角、底纹、投影/描边、字形）",
+   "now": "六套的圆角分别是 10 / 0 / 16 / 14 / 2 / 4 px；底纹分别是径向淡光 / 细网格 / 横纹 / 斜纹 / 纸面 / 扫描线；投影分别是浅投影 / 左侧状态条 / 厚投影 / 只给活的东西发光 / 双线顶边 / 清零",
+   "rule": "只换配色等于同一模板换色，那正是「AI 味」的来源；每套至少动两类真结构，第一套保持原样做对照",
+   "proof": "真机六套各截一张整屏（skin-*.png，控制台错误 0）；单测核对每套独立定义底色与强调色、四类结构信号齐全、「圆角 + 底纹图种」组合互不重复"
+  },
+  {
+   "no": 2,
+   "what": "换肤就地生效，不刷新页面；选择记住；首屏不闪",
+   "where": "lanes.html：<head> 里极早执行脚本（放在样式表之前）+ 顶栏皮肤条 + 页尾切换脚本；localStorage 键 lanes.skin；切换后广播 lanes:skin 事件",
+   "now": "真机连点六次，页面里埋的活体计数始终为 1（一次都没刷新）；六种 skin 名与按钮逐个对上",
+   "rule": "只改根节点 data-skin；不 reload——刷新会把正在跑的日志、展开的详情、轮询状态全冲掉",
+   "proof": "ui-p161-skins.json 记 noReload=1 ×6、六个 skin-sw 按钮、consoleErrors 0"
+  },
+  {
+   "no": 3,
+   "what": "硬编码颜色收尽：淡青六处、进度条、主操作按钮、冷成本条、运行中色、浅底语义色",
+   "where": "lanes.html：:root 新增 --accent-soft / --accent-line / --pattern / --on-accent，五套各补 --run；.bbar i、.btn-primary 改吃变量；lanes.js 的 col() 改吃 --ok/--warn/--fg4",
+   "now": "样式中已无残留的硬编码淡青（只剩变量定义与注释两处提及）；纸上档案那套把通过/警告/错误三个语义色压深一档",
+   "rule": "换皮露馅永远不在主色，在那些顺手写死的小色块——一处没收进变量，整套皮就假",
+   "proof": "单测逐行扫残留（bad_lines 为空）+ 六套真机截图里进度条、主按钮、成本条各随其皮"
+  },
+  {
+   "no": 4,
+   "what": "搜框新增「体检:」前缀（没过 / 通过 / 未体检），并给出这一屏的体检计数",
+   "where": "lanes.js：Q_PREFIXES / Q_PREFIX_HINTS / qPrefixHay / jobHay / syncPickUI",
+   "now": "226 行里搜「体检:没过」筛出 3 行；未勾行时工具条写「这一屏 3 条里 3 条体检没过（搜「体检:没过」只看它们）」",
+   "rule": "三种状态必须分开：未体检不能并进「通过」——没量过不等于没毛病",
+   "proof": "node 真跑判定函数，喂三条不同状态的行，三种查询各只命中该中的那条（单测 9 项）"
+  },
+  {
+   "no": 5,
+   "what": "批次面板带体检结论：标题行「其中 N 条体检没过」，行尾挂红标记",
+   "where": "webapp/static/lanes_panel.js 的 mergeRows（补 media_ok/bad/note/at）+ lanes.js 的 renderBatch",
+   "now": "面板标题行多一句「其中 N 条体检没过」；那几条行尾多一颗「体检没过」红标记，悬停写清原因",
+   "rule": "面板要答「这一批成了吗」，「成了但有毛病」是第三个答案，不能并进前两个",
+   "proof": "单测 3 项（合并保留四格 + 两处渲染）；真机面板可见"
+  },
+  {
+   "no": 6,
+   "what": "门限按片型分档：talk / codev / short，档名写进体检账",
+   "where": "config/media_check.json 的 profiles + mediacheck.py 的 load_cfg/judge/probe_shots/write_record + talk.py / codev.py / handlers_lanes.py 三处接线",
+   "now": "口播静音 4.0 秒、单镜 1.8；代码视频黑帧 0.6、单镜 1.2；试片静音 1.5、音画差 0.25；真机重检后新账 profile=talk",
+   "rule": "分档不是放宽，是让「同一部片两次结论不同」有据可查——档名进账才谈得上一致",
+   "proof": "单测 15 项（三档取值、各档各缓存、不认识档名回落并记、坏值逐键回落、配置缺失可用、账里带档名）；真机 ui-p161-recheck.json 记 recheck_ms=16236、profile=talk"
+  }
+ ],
+ "fixed_bugs": [
+  {
+   "what": "「顶层键永远优先于分档」这个设计让分档整个失效：顶层十一键在上一批就写满了，任何档都被公共值原地覆盖",
+   "how": "单测里三档读出来的 sil_long_bad 全是 3.0，与默认值一模一样；talk 该是 4.0、short 该是 1.5",
+   "fix": "改成先套顶层、再套分档，分档赢；单测那条断言也改名为「分档压过顶层」"
+  },
+  {
+   "what": "「没过」那一档的检索文本里写了「不通过」，而「不通过」含「通过」两字",
+   "how": "单测用 node 真跑判定：搜「体检:通过」把没过的那条也捞了出来（hit=['a1','b2']）",
+   "fix": "只留「没过 / bad / fail」；并在代码里写明为什么不能写反义词"
+  },
+  {
+   "what": "抽函数跑单测时依赖没抽全、且按「下一个 function」切边界会把夹在中间的常量一起抓进来",
+   "how": "先报 jobHay 未定义，补上又报 Q_ST_WORDS 未定义，再撞 const Q_PREFIXES 重复声明",
+   "fix": "补齐 jobHay，给状态词表与 stOfWord 两个空实现，并在拼接前用正则剥掉重复的常量定义"
+  },
+  {
+   "what": "playwright 的 waitForFunction 超时写成了第二个参数",
+   "how": "第一轮截图列表一直是「加载中…」，waitForFunction 30 秒就放弃；本机列表接口在负载高时要 6–8 秒才回",
+   "fix": "改成 waitForFunction(fn, null, {timeout})，并把等待提到 180 秒；一次就抓到 226 行"
+  }
+ ],
+ "tests": {
+  "file": "tests/lanes/selftest_p161_batch.py",
+  "sections": 7,
+  "asserts": 65,
+  "passed": 65,
+  "failed": 0,
+  "log": "selftest.log",
+  "preexisting": []
+ },
+ "readouts": {
+  "list": {
+   "rows": 226,
+   "filtered": 3,
+   "hint": "这一屏 3 条里 3 条体检没过（搜「体检:没过」只看它们）",
+   "jid": "2cd6c974"
+  },
+  "recheck": {
+   "ms": 16236,
+   "lane": "talk",
+   "jid": "2cd6c974",
+   "text": "没过 · 10:36:48 · 画面全黑了一段：第 59.2s 起 1.3s、第 61.8s 起 1.3s、第 66.1s 起 0.9s",
+   "profile_in_record": "talk"
+  },
+  "skins": [
+   "ui-p161-skinbar.png",
+   "ui-p161-neon.png",
+   "ui-p161-paper.png",
+   "ui-p161-filter.png",
+   "ui-p161-mediablock.png"
+  ],
+  "skin_values": {},
+  "console_errors": 0
+ },
+ "artifacts": [
+  "docs/P161-六套皮肤与体检三进.md",
+  "docs/P161/summary.json",
+  "docs/P161/ui-p161-skinbar.png",
+  "docs/P161/ui-p161-neon.png",
+  "docs/P161/ui-p161-paper.png",
+  "docs/P161/ui-p161-filter.png",
+  "docs/P161/ui-p161-mediablock.png",
+  "docs/P161/ui-p161-recheck.png",
+  "docs/P161/ui-p161-browser.json",
+  "docs/P161/ui-p161-recheck.json",
+  "docs/P161/ui-p161-skins.json",
+  "docs/P161/skin-default.png",
+  "docs/P161/skin-console.png",
+  "docs/P161/skin-film.png",
+  "docs/P161/skin-neon.png",
+  "docs/P161/skin-paper.png",
+  "docs/P161/skin-amber.png",
+  "docs/P161/skin-neon-row.png",
+  "docs/P161/p161-six.png",
+  "docs/P161/p161-skins.png",
+  "docs/P161/selftest.log",
+  "docs/P161/regression-round1.log",
+  "docs/P161/regression-round2.log",
+  "docs/P161/regression-round3.log"
+ ],
+ "service": {
+  "port": 8799,
+  "pid": 32664,
+  "up_after_s": 14.0,
+  "codev_jobs": 0
+ },
+ "regression": {
+  "round1": {
+   "log": "regression-round1.log",
+   "total": 198,
+   "passed": 196,
+   "failed": 2,
+   "known": 0,
+   "elapsed_s": 0.0
+  },
+  "round2": {
+   "log": "regression-round2.log",
+   "total": 198,
+   "passed": 197,
+   "failed": 1,
+   "known": 0,
+   "elapsed_s": 0.0
+  },
+  "round3": {
+   "log": "regression-round3.log",
+   "total": 198,
+   "passed": 198,
+   "failed": 0,
+   "known": 0,
+   "elapsed_s": 1221.6
+  }
+ },
+ "not_done": [
+  "字幕越界进体检：判据（次数还是时长阈值）未定",
+  "门限按内容题材分档（儿童向/科普）：题材字段还没落库",
+  "浅色皮肤逐处核对：样式表里仍有写死的浅色描边，未逐条扫净",
+  "数字人形象库 / 上百套模板 / Three.js：仍挂门禁或未启动，本批未动"
+ ]
+}

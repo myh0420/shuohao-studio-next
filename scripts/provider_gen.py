@@ -66,6 +66,77 @@ try:
 except Exception:                      # pragma: no cover - 极端环境兜底
     _note_usage = None
 
+# ── P72 同因熔断 + 跨进程流水账 ────────────────────────
+# 本脚本是 ⑨ 视频「一段一个进程」和 ④b 出图的真正发请求层。同一个必败原因
+# （网关 503 / 连接被拒）在这里被重试 4 次，每段进程各重试一次；父进程只看得到
+# 一个退出码。两件事一起做：
+#   a) 进程内同因熔断：同一「类型 · 主机」撞够 N 次就停手，不再空等退避；
+#   b) 把「撞了几次 / 开没开闸 / 拦了几次」追加进 <run>/.circuit.jsonl，
+#      父进程渲染健康表时并进同一张表（P72 的可见性就是靠这条）。
+# 两者都失败即 no-op：记账和熔断绝不能把出图/出视频搞挂。
+try:
+    _WEBAPP_DIR = str(PROJECT_ROOT / "webapp")
+    if _WEBAPP_DIR not in sys.path:
+        sys.path.append(_WEBAPP_DIR)
+    from lanes.circuit import BreakerSet as _BreakerSet
+    from lanes.circuit import fingerprint as _fingerprint
+except Exception:                      # pragma: no cover
+    _BreakerSet = None
+    _fingerprint = None
+try:
+    import circuit_journal as _journal
+except Exception:                      # pragma: no cover
+    _journal = None
+
+_CHILD_BREAKERS = {}
+
+
+def _child_scope(url):
+    return "⑨视频" if "/videos" in str(url) else "④b出图"
+
+
+def _child_breaker(url):
+    """按域拿本进程的熔断器（一段一个进程，所以它就是"这段的闸"）。"""
+    if _BreakerSet is None:
+        return None
+    scope = _child_scope(url)
+    bs = _CHILD_BREAKERS.get(scope)
+    if bs is None:
+        try:
+            n = max(1, int(os.environ.get("SHUOHAO_CHILD_CIRCUIT_N") or 3))
+        except Exception:
+            n = 3
+        try:
+            window = float(os.environ.get("SHUOHAO_CHILD_CIRCUIT_WINDOW") or 600)
+        except Exception:
+            window = 600.0
+        enabled = str(os.environ.get("SHUOHAO_CHILD_CIRCUIT", "on")).strip().lower() \
+            not in ("0", "off", "false", "no")
+        bs = _BreakerSet(n=n, window=window, enabled=enabled)
+        _CHILD_BREAKERS[scope] = bs
+    return bs
+
+
+def _child_journal(scope, fp="", host="", count=0, skipped=0, opened=False, note=""):
+    if _journal is None:
+        return
+    try:
+        _journal.note(scope, fp=fp, host=host, count=count, skipped=skipped,
+                      opened=opened, note=note)
+    except Exception:
+        pass
+
+
+def _child_fp(text, host):
+    """指纹（带主机）。lanes.circuit 不在时退回"类型未知"，也好过不记。"""
+    try:
+        fp = _fingerprint(text or "") if _fingerprint is not None else ""
+    except Exception:
+        fp = ""
+    if not fp:
+        return "未识别 · %s" % (host or "?")
+    return fp if "·" in fp else "%s · %s" % (fp, host or "?")
+
 # ── 密文(key 存储) ───────────────────────────────────
 PLACEHOLDER_KEYS = {"", "test", "sk-test123", "fal-test"}
 MASTER_KEY_ENV = "SHUOHAO_MASTER_KEY"
@@ -675,7 +746,18 @@ def _http(method, url, payload=None, headers=None, timeout=300, tries=4, queue_f
     # P1：从请求头反推本次请求用的真实上游 key。免 key 网关不带 Authorization →
     # 反推出空串 → 记账全部跳过（「只记直连、经网关不记」，零调用点改动）。
     _key = key_from_headers(headers)
+    # P72：本进程这一域的闸。开着就直接失败，别再把 4 次退避空烧掉。
+    _cbs = _child_breaker(url)
+    _cscope = _child_scope(url)
+    _chost = urllib.parse.urlparse(url).netloc
     for i in range(tries):
+        if _cbs is not None and _cbs.is_host_open(_chost):
+            _open_fps = [f for f in _cbs.open_fps() if _cbs.host_of(f) == _cbs.norm_host(_chost)]
+            _cbs.block()
+            _child_journal(_cscope, fp=(_open_fps[0] if _open_fps else ""), host=_chost,
+                           count=0, skipped=1, opened=True, note="已开闸，直接失败不再重试")
+            raise RuntimeError("同因熔断：%s 已开闸，本次不再发起请求（%s）"
+                               % (_chost, (_open_fps[0] if _open_fps else "同因失败")))
         _eff_payload = _payload_async if _async_on else payload
         rem = _remaining()
         if rem <= 0:
@@ -690,6 +772,9 @@ def _http(method, url, payload=None, headers=None, timeout=300, tries=4, queue_f
                 # 成功即清零该 key 的失败计数 / 冷却（网络抖动不误伤）
                 if _key:
                     KeyPool.note_success(_key)
+                # P72：成功就把这台主机上的闸复位（只复位这台，别的主机照旧）
+                if _cbs is not None:
+                    _cbs.feed(True, host=_chost)
                 try:
                     parsed = json.loads(raw.decode("utf-8"))
                 except Exception:
@@ -779,9 +864,22 @@ def _http(method, url, payload=None, headers=None, timeout=300, tries=4, queue_f
                 if wait >= _remaining():
                     raise RuntimeError("需等待 %ds 才能重试，预算仅剩 %.0fs，停止等待"
                                        % (wait, max(0, _remaining())))
+                # P72：先喂闸再睡。同一台主机第 N 次同因失败 → 不睡了，直接失败，
+                # 让上层切下一个模型 / 让父进程按段失败处理（这正是"省下来的那 45s"）。
+                if _cbs is not None:
+                    _tripped = _cbs.feed(False, last, host=_chost)
+                    _child_journal(_cscope, fp=_child_fp(last, _chost), host=_chost,
+                                   count=1, opened=bool(_tripped),
+                                   note="HTTP %s 第 %d 次" % (e.code, i + 1))
+                    if _tripped:
+                        raise RuntimeError("同因熔断：%s 连续 %d 次 HTTP %s，本次不再重试"
+                                           % (_chost, i + 1, e.code))
                 sys.stderr.write("  限流 %s，%ds 后重试(%d/%d)\n" % (e.code, wait, i + 1, tries))
                 time.sleep(wait)
                 continue
+            # 终态失败（4xx / 非重试类）：不重试，但要让父进程的健康表看见。
+            _child_journal(_cscope, fp=_child_fp(last, _chost), host=_chost, count=1,
+                           note="HTTP %s 终态，未重试" % e.code)
             raise
         except Exception as e:
             last = str(e)
@@ -792,6 +890,16 @@ def _http(method, url, payload=None, headers=None, timeout=300, tries=4, queue_f
             w = 8 * (i + 1)
             if w >= _remaining():
                 raise RuntimeError("网络错误后需等待 %ds，预算不足：%s" % (w, last))
+            # P72：网络层同因失败也喂闸（"这台主机连不上"和"这台主机 503"是两件事，
+            # 指纹不同，所以各自成桶）。
+            if _cbs is not None:
+                _tripped = _cbs.feed(False, last, host=_chost)
+                _child_journal(_cscope, fp=_child_fp(last, _chost), host=_chost,
+                               count=1, opened=bool(_tripped),
+                               note="网络错误第 %d 次" % (i + 1))
+                if _tripped:
+                    raise RuntimeError("同因熔断：%s 连续 %d 次网络错误，本次不再重试：%s"
+                                       % (_chost, i + 1, last[:160]))
             time.sleep(w)
     raise RuntimeError("HTTP 重试耗尽: %s" % last)
 

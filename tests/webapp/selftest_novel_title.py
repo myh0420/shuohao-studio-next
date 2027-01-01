@@ -42,10 +42,15 @@ f = server.novel_title_from_output
 ok(f("") == "", "空 rel 返回空串")
 ok(f("output/does-not-exist-xyz") == "", "不存在的 run 返回空串")
 
-# 真实 run 的 outline.json source = 平安如意渡仙途
+# 原项目里那条样例 run 的 outline source = 平安如意渡仙途。
+# 但 output/ 不在版本控制里（复制项目时也排除了），样例目录可能根本不存在——
+# 存在才验，不存在就跳过：不能因为缺素材把测试判成红。
 real = "output/run-1795765467-3177050e"
-got = f(real)
-ok(got == "平安如意渡仙途", "真实 run 读到 source 小说名（实际 %r）" % got)
+if (ROOT / real / "outline" / "outline.json").is_file():
+    got = f(real)
+    ok(got == "平安如意渡仙途", "真实 run 读到 source 小说名（实际 %r）" % got)
+else:
+    print("  – 跳过：样例 run %s 不在本机（output/ 未随项目复制）" % real)
 
 # 临时造一个缺 source 的 outline.json（在 PROJECT_ROOT 内才不被 _is_within 拒）
 with tempfile.TemporaryDirectory(dir=str(ROOT / "output")) as td:
@@ -69,8 +74,12 @@ ok(f("../outside") == "", "越界路径返回空串（_is_within 拦）")
 print("\n[2] 源码形状锁：后端下发 + 前端渲染 + 签名")
 src_h = (WEBAPP / "handlers_jobs.py").read_text(encoding="utf-8")
 ok('novel_title_from_output' in src_h, "handlers_jobs.py import 了纯函数")
-ok('item["novel_title"] = novel_title_from_output' in src_h,
-   "/api/jobs 把 novel_title 下发到 item")
+# P75：下发改走 3 秒 TTL 缓存（列表是轮询接口，名字取自稿子、run 结束就不再变），
+# 但纯函数仍是唯一的读稿实现 —— 两条一起锁，避免"改了缓存把读稿实现也搬走"。
+ok('item["novel_title"] = _ti' in src_h and "_facts_for(" in src_h,
+   "/api/jobs 把 novel_title 下发到 item（P77：经 _facts_for 取值）")
+ok('_cache_put(_TITLE_CACHE, rel, novel_title_from_output(rel)' in src_h,
+   "P75：下发走缓存，读稿仍用纯函数")
 
 src_c = (WEBAPP / "static" / "core.js").read_text(encoding="utf-8")
 ok("j.novel_title" in src_c, "core.js 卡片渲染用到 novel_title")

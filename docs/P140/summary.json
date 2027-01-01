@@ -1,0 +1,107 @@
+{
+ "batch": "P140",
+ "title": "账能跳到那一条与补摘要留痕",
+ "report": "docs/P140-账能跳到那一条与补摘要留痕.md",
+ "report_zh_chars": 2744,
+ "report_deid_hits": 0,
+ "selftest": {
+  "file": "tests/lanes/selftest_p140_batch.py",
+  "pass": 107,
+  "fail": 0,
+  "log": "docs/P140/selftest.log",
+  "segments": 7
+ },
+ "regression": {
+  "cmd": "tests/run_all.py --only lanes,webapp -q",
+  "items": 177,
+  "fail": 0,
+  "sec": 1295.4,
+  "log": "docs/P140/regression.log",
+  "round1": {"items": 177, "pass": 176, "fail": 1, "file": "docs/P140/regression-round1.log",
+   "hit": "selftest_p139_batch（骨架行 height:66px / flex:none 那两条字面断言）",
+   "fix": "改成结构性判断：正则找 .job.skel 里有 height:Npx 且 flex:none，像素不再写进断言"}
+ },
+ "readings": {
+  "where_wide": {
+   "bucket": "1080|na|full",
+   "at": "2026-12-28 10:57:51",
+   "hit_near": "none",
+   "scanned": 190,
+   "window_sec": 300,
+   "wide_sec": 604800,
+   "widen": {"name": "run-1798451538-2090b9c9", "job": "2090b9c9", "gap_sec": 24867.0, "mb": 1.88},
+   "verdict_unchanged": true,
+   "page_reads": "最近的一趟是 15 小时 22 分 之前起的（run-1798451538-2090b9c9） · 跳到那条片（2090b9c9）",
+   "jump_verified": {"row_on": "2090b9c9", "detail_is_this_job": true}
+  },
+  "run_dirs": {"n": 190, "newest": "2026-12-28 17:52:18 2090b9c9", "by_day": {"12-20": 31, "12-21": 152, "12-24": 1, "12-26": 5, "12-28": 1}},
+  "cost_kind": {
+   "bucket": "1080|na|full",
+   "kind_all": {"full": 10, "try": 0},
+   "kind_try_reads": "1080 档不在这本账里",
+   "win_used": "n5"
+  },
+  "merge_history": {"rows": 16, "n": 15, "box_h": 200, "content_h": 383, "overflow": "auto",
+   "kinds": {"旧键重新分桶": 6, "剔掉坏条目": 9},
+   "note": "真机这本账没并过离线账，所以没有「并入离线账」那一种"},
+  "voice_probe": {"n": 3, "bad_n": 3, "stage": "tls", "tone": "bad", "streak": 3,
+   "verdict": "连得上那台机器，加密这一步被掐了（最近 3 次都断在 tls 段）",
+   "advice": "这不是音色填错…别反复点"},
+  "warm_screen": {"asked": 3, "ok_n": 2, "fail_n": 1, "fail_ids": ["p93reclaim"], "ms": 0.6,
+   "api_direct": {"ids": 12, "ok_n": 12, "fail_n": 0, "ms": 0.6, "http_ms": 2.5},
+   "page_reads": "补摘要：成功 2 / 失败 1　· 不到 1 毫秒；失败的那几行下面写了「摘要没补上」"},
+  "row_height": {
+   "codev": {"n": 62, "hist": {"89": 16, "91": 1, "94": 2, "113": 11, "118": 9, "142": 3, "143": 1, "147": 12, "148": 5, "171": 2}},
+   "talk": {"n": 226, "hist": {"69": 15, "89": 190, "94": 3, "113": 18}},
+   "reverse": {"n": 100, "hist": {"89": 95, "94": 5}},
+   "chosen": 89,
+   "old_estimates": [66, 84]
+  },
+  "skel": {"talk": {"rows": 8, "h": 89, "container_h": 521, "content_h": 712},
+            "reverse": {"rows": 8, "h": 89, "container_h": 371, "content_h": 712},
+            "first_seen_ms": [34, 59, 28, 31]}
+ },
+ "old_bugs_fixed": [
+  "列表每行渲染出一个 undefined（新函数 warmLine 与 P50 的 warmLine 撞名，后声明的盖掉前一个）",
+  "骨架行高度 66 / 84 都是估的，真机众数 89",
+  "账动过的历史整列同色，分不出剔了还是并了",
+  "历史标题「共 15 次」与「最近 15 次」重复；真被截断时才该写总数",
+  "宽窗默认 6 小时在真机上等于没有第二层（190 个目录里 12-28 只有 1 个），改由页面显式给 7 天"
+ ],
+ "tool_pitfalls": [
+  "并集截图未先 scrollIntoView：getBoundingClientRect 是视口坐标，元素在视口外会截到别处内容",
+  "量行高只取前 6 行：代码视频那种行高散的支路说明不了问题，应量全列表并按高度计数",
+  "手算 clip 截列表区会错位：改用 locator('#jobList').screenshot()"
+ ],
+ "assertions_touched": [
+  {"where": "P139", "old": "codev_cost_doc(win=_w or \"n5\")", "new": "codev_cost_doc(win=_w or \"n5\", kind=_kd)", "why": "签名扩了 kind，断言意图（handler 认窗）不变"},
+  {"where": "P139", "old": "function skelRows(n)", "new": "function skelRows(n, lane)", "why": "骨架按支路给高"},
+  {"where": "P139", "old": "skelRows(8)", "new": "skelRows(8, lane)", "why": "切支路要把支路名传进去"},
+  {"where": "P139", "old": "height:66px（字面）", "new": "正则：.job.skel 里有 height:Npx 且 flex:none", "why": "回归第一轮撞到；把像素写进断言等于每调一次就挂一条"},
+  {"where": "P139", "old": ".job.skel{...height:66px;flex:none（整串字面）", "new": "分三个条件判（选择器在 / 写了 height / 有 flex:none）", "why": "同上"},
+  {"where": "P140", "old": ".job.skel.skel-tall{height:84px}", "new": ".job.skel.skel-tall{height:89px}", "why": "84 是估的，真机众数 89"},
+  {"where": "P140", "old": "height:66px", "new": "height:89px", "why": "66 是估的（缩略图 43 + 留白），真机众数 89"},
+  {"where": "P140", "old": "' · 挤掉 '", "new": "· 挤掉 ' + Number(r.squeezed_n) + ' 条旧的", "why": "历史行改三色写法，字面跟着变"},
+  {"where": "P140", "old": "function warmLine(j)", "new": "function warmFailLine(j)", "why": "与 P50 的 warmLine 撞名，改名并加护栏断言"}
+ ],
+ "shots": [
+  "ui-p140-kindbar.png",
+  "ui-p140-hist.png",
+  "ui-p140-kindtry.png",
+  "ui-p140-probe.png",
+  "ui-p140-trace.png",
+  "ui-p140-jump.png",
+  "ui-p140-warmtick.png",
+  "ui-p140-warmfail.png",
+  "ui-p140-skeltall.png",
+  "ui-p140-skelrev.png",
+  "ui-p140-list.png"
+ ],
+ "charts": ["p140-trace.png", "p140-warm.png"],
+ "scripts": [
+  ".tmp/p140_ui.js",
+  ".tmp/p140_skel2.js",
+  ".tmp/p140_roweighth.js",
+  ".tmp/p140_chart.py"
+ ]
+}

@@ -480,7 +480,7 @@ curl -sS -o /dev/null -w '%{http_code}' --connect-to github.com:443:<IP>:443 htt
 
 **验证**：`python tests/video/selftest_video_prompt_refs.py`（55 项，覆盖组图顺序/上限/去重/图序说明回写/结构锁）。
 
-**补充（2026-12-16 20:02 起）**：`E:\mayuh\AI\EnhancedGatewaysPlus\video\video-gateway.py` 的 `normalize_video_params` 已把请求体 `images` 一并压缩、收集并据此推断 `mode=reference`；`keyframe`/`text` 分支仍显式剔除 `images`（`_mode=text` 一定不会偷偷带图）。本项目 `media-gateway-video` 配 `ref_images_field: images` 即可走网关出多图参考视频。网关多图路径此前会「warn 后静默出纯文生视频」，已改为直接抛错，避免成片换脸却看不出原因。
+**补充（2026-12-16 20:02 起）**：`<本机路径>\video\video-gateway.py` 的 `normalize_video_params` 已把请求体 `images` 一并压缩、收集并据此推断 `mode=reference`；`keyframe`/`text` 分支仍显式剔除 `images`（`_mode=text` 一定不会偷偷带图）。本项目 `media-gateway-video` 配 `ref_images_field: images` 即可走网关出多图参考视频。网关多图路径此前会「warn 后静默出纯文生视频」，已改为直接抛错，避免成片换脸却看不出原因。
 
 **别踩**：⑦ 的 `agnesPrompt` 是生成时固化的。旧 run 里仍是旧版「古装仙侠」前缀，拿旧 board 重跑 ⑨ 会把古装风格再带回来——必须先重跑 ⑦，或用 `convert-to-agnes.py --genre 都市现实悬疑 --look realistic-cinematic` 重转提示词。
 

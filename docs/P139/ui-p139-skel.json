@@ -1,0 +1,14 @@
+{
+ "skel": {
+  "rows": 8,
+  "hint": "正在切到「轻剪辑」…",
+  "h": 66,
+  "html": "<div class=\"job skel\"><div class=\"thumb\"></div><div class=\"body\"><div class=\"l1\"><div class=\"skel-b w46\"></div></div><div class=\"l2\"><div class=\"skel-b w72\"></div></div></div></div><div class=\"job ske"
+ },
+ "after": {
+  "real_h": 69,
+  "rows": 61,
+  "hint": "61 条 · 近期中位耗时 6s",
+  "skel_left": 0
+ }
+}

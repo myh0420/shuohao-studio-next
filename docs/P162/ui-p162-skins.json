@@ -1,0 +1,137 @@
+{
+ "at": "2026-12-31T04:30:59.537Z",
+ "laness": {
+  "default": {
+   "skin": "default",
+   "bg": "rgb(10, 13, 18)",
+   "pattern": "radial-gradient(760px 380px at 12% -8%, rgba(57, 194, 215, 0.18), rgba(0, 0, 0, 0) 66%), radial-gradient(820px 400px at 88% -14%, rgba(56, 132, 255, 0.14), rgba",
+   "accent": "#39c2d7",
+   "r": "12px",
+   "cardRadius": "9px",
+   "cardShadow": "none",
+   "brandAnim": "sk-glow",
+   "boot": 1,
+   "ls": "default"
+  },
+  "console": {
+   "skin": "console",
+   "bg": "rgb(7, 9, 12)",
+   "pattern": "radial-gradient(640px 300px at 16% -10%, rgba(61, 220, 151, 0.1), rgba(0, 0, 0, 0) 62%), radial-gradient(560px 320px at 92% -8%, rgba(90, 200, 255, 0.07), rgba(",
+   "accent": "#3ddc97",
+   "r": "0px",
+   "cardRadius": "0px",
+   "cardShadow": "none",
+   "brandAnim": "none",
+   "boot": 1,
+   "ls": "console"
+  },
+  "film": {
+   "skin": "film",
+   "bg": "rgb(20, 16, 12)",
+   "pattern": "radial-gradient(900px 520px at 82% -12%, rgba(224, 164, 88, 0.18), rgba(0, 0, 0, 0) 62%), radial-gradient(700px 420px at 10% 8%, rgba(120, 72, 36, 0.22), rgba(0",
+   "accent": "#e0a458",
+   "r": "16px",
+   "cardRadius": "12px",
+   "cardShadow": "none",
+   "brandAnim": "sk-glow",
+   "boot": 1,
+   "ls": "film"
+  },
+  "neon": {
+   "skin": "neon",
+   "bg": "rgb(8, 6, 15)",
+   "pattern": "radial-gradient(860px 460px at 10% -10%, rgba(177, 124, 255, 0.26), rgba(0, 0, 0, 0) 64%), radial-gradient(760px 420px at 92% 6%, rgba(57, 215, 240, 0.18), rgba",
+   "accent": "#b17cff",
+   "r": "14px",
+   "cardRadius": "10px",
+   "cardShadow": "none",
+   "brandAnim": "none",
+   "boot": 1,
+   "ls": "neon"
+  },
+  "paper": {
+   "skin": "paper",
+   "bg": "rgb(241, 236, 225)",
+   "pattern": "radial-gradient(700px 420px at 50% -18%, rgba(255, 255, 255, 0.9), rgba(0, 0, 0, 0) 70%), radial-gradient(560px 320px at 12% 4%, rgba(138, 107, 63, 0.09), rgba(",
+   "accent": "#8a6b3f",
+   "r": "2px",
+   "cardRadius": "2px",
+   "cardShadow": "none",
+   "brandAnim": "none",
+   "boot": 1,
+   "ls": "paper"
+  },
+  "amber": {
+   "skin": "amber",
+   "bg": "rgb(10, 8, 5)",
+   "pattern": "radial-gradient(760px 420px at 50% -12%, rgba(245, 185, 66, 0.2), rgba(0, 0, 0, 0) 68%), radial-gradient(520px 300px at 88% 10%, rgba(255, 120, 40, 0.1), rgba(0",
+   "accent": "#f5b942",
+   "r": "4px",
+   "cardRadius": "2px",
+   "cardShadow": "none",
+   "brandAnim": "sk-glow",
+   "boot": 1,
+   "ls": "amber"
+  },
+  "comic": {
+   "skin": "comic",
+   "bg": "rgb(18, 19, 26)",
+   "pattern": "radial-gradient(700px 380px at 14% -6%, rgba(255, 95, 162, 0.26), rgba(0, 0, 0, 0) 62%), radial-gradient(680px 360px at 88% -10%, rgba(255, 210, 30, 0.22), rgba",
+   "accent": "#ffd21e",
+   "r": "6px",
+   "cardRadius": "6px",
+   "cardShadow": "rgba(0, 0, 0, 0.45) 3px 3px 0px 0px",
+   "brandAnim": "none",
+   "boot": 1,
+   "ls": "comic"
+  },
+  "ember": {
+   "skin": "ember",
+   "bg": "rgb(13, 7, 5)",
+   "pattern": "radial-gradient(700px 300px at 50% 108%, rgba(255, 106, 61, 0.3), rgba(0, 0, 0, 0) 70%), radial-gradient(620px 340px at 10% -10%, rgba(255, 140, 60, 0.14), rgba",
+   "accent": "#ff6a3d",
+   "r": "18px",
+   "cardRadius": "12px",
+   "cardShadow": "none",
+   "brandAnim": "none",
+   "boot": 1,
+   "ls": "ember"
+  }
+ },
+ "site": {
+  "buttons": 8,
+  "barInSidebar": true,
+  "m_default": {
+   "skin": "default",
+   "bg": "rgb(10, 13, 18)",
+   "accent": "#39c2d7",
+   "statNumFill": "linear-gradient(rgb(255, 255, 255) 0%, rgb(159, 215, 228) 100%)",
+   "radius": "12px"
+  },
+  "m_comic": {
+   "skin": "comic",
+   "bg": "rgb(18, 19, 26)",
+   "accent": "#ffd21e",
+   "statNumFill": "linear-gradient(rgb(255, 255, 255) 0%, rgb(255, 210, 30) 100%)",
+   "radius": "6px"
+  },
+  "m_paper": {
+   "skin": "paper",
+   "bg": "rgb(241, 236, 225)",
+   "accent": "#8a6b3f",
+   "statNumFill": "linear-gradient(rgb(33, 28, 22) 0%, rgb(138, 107, 63) 100%)",
+   "radius": "2px"
+  },
+  "m_neon": {
+   "skin": "neon",
+   "bg": "rgb(8, 6, 15)",
+   "accent": "#b17cff",
+   "statNumFill": "linear-gradient(rgb(255, 255, 255) 0%, rgb(201, 166, 255) 58%, rgb(57, 215, 240) 100%)",
+   "radius": "14px"
+  }
+ },
+ "consoleErrors": [],
+ "rows": 226,
+ "skinButtons": 8,
+ "siteConsoleErrors": []
+}

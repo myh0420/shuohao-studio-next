@@ -1,0 +1,196 @@
+{
+  "batch": "P148",
+  "title": "让摊开的数也能点下去",
+  "at": "2026-12-29",
+  "items": [
+    {
+      "no": 1,
+      "what": "成本格摊开层里那条时刻变成可点，点了就打开那条片子",
+      "where": "webapp/static/lanes.js · cvAgoJump / cvAgoHtml / cvAgoMount",
+      "now": "摊开层两条账（均 job b8846b83）：12-28 16:24 与 12-28 16:19，时刻都带虚线下划线；点 16:24 后详情头「🎞 P129 降噪关 b8846b83 · done」，当前选中也是 b8846b83",
+      "rule": "先在任务列表按 id 前缀匹配，落空再按 started_at 等值匹配；命中 openDetail，落空回一句「账里有这条（…），可是列表里已经翻不到它了」；老账没有 job 字段的只写时刻、不给假链接；每次重画都重绑 [data-cvjump]，避免重画后点不动",
+      "proof": "docs/P148/ui-p148-ago-jump.png"
+    },
+    {
+      "no": 2,
+      "what": "列表耗时表的一行可点，就地摊开这一期各支路原始读数",
+      "where": "webapp/static/lanes.js · ltRowDetailHtml / ltRowPick / ltWireRows · 三处表渲染（listTimeBar、ltPrevMount、ltInlineToggle）",
+      "now": "点 12-29 22:03:34 那行：块就插在表下面，头写「这一期（12-29 22:03:34，启动量的，当期列表 452 条）各支路原始读数」，逐行 talk 冷 15.86 秒 / reverse 冷 4.64 秒 / codev 64ms / drama 24ms / cut 21ms；热耗时与条数那一期没记，写「—」与「条数没记」不写 0；再点同一行收起（第二点 gone_after_second=true）",
+      "rule": "冷耗时 ≥1000ms 转秒两位小数，其余保留毫秒；当期条数缺记时「每条」不除零、直接显示「条数没记」；块插在 table.parentNode 之后、class 为 lt-row-detail；判「是不是自己那块」读 className 字符串，不用 classList",
+      "proof": "docs/P148/ui-p148-lt-row.png"
+    },
+    {
+      "no": 3,
+      "what": "按天筛之后那句「一共多少」拆成两句：总量一句、散在几天一句",
+      "where": "webapp/static/lanes.js · roweightDayScopeTxt / roweightDayPick（#rowWeightDayScope 与 #rowWeightDayTip）",
+      "now": "点 12-29 之后：「这一路一共量过 12 次；账里摊开的这 6 次散在 3 天（12-29 4 次 / 12-28 1 次 / 12-27 1 次），现在只列 12-29 这一天的 4 次。」提示句简化成「再点一次这天，或点这句话恢复全部。」",
+      "rule": "总数照全部说、散在几天照摊开的几行说、当前列几行照筛选后说，三个口径分三处写；天数按出现次数降序、次数相同按日期降序；单天时不写「散在 1 天」，直接说「都在 12-29 这一天」",
+      "proof": "docs/P148/ui-p148-day-scope.png"
+    },
+    {
+      "no": 4,
+      "what": "行首画幅小标从「看得见」变成「点得动」",
+      "where": "webapp/static/lanes.js · arPillHtml / qArPick · loadJobs 里绑 [data-arpill]；webapp/static/lanes.html .ar-pill（cursor:pointer、hover 变实线）",
+      "now": "点 9:16 小标：搜框从空变成「画幅:9:16」，65 行筛成 54 行；再点一次搜框回空、65 行回来",
+      "rule": "只填/摘「画幅:<值>」这一段，别的条件留着；填完派发 input 事件走原来那条写账路，不另造筛选状态；点小标要 preventDefault + stopPropagation，别把整行点击也带出来",
+      "proof": "docs/P148/ui-p148-ar-pick.png"
+    },
+    {
+      "no": 5,
+      "what": "钉住之后挂一颗「取消钉住」，钉住不再是单向的",
+      "where": "webapp/static/lanes.js · jobNoteAuto（pin 分支新增 unpin）",
+      "now": "点手之前手是「还想再看一遍」；钉住后回话「…刚才这一趟了　已钉住 取消钉住」，手只剩「取消钉住」；点取消回到原句、auto=1 重新计时、手 0 个",
+      "rule": "取消钉住要回到钉住前的原文（不能留「已钉住」字样）、重设 dataset.auto='1'、把鼠标两个监听接回去、arm() 重新计一整段等待（不是续计）；钉住与取消都只动尾巴，不动正文",
+      "proof": "docs/P148/ui-p148-pin-undo.png"
+    },
+    {
+      "no": 6,
+      "what": "鼠标停在回话上时句尾补一句看得见的解释",
+      "where": "webapp/static/lanes.js · jobNoteAuto（新增 hoverTip）",
+      "now": "停 1.2 秒后句尾多一行「（鼠标停在这儿它就等着，挪开再从头数）」；挪开后这个提示节点消失（tip=null），回话本身按老规矩继续计三秒",
+      "rule": "只有悬停才加、只加一次（重复悬停不叠两行）；钉住状态下不加（钉住的回话本来就不走，再加一句反而乱）；提示文字用 --fg4 加 12px，跟回话正文区分",
+      "proof": "docs/P148/ui-p148-hover-tip.png"
+    }
+  ],
+  "tests": {
+    "file": "tests/lanes/selftest_p148_batch.py",
+    "sections": 7,
+    "asserts": 99,
+    "passed": 99,
+    "failed": 0,
+    "log": "docs/P148/selftest.log",
+    "preexisting": [
+      {
+        "file": "tests/lanes/selftest_p129_batch.py",
+        "asserts": 122,
+        "passed": 122,
+        "note": "旧断言把标签形状写死（/<tr>/g 数行数），本批给行加 data-ltrow 属性后标签变成 <tr data-ltrow=\"…\">，当场从 3 掉到 1；改成数 <tr 前缀"
+      },
+      {
+        "file": "tests/lanes/selftest_p146_batch.py",
+        "asserts": 65,
+        "passed": 65,
+        "note": "旧断言「钉住之后不再挂第二只手」已过期（本批有意补「取消钉住」作为往回走的出口），改成断言钉住后只剩这颗；桩里的假回话节点补 querySelector/appendChild 最小实现"
+      },
+      {
+        "file": "tests/lanes/selftest_p147_batch.py",
+        "asserts": 90,
+        "passed": 90,
+        "note": "四处断言随实现变化更新：画幅小标 title 改「只列这个画幅的行」；「钉住后不再挂第二只手」改断言手名是「取消钉住」；两条源码断言换成新串；第 3、5 节桩补 #rowWeightDayScope、document.createElement 与 appendChild"
+      },
+      {
+        "file": "tests/lanes/selftest_p136_batch.py",
+        "asserts": 69,
+        "passed": 69,
+        "note": "切片断言锚点从「全文件第一次出现 tip.onclick」改成锚定那句判空本身（前后各 400 字），本批给另一处提示挂了点击把原 600 字窗口挤走"
+      },
+      {
+        "file": "tests/lanes/selftest_boot.py",
+        "asserts": 96,
+        "passed": 96,
+        "note": "假补全加 0.4 秒等待，消掉后台补全线程抢在读数前补满缓存的竞态；连跑三次全过"
+      }
+    ]
+  },
+  "readouts": {
+    "ago_jump": {
+      "links": [
+        {"job": "b8846b83", "at": "2026-12-28 16:24:39"},
+        {"job": "b8846b83", "at": "2026-12-28 16:19:01"}
+      ],
+      "link_n": 2,
+      "clicked": "2026-12-28 16:24",
+      "after": "detail head = 🎞 P129 降噪关 b8846b83 · done；S.sel = b8846b83"
+    },
+    "lt_row": {
+      "picked_at": "2026-12-29 22:03:34",
+      "rows_in_table": [
+        "2026-12-29 23:34:16",
+        "2026-12-29 22:03:34",
+        "2026-12-29 20:50:42",
+        "2026-12-29 18:42:58",
+        "2026-12-29 16:00:58"
+      ],
+      "detail": "这一期（12-29 22:03:34，启动量的，当期列表 452 条）各支路原始读数：talk 冷 15.86 秒 · 热 — · 条数没记 / drama 冷 24ms / codev 冷 64ms / reverse 冷 4.64 秒 / cut 冷 21ms；冷 = 缓存空时量的，热 = 缓存还在时量的",
+      "gone_after_second": true
+    },
+    "day_scope": {
+      "links": ["12-29", "12-28", "12-27"],
+      "shown_after_pick": ["12-29", "12-29", "12-29", "12-29"],
+      "hidden_after_pick": ["12-27", "12-28"],
+      "scope": "这一路一共量过 12 次；账里摊开的这 6 次散在 3 天（12-29 4 次 / 12-28 1 次 / 12-27 1 次），现在只列 12-29 这一天的 4 次。",
+      "tip": "再点一次这天，或点这句话恢复全部。"
+    },
+    "ar_pick": {
+      "ar": "9:16",
+      "before": {"q": "", "rows": 65},
+      "on": {"q": "画幅:9:16", "rows": 54},
+      "off": {"q": "", "rows": 65}
+    },
+    "pin_undo": {
+      "before_hands": ["还想再看一遍"],
+      "pinned": "…刚才这一趟了　已钉住 取消钉住",
+      "pinned_hands": ["取消钉住"],
+      "undone_text": "…刚才这一趟了（无「已钉住」字样）",
+      "undone_auto": "1",
+      "undone_hands": []
+    },
+    "hover_tip": {
+      "hover_seconds": 1.2,
+      "tip_added": "（鼠标停在这儿它就等着，挪开再从头数）",
+      "tip_after_leave": null,
+      "auto_while_hover": "1"
+    },
+    "console_errors": []
+  },
+  "artifacts": {
+    "report": "docs/P148-让摊开的数也能点下去.md",
+    "report_chars": 2263,
+    "redact_hits": 0,
+    "shots": [
+      "docs/P148/ui-p148-ago-jump.png",
+      "docs/P148/ui-p148-lt-row.png",
+      "docs/P148/ui-p148-day-scope.png",
+      "docs/P148/ui-p148-ar-pick.png",
+      "docs/P148/ui-p148-pin-undo.png",
+      "docs/P148/ui-p148-hover-tip.png"
+    ],
+    "charts": [
+      "docs/P148/p148-six.png",
+      "docs/P148/p148-chain.png"
+    ],
+    "browser_records": ["docs/P148/ui-p148-browser.json"],
+    "logs": [
+      "docs/P148/selftest.log",
+      "docs/P148/regression-round1.log"
+    ]
+  },
+  "service": {
+    "port": 8799,
+    "pid": 25860,
+    "note": "重启脚本重启，up after 1.0s，重启后 codev 任务 0 条"
+  },
+  "regression": {
+    "items": 185,
+    "rounds": [
+      {
+        "round": 1,
+        "passed": 183,
+        "failed": 2,
+        "known_failed": 0,
+        "note": "两处都是旧断言过期，不是功能坏：① selftest_p129 把 <tr> 标签形状写死，本批加 data-ltrow 后数行数从 3 掉到 1；② selftest_p146 断言「钉住后不挂手」，本批有意补「取消钉住」，且悬停提示函数在假节点上抛异常把钉住主路带崩",
+        "log": "docs/P148/regression-round1.log"
+      },
+      {
+        "round": 2,
+        "passed": 185,
+        "failed": 0,
+        "known_failed": 0,
+        "seconds": 975.3,
+        "note": "两处断言改成断行为（数 <tr 前缀 / 钉住后只剩取消钉住），悬停提示加三道守卫，全绿",
+        "log": "docs/P148/regression-round2.log"
+      }
+    ],
+    "status": "done"
+  }
+}

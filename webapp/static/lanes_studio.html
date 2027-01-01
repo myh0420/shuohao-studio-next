@@ -1,0 +1,312 @@
+<!DOCTYPE html>
+<html lang="zh-CN" data-skin="default">
+<head>
+<meta charset="utf-8">
+<title>创作库 · 木鱼工作室</title>
+<!-- P163：皮肤要在样式之前落定，否则首屏会先按默认色闪一下 -->
+<script>
+  (function () {
+    try {
+      var v = localStorage.getItem('shuohao.skin') || localStorage.getItem('lanes.skin') || 'default';
+      document.documentElement.setAttribute('data-skin', v);
+    } catch (e) {}
+  })();
+</script>
+<link rel="icon" href="data:,">
+<link rel="stylesheet" href="/static/skin.css?v=163">
+<style>
+  * { box-sizing: border-box; }
+  body {
+    margin: 0;
+    background-color: var(--bg);
+    background-image: var(--pattern);
+    color: var(--fg);
+    font: 14px/1.6 "Microsoft YaHei", "PingFang SC", system-ui, sans-serif;
+    min-height: 100vh;
+  }
+  .topbar {
+    position: sticky; top: 0; z-index: 20;
+    display: flex; align-items: center; gap: 14px;
+    padding: 12px 22px;
+    border-bottom: 1px solid var(--line);
+    background: var(--bg2);
+  }
+  .brand { font-size: 17px; font-weight: 700; letter-spacing: .4px; }
+  .brand b { color: var(--accent); }
+  .sub { color: var(--dim); font-size: 12px; }
+  .grow { flex: 1; }
+  #skinBar { display: flex; gap: 6px; }
+  .wrap { max-width: 1280px; margin: 0 auto; padding: 22px; }
+  .card {
+    background: var(--card);
+    border: 1px solid var(--line);
+    border-radius: var(--r, 12px);
+    margin-bottom: 20px;
+  }
+  .card-h {
+    display: flex; align-items: center; gap: 10px;
+    padding: 12px 16px;
+    border-bottom: 1px solid var(--line2);
+  }
+  .card-h .num {
+    font: 700 20px/1 "Segoe UI", system-ui, sans-serif;
+    background: var(--sk-num, linear-gradient(#fff, var(--accent)));
+    -webkit-background-clip: text; background-clip: text; color: transparent;
+  }
+  .card-h h2 { margin: 0; font-size: 15px; font-weight: 700; }
+  .card-h .tag { margin-left: auto; font-size: 12px; color: var(--dim); }
+  .card-b { padding: 16px; }
+  .grid6 { display: grid; grid-template-columns: repeat(auto-fill, minmax(168px, 1fr)); gap: 14px; }
+  .per {
+    border: 1px solid var(--line2); border-radius: var(--r, 12px);
+    background: var(--card2); overflow: hidden;
+  }
+  .per img { width: 100%; display: block; aspect-ratio: 9/16; object-fit: cover; }
+  .per .m { padding: 10px 12px 12px; }
+  .per .n { font-weight: 700; }
+  .per .d { color: var(--dim); font-size: 12px; min-height: 34px; }
+  .btn {
+    display: inline-flex; align-items: center; justify-content: center;
+    width: 100%; margin-top: 8px; padding: 7px 10px;
+    border-radius: 8px; border: 1px solid var(--line2);
+    background: var(--card); color: var(--fg); cursor: pointer;
+    font-size: 13px;
+  }
+  .btn:hover { border-color: var(--accent); color: var(--accent); }
+  .btn[disabled] { opacity: .55; cursor: progress; }
+  .btn-primary { background: var(--accent); color: var(--on-accent); border-color: transparent; }
+  .tri { display: grid; grid-template-columns: 1.4fr 1fr 1fr; gap: 16px; }
+  .list { display: flex; flex-direction: column; gap: 6px; max-height: 340px; overflow: auto; padding-right: 4px; }
+  .row {
+    display: flex; align-items: center; gap: 8px;
+    padding: 7px 10px; border-radius: 8px;
+    border: 1px solid transparent; cursor: pointer;
+  }
+  .row:hover { background: var(--card2); }
+  .row.on { border-color: var(--accent); background: var(--card2); }
+  .row .k { font-weight: 600; }
+  .row .v { margin-left: auto; color: var(--dim); font-size: 12px; }
+  .sw { display: flex; align-items: center; gap: 8px; padding: 7px 10px; border-radius: 8px; cursor: pointer; border: 1px solid transparent; }
+  .sw:hover { background: var(--card2); }
+  .sw.on { border-color: var(--accent); background: var(--card2); }
+  .sw i { width: 26px; height: 26px; border-radius: 6px; border: 1px solid var(--line2); display: block; }
+  .plan { width: 100%; border-collapse: collapse; font-size: 13px; }
+  .plan th, .plan td { text-align: left; padding: 7px 9px; border-bottom: 1px solid var(--line2); }
+  .plan th { color: var(--dim); font-weight: 600; }
+  .plan b { color: var(--accent); }
+  .pretty { font: 700 15px/1.4 "Segoe UI", system-ui, sans-serif; }
+  .muted { color: var(--dim); }
+  .err { color: var(--err); font-size: 13px; }
+  video { width: 100%; border-radius: var(--r, 12px); background: #000; display: block; margin-top: 10px; }
+  .clipwrap { max-width: 210px; margin-top: 12px; }
+  .clipwrap video { height: auto; aspect-ratio: 9 / 16; object-fit: contain; margin-top: 0; }
+  .empty { color: var(--dim); padding: 18px; text-align: center; }
+</style>
+</head>
+<body>
+<div class="topbar">
+  <div class="brand">创作<b>库</b></div>
+  <div class="sub">数字人形象库 · 模板模型</div>
+  <div class="grow"></div>
+  <a class="btn" style="width:auto" href="/lanes">← 回支路工作台</a>
+  <div id="skinBar"></div>
+</div>
+
+<div class="wrap">
+  <div class="card">
+    <div class="card-h">
+      <span class="num" id="perCount">6</span>
+      <h2>数字人形象库</h2>
+      <span class="tag" id="perTag">静态形象 + 口型微动 · 非真人</span>
+    </div>
+    <div class="card-b">
+      <p class="muted" style="margin:0 0 14px">嘴的开合由<strong>音频包络</strong>算出来：逐帧确定性、与声音必然对齐，不跑任何生成模型。试片用当年门禁实验那段中文驱动——同一份素材，那版嘴唇不张合，这版能。</p>
+      <div class="grid6" id="perGrid"><div class="empty">加载中…</div></div>
+      <div id="perPlay"></div>
+    </div>
+  </div>
+
+  <div class="card">
+    <div class="card-h">
+      <span class="num" id="comboN">216</span>
+      <h2>模板库</h2>
+      <span class="tag" id="tplTag">骨架 × 视觉包 × 节奏</span>
+    </div>
+    <div class="card-b">
+      <p class="muted" style="margin:0 0 14px">套数不是手写出来的，是算出来的：<strong>骨架</strong>（镜头修辞结构）× <strong>视觉包</strong>（底色/强调/纹样）× <strong>节奏</strong>（每镜秒数）。加一条骨架，全部视觉包立刻多一批组合。</p>
+      <div class="tri">
+        <div>
+          <div class="sub" style="margin-bottom:6px">骨架（先说后说的结构）</div>
+          <div class="list" id="skList"></div>
+        </div>
+        <div>
+          <div class="sub" style="margin-bottom:6px">视觉包</div>
+          <div class="list" id="viList" style="max-height:220px"></div>
+          <div class="sub" style="margin:12px 0 6px">节奏</div>
+          <div class="list" id="paList" style="max-height:170px"></div>
+        </div>
+        <div>
+          <div class="sub" style="margin-bottom:6px">这一组的镜头表</div>
+          <div id="planBox"><div class="empty">选骨架、视觉包、节奏</div></div>
+        </div>
+      </div>
+    </div>
+  </div>
+</div>
+
+<script src="/static/skin.js?v=163"></script>
+<script>
+(function () {
+  'use strict';
+  var $ = function (id) { return document.getElementById(id); };
+  var S = { sk: 'short-punch', vi: 'cold-file', pa: 'mid' };
+  var TPL = null;
+
+  function el(tag, cls, txt) {
+    var e = document.createElement(tag);
+    if (cls) e.className = cls;
+    if (txt != null) e.textContent = txt;
+    return e;
+  }
+
+  function loadPersona() {
+    fetch('/api/lanes/persona').then(function (r) { return r.json(); }).then(function (d) {
+      $('perCount').textContent = d.count;
+      var g = $('perGrid'); g.innerHTML = '';
+      (d.items || []).forEach(function (p) {
+        var c = el('div', 'per');
+        var img = el('img'); img.src = p.thumb; img.alt = p.name; c.appendChild(img);
+        var m = el('div', 'm');
+        m.appendChild(el('div', 'n', p.name));
+        m.appendChild(el('div', 'd', p.note));
+        var b = el('button', 'btn', p.clip ? '看试片' : '生成试片（约 20 秒）');
+        if (p.clip) b.classList.add('btn-primary');
+        b.onclick = function () { play(p, b); };
+        m.appendChild(b);
+        c.appendChild(m);
+        g.appendChild(c);
+      });
+    }).catch(function (e) {
+      $('perGrid').innerHTML = '<div class="err">加载失败：' + e + '</div>';
+    });
+  }
+
+  function play(p, btn) {
+    if (p.clip) { showClip(p); return; }
+    btn.disabled = true; btn.textContent = '正在渲…';
+    fetch('/api/lanes/persona/clip', {
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ id: p.id })
+    }).then(function (r) { return r.json(); }).then(function (d) {
+      btn.disabled = false;
+      if (!d.ok) { btn.textContent = '生成失败'; btn.title = d.why || ''; return; }
+      btn.textContent = '看试片'; btn.classList.add('btn-primary');
+      showClip({ id: p.id, name: p.name, clip: d.url, frames: d.frames,
+                 mouth_vs_audio_r: d.mouth_vs_audio_r, mouth_range: d.mouth_range });
+    }).catch(function (e) {
+      btn.disabled = false; btn.textContent = '生成失败'; btn.title = String(e);
+    });
+  }
+
+  function showClip(p) {
+    var box = $('perPlay');
+    box.innerHTML = '';
+    // 竖屏片按 9:16 限高，不然一条 1080×1920 视频会把整页撑成一屏黑
+    var wrap = el('div', 'clipwrap');
+    var v = el('video'); v.controls = true; v.autoplay = true; v.loop = true; v.muted = true;
+    // 首帧出来之前先挂这张形象图当封面，不然是一块黑
+    if (p.thumb) v.poster = p.thumb + '?t=' + Date.now();
+    v.src = p.clip + '?t=' + Date.now();
+    wrap.appendChild(v);
+    box.appendChild(wrap);
+    var info = el('div', 'muted',
+      p.name + ' · 口型与音频相关 ' + (p.mouth_vs_audio_r != null ? p.mouth_vs_audio_r : '—')
+      + ' · 嘴开合幅度 ' + (p.mouth_range != null ? p.mouth_range : '—')
+      + (p.frames ? ' · ' + p.frames + ' 帧' : ''));
+    box.appendChild(info);
+  }
+
+  function loadTpl() {
+    fetch('/api/lanes/templates').then(function (r) { return r.json(); }).then(function (d) {
+      TPL = d;
+      $('comboN').textContent = d.combos;
+      $('tplTag').textContent = d.skeletons + ' 骨架 × ' + d.visuals + ' 视觉包 × ' + d.paces + ' 节奏'
+        + (d.validate && d.validate.ok ? ' · 校验通过' : ' · 校验有问题');
+      var sl = $('skList'); sl.innerHTML = '';
+      d.skeleton_detail.forEach(function (s) {
+        var r = el('div', 'row' + (s.id === S.sk ? ' on' : ''));
+        r.appendChild(el('span', 'k', s.name));
+        r.appendChild(el('span', 'v', s.family + ' · ' + s.beats.length + ' 镜'));
+        r.onclick = function () { S.sk = s.id; paint(); };
+        sl.appendChild(r);
+      });
+      var vl = $('viList'); vl.innerHTML = '';
+      d.visual_detail.forEach(function (v) {
+        var r = el('div', 'sw' + (v.id === S.vi ? ' on' : ''));
+        var i = el('i'); i.style.background = v.bg; i.style.borderColor = v.accent;
+        r.appendChild(i); r.appendChild(el('span', 'k', v.name));
+        r.onclick = function () { S.vi = v.id; paint(); };
+        vl.appendChild(r);
+      });
+      var pl = $('paList'); pl.innerHTML = '';
+      d.pace_detail.forEach(function (p) {
+        var r = el('div', 'row' + (p.id === S.pa ? ' on' : ''));
+        r.appendChild(el('span', 'k', p.name));
+        r.appendChild(el('span', 'v', p.sec[0] + '–' + p.sec[1] + 's'));
+        r.onclick = function () { S.pa = p.id; paint(); };
+        pl.appendChild(r);
+      });
+      paint();
+    }).catch(function (e) {
+      $('skList').innerHTML = '<div class="err">加载失败：' + e + '</div>';
+    });
+  }
+
+  function paint() {
+    if (!TPL) return;
+    ['skList', 'viList', 'paList'].forEach(function () {});
+    Array.prototype.forEach.call($('skList').children, function (n, i) {
+      n.classList.toggle('on', TPL.skeleton_detail[i].id === S.sk);
+    });
+    Array.prototype.forEach.call($('viList').children, function (n, i) {
+      n.classList.toggle('on', TPL.visual_detail[i].id === S.vi);
+    });
+    Array.prototype.forEach.call($('paList').children, function (n, i) {
+      n.classList.toggle('on', TPL.pace_detail[i].id === S.pa);
+    });
+    var text = '深夜十一点，值班室的灯还亮着。监控里那道人影只出现了四秒，却改了整件事的走向。现在的问题是：那四秒里，他到底在看什么。';
+    fetch('/api/lanes/templates/plan?skeleton=' + encodeURIComponent(S.sk)
+      + '&visual=' + encodeURIComponent(S.vi) + '&pace=' + encodeURIComponent(S.pa)
+      + '&text=' + encodeURIComponent(text))
+      .then(function (r) { return r.json(); }).then(function (d) {
+        var box = $('planBox'); box.innerHTML = '';
+        if (!d.ok) { box.appendChild(el('div', 'err', d.why || '生成失败')); return; }
+        box.appendChild(el('div', 'pretty', d.meta.name + ' · 共 ' + d.total_sec + ' 秒'));
+        var t = el('table', 'plan');
+        var hr = el('tr');
+        ['镜', '画板', '这一镜干什么', '秒'].forEach(function (h) { hr.appendChild(el('th', '', h)); });
+        t.appendChild(hr);
+        d.shots.forEach(function (s, i) {
+          var tr = el('tr');
+          tr.appendChild(el('td', '', String(i + 1)));
+          tr.appendChild(el('td', '', s.board));
+          tr.appendChild(el('td', '', s.role));
+          tr.appendChild(el('td', '', String(s.dur)));
+          t.appendChild(tr);
+        });
+        box.appendChild(t);
+      }).catch(function (e) { $('planBox').innerHTML = '<div class="err">' + e + '</div>'; });
+  }
+
+  function mountSkin() {
+    if (!window.ShuohaoSkin) return;
+    try { window.ShuohaoSkin.auto(); } catch (e) {}
+  }
+
+  mountSkin();
+  loadPersona();
+  loadTpl();
+})();
+</script>
+</body>
+</html>

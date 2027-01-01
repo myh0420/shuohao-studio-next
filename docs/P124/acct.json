@@ -1,0 +1,100 @@
+{
+  "batch": "P124",
+  "title": "接着上一稿改 / 音效三套 / 4K 裁块 / 时间条图 / 按镜试听 / 记住上次",
+  "when": "2026-12-27",
+  "sample_job": "11cd5a64",
+  "tweak": {
+    "prev_sec": 15.0,
+    "prev_shots": 5,
+    "form_sec": 25,
+    "form_shots": 8,
+    "after_total_sec": 15.0,
+    "after_shots": 5,
+    "changed_shot": "第 2 镜 num 3.0 -> 10.0",
+    "others": "另外四镜文案与 dur 一字未动",
+    "note": "改稿没动节奏：总时长按上一版的 15.0 秒（表单里是 25）；镜数按上一版的 5（表单里是 8）",
+    "ms_api": [28074, 31483],
+    "ms_page": [6200, 7900],
+    "page_case2": {
+      "form": "15.0s / 3 镜",
+      "model_asked": "19.4s",
+      "normalized_to": 15.0,
+      "durs": [3.43, 7.72, 3.86],
+      "verdict": "镜数与总长没变，没被点名的镜被挤：逐镜内容仍是软保证"
+    }
+  },
+  "sfx_kit": {
+    "kits": ["pad", "data", "soft"],
+    "durs": {
+      "in": {"pad": 0.34, "data": 0.26, "soft": 0.44},
+      "tick": {"pad": 0.075, "data": 0.055, "soft": 0.105},
+      "out": {"pad": 0.55, "data": 0.42, "soft": 0.72}
+    },
+    "soft_over_data": {"in": 0.692, "tick": 0.909, "out": 0.714},
+    "sample": {
+      "kit": "data",
+      "kit_why": "5 镜里 3 镜是数据块——占有效票的 60%，过半 → 数据套",
+      "votes": {"n": 5, "by_type": {"title": 1, "kpi": 1, "bars": 1, "line": 1, "steps": 1},
+                "score": {"data": 3, "soft": 2}},
+      "events": 10,
+      "by_kind": {"in": 5, "tick": 4, "out": 1},
+      "peak": 0.3404
+    }
+  },
+  "zoom": {
+    "default_t_ratio": 0.55,
+    "default_box": [0.30, 0.36, 0.40, 0.26],
+    "cases": [
+      {"from": [2160, 3840], "size": [864, 998], "t": 1.1, "src": "preview.mp4"},
+      {"from": [1080, 1920], "size": [432, 480], "t": 1.2}
+    ],
+    "ratio": "4K 同框像素 = 1080 的 4 倍",
+    "resize": "只 crop 不 resize，无插值"
+  },
+  "timeline_png": {
+    "size": [1240, 392],
+    "rows": ["镜带", "旁白", "音效", "卡点"],
+    "export_files": ["timeline.csv", "timeline.json", "timeline.png", "导入说明.md"],
+    "music_hits": "只记次数不记时刻，画全程底条并标『时刻未记』"
+  },
+  "shot_voice": {
+    "shot": 2,
+    "text": "动作音，进场 / 落定 / 收尾",
+    "sec": 3.77,
+    "shot_len": 3.0,
+    "ms_first": 2924,
+    "ms_cached": 66,
+    "ms_page_cached": 75,
+    "errors": {
+      "越界": "第 9 镜没有要念的字（可能是空镜，或这一镜只放图）",
+      "缺表": "要念某一镜得把剪辑表一起带上（edit）"
+    }
+  },
+  "prefs": {
+    "key": "lanes.codev.prefs",
+    "fields": ["sfx", "kit", "scale", "voice", "rate"],
+    "restored": {"sfx": "0", "kit": "soft", "scale": "1",
+                 "voice": "zh-CN-YunjianNeural", "rate": "-12%"},
+    "saved_after_change": {"sfx": "1", "kit": "data", "scale": "2",
+                           "voice": "zh-CN-YunxiNeural", "rate": "-12%"},
+    "not_saved": ["主题", "剪辑表", "上一版草稿（只放内存）"]
+  },
+  "defects_fixed": [
+    {"what": "改稿把整张表按表单秒数/镜数缩放，等于动了所有镜",
+     "fix": "prev 有效且有 tweak 时以上一版实际节奏为准，并在 notes 首条写明"},
+    {"what": "hidden 被元素自己的 display 覆盖，改稿行/裁块框一直亮着",
+     "fix": "页面样式表统一兜 [hidden]{display:none!important}；单测加『藏住时高度为 0』",
+     "evidence": "修前 computed display=grid 高 59px；修后 display=none 高 0"}
+  ],
+  "tests": {
+    "selftest_p124": {"total": 203, "pass": 203, "fail": 0},
+    "selftest_p123": {"total": 195, "pass": 195, "fail": 0,
+                      "changed": ["导出四件（多 timeline.png）", "起草抓取抽到共用函数后断言换对象"]}
+  },
+  "shots": {
+    "ui": ["ui-codev-p124-form.png", "ui-codev-p124-tweak.png",
+           "ui-codev-p124-shot-try.png", "ui-codev-p124-zoombox.png",
+           "ui-codev-p124-export.png"],
+    "chart": ["sfx-kits.png", "timeline.png"]
+  }
+}

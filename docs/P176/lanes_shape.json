@@ -1,0 +1,3091 @@
+{
+ "file": "lanes.js",
+ "chars": 612488,
+ "blocks": {
+  "API": [
+   337,
+   368,
+   31
+  ],
+  "CPS": [
+   368,
+   453,
+   85
+  ],
+  "SHOT_SEC": [
+   453,
+   529,
+   76
+  ],
+  "S": [
+   529,
+   1849,
+   1320
+  ],
+  "LB": [
+   1849,
+   1935,
+   86
+  ],
+  "LP": [
+   1935,
+   2024,
+   89
+  ],
+  "$": [
+   2024,
+   2211,
+   187
+  ],
+  "listDiagSync": [
+   2211,
+   2238,
+   27
+  ],
+  "esc": [
+   2238,
+   2546,
+   308
+  ],
+  "SHEET_BOX": [
+   2546,
+   2706,
+   160
+  ],
+  "SHEET_TIP": [
+   2706,
+   2745,
+   39
+  ],
+  "fmtT": [
+   2745,
+   2939,
+   194
+  ],
+  "fmtBytes": [
+   2939,
+   3231,
+   292
+  ],
+  "recomputeTalk": [
+   3231,
+   4608,
+   1377
+  ],
+  "recomputeReverse": [
+   4608,
+   5985,
+   1377
+  ],
+  "refillReverse": [
+   5985,
+   6904,
+   919
+  ],
+  "refillFrom": [
+   6904,
+   8673,
+   1769
+  ],
+  "reuseBlock": [
+   8673,
+   10583,
+   1910
+  ],
+  "diskBlock": [
+   10583,
+   12438,
+   1855
+  ],
+  "diffBlock": [
+   12438,
+   13756,
+   1318
+  ],
+  "jget": [
+   13756,
+   14380,
+   624
+  ],
+  "jpost": [
+   14380,
+   14786,
+   406
+  ],
+  "jdel": [
+   14872,
+   15387,
+   515
+  ],
+  "confirmGate": [
+   15387,
+   16026,
+   639
+  ],
+  "patchShot": [
+   16026,
+   18090,
+   2064
+  ],
+  "LANE_META": [
+   18090,
+   18568,
+   478
+  ],
+  "LANE_TITLE": [
+   18568,
+   18745,
+   177
+  ],
+  "laneName": [
+   18745,
+   19049,
+   304
+  ],
+  "LT_SLOW_MS": [
+   19049,
+   19074,
+   25
+  ],
+  "LT_SLOW_RT": [
+   19074,
+   19370,
+   296
+  ],
+  "ltSlowLaneMap": [
+   19370,
+   20684,
+   1314
+  ],
+  "renderLanes": [
+   20684,
+   22591,
+   1907
+  ],
+  "SKEL_DEF": [
+   22591,
+   22668,
+   77
+  ],
+  "roweightOf": [
+   22668,
+   22925,
+   257
+  ],
+  "skelRows": [
+   22925,
+   23730,
+   805
+  ],
+  "roweightNoteTxt": [
+   23730,
+   24931,
+   1201
+  ],
+  "roweightOpen": [
+   24931,
+   24959,
+   28
+  ],
+  "roweightBriefHtml": [
+   24959,
+   26573,
+   1614
+  ],
+  "roweightRestTxt": [
+   26573,
+   27166,
+   593
+  ],
+  "roweightSpanTxt": [
+   27166,
+   28593,
+   1427
+  ],
+  "roweightDayScopeTxt": [
+   28593,
+   29445,
+   852
+  ],
+  "roweightDay": [
+   29445,
+   29469,
+   24
+  ],
+  "roweightDayPick": [
+   29469,
+   31153,
+   1684
+  ],
+  "roweightHintWrite": [
+   31153,
+   31451,
+   298
+  ],
+  "roweightToggle": [
+   31451,
+   32852,
+   1401
+  ],
+  "roweightLoad": [
+   32852,
+   33944,
+   1092
+  ],
+  "roweightPosted": [
+   33944,
+   33971,
+   27
+  ],
+  "roweightTick": [
+   33971,
+   35185,
+   1214
+  ],
+  "switchLane": [
+   35185,
+   40476,
+   5291
+  ],
+  "splitSentences": [
+   40476,
+   41078,
+   602
+  ],
+  "updateEstimate": [
+   41078,
+   42124,
+   1046
+  ],
+  "PROP_LABEL": [
+   42124,
+   42318,
+   194
+  ],
+  "propDoc": [
+   42318,
+   42380,
+   62
+  ],
+  "proposalParams": [
+   42380,
+   42975,
+   595
+  ],
+  "proposalOutDir": [
+   42975,
+   43107,
+   132
+  ],
+  "fetchProposal": [
+   43107,
+   43429,
+   322
+  ],
+  "propRowsText": [
+   43429,
+   43574,
+   145
+  ],
+  "renderProposal": [
+   43574,
+   48745,
+   5171
+  ],
+  "paintPrecheckProposal": [
+   48745,
+   49430,
+   685
+  ],
+  "loadTemplates": [
+   49430,
+   51211,
+   1781
+  ],
+  "syncTplDelBtn": [
+   51211,
+   51421,
+   210
+  ],
+  "deleteTemplate": [
+   51421,
+   52693,
+   1272
+  ],
+  "onPickTemplate": [
+   52693,
+   53673,
+   980
+  ],
+  "laneMsg": [
+   53673,
+   53927,
+   254
+  ],
+  "saveBaseline": [
+   53927,
+   55333,
+   1406
+  ],
+  "postRun": [
+   55333,
+   55813,
+   480
+  ],
+  "precheckLane": [
+   55813,
+   56375,
+   562
+  ],
+  "pendingPrecheck": [
+   56375,
+   56443,
+   68
+  ],
+  "pendingStep": [
+   56443,
+   56467,
+   24
+  ],
+  "shortDir": [
+   56467,
+   56796,
+   329
+  ],
+  "downOf": [
+   56796,
+   56884,
+   88
+  ],
+  "downText": [
+   56884,
+   57007,
+   123
+  ],
+  "downTitle": [
+   57007,
+   57171,
+   164
+  ],
+  "precheckPanel": [
+   57171,
+   61654,
+   4483
+  ],
+  "precheckGate": [
+   61654,
+   63482,
+   1828
+  ],
+  "sleep": [
+   63482,
+   63603,
+   121
+  ],
+  "talkPayload": [
+   63603,
+   65507,
+   1904
+  ],
+  "submit": [
+   65507,
+   68380,
+   2873
+  ],
+  "receiptNote": [
+   68380,
+   68986,
+   606
+  ],
+  "submitBatch": [
+   68986,
+   71556,
+   2570
+  ],
+  "isVideoPath": [
+   71556,
+   71649,
+   93
+  ],
+  "reversePayload": [
+   71649,
+   72333,
+   684
+  ],
+  "submitReverse": [
+   72333,
+   74605,
+   2272
+  ],
+  "submitCut": [
+   74605,
+   76670,
+   2065
+  ],
+  "CODEV_SAMPLE": [
+   76670,
+   77407,
+   737
+  ],
+  "fillCodevSample": [
+   77407,
+   77940,
+   533
+  ],
+  "codevLastDoc": [
+   77940,
+   78062,
+   122
+  ],
+  "codevDraftRun": [
+   78062,
+   79699,
+   1637
+  ],
+  "codevDraftBase": [
+   79699,
+   80114,
+   415
+  ],
+  "draftCodev": [
+   80114,
+   80491,
+   377
+  ],
+  "tweakCodev": [
+   80491,
+   81353,
+   862
+  ],
+  "CV_ONE_FIELDS": [
+   81353,
+   81666,
+   313
+  ],
+  "cvBrief": [
+   81666,
+   82316,
+   650
+  ],
+  "codevOneDoc": [
+   82316,
+   82343,
+   27
+  ],
+  "tweakOne": [
+   82343,
+   87478,
+   5135
+  ],
+  "cvShotList": [
+   87478,
+   88226,
+   748
+  ],
+  "tryCodevVoice": [
+   88226,
+   93503,
+   5277
+  ],
+  "sfxTryAudio": [
+   93503,
+   93529,
+   26
+  ],
+  "sfxTryJid": [
+   93529,
+   93551,
+   22
+  ],
+  "sfxTryMode": [
+   93551,
+   93607,
+   56
+  ],
+  "sfxTry": [
+   93607,
+   95821,
+   2214
+  ],
+  "seekCodev": [
+   95821,
+   96435,
+   614
+  ],
+  "pinPrev": [
+   96435,
+   97512,
+   1077
+  ],
+  "CV_MAIN_FIELD": [
+   97512,
+   97643,
+   131
+  ],
+  "fillTrimFrom": [
+   97643,
+   98931,
+   1288
+  ],
+  "exportTracks": [
+   98931,
+   99906,
+   975
+  ],
+  "CV_PREF_KEY": [
+   99906,
+   99950,
+   44
+  ],
+  "cvPrefsLoad": [
+   99950,
+   100564,
+   614
+  ],
+  "cvPrefsSave": [
+   100564,
+   101219,
+   655
+  ],
+  "CV_4K_EXTRA_PER_SEC": [
+   101219,
+   101255,
+   36
+  ],
+  "CV_4K_BASE_PER_SEC": [
+   101255,
+   101540,
+   285
+  ],
+  "CV_4K_HI_PER_SEC": [
+   101540,
+   101574,
+   34
+  ],
+  "CV_4K_UP_PER_SEC": [
+   101574,
+   101607,
+   33
+  ],
+  "CV_HI_AUTO_SHARE": [
+   101607,
+   101641,
+   34
+  ],
+  "cvTableSeconds": [
+   101641,
+   102043,
+   402
+  ],
+  "cvFmtMin": [
+   102043,
+   102278,
+   235
+  ],
+  "cvHiSeconds": [
+   102278,
+   103642,
+   1364
+  ],
+  "cvTableWhy": [
+   103642,
+   104385,
+   743
+  ],
+  "CV_RUN_WASTE": [
+   104385,
+   104415,
+   30
+  ],
+  "cvHiWantNos": [
+   104415,
+   105490,
+   1075
+  ],
+  "cvHiPlan": [
+   105490,
+   107436,
+   1946
+  ],
+  "cvScaleHint": [
+   107436,
+   110440,
+   3004
+  ],
+  "CV_DN": [
+   110440,
+   110699,
+   259
+  ],
+  "CV_LAST_KEY": [
+   110699,
+   110745,
+   46
+  ],
+  "cvCostNow": [
+   110745,
+   111564,
+   819
+  ],
+  "cvCostKey": [
+   111564,
+   111953,
+   389
+  ],
+  "cvLastCost": [
+   111953,
+   113667,
+   1714
+  ],
+  "CV_COST_WIN_KEY": [
+   113667,
+   113716,
+   49
+  ],
+  "CV_COST_WINS": [
+   113716,
+   113794,
+   78
+  ],
+  "cvCostWin": [
+   113794,
+   113996,
+   202
+  ],
+  "cvCostWinSet": [
+   113996,
+   114150,
+   154
+  ],
+  "cvCostWinBar": [
+   114150,
+   115367,
+   1217
+  ],
+  "CV_COST_KIND_KEY": [
+   115367,
+   115418,
+   51
+  ],
+  "CV_COST_KINDS": [
+   115418,
+   115491,
+   73
+  ],
+  "cvCostKind": [
+   115491,
+   115688,
+   197
+  ],
+  "cvCostKindSet": [
+   115688,
+   116303,
+   615
+  ],
+  "cvKindCounts": [
+   116303,
+   116571,
+   268
+  ],
+  "cvCostSampleWarn": [
+   116571,
+   116957,
+   386
+  ],
+  "CV_COST_ENOUGH": [
+   116957,
+   117123,
+   166
+  ],
+  "cvCostAgoTxt": [
+   117123,
+   117816,
+   693
+  ],
+  "cvAgoRows": [
+   117816,
+   118350,
+   534
+  ],
+  "cvAgoRowOf": [
+   118350,
+   119154,
+   804
+  ],
+  "cvAgoJump": [
+   119154,
+   122105,
+   2951
+  ],
+  "CV_KEY_STORE": [
+   122105,
+   122145,
+   40
+  ],
+  "cvKeySavedSay": [
+   122145,
+   122200,
+   55
+  ],
+  "cvKeyRestoredDone": [
+   122200,
+   122255,
+   55
+  ],
+  "cvKeyRestoredKey": [
+   122255,
+   122314,
+   59
+  ],
+  "cvKeySaveNow": [
+   122314,
+   122947,
+   633
+  ],
+  "cvKeyName": [
+   122947,
+   123216,
+   269
+  ],
+  "cvKeyPinNow": [
+   123216,
+   123964,
+   748
+  ],
+  "cvKeyPinBar": [
+   123964,
+   124939,
+   975
+  ],
+  "cvKeyRestore": [
+   124939,
+   125964,
+   1025
+  ],
+  "cvApplyKey": [
+   125964,
+   127478,
+   1514
+  ],
+  "cvAgoHtml": [
+   127478,
+   129083,
+   1605
+  ],
+  "cvAgoOn": [
+   129083,
+   129106,
+   23
+  ],
+  "cvAgoMount": [
+   129106,
+   129936,
+   830
+  ],
+  "cvCostAgoHtml": [
+   129936,
+   130296,
+   360
+  ],
+  "cvCostGap": [
+   130296,
+   131678,
+   1382
+  ],
+  "cvPinNameOf": [
+   131678,
+   132044,
+   366
+  ],
+  "cvPinNoteHtml": [
+   132044,
+   132780,
+   736
+  ],
+  "cvCostKindBar": [
+   132780,
+   135095,
+   2315
+  ],
+  "cvHistOpen": [
+   135095,
+   135121,
+   26
+  ],
+  "cvHistDoc": [
+   135121,
+   135145,
+   24
+  ],
+  "cvHistMount": [
+   135145,
+   136318,
+   1173
+  ],
+  "CV_HISTOPEN_KEY": [
+   136318,
+   136368,
+   50
+  ],
+  "cvHistDays": [
+   136368,
+   136424,
+   56
+  ],
+  "cvHistDaysLoad": [
+   136424,
+   136809,
+   385
+  ],
+  "cvHistDaysSave": [
+   136809,
+   137019,
+   210
+  ],
+  "cvHistDayToggle": [
+   137019,
+   137247,
+   228
+  ],
+  "cvHistRender": [
+   137247,
+   140094,
+   2847
+  ],
+  "loadCodevCost": [
+   140094,
+   141267,
+   1173
+  ],
+  "cvSsimHint": [
+   141267,
+   142997,
+   1730
+  ],
+  "cvCostDelta": [
+   142997,
+   143836,
+   839
+  ],
+  "cvCostHint": [
+   143836,
+   151539,
+   7703
+  ],
+  "cvMergePlan": [
+   151539,
+   151565,
+   26
+  ],
+  "cvCostMerge": [
+   151565,
+   153894,
+   2329
+  ],
+  "cvUndoTimer": [
+   153894,
+   153920,
+   26
+  ],
+  "cvMergeUndoWin": [
+   153920,
+   157940,
+   4020
+  ],
+  "cvMergeMount": [
+   157940,
+   159467,
+   1527
+  ],
+  "cvBadOpen": [
+   159467,
+   159492,
+   25
+  ],
+  "cvBadPick": [
+   159492,
+   159523,
+   31
+  ],
+  "cvBadKey": [
+   159523,
+   159618,
+   95
+  ],
+  "cvBadMount": [
+   159618,
+   161404,
+   1786
+  ],
+  "cvBadRender": [
+   161404,
+   163030,
+   1626
+  ],
+  "cvBadButtons": [
+   163030,
+   164257,
+   1227
+  ],
+  "cvBadStage": [
+   164257,
+   164310,
+   53
+  ],
+  "cvBadDrop": [
+   164310,
+   166551,
+   2241
+  ],
+  "cvAnonOpen": [
+   166551,
+   166577,
+   26
+  ],
+  "cvAnonPick": [
+   166577,
+   166609,
+   32
+  ],
+  "cvAnonKey": [
+   166609,
+   166683,
+   74
+  ],
+  "cvAnonDoc": [
+   166683,
+   166840,
+   157
+  ],
+  "cvAnonBucketsTxt": [
+   166840,
+   167023,
+   183
+  ],
+  "cvAnonMount": [
+   167023,
+   169129,
+   2106
+  ],
+  "cvAnonRender": [
+   169129,
+   172024,
+   2895
+  ],
+  "CV_WIDE_CHOICES": [
+   172024,
+   172187,
+   163
+  ],
+  "CV_WIDE_KEY": [
+   172187,
+   172229,
+   42
+  ],
+  "cvWideKey": [
+   172229,
+   172538,
+   309
+  ],
+  "cvAnonBaseKey": [
+   172538,
+   172680,
+   142
+  ],
+  "cvWideSec": [
+   172680,
+   172847,
+   167
+  ],
+  "cvWideSet": [
+   172847,
+   173287,
+   440
+  ],
+  "cvWideCost": [
+   173287,
+   173310,
+   23
+  ],
+  "cvWideCostNote": [
+   173310,
+   173623,
+   313
+  ],
+  "cvWideHm": [
+   173623,
+   173863,
+   240
+  ],
+  "cvWideCostTxt": [
+   173863,
+   174127,
+   264
+  ],
+  "cvWideAgeTxt": [
+   174127,
+   174800,
+   673
+  ],
+  "cvWideAgainBusy": [
+   174800,
+   174831,
+   31
+  ],
+  "cvWideAgain": [
+   174831,
+   176014,
+   1183
+  ],
+  "cvWideBar": [
+   176014,
+   177589,
+   1575
+  ],
+  "cvGapTxt": [
+   177589,
+   177967,
+   378
+  ],
+  "cvJobOfDirJob": [
+   177967,
+   178246,
+   279
+  ],
+  "cvAnonJump": [
+   178246,
+   178611,
+   365
+  ],
+  "cvTraceHtml": [
+   178611,
+   179841,
+   1230
+  ],
+  "cvAnonTrace": [
+   179841,
+   181607,
+   1766
+  ],
+  "cvAnonBar": [
+   181607,
+   182910,
+   1303
+  ],
+  "cvAnonStage": [
+   182910,
+   182975,
+   65
+  ],
+  "cvAnonPicks": [
+   182975,
+   183426,
+   451
+  ],
+  "cvAnonDrop": [
+   183426,
+   185271,
+   1845
+  ],
+  "cvAnonMedianTxt": [
+   185271,
+   186303,
+   1032
+  ],
+  "cvAnonAbsorbStage": [
+   186303,
+   186332,
+   29
+  ],
+  "cvAnonAbsorb": [
+   186332,
+   188677,
+   2345
+  ],
+  "cvProbeOpen": [
+   188677,
+   188704,
+   27
+  ],
+  "cvProbeMount": [
+   188704,
+   190157,
+   1453
+  ],
+  "VOXFAIL_KEY": [
+   190157,
+   190202,
+   45
+  ],
+  "VOXFAIL_KEEP": [
+   190202,
+   190229,
+   27
+  ],
+  "voxFailLoad": [
+   190229,
+   190550,
+   321
+  ],
+  "voxFailSave": [
+   190550,
+   191002,
+   452
+  ],
+  "voxFailNow": [
+   191002,
+   191292,
+   290
+  ],
+  "voxFailDrop": [
+   191292,
+   191778,
+   486
+  ],
+  "voxFailList": [
+   191778,
+   192160,
+   382
+  ],
+  "voxFailDropOne": [
+   192160,
+   192353,
+   193
+  ],
+  "voxFailOpen": [
+   192353,
+   192380,
+   27
+  ],
+  "voxFailBoxMount": [
+   192380,
+   192924,
+   544
+  ],
+  "cvVoiceFailDraw": [
+   192924,
+   194074,
+   1150
+  ],
+  "cvVoiceFailMore": [
+   194074,
+   194534,
+   460
+  ],
+  "cvVoiceFailNote": [
+   194534,
+   195200,
+   666
+  ],
+  "cvVoiceFailRow": [
+   195200,
+   196544,
+   1344
+  ],
+  "cvVoiceProbing": [
+   196544,
+   196574,
+   30
+  ],
+  "cvVoiceProbeNow": [
+   196574,
+   198321,
+   1747
+  ],
+  "cvProbeRender": [
+   198321,
+   200437,
+   2116
+  ],
+  "CV_ZOOM_KEY": [
+   200437,
+   200479,
+   42
+  ],
+  "CV_ZOOM_BOX": [
+   200479,
+   200527,
+   48
+  ],
+  "cvZoom": [
+   200527,
+   200593,
+   66
+  ],
+  "cvZoomLoad": [
+   200593,
+   201145,
+   552
+  ],
+  "cvZoomSave": [
+   201145,
+   201359,
+   214
+  ],
+  "cvZoomRect": [
+   201359,
+   201978,
+   619
+  ],
+  "cvZoomPick": [
+   201978,
+   202599,
+   621
+  ],
+  "cvZoomStep": [
+   202599,
+   203154,
+   555
+  ],
+  "zoomShot": [
+   203154,
+   206008,
+   2854
+  ],
+  "submitCodev": [
+   206008,
+   212110,
+   6102
+  ],
+  "renderCutPlan": [
+   212110,
+   215129,
+   3019
+  ],
+  "cutFill": [
+   215129,
+   217484,
+   2355
+  ],
+  "submitReverseBatch": [
+   217484,
+   219993,
+   2509
+  ],
+  "REVREAD": [
+   219993,
+   220016,
+   23
+  ],
+  "revReadEngine": [
+   220016,
+   220483,
+   467
+  ],
+  "revReadRun": [
+   220483,
+   222219,
+   1736
+  ],
+  "revReadRender": [
+   222219,
+   230902,
+   8683
+  ],
+  "revPreview": [
+   230902,
+   232923,
+   2021
+  ],
+  "store": [
+   232923,
+   233043,
+   120
+  ],
+  "curBatch": [
+   233043,
+   233121,
+   78
+  ],
+  "payloadOf": [
+   233121,
+   233188,
+   67
+  ],
+  "batchMsg": [
+   233188,
+   233395,
+   207
+  ],
+  "persistBatch": [
+   233395,
+   233800,
+   405
+  ],
+  "nowLocal": [
+   233800,
+   234118,
+   318
+  ],
+  "startBatch": [
+   234118,
+   234836,
+   718
+  ],
+  "batchChip": [
+   234836,
+   235215,
+   379
+  ],
+  "batchRowTail": [
+   235215,
+   236543,
+   1328
+  ],
+  "renderChips": [
+   236543,
+   237207,
+   664
+  ],
+  "renderBatch": [
+   237207,
+   240099,
+   2892
+  ],
+  "refreshBatches": [
+   240099,
+   242060,
+   1961
+  ],
+  "stopBatch": [
+   242060,
+   243686,
+   1626
+  ],
+  "retryBatch": [
+   243686,
+   246635,
+   2949
+  ],
+  "closeBatch": [
+   246635,
+   246902,
+   267
+  ],
+  "showProgress": [
+   246902,
+   246993,
+   91
+  ],
+  "renderSteps": [
+   246993,
+   253058,
+   6065
+  ],
+  "poll": [
+   253058,
+   254034,
+   976
+  ],
+  "Q_ST_WORDS": [
+   254034,
+   254472,
+   438
+  ],
+  "Q_ST_LOOKUP": [
+   254472,
+   254717,
+   245
+  ],
+  "stOfWord": [
+   254717,
+   254931,
+   214
+  ],
+  "jobHay": [
+   254931,
+   255617,
+   686
+  ],
+  "outLabel": [
+   255617,
+   255937,
+   320
+  ],
+  "qTerms": [
+   255937,
+   256341,
+   404
+  ],
+  "Q_PREFIXES": [
+   256341,
+   256625,
+   284
+  ],
+  "Q_PREFIX_HINTS": [
+   256625,
+   256980,
+   355
+  ],
+  "qPrefixTerm": [
+   256980,
+   257230,
+   250
+  ],
+  "qPrefixHay": [
+   257230,
+   258830,
+   1600
+  ],
+  "jobMatchQ": [
+   258830,
+   260195,
+   1365
+  ],
+  "filterJobs": [
+   260195,
+   260886,
+   691
+  ],
+  "qDateHintTxt": [
+   260886,
+   261264,
+   378
+  ],
+  "cvKindOfJob": [
+   261264,
+   261391,
+   127
+  ],
+  "cvKindOnlySet": [
+   261391,
+   261842,
+   451
+  ],
+  "cvKindOnlyBar": [
+   261842,
+   262906,
+   1064
+  ],
+  "pickSummary": [
+   262906,
+   263508,
+   602
+  ],
+  "delLine": [
+   263508,
+   264083,
+   575
+  ],
+  "statusChip": [
+   264083,
+   264762,
+   679
+  ],
+  "qArActive": [
+   264762,
+   264990,
+   228
+  ],
+  "arPillHtml": [
+   264990,
+   266052,
+   1062
+  ],
+  "copyText": [
+   266052,
+   266772,
+   720
+  ],
+  "whyLine": [
+   266772,
+   267527,
+   755
+  ],
+  "listTimeLoaded": [
+   267527,
+   267557,
+   30
+  ],
+  "LT_LANES": [
+   267557,
+   267768,
+   211
+  ],
+  "ltFoldHtml": [
+   267768,
+   271465,
+   3697
+  ],
+  "ltHasKey": [
+   271465,
+   271631,
+   166
+  ],
+  "ltRowGapWhy": [
+   271631,
+   272409,
+   778
+  ],
+  "ltGapHeadTxt": [
+   272409,
+   273079,
+   670
+  ],
+  "ltRowGapTxt": [
+   273079,
+   274731,
+   1652
+  ],
+  "ltRowDetailHtml": [
+   274731,
+   277686,
+   2955
+  ],
+  "ltRowOn": [
+   277686,
+   277706,
+   20
+  ],
+  "ltRowPick": [
+   277706,
+   279392,
+   1686
+  ],
+  "ltLanePick": [
+   279392,
+   279836,
+   444
+  ],
+  "ltLaneHistTxt": [
+   279836,
+   280554,
+   718
+  ],
+  "ltLaneHistRows": [
+   280700,
+   281831,
+   1131
+  ],
+  "ltCmpAt": [
+   281831,
+   281944,
+   113
+  ],
+  "LT_CMP_MAX": [
+   281944,
+   281968,
+   24
+  ],
+  "ltCmpPinsHtml": [
+   281968,
+   282451,
+   483
+  ],
+  "ltVsCurTxt": [
+   282451,
+   283135,
+   684
+  ],
+  "ltNormMs": [
+   283135,
+   283765,
+   630
+  ],
+  "ltNormN": [
+   283765,
+   284125,
+   360
+  ],
+  "ltVsNormTxt": [
+   284125,
+   284542,
+   417
+  ],
+  "ltCmpTxt": [
+   284542,
+   287964,
+   3422
+  ],
+  "ltCmpSlowest": [
+   287964,
+   288687,
+   723
+  ],
+  "ltColdOf": [
+   288687,
+   289108,
+   421
+  ],
+  "ltSlowPin": [
+   289108,
+   290543,
+   1435
+  ],
+  "ltLaneHistHtml": [
+   290543,
+   297734,
+   7191
+  ],
+  "ltWireLaneHist": [
+   297734,
+   299130,
+   1396
+  ],
+  "ltHistShiftTo": [
+   299130,
+   299888,
+   758
+  ],
+  "ltCmpSel": [
+   299888,
+   299938,
+   50
+  ],
+  "ltCmpPick": [
+   299938,
+   300430,
+   492
+  ],
+  "ltHistAtPick": [
+   300430,
+   302502,
+   2072
+  ],
+  "ltLanesDiffHtml": [
+   302502,
+   308287,
+   5785
+  ],
+  "LT_DIFFONLY_KEY": [
+   308287,
+   308331,
+   44
+  ],
+  "ltDiffOnlyState": [
+   308331,
+   308361,
+   30
+  ],
+  "ltDiffOnlyOn": [
+   308361,
+   308609,
+   248
+  ],
+  "ltDiffOnlySave": [
+   308609,
+   308846,
+   237
+  ],
+  "ltApplyDiffOnly": [
+   308846,
+   310488,
+   1642
+  ],
+  "ltDiffOnlyToggle": [
+   310488,
+   310917,
+   429
+  ],
+  "ltLaneHistPick": [
+   310917,
+   312044,
+   1127
+  ],
+  "ltWireRows": [
+   312044,
+   312775,
+   731
+  ],
+  "ltGapNewestPick": [
+   312775,
+   313851,
+   1076
+  ],
+  "ltVsPrevTxt": [
+   313851,
+   315267,
+   1416
+  ],
+  "ltDeltaTxt": [
+   315267,
+   317422,
+   2155
+  ],
+  "weightHistLoaded": [
+   317422,
+   317454,
+   32
+  ],
+  "weightHistBar": [
+   317454,
+   321256,
+   3802
+  ],
+  "listTickBar": [
+   321256,
+   323010,
+   1754
+  ],
+  "ltLaneLink": [
+   323010,
+   323312,
+   302
+  ],
+  "ltSrcTxt": [
+   323312,
+   323468,
+   156
+  ],
+  "listTimeBar": [
+   323468,
+   327074,
+   3606
+  ],
+  "ltPrevOn": [
+   327074,
+   327095,
+   21
+  ],
+  "ltPrevHtml": [
+   327095,
+   327676,
+   581
+  ],
+  "ltPrevMount": [
+   327676,
+   328406,
+   730
+  ],
+  "ltInlineOn": [
+   328406,
+   328432,
+   26
+  ],
+  "ltInlineToggle": [
+   328432,
+   329555,
+   1123
+  ],
+  "PIN_SOON_KEY": [
+   329555,
+   329600,
+   45
+  ],
+  "pinSoonBanner": [
+   329600,
+   331807,
+   2207
+  ],
+  "pinSoonRenew": [
+   331850,
+   332866,
+   1016
+  ],
+  "pinSoonOff": [
+   332866,
+   333255,
+   389
+  ],
+  "_snapKey": [
+   333255,
+   333322,
+   67
+  ],
+  "saveJobsSnap": [
+   333322,
+   333712,
+   390
+  ],
+  "readJobsSnap": [
+   333712,
+   334078,
+   366
+  ],
+  "loadJobs": [
+   334078,
+   361095,
+   27017
+  ],
+  "warmScreenBusy": [
+   361095,
+   361125,
+   30
+  ],
+  "needWarm": [
+   361125,
+   361793,
+   668
+  ],
+  "warmRetryBusy": [
+   361793,
+   361957,
+   164
+  ],
+  "warmFailWhy": [
+   361957,
+   362069,
+   112
+  ],
+  "warmFailLine": [
+   362069,
+   363179,
+   1110
+  ],
+  "warmWhySay": [
+   363179,
+   363703,
+   524
+  ],
+  "warmWhyClear": [
+   363703,
+   363845,
+   142
+  ],
+  "warmWhyJump": [
+   363845,
+   365149,
+   1304
+  ],
+  "warmRetryBind": [
+   365149,
+   365829,
+   680
+  ],
+  "warmRetryOne": [
+   365829,
+   367547,
+   1718
+  ],
+  "warmTickBar": [
+   367547,
+   368808,
+   1261
+  ],
+  "warmScreen": [
+   368808,
+   370673,
+   1865
+  ],
+  "refreshRows": [
+   370673,
+   370951,
+   278
+  ],
+  "failWhyOf": [
+   370951,
+   371116,
+   165
+  ],
+  "renderFailGroups": [
+   371116,
+   374033,
+   2917
+  ],
+  "resumeFew": [
+   374033,
+   376268,
+   2235
+  ],
+  "scrollToWhenReady": [
+   376268,
+   376960,
+   692
+  ],
+  "prevCmpFinder": [
+   376960,
+   377285,
+   325
+  ],
+  "probFinder": [
+   377285,
+   377863,
+   578
+  ],
+  "jobNoteAutoT": [
+   377863,
+   377985,
+   122
+  ],
+  "noteKeep": [
+   377985,
+   378139,
+   154
+  ],
+  "noteKeepHard": [
+   378139,
+   378166,
+   27
+  ],
+  "NOTE_KEEP_KEY": [
+   378166,
+   378295,
+   129
+  ],
+  "ltPad2": [
+   378295,
+   378366,
+   71
+  ],
+  "ltNowStr": [
+   378366,
+   378606,
+   240
+  ],
+  "ltKeepWhen": [
+   378606,
+   380291,
+   1685
+  ],
+  "ltClockTxt": [
+   380291,
+   380601,
+   310
+  ],
+  "ltLaneSinceMs": [
+   380601,
+   380635,
+   34
+  ],
+  "ltDwellTxt": [
+   380635,
+   381196,
+   561
+  ],
+  "ltDwellStaleTxt": [
+   381196,
+   381713,
+   517
+  ],
+  "LANE_TRIPS_KEY": [
+   381713,
+   381859,
+   146
+  ],
+  "ltTripCount": [
+   381859,
+   382419,
+   560
+  ],
+  "ltTripTxt": [
+   382419,
+   382705,
+   286
+  ],
+  "LANE_TOTAL_KEY": [
+   382705,
+   382749,
+   44
+  ],
+  "ltLaneTotalRead": [
+   382749,
+   383119,
+   370
+  ],
+  "ltLaneTotalAdd": [
+   383119,
+   383807,
+   688
+  ],
+  "ltLaneTotalTxt": [
+   383807,
+   384448,
+   641
+  ],
+  "LANE_LONG_KEY": [
+   384448,
+   384548,
+   100
+  ],
+  "LANE_LAST_KEY": [
+   384548,
+   384590,
+   42
+  ],
+  "ltLaneLastRead": [
+   384590,
+   384888,
+   298
+  ],
+  "ltLaneLastWrite": [
+   384888,
+   385429,
+   541
+  ],
+  "ltLastTxt": [
+   385429,
+   386089,
+   660
+  ],
+  "ltLaneLongRead": [
+   386089,
+   386457,
+   368
+  ],
+  "ltLaneLongAdd": [
+   386457,
+   387154,
+   697
+  ],
+  "ltTodayTxt": [
+   387154,
+   387967,
+   813
+  ],
+  "noteKeepSave": [
+   387967,
+   388229,
+   262
+  ],
+  "noteKeepClear": [
+   388229,
+   388392,
+   163
+  ],
+  "bootNoteKeep": [
+   388392,
+   389066,
+   674
+  ],
+  "jobNoteAuto": [
+   389066,
+   392431,
+   3365
+  ],
+  "DEL_ARM_MS": [
+   392431,
+   392459,
+   28
+  ],
+  "jobNote": [
+   392459,
+   393566,
+   1107
+  ],
+  "pickSet": [
+   393566,
+   393717,
+   151
+  ],
+  "syncPickUI": [
+   393717,
+   396556,
+   2839
+  ],
+  "delOne": [
+   396556,
+   397882,
+   1326
+  ],
+  "delArm": [
+   397882,
+   397903,
+   21
+  ],
+  "resetDelSel": [
+   397903,
+   398045,
+   142
+  ],
+  "delSel": [
+   398045,
+   399664,
+   1619
+  ],
+  "selectShown": [
+   399664,
+   400215,
+   551
+  ],
+  "setQ": [
+   400215,
+   400663,
+   448
+  ],
+  "qPrefixPick": [
+   400663,
+   402150,
+   1487
+  ],
+  "qArPick": [
+   402150,
+   403775,
+   1625
+  ],
+  "openDetail": [
+   403775,
+   406927,
+   3152
+  ],
+  "fillPredictLater": [
+   406927,
+   408745,
+   1818
+  ],
+  "timelineBlock": [
+   408745,
+   415316,
+   6571
+  ],
+  "renderDetail": [
+   415316,
+   427563,
+   12247
+  ],
+  "renderReverseDetail": [
+   427563,
+   437651,
+   10088
+  ],
+  "cvVoiceFixBtn": [
+   437651,
+   438414,
+   763
+  ],
+  "cvFocusVoice": [
+   438414,
+   439005,
+   591
+  ],
+  "cvRemixVoice": [
+   439005,
+   443614,
+   4609
+  ],
+  "renderCodevDetail": [
+   443614,
+   519804,
+   76190
+  ],
+  "loadNosplit": [
+   519804,
+   521854,
+   2050
+  ],
+  "renderNosplitSources": [
+   521854,
+   524392,
+   2538
+  ],
+  "dropNosplit": [
+   524392,
+   525744,
+   1352
+  ],
+  "nosplitOfferRerender": [
+   525744,
+   526544,
+   800
+  ],
+  "nosplitRerender": [
+   526544,
+   527828,
+   1284
+  ],
+  "saveVoiceText": [
+   527828,
+   529673,
+   1845
+  ],
+  "ctBlocks": [
+   529673,
+   529922,
+   249
+  ],
+  "ctOnlyBad": [
+   529922,
+   530447,
+   525
+  ],
+  "ctExpandAll": [
+   530447,
+   530883,
+   436
+  ],
+  "vtTplSay": [
+   530883,
+   531049,
+   166
+  ],
+  "loadVoiceTpl": [
+   531049,
+   532040,
+   991
+  ],
+  "saveVoiceTpl": [
+   532040,
+   533066,
+   1026
+  ],
+  "applyVoiceTpl": [
+   533066,
+   535049,
+   1983
+  ],
+  "undoNosplitFrom": [
+   535049,
+   537038,
+   1989
+  ],
+  "undoNosplitSrc": [
+   537038,
+   539273,
+   2235
+  ],
+  "copyNosplit": [
+   539273,
+   542970,
+   3697
+  ],
+  "loadWarnHist": [
+   542970,
+   544328,
+   1358
+  ],
+  "paintWarnHist": [
+   544328,
+   549966,
+   5638
+  ],
+  "toggleWarnDirty": [
+   549966,
+   550128,
+   162
+  ],
+  "moreWarnHist": [
+   550128,
+   550664,
+   536
+  ],
+  "aliveAtText": [
+   550664,
+   553356,
+   2692
+  ],
+  "recheckGaps": [
+   553356,
+   557713,
+   4357
+  ],
+  "probeNow": [
+   557713,
+   558163,
+   450
+  ],
+  "probeOne": [
+   558163,
+   558734,
+   571
+  ],
+  "_rrSlot": [
+   558734,
+   558932,
+   198
+  ],
+  "_rrSay": [
+   558932,
+   559332,
+   400
+  ],
+  "rerenderShot": [
+   559332,
+   560492,
+   1160
+  ],
+  "RR_GAPS": [
+   560492,
+   560526,
+   34
+  ],
+  "RR_PER": [
+   560526,
+   560577,
+   51
+  ],
+  "_rrMore": [
+   560577,
+   561433,
+   856
+  ],
+  "watchRerender": [
+   561433,
+   562792,
+   1359
+  ],
+  "probeFrameAlive": [
+   562792,
+   568906,
+   6114
+  ],
+  "renderCutDetail": [
+   568906,
+   579769,
+   10863
+  ],
+  "close": [
+   579769,
+   580368,
+   599
+  ],
+  "recById": [
+   580368,
+   580443,
+   75
+  ],
+  "paintRecipeHint": [
+   580443,
+   581056,
+   613
+  ],
+  "proposalLine": [
+   581056,
+   581579,
+   523
+  ],
+  "recipeLine": [
+   581579,
+   582097,
+   518
+  ],
+  "applyRecipeToForm": [
+   582097,
+   582279,
+   182
+  ],
+  "hydrateRecipes": [
+   582279,
+   583141,
+   862
+  ],
+  "hydrateVoices": [
+   583141,
+   583938,
+   797
+  ],
+  "init": [
+   583938,
+   597906,
+   13968
+  ],
+  "useBaseline": [
+   597906,
+   599062,
+   1156
+  ],
+  "warmLine": [
+   599062,
+   600344,
+   1282
+  ],
+  "COLD_KEY": [
+   600344,
+   600386,
+   42
+  ],
+  "coldOpenPref": [
+   600386,
+   600505,
+   119
+  ],
+  "setColdOpenPref": [
+   600505,
+   600631,
+   126
+  ],
+  "coldForceOpen": [
+   600631,
+   600661,
+   30
+  ],
+  "paintCold": [
+   600661,
+   603730,
+   3069
+  ],
+  "loadColdCost": [
+   603730,
+   603840,
+   110
+  ],
+  "runColdCost": [
+   603840,
+   605390,
+   1550
+  ],
+  "copyBox": [
+   605390,
+   605822,
+   432
+  ],
+  "copyLedger": [
+   605822,
+   607145,
+   1323
+  ],
+  "reopenGate": [
+   607145,
+   612480,
+   5335
+  ]
+ },
+ "closure": [
+  "$",
+  "API",
+  "CODEV_SAMPLE",
+  "COLD_KEY",
+  "CPS",
+  "CV_4K_BASE_PER_SEC",
+  "CV_4K_EXTRA_PER_SEC",
+  "CV_4K_HI_PER_SEC",
+  "CV_4K_UP_PER_SEC",
+  "CV_COST_ENOUGH",
+  "CV_COST_KINDS",
+  "CV_COST_KIND_KEY",
+  "CV_COST_WINS",
+  "CV_COST_WIN_KEY",
+  "CV_DN",
+  "CV_HISTOPEN_KEY",
+  "CV_HI_AUTO_SHARE",
+  "CV_KEY_STORE",
+  "CV_LAST_KEY",
+  "CV_PREF_KEY",
+  "CV_RUN_WASTE",
+  "CV_WIDE_CHOICES",
+  "CV_WIDE_KEY",
+  "CV_ZOOM_BOX",
+  "CV_ZOOM_KEY",
+  "DEL_ARM_MS",
+  "LANE_LAST_KEY",
+  "LANE_LONG_KEY",
+  "LANE_META",
+  "LANE_TITLE",
+  "LANE_TOTAL_KEY",
+  "LANE_TRIPS_KEY",
+  "LB",
+  "LP",
+  "LT_CMP_MAX",
+  "LT_DIFFONLY_KEY",
+  "LT_LANES",
+  "LT_SLOW_MS",
+  "LT_SLOW_RT",
+  "NOTE_KEEP_KEY",
+  "PIN_SOON_KEY",
+  "PROP_LABEL",
+  "Q_PREFIXES",
+  "Q_PREFIX_HINTS",
+  "Q_ST_LOOKUP",
+  "Q_ST_WORDS",
+  "REVREAD",
+  "S",
+  "SHEET_BOX",
+  "SHEET_TIP",
+  "SHOT_SEC",
+  "SKEL_DEF",
+  "VOXFAIL_KEY",
+  "_snapKey",
+  "aliveAtText",
+  "applyRecipeToForm",
+  "arPillHtml",
+  "batchChip",
+  "batchMsg",
+  "batchRowTail",
+  "bootNoteKeep",
+  "close",
+  "closeBatch",
+  "codevDraftBase",
+  "codevDraftRun",
+  "codevLastDoc",
+  "codevOneDoc",
+  "coldForceOpen",
+  "coldOpenPref",
+  "copyText",
+  "curBatch",
+  "cutFill",
+  "cvAgoHtml",
+  "cvAgoJump",
+  "cvAgoMount",
+  "cvAgoOn",
+  "cvAgoRowOf",
+  "cvAgoRows",
+  "cvAnonAbsorb",
+  "cvAnonAbsorbStage",
+  "cvAnonBar",
+  "cvAnonBaseKey",
+  "cvAnonBucketsTxt",
+  "cvAnonDoc",
+  "cvAnonDrop",
+  "cvAnonJump",
+  "cvAnonKey",
+  "cvAnonMedianTxt",
+  "cvAnonMount",
+  "cvAnonOpen",
+  "cvAnonPick",
+  "cvAnonPicks",
+  "cvAnonRender",
+  "cvAnonStage",
+  "cvAnonTrace",
+  "cvApplyKey",
+  "cvBadButtons",
+  "cvBadDrop",
+  "cvBadKey",
+  "cvBadMount",
+  "cvBadOpen",
+  "cvBadPick",
+  "cvBadRender",
+  "cvBadStage",
+  "cvBrief",
+  "cvCostAgoHtml",
+  "cvCostAgoTxt",
+  "cvCostDelta",
+  "cvCostGap",
+  "cvCostHint",
+  "cvCostKey",
+  "cvCostKind",
+  "cvCostKindBar",
+  "cvCostKindSet",
+  "cvCostMerge",
+  "cvCostNow",
+  "cvCostSampleWarn",
+  "cvCostWin",
+  "cvCostWinBar",
+  "cvCostWinSet",
+  "cvFmtMin",
+  "cvGapTxt",
+  "cvHiPlan",
+  "cvHiSeconds",
+  "cvHiWantNos",
+  "cvHistDayToggle",
+  "cvHistDays",
+  "cvHistDaysLoad",
+  "cvHistDaysSave",
+  "cvHistDoc",
+  "cvHistMount",
+  "cvHistOpen",
+  "cvHistRender",
+  "cvJobOfDirJob",
+  "cvKeyName",
+  "cvKeyPinBar",
+  "cvKeyPinNow",
+  "cvKeyRestore",
+  "cvKeyRestoredDone",
+  "cvKeyRestoredKey",
+  "cvKeySaveNow",
+  "cvKeySavedSay",
+  "cvKindCounts",
+  "cvKindOfJob",
+  "cvKindOnlyBar",
+  "cvKindOnlySet",
+  "cvLastCost",
+  "cvMergeMount",
+  "cvMergePlan",
+  "cvMergeUndoWin",
+  "cvPinNameOf",
+  "cvPinNoteHtml",
+  "cvPrefsLoad",
+  "cvPrefsSave",
+  "cvProbeMount",
+  "cvProbeOpen",
+  "cvProbeRender",
+  "cvScaleHint",
+  "cvShotList",
+  "cvSsimHint",
+  "cvTableSeconds",
+  "cvTableWhy",
+  "cvTraceHtml",
+  "cvUndoTimer",
+  "cvVoiceFailNote",
+  "cvVoiceFailRow",
+  "cvVoiceFixBtn",
+  "cvWideAgain",
+  "cvWideAgainBusy",
+  "cvWideAgeTxt",
+  "cvWideBar",
+  "cvWideCost",
+  "cvWideCostNote",
+  "cvWideCostTxt",
+  "cvWideHm",
+  "cvWideKey",
+  "cvWideSec",
+  "cvWideSet",
+  "cvZoom",
+  "cvZoomLoad",
+  "delArm",
+  "delLine",
+  "delOne",
+  "delSel",
+  "deleteTemplate",
+  "diffBlock",
+  "diskBlock",
+  "downOf",
+  "downText",
+  "downTitle",
+  "draftCodev",
+  "esc",
+  "failWhyOf",
+  "fetchProposal",
+  "fillCodevSample",
+  "fillPredictLater",
+  "filterJobs",
+  "fmtBytes",
+  "fmtT",
+  "hydrateRecipes",
+  "hydrateVoices",
+  "init",
+  "isVideoPath",
+  "jdel",
+  "jget",
+  "jobHay",
+  "jobMatchQ",
+  "jobNote",
+  "jobNoteAuto",
+  "jobNoteAutoT",
+  "jpost",
+  "laneMsg",
+  "laneName",
+  "listDiagSync",
+  "listTickBar",
+  "listTimeBar",
+  "listTimeLoaded",
+  "loadCodevCost",
+  "loadColdCost",
+  "loadJobs",
+  "loadNosplit",
+  "loadTemplates",
+  "loadVoiceTpl",
+  "loadWarnHist",
+  "ltApplyDiffOnly",
+  "ltClockTxt",
+  "ltCmpAt",
+  "ltCmpPick",
+  "ltCmpPinsHtml",
+  "ltCmpSlowest",
+  "ltCmpTxt",
+  "ltColdOf",
+  "ltDeltaTxt",
+  "ltDiffOnlyOn",
+  "ltDiffOnlySave",
+  "ltDiffOnlyState",
+  "ltDiffOnlyToggle",
+  "ltDwellStaleTxt",
+  "ltDwellTxt",
+  "ltFoldHtml",
+  "ltGapHeadTxt",
+  "ltGapNewestPick",
+  "ltHasKey",
+  "ltHistAtPick",
+  "ltHistShiftTo",
+  "ltInlineOn",
+  "ltInlineToggle",
+  "ltKeepWhen",
+  "ltLaneHistHtml",
+  "ltLaneHistPick",
+  "ltLaneHistRows",
+  "ltLaneHistTxt",
+  "ltLaneLastRead",
+  "ltLaneLastWrite",
+  "ltLaneLink",
+  "ltLaneLongAdd",
+  "ltLaneLongRead",
+  "ltLanePick",
+  "ltLaneSinceMs",
+  "ltLaneTotalAdd",
+  "ltLaneTotalRead",
+  "ltLaneTotalTxt",
+  "ltLanesDiffHtml",
+  "ltLastTxt",
+  "ltNormMs",
+  "ltNormN",
+  "ltNowStr",
+  "ltPad2",
+  "ltPrevHtml",
+  "ltPrevMount",
+  "ltPrevOn",
+  "ltRowDetailHtml",
+  "ltRowGapTxt",
+  "ltRowGapWhy",
+  "ltRowOn",
+  "ltRowPick",
+  "ltSlowLaneMap",
+  "ltSlowPin",
+  "ltSrcTxt",
+  "ltTodayTxt",
+  "ltTripCount",
+  "ltTripTxt",
+  "ltVsCurTxt",
+  "ltVsNormTxt",
+  "ltVsPrevTxt",
+  "ltWireLaneHist",
+  "ltWireRows",
+  "needWarm",
+  "noteKeep",
+  "noteKeepClear",
+  "noteKeepHard",
+  "noteKeepSave",
+  "nowLocal",
+  "onPickTemplate",
+  "openDetail",
+  "outLabel",
+  "paintCold",
+  "paintPrecheckProposal",
+  "paintRecipeHint",
+  "paintWarnHist",
+  "payloadOf",
+  "pendingPrecheck",
+  "pendingStep",
+  "persistBatch",
+  "pickSet",
+  "pickSummary",
+  "pinSoonBanner",
+  "poll",
+  "postRun",
+  "precheckGate",
+  "precheckLane",
+  "precheckPanel",
+  "prevCmpFinder",
+  "probFinder",
+  "probeFrameAlive",
+  "propDoc",
+  "propRowsText",
+  "proposalLine",
+  "proposalOutDir",
+  "proposalParams",
+  "qArActive",
+  "qArPick",
+  "qDateHintTxt",
+  "qPrefixHay",
+  "qPrefixPick",
+  "qPrefixTerm",
+  "qTerms",
+  "readJobsSnap",
+  "recById",
+  "receiptNote",
+  "recipeLine",
+  "recomputeReverse",
+  "recomputeTalk",
+  "refillFrom",
+  "refillReverse",
+  "refreshBatches",
+  "refreshRows",
+  "renderBatch",
+  "renderChips",
+  "renderCodevDetail",
+  "renderCutDetail",
+  "renderCutPlan",
+  "renderDetail",
+  "renderFailGroups",
+  "renderLanes",
+  "renderNosplitSources",
+  "renderProposal",
+  "renderReverseDetail",
+  "renderSteps",
+  "resetDelSel",
+  "resumeFew",
+  "retryBatch",
+  "reuseBlock",
+  "revPreview",
+  "revReadEngine",
+  "revReadRender",
+  "revReadRun",
+  "reversePayload",
+  "roweightBriefHtml",
+  "roweightDay",
+  "roweightDayPick",
+  "roweightDayScopeTxt",
+  "roweightHintWrite",
+  "roweightLoad",
+  "roweightNoteTxt",
+  "roweightOf",
+  "roweightOpen",
+  "roweightPosted",
+  "roweightRestTxt",
+  "roweightSpanTxt",
+  "roweightTick",
+  "roweightToggle",
+  "runColdCost",
+  "saveJobsSnap",
+  "scrollToWhenReady",
+  "seekCodev",
+  "selectShown",
+  "setColdOpenPref",
+  "setQ",
+  "sfxTry",
+  "sfxTryAudio",
+  "sfxTryJid",
+  "sfxTryMode",
+  "shortDir",
+  "showProgress",
+  "skelRows",
+  "sleep",
+  "splitSentences",
+  "stOfWord",
+  "startBatch",
+  "statusChip",
+  "stopBatch",
+  "store",
+  "submit",
+  "submitBatch",
+  "submitCodev",
+  "submitCut",
+  "submitReverse",
+  "submitReverseBatch",
+  "switchLane",
+  "syncPickUI",
+  "syncTplDelBtn",
+  "talkPayload",
+  "timelineBlock",
+  "tryCodevVoice",
+  "tweakCodev",
+  "updateEstimate",
+  "voxFailList",
+  "voxFailLoad",
+  "vtTplSay",
+  "warmFailLine",
+  "warmFailWhy",
+  "warmLine",
+  "warmRetryBind",
+  "warmRetryBusy",
+  "warmRetryOne",
+  "warmScreen",
+  "warmScreenBusy",
+  "warmTickBar",
+  "warmWhyClear",
+  "warmWhyJump",
+  "warmWhySay",
+  "weightHistBar",
+  "weightHistLoaded",
+  "whyLine"
+ ],
+ "closure_chars": 546115,
+ "sizes_top": [
+  {
+   "name": "renderCodevDetail",
+   "chars": 76190
+  },
+  {
+   "name": "loadJobs",
+   "chars": 27017
+  },
+  {
+   "name": "init",
+   "chars": 13968
+  },
+  {
+   "name": "renderDetail",
+   "chars": 12247
+  },
+  {
+   "name": "renderCutDetail",
+   "chars": 10863
+  },
+  {
+   "name": "renderReverseDetail",
+   "chars": 10088
+  },
+  {
+   "name": "revReadRender",
+   "chars": 8683
+  },
+  {
+   "name": "cvCostHint",
+   "chars": 7703
+  },
+  {
+   "name": "ltLaneHistHtml",
+   "chars": 7191
+  },
+  {
+   "name": "timelineBlock",
+   "chars": 6571
+  },
+  {
+   "name": "probeFrameAlive",
+   "chars": 6114
+  },
+  {
+   "name": "submitCodev",
+   "chars": 6102
+  },
+  {
+   "name": "renderSteps",
+   "chars": 6065
+  },
+  {
+   "name": "ltLanesDiffHtml",
+   "chars": 5785
+  },
+  {
+   "name": "paintWarnHist",
+   "chars": 5638
+  },
+  {
+   "name": "reopenGate",
+   "chars": 5335
+  },
+  {
+   "name": "switchLane",
+   "chars": 5291
+  },
+  {
+   "name": "tryCodevVoice",
+   "chars": 5277
+  },
+  {
+   "name": "renderProposal",
+   "chars": 5171
+  },
+  {
+   "name": "tweakOne",
+   "chars": 5135
+  },
+  {
+   "name": "cvRemixVoice",
+   "chars": 4609
+  },
+  {
+   "name": "precheckPanel",
+   "chars": 4483
+  },
+  {
+   "name": "recheckGaps",
+   "chars": 4357
+  },
+  {
+   "name": "cvMergeUndoWin",
+   "chars": 4020
+  },
+  {
+   "name": "weightHistBar",
+   "chars": 3802
+  },
+  {
+   "name": "ltFoldHtml",
+   "chars": 3697
+  },
+  {
+   "name": "copyNosplit",
+   "chars": 3697
+  },
+  {
+   "name": "listTimeBar",
+   "chars": 3606
+  },
+  {
+   "name": "ltCmpTxt",
+   "chars": 3422
+  },
+  {
+   "name": "jobNoteAuto",
+   "chars": 3365
+  },
+  {
+   "name": "openDetail",
+   "chars": 3152
+  },
+  {
+   "name": "paintCold",
+   "chars": 3069
+  },
+  {
+   "name": "renderCutPlan",
+   "chars": 3019
+  },
+  {
+   "name": "cvScaleHint",
+   "chars": 3004
+  },
+  {
+   "name": "ltRowDetailHtml",
+   "chars": 2955
+  },
+  {
+   "name": "cvAgoJump",
+   "chars": 2951
+  },
+  {
+   "name": "retryBatch",
+   "chars": 2949
+  },
+  {
+   "name": "renderFailGroups",
+   "chars": 2917
+  },
+  {
+   "name": "cvAnonRender",
+   "chars": 2895
+  },
+  {
+   "name": "renderBatch",
+   "chars": 2892
+  },
+  {
+   "name": "submit",
+   "chars": 2873
+  },
+  {
+   "name": "zoomShot",
+   "chars": 2854
+  },
+  {
+   "name": "cvHistRender",
+   "chars": 2847
+  },
+  {
+   "name": "syncPickUI",
+   "chars": 2839
+  },
+  {
+   "name": "aliveAtText",
+   "chars": 2692
+  },
+  {
+   "name": "submitBatch",
+   "chars": 2570
+  },
+  {
+   "name": "renderNosplitSources",
+   "chars": 2538
+  },
+  {
+   "name": "submitReverseBatch",
+   "chars": 2509
+  },
+  {
+   "name": "cutFill",
+   "chars": 2355
+  },
+  {
+   "name": "cvAnonAbsorb",
+   "chars": 2345
+  },
+  {
+   "name": "cvCostMerge",
+   "chars": 2329
+  },
+  {
+   "name": "cvCostKindBar",
+   "chars": 2315
+  },
+  {
+   "name": "submitReverse",
+   "chars": 2272
+  },
+  {
+   "name": "cvBadDrop",
+   "chars": 2241
+  },
+  {
+   "name": "undoNosplitSrc",
+   "chars": 2235
+  },
+  {
+   "name": "resumeFew",
+   "chars": 2235
+  },
+  {
+   "name": "sfxTry",
+   "chars": 2214
+  },
+  {
+   "name": "pinSoonBanner",
+   "chars": 2207
+  },
+  {
+   "name": "ltDeltaTxt",
+   "chars": 2155
+  },
+  {
+   "name": "cvProbeRender",
+   "chars": 2116
+  }
+ ]
+}

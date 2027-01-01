@@ -72,11 +72,18 @@ def collect_warnings(steps, extra=None):
     idx = {}
     # 自由文本告警先建索引：既用来补 steps 里没有的条目，
     # 也用来在步骤条目本身没有 stderr/stdout 详情时补一句说明。
-    extra_map = {}
+    # P87：这里原来按"名"去重，于是 T6 质检的三条告警（抽稀说明 / 判冻口径偏弱 /
+    # 8 镜插画退回纯色底）只剩一条，报告顶部只看到"抽稀判定"，而"8 镜没贴上图"
+    # 这件真正要人管的事凭空消失。改成按「名 + 详情」去重：同一步的多条告警
+    # 是不同的事实，不该互相覆盖。
+    extra_pairs = []
     for raw in extra or []:
         nm, dt = _split_name_detail(raw)
-        if nm and nm not in extra_map:
-            extra_map[nm] = dt[:_DETAIL_MAX]
+        if nm and (nm, dt) not in extra_pairs:
+            extra_pairs.append((nm, dt))
+    extra_map = {}
+    for nm, dt in extra_pairs:
+        extra_map.setdefault(nm, dt[:_DETAIL_MAX])
     for st in steps or []:
         if not isinstance(st, dict):
             continue
@@ -106,12 +113,25 @@ def collect_warnings(steps, extra=None):
                 old["status"] = status
             if len(detail) > len(old.get("detail") or ""):
                 old["detail"] = detail
-    # 自由文本告警：只补 steps 里没有的
-    for nm, dt in extra_map.items():
-        if not nm or nm in idx:
+    # 自由文本告警：steps 里没有同名条目的补进来；有同名条目的也照补 ——
+    # 因为那可能是"同一步里的另一件事"（见上面 P87 的说明）。
+    # 既要防重复（同一句话），也要防"同一件事说了两遍"（步骤 stderr 与自由文本
+    # 往往只是截断长度不同），所以先看已有详情是不是互相包含。
+    for nm, dt in extra_pairs:
+        if not nm:
             continue
-        idx[nm] = len(out)
+        dt = dt[:_DETAIL_MAX]
+        same = [e for e in out if e["name"] == nm]
+        if any((e.get("detail") or "") == dt for e in same):
+            continue
+        # 只把"足够长的互相包含"判成同一件事：短的往往是"已退回""完成"这类
+        # 尾巴，被长句包含是常态，拿它去重会把真告警吃掉。
+        if any(dt and len(min(dt, e.get("detail") or "", key=len)) >= 20
+               and (dt in (e.get("detail") or "") or (e.get("detail") or "") in dt)
+               for e in same if (e.get("detail") or "")):
+            continue
         out.append({"name": nm, "status": "warn", "detail": dt})
+        idx.setdefault(nm, len(out) - 1)
     return out
 
 

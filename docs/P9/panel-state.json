@@ -1,0 +1,115 @@
+{
+  "talk": {
+    "visible": true,
+    "title": "📦 本批口播",
+    "sum": "4 条 · 全部完成 · 00:33 开批",
+    "pct": "100%",
+    "msg": "本批跑完：4 条全部出片",
+    "stopShown": false,
+    "stopText": "⏹ 停止剩余",
+    "retryShown": false,
+    "retryDisabled": true,
+    "retryTitle": "失败的条目没有留存参数（刷新过页面），只能重新提交本批",
+    "rows": [
+      {
+        "n": "1",
+        "chip": "完成",
+        "head": "二〇一六年冬天，城西那间录音棚里只留了一台老式卡…",
+        "id": "e33bcf87",
+        "tail": "耗时 29s"
+      },
+      {
+        "n": "2",
+        "chip": "完成",
+        "head": "案子是三月里递上来的。 报警人说，他妹妹失踪了整…",
+        "id": "b0212993",
+        "tail": "耗时 26s"
+      },
+      {
+        "n": "3",
+        "chip": "完成",
+        "head": "我做了十九年声纹比对。 机器能把两段声音压成一条…",
+        "id": "537cfd78",
+        "tail": "耗时 51s"
+      },
+      {
+        "n": "4",
+        "chip": "完成",
+        "head": "第四段录音里有三个人的呼吸。 一个急促，一个平稳…",
+        "id": "eaf6f5b8",
+        "tail": "耗时 53s"
+      }
+    ]
+  },
+  "afterReload": {
+    "visible": true,
+    "title": "📦 本批口播",
+    "sum": "4 条 · 全部完成 · 00:33 开批",
+    "pct": "100%",
+    "msg": "",
+    "stopShown": false,
+    "stopText": "⏹ 停止剩余",
+    "retryShown": false,
+    "retryDisabled": true,
+    "retryTitle": "失败的条目没有留存参数（刷新过页面），只能重新提交本批",
+    "rows": [
+      {
+        "n": "1",
+        "chip": "完成",
+        "head": "二〇一六年冬天，城西那间录音棚里只留了一台老式卡…",
+        "id": "e33bcf87",
+        "tail": "完成"
+      },
+      {
+        "n": "2",
+        "chip": "完成",
+        "head": "案子是三月里递上来的。 报警人说，他妹妹失踪了整…",
+        "id": "b0212993",
+        "tail": "完成"
+      },
+      {
+        "n": "3",
+        "chip": "完成",
+        "head": "我做了十九年声纹比对。 机器能把两段声音压成一条…",
+        "id": "537cfd78",
+        "tail": "完成"
+      },
+      {
+        "n": "4",
+        "chip": "完成",
+        "head": "第四段录音里有三个人的呼吸。 一个急促，一个平稳…",
+        "id": "eaf6f5b8",
+        "tail": "完成"
+      }
+    ]
+  },
+  "reverse": {
+    "visible": true,
+    "title": "📦 本批拆片",
+    "sum": "2 条 · 运行中 1 / 失败 1 · 00:34 开批",
+    "pct": "50%",
+    "msg": "本批 2 条已登记，下面逐条跟状态",
+    "stopShown": true,
+    "stopText": "⏹ 停止剩余",
+    "retryShown": true,
+    "retryDisabled": false,
+    "retryTitle": "按原参数重提这 1 条",
+    "rows": [
+      {
+        "n": "1",
+        "chip": "运行中",
+        "head": "E01.mp4",
+        "id": "e643be8d",
+        "tail": "已跑 6s"
+      },
+      {
+        "n": "2",
+        "chip": "失败",
+        "head": "E99.mp4",
+        "id": "19bc15d1",
+        "tail": "R2 节奏画像: 缺 probe.json"
+      }
+    ]
+  },
+  "errors": []
+}

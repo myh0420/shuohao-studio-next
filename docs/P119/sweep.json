@@ -1,0 +1,72 @@
+{
+ "at": "2026-12-26 19:06:46",
+ "mode": "auto",
+ "sec": 3.0,
+ "shots": 2,
+ "style": "signal",
+ "base": "<项目根>\\output\\_tests\\p96\\gate3_9x16\\edit.json",
+ "pair_frame": 78,
+ "pair_png": "<项目根>\\output\\_tests\\p119\\sweep_auto\\sweep-pair.png",
+ "table": "项              幅面        比    给的  口径  条高  公式  余量  填充%  冻%   尺子      跳    压条 问题 提醒 \n----------------------------------------------------------------------------------\n1080x1920_auto  1080x1920   0.56  auto  h     10    10    12    98.9   0.0   span_sub  1.02  0    0    0    \n1920x1080_auto  1920x1080   1.78  auto  h     6     6     35    98.8   0.0   span_sub  1.44  0    0    0    \n1920x816_auto   1920x816    2.35  auto  side  8     8     26    98.9   0.0   span_sub  1.1   0    0    0    \n\n与基准（1080x1920_auto）比：\n  1920x1080_auto vs 1080x1920_auto：条高 -4.00 · 填充 -0.10 · 冻 +0.00 · 压条 +0.00 · 口径相同\n  1920x816_auto vs 1080x1920_auto：条高 -2.00 · 填充 +0.00 · 冻 +0.00 · 压条 +0.00 · 口径不同",
+ "items": [
+  {
+   "tag": "1080x1920_auto",
+   "size": "1080x1920",
+   "ratio": "0.56",
+   "mode_in": "auto",
+   "mode": "h",
+   "hud_h": 10,
+   "expect": 10,
+   "fill": 98.9,
+   "frozen": 0.0,
+   "ruler": "span_sub",
+   "jump": 1.02,
+   "overlap": 0,
+   "gap": 12,
+   "pad_top": 192,
+   "problems": 0,
+   "warnings": 0
+  },
+  {
+   "tag": "1920x1080_auto",
+   "size": "1920x1080",
+   "ratio": "1.78",
+   "mode_in": "auto",
+   "mode": "h",
+   "hud_h": 6,
+   "expect": 6,
+   "fill": 98.8,
+   "frozen": 0.0,
+   "ruler": "span_sub",
+   "jump": 1.44,
+   "overlap": 0,
+   "gap": 35,
+   "pad_top": 108,
+   "problems": 0,
+   "warnings": 0
+  },
+  {
+   "tag": "1920x816_auto",
+   "size": "1920x816",
+   "ratio": "2.35",
+   "mode_in": "auto",
+   "mode": "side",
+   "hud_h": 8,
+   "expect": 8,
+   "fill": 98.9,
+   "frozen": 0.0,
+   "ruler": "span_sub",
+   "jump": 1.1,
+   "overlap": 0,
+   "gap": 26,
+   "pad_top": 82,
+   "problems": 0,
+   "warnings": 0
+  }
+ ],
+ "accounts": [
+  "<项目根>\\output\\_tests\\p119\\sweep_auto\\1080x1920\\1080x1920_auto.json",
+  "<项目根>\\output\\_tests\\p119\\sweep_auto\\1920x1080\\1920x1080_auto.json",
+  "<项目根>\\output\\_tests\\p119\\sweep_auto\\1920x816\\1920x816_auto.json"
+ ]
+}

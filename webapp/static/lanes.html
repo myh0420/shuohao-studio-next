@@ -1,0 +1,1100 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>木鱼工作室 · 支路工作台</title>
+<!-- 空 favicon：不写这行浏览器会去求 /favicon.ico，404 会脏掉控制台（取证时要看 console 有没有真错误） -->
+<link rel="icon" href="data:,">
+
+<!-- P175：首屏那条列表请求别等脚本解析完再发。
+     基线（安静环境 10 轮中位）：第一行出现 661 ms，其中 jobs 请求到 411 ms 才发起
+     —— 前面 411 ms 全在等 78 万字节脚本下载解析执行。这条请求和那段执行没有依赖，
+     所以在这里先发出去，把 Promise 挂在 window.__preJobs 上，lanes.js 的 jget 直接取；
+     jget 用完即删，同一次浏览里后续再要就正常重发，不会吃到旧数据。
+     失败（返回 null）也不影响任何功能，脚本会自己再发一次。
+     `?nopre=1` 关掉预取，用来做 A/B。 -->
+<script>window.__preJobs={};try{
+try{performance.mark('lanes:html')}catch(e){}
+if(location.search.indexOf('nopre=1')<0){
+  // 预取要跟着"用户上次停在哪条支路"走（lanes.lane 是记忆值）。写死 talk 会让
+  // 常驻代码视频的人白拉 200 KB，而他自己那条仍要等脚本——那就成了帮倒忙。
+  var _ln='talk';
+  try{var _lv=localStorage.getItem('lanes.lane');if(_lv==='talk'||_lv==='codev'||_lv==='reverse')_ln=_lv;}catch(e){}
+  var _u='/api/lanes/jobs?lane='+_ln;
+  window.__preJobs[location.origin+_u]=fetch(_u,{cache:'no-store'})
+    .then(function(r){return r.ok?r.json():null}).catch(function(){return null});
+}}catch(e){}</script>
+<!-- P161：皮肤必须在样式表之前就落定。晚一步就会先按默认配色画一帧再跳色，
+     那一下闪屏比什么观感都刺眼。这段极早执行、不依赖任何东西。
+     P162：皮肤与主站共用一处（shuohao.skin），老的 lanes.skin 仍认，老标签页回来不会跳回默认。 -->
+<script>try{var _s=localStorage.getItem('shuohao.skin')||localStorage.getItem('lanes.skin')||'default';document.documentElement.setAttribute('data-skin',_s);}catch(e){}</script>
+<style>
+  :root{
+    --bg:#0b0d10; --bg2:#0f1216; --card:#12161b; --card2:#161b21;
+    --line:#232a33; --line2:#2f3945;
+    --fg:#e8eaed; --fg2:#b6c0cc; --fg3:#98a3b0; --fg4:#6b7683;
+    --accent:#39c2d7; --accent-dim:#1d6b7a; --amber:#c9a227;
+  /* P156：脚本里一直写 var(--gold)，可这套变量表里只有 --amber——于是那些"金手"
+     （只看变慢的 / 把最慢那期钉进对比 / 已选）全落回默认字色，看着和普通链接一样。
+     补一个同色别名，一处补齐、各处生效。 */
+  --gold:#c9a227;
+    --ok:#4ec97a; --warn:#e0a84a; --err:#e0605a; --run:#39c2d7;
+    /* P127：--bad 一直被当成"错误红"用（脚本里 30 处 var(--bad)），但它从来没定义过——
+       未定义的自定义属性会让整条声明失效，于是所有报错文字都退回父级灰色。
+       这里补上，值同 --err；以后写 var(--bad) 或 var(--err) 都对。 */
+    --bad:#e0605a;
+    --r:10px;
+    /* P161：皮肤要能把「淡青底」也一起换掉，所以这两层颜色必须进变量。
+       原来六处把 rgba(57,194,215,…) 写死在样式里，换任何非青色的皮肤都会露馅：
+       页签选中态、输入框聚焦环、选中行、运行中胶囊、表行高亮全都还是青的。 */
+    --accent-soft:rgba(57,194,215,.12); --accent-line:rgba(57,194,215,.35);
+    /* 主操作按钮上的字色：强调色偏亮时用深底字，偏暗（浅色皮肤）时用浅底字 */
+    --on-accent:#071419;
+    /* 底纹也进变量：换皮肤时整个页面的"材质"要一起换，不能只换底色。 */
+    --pattern:radial-gradient(1200px 600px at 20% -10%,#132029 0%,var(--bg) 55%) no-repeat;
+  }
+  *{box-sizing:border-box}
+  body{
+    margin:0;background:var(--pattern),var(--bg);
+    color:var(--fg);font:14px/1.6 -apple-system,BlinkMacSystemFont,"Segoe UI","PingFang SC","Microsoft YaHei",sans-serif;
+    min-height:100vh;
+  }
+  a{color:var(--accent);text-decoration:none}
+  button{font:inherit;cursor:pointer}
+  .topbar{
+    display:flex;align-items:center;gap:18px;padding:14px 28px;
+    border-bottom:1px solid var(--line);background:rgba(11,13,16,.86);
+    position:sticky;top:0;z-index:20;backdrop-filter:blur(8px);flex-wrap:wrap;
+  }
+  .brand{font-weight:700;letter-spacing:.02em}
+  .brand small{color:var(--fg3);font-weight:400;margin-left:8px}
+  .lanes{display:flex;gap:6px;flex-wrap:wrap}
+  .lane-tab{
+    padding:6px 12px;border-radius:999px;border:1px solid var(--line2);
+    background:transparent;color:var(--fg2);font-size:13px;
+  }
+  .lane-tab.on{background:var(--accent-soft);border-color:var(--accent-dim);color:var(--accent)}
+  .lane-tab[disabled]{opacity:.42;cursor:not-allowed}
+  /* P157：哪一支最近一次变慢了，在页签右上角点一个淡金小点。六个页签扫一眼就知道
+     该先点哪一支，不用逐个进去摊逐支路差。 */
+  .lane-tab{position:relative}
+  .lane-dot{
+    position:absolute;top:1px;right:3px;width:6px;height:6px;border-radius:50%;
+    background:var(--gold);opacity:.85;pointer-events:none;
+  }
+  /* P158：淡态——最近这一回没慢，但前一回（上上期 → 上一期）明显慢过。
+     点小一圈、透明度更低：看出来"还有一笔旧账"，但不会跟"刚慢"混成一个分量。 */
+  .lane-dot.weak{
+    width:5px;height:5px;top:2px;right:3px;opacity:.45;
+    background:transparent;border:1px solid var(--gold);
+  }
+  .spacer{flex:1}
+  .ghost{
+    padding:6px 12px;border-radius:8px;border:1px solid var(--line2);
+    background:transparent;color:var(--fg2);font-size:13px;
+  }
+  .ghost:hover{border-color:var(--accent-dim);color:var(--fg)}
+  /* P156：这颗键勾满之后会翻成「取消全选 N 条」，翻面时要看得出来是"另一种动作"，
+     否则同一颗键换了个字，人还是会按老习惯去点。金色描边 + 淡金底，和「已选」一个口径。 */
+  .ghost.on{border-color:var(--gold);color:var(--gold);background:rgba(212,175,55,.08)}
+  /* 存为模板的名字输入框：跟在标题行里，宽度收窄，别把按钮挤掉 */
+  .tpl-name{
+    padding:5px 9px;border-radius:7px;border:1px solid var(--line2);
+    background:var(--bg2);color:var(--fg);font-size:12px;font-weight:400;width:240px;max-width:44vw;
+  }
+
+  .wrap{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1.05fr);gap:18px;padding:20px 28px 60px;max-width:1560px;margin:0 auto}
+  @media (max-width:1080px){.wrap{grid-template-columns:minmax(0,1fr)}}
+
+  .card{background:var(--card);border:1px solid var(--line);border-radius:var(--r);padding:16px 18px;margin-bottom:16px}
+  /* 右列「任务列表」卡：高度跟着左列面板走，底部对齐，列表超出部分在卡内滚动。
+     关键在 position:absolute —— 绝对定位的卡片不参与 grid 行高计算，行高就完全由
+     左列（新建口播 / 拆片 / 轻剪三个面板，高度各不相同）决定，右卡 inset:0 精确等于
+     这一行的高度。若留在文档流里，列表越长行越高，右卡反而把左列撑开，"对齐"无从谈起。
+     1080px 以下退回单列，恢复常规流式布局（否则绝对定位的卡会塌成 0 高）。 */
+  /* P139：给右列一个下限。右列高度是"跟左列走"的——三个面板高度不同，轻剪（cut）那个面板最矮，
+     于是切过去时右卡只有 501 高，扣掉头、工具条、说明之后列表区只剩 60px：61 条任务挤在一条缝里滚。
+     这不是骨架带来的，是早就有的：一量就出来（codev 1026 / cut 60）。820 让任何支路的列表区至少三百来像素。 */
+  #laneListCol{position:relative;min-height:820px}
+  #laneListCol>.card{position:absolute;inset:0;margin:0;display:flex;flex-direction:column;min-height:0}
+  #laneListCol>.card>.card-h{flex:0 0 auto}
+  #jobList{flex:1 1 auto;min-height:0;overflow-y:auto;overflow-x:hidden;padding-right:4px;scrollbar-width:thin;scrollbar-color:#2a3446 transparent}
+  #jobList::-webkit-scrollbar{width:8px}
+  #jobList::-webkit-scrollbar-thumb{background:#2a3446;border-radius:8px}
+  #jobList::-webkit-scrollbar-thumb:hover{background:#3a4760}
+  #jobList::-webkit-scrollbar-track{background:transparent}
+  @media (max-width:1080px){
+    #laneListCol{position:static;min-height:0}
+    #laneListCol>.card{position:static;height:auto}
+    #jobList{max-height:60vh}
+  }
+  .card-h{display:flex;align-items:center;gap:10px;font-weight:600;margin-bottom:12px;flex-wrap:wrap}
+  .card-h .hint{color:var(--fg3);font-weight:400;font-size:12px}
+  .card-h .grow{flex:1}
+
+  textarea.script{
+    width:100%;min-height:210px;resize:vertical;padding:12px 14px;border-radius:8px;
+    background:var(--bg2);border:1px solid var(--line2);color:var(--fg);
+    font-size:14px;line-height:1.85;
+  }
+  textarea.script:focus{outline:none;border-color:var(--accent-dim);box-shadow:0 0 0 2px var(--accent-soft)}
+  /* 参考片路径框：批量拆解时要能一行一条，所以是 textarea 而不是单行 input */
+  textarea.pathbox{
+    width:100%;min-height:70px;resize:vertical;padding:8px 10px;border-radius:8px;
+    background:var(--bg2);border:1px solid var(--line2);color:var(--fg);
+    font-size:13px;line-height:1.7;font-family:inherit;
+  }
+  textarea.pathbox:focus{outline:none;border-color:var(--accent-dim)}
+  .meta-row{margin:10px 2px;color:var(--fg3);font-size:12px}
+  .meta-row b{color:var(--fg2);font-weight:600}
+
+  .grid{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:10px}
+  @media (max-width:720px){.grid{grid-template-columns:repeat(2,minmax(0,1fr))}}
+  .field{display:flex;flex-direction:column;gap:5px}
+  .field label{font-size:12px;color:var(--fg3)}
+  select,input[type=number],input[type=text]{
+    padding:8px 10px;border-radius:8px;background:var(--bg2);border:1px solid var(--line2);
+    color:var(--fg);font-size:13px;width:100%;
+  }
+  select:focus,input[type=text]:focus{outline:none;border-color:var(--accent-dim)}
+  .field .hint{color:var(--fg3);font-size:12px;font-weight:400;line-height:1.55}
+
+  .actions{display:flex;align-items:center;gap:12px;margin-top:14px;flex-wrap:wrap}
+  .btn-primary{
+    padding:9px 20px;border-radius:8px;border:1px solid var(--accent-dim);
+    background:linear-gradient(180deg,var(--accent),var(--accent-dim));color:var(--on-accent);font-weight:600;
+  }
+  .btn-primary:hover{filter:brightness(1.08)}
+  .btn-primary[disabled]{opacity:.55;cursor:not-allowed;filter:none}
+  .msg{font-size:12px;color:var(--fg3)}
+  .msg.err{color:var(--err)}
+  .msg.ok{color:var(--ok)}
+
+  /* 任务列表 */
+  .job{display:flex;gap:12px;padding:11px 10px;border-radius:9px;border:1px solid transparent;cursor:pointer}
+  .job+.job{border-top:1px solid var(--line)}
+  .job:hover{background:var(--card2);border-color:var(--line2)}
+  .job.sel{background:var(--accent-soft);border-color:var(--accent-dim)}
+  .job .thumb{
+    width:76px;height:43px;border-radius:6px;object-fit:cover;background:var(--bg2);
+    border:1px solid var(--line2);flex:none;
+  }
+  .job .thumb.ph{display:flex;align-items:center;justify-content:center;color:var(--fg3);font-size:11px}
+  .job .body{min-width:0;flex:1}
+  .job .l1{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
+  .job .id{font-family:ui-monospace,Consolas,monospace;font-size:12px;color:var(--fg2)}
+  .job .head{color:var(--fg);font-size:13px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+  .job .l2{color:var(--fg3);font-size:12px;margin-top:3px;display:flex;gap:10px;flex-wrap:wrap}
+  /* P130：失败原因那一行。用警示色但压到 12px、单行省略（完整句子在悬停里），
+     免得长原因把列表行撑成两三行——它是"扫一眼知道为什么挂"，不是文档。 */
+  /* P132：原因那行改成 flex：左边文字自己截断（原来整行 nowrap+ellipsis），
+     右边那颗「复制」永远露得出来——不加这条，按钮会被 ellipsis 裁掉半边。 */
+  .job .whyline{
+    color:var(--bad);font-size:12px;margin-top:3px;display:flex;align-items:center;
+    white-space:nowrap;overflow:hidden;
+  }
+  .job .whyline .wtxt{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis}
+  /* P122：列表要能找、能删。勾选框与删除键都是 .job 这个 flex 的直接子元素：
+     勾选框放最前（列表习惯），删除键贴行尾。两者都要 stopPropagation —— 整卡点击是
+     打开详情，误触一次就换个页面，删错一次就少一条记录。 */
+  .job .pick{display:flex;align-items:center;flex:0 0 auto;margin-right:-2px}
+  .job .pick input{width:14px;height:14px;accent-color:#5a8fd8;cursor:pointer;margin:0}
+  .job .job-del{
+    flex:0 0 auto;align-self:flex-start;margin-left:4px;padding:1px 6px;line-height:1.4;
+    opacity:.5;font-size:12px;
+  }
+  .job .job-del:hover{opacity:1;color:#e2686a;border-color:#5a3a3c}
+  .job .job-del.arm{opacity:1;color:#fff;background:#8a2f31;border-color:#a33a3d}
+  /* P122：工具条。搜索框吃掉剩余宽度，按钮挤在右；窄屏允许折行，不把刷新挤掉。 */
+  #jobTools{display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin:-2px 0 10px}
+  #jobTools input[type=search]{
+    flex:1 1 220px;min-width:150px;background:var(--bg2);border:1px solid var(--line2);
+    color:var(--fg);border-radius:7px;padding:6px 9px;font-size:12.5px;outline:none;
+  }
+  #jobTools input[type=search]:focus{border-color:#3d6ea8;box-shadow:0 0 0 2px rgba(80,140,220,.18)}
+  #jobTools .ghost[disabled]{opacity:.45;cursor:not-allowed}
+  /* P145：四颗前缀钉子。做成 12px 小字按钮，挤在搜索框右边一列；
+     它们是"插模板"不是"筛选"，所以不用选中态——点了输入框里就多一段，看得见。 */
+  .q-pre-box{display:inline-flex;gap:4px;align-items:center;flex:0 0 auto}
+  .q-pre-box .qpre{
+    font-size:12px;color:var(--fg3);background:var(--bg2);border:1px solid var(--line2);
+    border-radius:6px;padding:3px 7px;cursor:pointer;line-height:1.2;
+  }
+  .q-pre-box .qpre:hover{color:var(--fg);border-color:#3d6ea8}
+  #jobNote{margin:-4px 0 8px;line-height:1.65}
+  #jobNote.ok{color:#5fd39a}
+  #jobNote.err{color:#e2686a}
+  /* P115：尺子微标。实心＝面积法量宽（浮点，台阶读得出来），空心＝退回整数尺子。
+     只有 6px，不占文案；话全在 title 里——行上已经很挤了。 */
+  .ruler-dot{
+    display:inline-block;width:6px;height:6px;border-radius:50%;background:var(--ok);
+    align-self:center;cursor:help;
+  }
+  .ruler-dot.hollow{background:transparent;border:1.5px solid var(--fg3)}
+  /* P128：末次改动（第几镜的哪个字段）。不用警示色——它不是错误；但要能看清，
+     所以用比说明字亮一档的正文色 + 虚线下划线表示"这里有详情可悬停"。
+     这条正是在 P121「灰字在黑底上看不清」那次教训上做的一致性处理。 */
+  .edit-last{color:var(--fg2);border-bottom:1px dotted var(--fg3);cursor:help}
+  /* P134：试片胶囊。一条 1 秒探针与一条整片在列表上原来是同一副样子，
+     "这条怎么才 2 MB"的疑问每次都要重新犯一遍。给边框 + 稍亮的字，扫一眼分得开；
+     它不参与「比上次提交」（成本账里是另一桶），这句解释放 title。 */
+  .probe-pill{
+    display:inline-block;padding:0 6px;border-radius:999px;font-size:10.5px;line-height:1.7;
+    border:1px solid rgba(104,168,236,.55);color:#9dc4ee;background:rgba(104,168,236,.10);
+    cursor:help;white-space:nowrap;
+  }
+  /* P135：试片胶囊改成可点（点了开详情并滚到「🧾 这条片子」）。
+     手指形状 + 悬停亮一档 —— 一个 cursor:help 的小胶囊没人会想到"这是能点的"。 */
+  .probe-pill.probe-jump{cursor:pointer;text-decoration:none}
+  .probe-pill.probe-jump:hover{background:rgba(104,168,236,.22);border-color:rgba(104,168,236,.85);color:#cfe2f8}
+  /* P134：混音链自检没过 → 纯配乐出片（没有旁白）。这不是错，是"这一条没人声"，
+     用 warn 边框说清，别用 bad——它出片是成功的。 */
+  .voiceless-pill{
+    display:inline-block;padding:0 6px;border-radius:999px;font-size:10.5px;line-height:1.7;
+    border:1px solid color-mix(in srgb,var(--warn) 55%,transparent);color:var(--warn);background:color-mix(in srgb,var(--warn) 11%,transparent);
+    cursor:help;white-space:nowrap;
+  }
+  /* P160：成片体检胶囊。没过用 bad 红——"这条片子有黑帧 / 末尾没人声 / 有一镜太短"
+     是"能发但会掉人"的事；通过用一条细绿边，别做成一等奖状：满列表都挂奖章，
+     真正没过的那条就淹了。通过态存在的意义只是"验过"，不是"表扬"。 */
+  .media-pill{
+    display:inline-block;padding:0 6px;border-radius:999px;font-size:10.5px;line-height:1.7;
+    border:1px solid rgba(104,168,236,.40);color:var(--fg3);background:transparent;
+    cursor:pointer;white-space:nowrap;text-decoration:none;
+  }
+  .media-pill.bad{
+    border-color:color-mix(in srgb,var(--bad) 70%,transparent);color:var(--bad);background:color-mix(in srgb,var(--bad) 13%,transparent);
+  }
+  .media-pill:hover{border-color:rgba(104,168,236,.85);color:#cfe2f8}
+  .media-pill.bad:hover{border-color:color-mix(in srgb,var(--bad) 95%,transparent);background:color-mix(in srgb,var(--bad) 21%,transparent)}
+  /* P147：画幅小标。画幅原来只是行上灰字串里的一个（夹在"3 镜 / 风格"中间），
+     搜「画幅:9:16」筛出 54 条之后仍要逐行瞪眼看哪条是竖的。位置固定、带虚线框，
+     扫一眼就分得出横竖；不用实线框，免得跟「试片」那颗（实线蓝）混为一类。 */
+  .ar-pill{
+    display:inline-block;margin-left:6px;padding:0 5px;border-radius:4px;font-size:12px;
+    line-height:1.65;border:1px dashed rgba(150,158,172,.6);color:var(--fg2);
+    cursor:pointer;white-space:nowrap;text-decoration:none;
+  }
+  .ar-pill:hover{border-color:var(--fg1,var(--fg2));color:var(--fg1,var(--fg2))}
+  /* P149：正在按这个画幅筛的时候，小标要留在"按下"的样子上——描边变实、底色提一点、
+     后面跟个勾。原来点完只有搜框里多一行字，扫列表时看不出这 54 行是被谁筛出来的。 */
+  .ar-pill.on{
+    border-style:solid;border-color:var(--fg1,var(--fg2));color:var(--fg1,var(--fg2));
+    background:color-mix(in srgb,var(--fg2) 18%,transparent);font-weight:600;
+  }
+  /* P128：列表耗时退化告警条。用 --warn 边框而不是 --bad：慢不等于坏，
+     它是要人知道"这次开列表比平常久"，不是"出错了"。 */
+  .list-time-bar{
+    margin:0 0 8px;padding:6px 10px;border-radius:6px;font-size:12px;
+    border:1px solid color-mix(in srgb,var(--warn) 45%,transparent);background:color-mix(in srgb,var(--warn) 9%,transparent);color:var(--warn);
+    line-height:1.6;
+  }
+  .list-time-bar b{color:var(--fg)}
+  /* P131：失败原因聚类条。用 --bad 的浅底——这里是真失败了，不是"慢"。
+     一格一类，右边带条数；点一格就把这一类勾上。 */
+  .fail-group-bar{
+    margin:0 0 8px;padding:6px 10px;border-radius:6px;font-size:12px;
+    border:1px solid color-mix(in srgb,var(--bad) 40%,transparent);background:color-mix(in srgb,var(--bad) 8%,transparent);
+    line-height:2.0;display:flex;flex-wrap:wrap;gap:6px;align-items:center;
+  }
+  .fail-group-bar .fg-lead{color:var(--fg2)}
+  .fail-group-bar .fgchip{
+    padding:2px 9px;border-radius:999px;font-size:12px;cursor:pointer;
+    border:1px solid color-mix(in srgb,var(--bad) 50%,transparent);background:color-mix(in srgb,var(--bad) 11%,transparent);color:var(--fg);
+    max-width:520px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;
+  }
+  .fail-group-bar .fgchip:hover{border-color:var(--bad);background:color-mix(in srgb,var(--bad) 20%,transparent)}
+  /* P132：一类 = 胶囊 + 一颗「↻ 续跑」。包一层是为了让它们贴在一起、换行时不被拆散；
+     续跑那颗用更淡的底——它是动作，不是"这一类有多少条"那条信息本身。
+     字号一律 12px（P121 立过规：前端不再有 11.5px 小字）。 */
+  .fail-group-bar .fgwrap{display:inline-flex;align-items:center;gap:0}
+  .fail-group-bar .fgwrap .fgchip{border-top-right-radius:0;border-bottom-right-radius:0}
+  .fail-group-bar .fgrun{
+    padding:2px 8px;border-radius:0 999px 999px 0;font-size:12px;cursor:pointer;
+    border:1px solid color-mix(in srgb,var(--bad) 50%,transparent);border-left:0;
+    background:color-mix(in srgb,var(--bad) 5%,transparent);color:var(--fg2);
+  }
+  .fail-group-bar .fgrun:hover{border-color:var(--bad);background:color-mix(in srgb,var(--bad) 20%,transparent);color:var(--fg)}
+  .fail-group-bar .fgrun:disabled{opacity:.6;cursor:default}
+  /* P132：失败行里那颗「复制」。贴在原因右边、不占一行；点完自己变「已复制」。 */
+  .job .whycopy{
+    margin-left:6px;padding:0 6px;border-radius:4px;font-size:12px;cursor:pointer;
+    border:1px solid color-mix(in srgb,var(--bad) 45%,transparent);background:transparent;color:var(--fg2);
+  }
+  .job .whycopy:hover{border-color:var(--bad);color:var(--fg)}
+  /* P139：切支路时的骨架行。以前是一整块空白加一句"正在切…"，长表就是几百毫秒的白屏；
+     先画八行空框，页面的"形状"立刻在那儿，人知道是在加载而不是没东西。
+     高度必须自己定死：骨架行里没有文字，靠内容撑的话会被压成一条细缝（实测 24px），
+     真机一量才发现——骨架不像"行"，等于白画。66px 是按"缩略图 43 + 上下留白"估的，
+     实测三条支路的真行绝大多数是 89px（口播 190/226、反推 95/100、代码视频只有 16/62），
+     估的那一版一换真内容就长一截，所以按真读数改成 89。 */
+  .job.skel{cursor:default;pointer-events:none;height:89px;flex:none;align-items:center}
+  .job.skel:hover{background:transparent;border-color:transparent}
+  .job.skel .thumb{background:#1c2229;border-color:#222932}
+  .job.skel .skel-b{height:12px;border-radius:4px;background:#232b34;margin:3px 0}
+  .job.skel .skel-b.w46{width:46%}
+  .job.skel .skel-b.w72{width:72%}
+  /* P140：口播与反推的行上多一条"开场白"标题，真行比代码视频高。
+     骨架全用同一个高度时，换成真内容那一刻列表会突然长一截、滚动条跟着跳。
+     89 是真机量出来的众数（见 P140 报告），不是估的；skel-tall 留成同一个数，
+     是为了以后要分开调（代码视频那种 147px 的大行）时不用再动结构。 */
+  .job.skel.skel-tall{height:89px}
+  /* P141：代码视频这一路的真行有两种常见高度（89 与 147），骨架一矮一高交替，
+     换真内容时整列不会一起缩。147 取的是真机里「带旁白标 + 摘要两行」那批的行高。 */
+  .job.skel.skel-big{height:147px}
+  /* P140：这一行的摘要补了一次没补出来。灰字而不是警示色——它不影响片子本身，
+     只影响这一行少几个数；但要能看见，否则"补没补上"永远是个谜。 */
+  .warmfail{color:var(--fg3);font-size:12px;margin-top:2px}
+  .chip{
+    display:inline-flex;align-items:center;gap:5px;padding:1px 8px;border-radius:999px;
+    font-size:11px;border:1px solid var(--line2);color:var(--fg2);background:var(--bg2);
+  }
+  .chip .dot{width:6px;height:6px;border-radius:50%;background:var(--fg3)}
+  .chip.done{color:var(--ok);border-color:rgba(78,201,122,.35)}
+  .chip.done .dot{background:var(--ok)}
+  .chip.running{color:var(--run);border-color:var(--accent-line)}
+  .chip.running .dot{background:var(--run);animation:pulse 1.2s infinite}
+  .chip.failed{color:var(--err);border-color:rgba(224,96,90,.35)}
+  .chip.failed .dot{background:var(--err)}
+  .chip.cancelled{color:var(--fg3)}
+  .chip.queued{color:var(--warn);border-color:rgba(224,168,74,.35)}
+  .chip.queued .dot{background:var(--warn)}
+  @keyframes pulse{0%,100%{opacity:1}50%{opacity:.25}}
+  .empty{color:var(--fg3);font-size:13px;padding:26px 6px;text-align:center}
+
+  /* 批次面板（P9/P10）：一次提交的 N 条逐条看状态；连开几批时顶部用小标签切换 */
+  .bchips{display:flex;gap:6px;flex-wrap:wrap;margin:0 0 10px}
+  .bchips:empty{display:none}
+  .bchip{
+    padding:3px 10px;border-radius:999px;border:1px solid var(--line2);background:transparent;
+    color:var(--fg3);font-size:12px;
+  }
+  .bchip:hover{border-color:var(--accent-dim);color:var(--fg2)}
+  .bchip.on{background:var(--accent-soft);border-color:var(--accent-dim);color:var(--accent)}
+  .bchip.ok{color:var(--ok)}
+  .bchip.warn{color:var(--warn)}
+  .bchip.bad{color:var(--err)}
+  .bchip.on.ok{background:rgba(78,201,122,.12);border-color:rgba(78,201,122,.4);color:var(--ok)}
+  .bchip.on.warn{background:rgba(224,168,74,.12);border-color:rgba(224,168,74,.4);color:var(--warn)}
+  .bchip.on.bad{background:rgba(224,96,90,.12);border-color:rgba(224,96,90,.4);color:var(--err)}
+  .bbar{height:6px;border-radius:999px;background:var(--bg2);border:1px solid var(--line);overflow:hidden;margin:0 0 10px}
+  .bbar i{display:block;height:100%;width:0;background:linear-gradient(90deg,var(--accent-dim),var(--accent));transition:width .3s}
+  #batchCard.ok .bbar i{background:linear-gradient(90deg,#2f7a4a,var(--ok))}
+  #batchCard.bad .bbar i{background:linear-gradient(90deg,#7a2f2c,var(--err))}
+  #batchCard.warn .bbar i{background:linear-gradient(90deg,#7a5a1c,var(--warn))}
+  .brows{display:flex;flex-direction:column}
+  .brow{display:flex;align-items:center;gap:9px;padding:6px 4px;border-top:1px solid var(--line);cursor:pointer;min-width:0}
+  .brow:first-child{border-top:none}
+  .brow:hover{background:var(--card2)}
+  .brow .bn{color:var(--fg3);font-size:12px;width:22px;text-align:right;flex:none;font-family:ui-monospace,Consolas,monospace}
+  .brow .bh{flex:1;min-width:0;font-size:12.5px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+  .brow .bid{font-family:ui-monospace,Consolas,monospace;font-size:11px;color:var(--fg3);flex:none}
+  .brow .bx{font-size:12px;color:var(--fg3);flex:none;max-width:44%;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+  .brow .bx.bad{color:var(--err)}
+
+  /* 步骤进度 */
+  .steps{display:flex;flex-direction:column;gap:5px;font-size:12.5px}
+  .step{display:flex;gap:9px;align-items:baseline;color:var(--fg3)}
+  .step .nm{color:var(--fg2);min-width:126px}
+  .step.done .nm{color:var(--fg)}
+  .step.running .nm{color:var(--accent)}
+  .step.failed .nm{color:var(--err)}
+  .step .ms{color:var(--fg3);font-family:ui-monospace,Consolas,monospace;font-size:12px}
+
+  /* 明细区（页内整宽，不用遮罩） */
+  .detail{grid-column:1 / -1}
+  .detail .card-h{margin-bottom:6px}
+  .detail .card-h .t{font-weight:600}
+  .detail .card-h .id{font-family:ui-monospace,Consolas,monospace;font-size:12px;color:var(--fg3)}
+  .close{margin-left:auto;border:1px solid var(--line2);background:transparent;color:var(--fg2);border-radius:8px;padding:4px 11px}
+  .close:hover{color:var(--fg);border-color:var(--accent-dim)}
+
+  .d-grid{display:grid;grid-template-columns:minmax(300px,1fr) minmax(0,1.15fr);gap:16px;align-items:start}
+  @media (max-width:900px){.d-grid{grid-template-columns:minmax(0,1fr)}}
+  video.player{max-width:100%;max-height:54vh;width:auto;display:block;margin:0 auto;border-radius:10px;background:#000;border:1px solid var(--line2)}
+  .kv{display:grid;grid-template-columns:auto 1fr;gap:4px 12px;font-size:12.5px;color:var(--fg2);margin-top:10px}
+  .kv .k{color:var(--fg3)}
+
+  .strip{display:grid;grid-template-columns:repeat(auto-fill,minmax(118px,1fr));gap:8px;padding:2px 0 4px}
+  .strip figure{margin:0}
+  .strip img{width:100%;aspect-ratio:16/9;object-fit:cover;border-radius:6px;border:1px solid var(--line2);background:var(--bg2);display:block;cursor:pointer}
+  .strip img:hover{border-color:var(--accent-dim)}
+  .strip figcaption{font-size:11px;color:var(--fg3);margin-top:3px;display:flex;justify-content:space-between;gap:4px}
+
+  table.cues{width:100%;border-collapse:collapse;font-size:12.5px}
+  table.cues th{
+    text-align:left;color:var(--fg3);font-weight:500;font-size:12px;
+    padding:6px 8px;border-bottom:1px solid var(--line2);position:sticky;top:0;background:var(--bg2);
+  }
+  table.cues td{padding:7px 8px;border-bottom:1px solid var(--line);vertical-align:top}
+  table.cues tr:hover td{background:var(--card2)}
+  table.cues tr.hit td{background:var(--accent-soft)}
+  table.cues td.t{font-family:ui-monospace,Consolas,monospace;font-size:12px;color:var(--fg2);white-space:nowrap}
+  table.cues td.sid{font-family:ui-monospace,Consolas,monospace;font-size:11px;color:var(--accent)}
+  table.cues td.txt{color:var(--fg)}
+  table.cues td.n{color:var(--fg3);text-align:right}
+  .board-tag{font-size:10.5px;color:var(--fg3);border:1px solid var(--line2);border-radius:5px;padding:0 5px;white-space:nowrap}
+  .report{margin-top:14px;font-size:12.5px;color:var(--fg2)}
+  .report .ok{color:var(--ok)}
+  .report .bad{color:var(--err)}
+  /* P40：详情页里到处在用 <span class="ok|warn|bad">，但一直没有定义，
+     导致"变了！/没验成"这种字样渲染成普通灰字（红绿只出现在 .report/.bchip 里）。
+     这里只补到详情卡内部，避免波及批量卡等其它容器。 */
+  #detailBody .ok{color:var(--ok)}
+  #detailBody .warn{color:var(--warn)}
+  #detailBody .bad{color:var(--err)}
+  .report ul{margin:6px 0 0 18px;padding:0}
+
+  /* 质检块（P4）：三项硬指标一行看完，有问题才显示列表 */
+  .qc{margin:16px 0 4px;padding:12px 14px;border:1px solid var(--line);border-radius:9px;background:var(--card)}
+  .qc.ok{border-color:rgba(78,201,122,.28)}
+  .qc.bad{border-color:rgba(224,96,90,.35)}
+  .qc-h{display:flex;align-items:center;gap:10px;font-size:13px;font-weight:600;margin-bottom:10px;flex-wrap:wrap}
+  .qc-h .hint{color:var(--fg3);font-weight:400;font-size:12px}
+  .qc-h .grow{flex:1}
+  .qc-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(210px,1fr));gap:8px 16px;font-size:12.5px;color:var(--fg2)}
+  /* P159：口播质检从 6 格变 8 格。格数一多，auto-fit 会把每列压到 168px，
+     「黑帧 1.2s 最长 1.2s 判缺陷」这种长句就被挤到隔壁格上（真机截图里字是叠的）。
+     抬高单列下限 + 允许格内换行，宁可变两行，不让两格文字压在一起。 */
+  .qc-grid > div{min-width:0;overflow-wrap:anywhere}
+  .qc-grid b{color:var(--fg);font-weight:600}
+  .qc-grid .k{color:var(--fg3);margin-right:6px;font-weight:400}
+  .qc-list{margin:8px 0 0 18px;padding:0;font-size:12px;color:var(--warn)}
+  .qc-list.bad{color:var(--err)}
+  .skel{height:12px;background:linear-gradient(90deg,#161b21,#1d242c,#161b21);background-size:200% 100%;border-radius:6px;animation:sh 1.2s infinite}
+  @keyframes sh{0%{background-position:200% 0}100%{background-position:-200% 0}}
+  /* P50：启动预热的现状 + 冷成本盘点（都是"本机花了多少钱"的账，放页面顶部一条）
+     以前预热只在日志里，页面上完全看不到：既不知道它跑没跑，也没法从页面发起盘点。
+     .wrap 是两列 grid，这两块必须跨满整行，否则会被挤成半宽、看着像"漂在左边"。 */
+  .sysstrip{grid-column:1 / -1;display:flex;align-items:center;gap:10px;flex-wrap:wrap;
+    margin:0;padding:9px 14px;border:1px solid var(--line);border-radius:9px;
+    background:var(--card);font-size:12px;color:var(--fg3)}
+  .sysstrip .grow{flex:1}
+  .sysstrip b{color:var(--fg2);font-weight:600}
+  .sysstrip .ok{color:var(--ok)}
+  .sysstrip .warn{color:var(--warn)}
+  .sysstrip .bad{color:var(--err)}
+  .coldbox{grid-column:1 / -1;margin:0;padding:12px 14px;border:1px solid var(--line);
+    border-radius:9px;background:var(--card);font-size:12px;color:var(--fg2)}
+  .coldbox .cb-h{display:flex;align-items:center;gap:10px;font-weight:600;font-size:13px;
+    margin-bottom:8px;flex-wrap:wrap}
+  .coldbox .cb-h .grow{flex:1}
+  .coldbox table{width:100%;border-collapse:collapse;table-layout:fixed}
+  .coldbox td{padding:4px 8px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+  .coldbox tr.cb-head td{color:var(--fg3);font-size:11px;padding-bottom:5px}
+  .coldbox .cb-bar{display:inline-block;height:8px;border-radius:3px;vertical-align:middle}
+  .coldbox .cb-note{color:var(--fg3);font-size:12px;margin-top:8px;line-height:1.7;
+    white-space:normal}
+  /* P168：冷成本盘点默认只留卡头那一行。这张表 12 行 × 5 列、440 像素高，
+     每次进页面都摊开，等于把下面的口播面板和整张列表卡一起往下推半屏。 */
+  .coldbox.folded table,.coldbox.folded .cb-note{display:none}
+  .coldbox.folded{padding-bottom:10px}
+  /* hidden 只在元素自己没有 display 时才管用：.grid{display:grid} 的块写了 hidden
+     照样占位，页面上就看到"本该藏起来的行一直亮着"（P124 的改稿行、裁块框都栽过）。
+     统一兜一条，别再各处抄一遍。 */
+  [hidden]{display:none!important}
+  /* P167：列表诊断从「工具条与列表之间」挪进卡内浮层。
+     原来四块（耗时告警 / 近七期冷耗时 / 失败聚类 / 预热权重）摊在工具条底下，
+     把「搜索·清空·全选·删除」和任务行隔开两三百像素；高度还是从 #jobList 的
+     flex:1 里抢的，于是卡内列表被压成一条缝（P139 记过同一个坑）。
+     现在：工具条紧贴第一行任务，诊断默认收起，卡头「📊 诊断 N」开合，
+     按钮上的 N 是"有几块是亮的"，有告警时按钮染色。 */
+  #listDiag{
+    position:absolute;inset:6px 6px auto 6px;z-index:40;
+    max-height:min(72%,620px);overflow:auto;
+    background:var(--card);border:1px solid var(--line2);border-radius:10px;
+    box-shadow:0 22px 60px rgba(0,0,0,.55);padding:10px 12px 12px;
+  }
+  .list-diag-h{display:flex;align-items:center;gap:8px;font-weight:600;margin-bottom:6px}
+  .list-diag-h .grow{flex:1}
+  .list-diag-h .hint{color:var(--fg3);font-weight:400;font-size:12px}
+  #listDiagBtn.diag-hot{color:var(--warn);border-color:currentColor}
+  /* P168：工具条里那句体检提示现在是"一个小数 + 可点"。可点时给个下划虚线，
+     不要做成实心按钮 —— 它是补充信息，不是主操作。 */
+  #jobSelHint.q-jump{cursor:pointer;color:var(--warn);text-decoration:underline dotted;
+    text-underline-offset:3px}
+  #jobSelHint.q-jump:hover{color:var(--fg)}
+  /* P169：预测那一行在等的时候，得看得出"它还活着"。
+     一颗脉动点 + 整行轻微呼吸，不加进度条（没有可信的百分比就不假装有进度）。 */
+  #predLine.pred-busy{animation:predBreath 2.4s ease-in-out infinite}
+  #predLine .pred-dot{display:inline-block;width:6px;height:6px;border-radius:50%;
+    background:var(--acc,#22c2a6);margin-right:6px;vertical-align:1px;
+    animation:predPulse 1.2s ease-in-out infinite}
+  @keyframes predPulse{0%,100%{opacity:.25;transform:scale(.8)}50%{opacity:1;transform:scale(1.15)}}
+  @keyframes predBreath{0%,100%{opacity:.62}50%{opacity:1}}
+  @media (prefers-reduced-motion:reduce){
+    #predLine.pred-busy{animation:none}
+    #predLine .pred-dot{animation:none;opacity:.9}
+  }
+  @media (max-width:1080px){
+    /* 窄屏的卡退回 static，浮层的定位祖先得补回来，否则浮层跑到页面顶上 */
+    #laneListCol>.card{position:relative}
+    #listDiag{max-height:64vh}
+  }
+</style>
+<!-- P162：皮肤层单独一份，主站与支路工作台共用；放在内联样式之后，特异性也压得住 -->
+<link rel="stylesheet" href="/static/skin.css?v=163">
+</head>
+<body>
+<div class="topbar">
+  <div class="brand">🎬 木鱼工作室 <small>支路工作台</small></div>
+  <!-- P165：支路表是异步读的（/api/lanes），回来前这里先放一条占位，
+       不让顶栏左侧空一块 —— 空着看起来像加载失败，不是"在加载"。 -->
+  <nav class="lanes" id="laneTabs"><span class="lane-tab" style="opacity:.5">支路加载中…</span></nav>
+  <div class="spacer"></div>
+  <!-- P161：皮肤条。内容还是同一批，换的是材质、线宽、圆角与底纹——
+       不是换五个配色，是换五种"页面手感"。 -->
+  <div class="skinbar" id="skinBar" title="换皮肤：同一批内容，换材质与形制">
+    <span class="lb">皮肤</span>
+  </div>
+  <a class="ghost" href="/lanes/studio" title="数字人形象库 + 模板库">🎭 创作库</a>
+  <a class="ghost" href="/">← 回主站</a>
+</div>
+
+<main class="wrap">
+  <div class="sysstrip" id="sysStrip">
+    <span>🔥 启动预热</span>
+    <span id="sysWarm">读取中…</span>
+    <span class="grow"></span>
+    <button class="ghost" id="coldBtn" type="button"
+      title="逐条放进全新进程里量「第一次」，约 30–60 秒；不改任何业务数据，只刷新 logs 里的成本清单">🧪 盘点冷成本</button>
+    <span class="msg" id="coldMsg"></span>
+  </div>
+  <div class="coldbox" id="coldBox" hidden></div>
+  <section id="laneFormCol">
+    <div class="card" id="talkCard">
+      <div class="card-h">🎙 新建口播任务 <span class="hint">口播稿 → 语音轨 → 图形编排 → 图板 → 成片（不调用任何 AI 视频模型）</span></div>
+      <textarea class="script" id="script" placeholder="把口播稿粘在这里。按句切分：一句一个图板，句子之间用换行更清楚。&#10;&#10;例：二〇一六年冬天，城西那间录音棚里只留了一台老式卡座。"></textarea>
+      <div class="meta-row">字数 <b id="mChars">0</b> · 句子 <b id="mSents">0</b> · 预计时长 <b id="mSec">—</b> · 预计图板 <b id="mShots">—</b> · 批量篇数 <b id="mBatch">1</b></div>
+      <div class="grid">
+        <div class="field"><label>音色</label>
+          <select id="fVoice">
+            <option value="zh-CN-YunxiNeural">云希 · 男声（沉稳叙述）</option>
+            <option value="zh-CN-YunjianNeural">云健 · 男声（低哑悬疑）</option>
+            <option value="zh-CN-XiaoxiaoNeural">晓晓 · 女声（清亮）</option>
+            <option value="zh-CN-XiaoyiNeural">晓伊 · 女声（年轻）</option>
+          </select>
+          <div class="hint" id="voiceHint" style="margin-top:4px">音色表读取中…</div>
+        </div>
+        <div class="field"><label>语速</label>
+          <select id="fRate">
+            <option value="+0%">+0% · 慢（4.07 字/秒）</option>
+            <option value="+10%">+10%</option>
+            <option value="+18%" selected>+18% · 推荐（4.6 字/秒）</option>
+            <option value="+25%">+25%</option>
+            <option value="+35%">+35%</option>
+            <option value="auto">📐 跟随参考片基线</option>
+          </select>
+        </div>
+        <div class="field"><label>画幅</label>
+          <select id="fAr">
+            <option value="16:9">16:9 横屏</option>
+            <option value="9:16">9:16 竖屏</option>
+          </select>
+        </div>
+        <div class="field"><label>美术风格</label>
+          <select id="fStyle">
+            <option value="mystery-dossier">悬疑档案（琥珀）</option>
+            <option value="editorial-halftone">编辑半调（纸感）</option>
+            <option value="isometric-crime">等距现场（青蓝）</option>
+          </select>
+        </div>
+        <div class="field"><label>图板渲染 <span class="hint">静态快、场景会动（约 +2 分钟/37s 片）</span></label>
+          <select id="fRender">
+            <option value="auto">自动（有 Chrome 用场景动画，没有回落静态）</option>
+            <option value="pil">静态图板（Pillow · 秒级）</option>
+            <option value="html">场景动画（Chrome · 板会呼吸/数数）</option>
+          </select>
+        </div>
+        <div class="field"><label>镜头配方 <span class="hint">幅度 + 方向策略打包；选「自定义」才用下面的手选动效</span></label>
+          <select id="fRecipe">
+            <option value="">自定义（手选下面的动效）</option>
+          </select>
+          <span id="recipeHint" hidden style="display:block;font-size:12px;line-height:1.7;color:#8b93a1;margin-top:6px"></span>
+        </div>
+        <div class="field"><label>镜头动效 <span class="hint">只对静态图板生效；场景动画自带</span></label>
+          <select id="fMotion">
+            <option value="kenburns">缓慢推/拉（默认 · 每镜 3%，推拉交替）</option>
+            <option value="still">完全静止（最快，PPT 感）</option>
+          </select>
+        </div>
+        <div class="field"><label>插画上限 <span class="hint">这一片最多配几张插画；一张 = 一次出图</span></label>
+          <input type="number" id="fArtMax" min="0" max="40" step="1" value="6"
+                 style="width:110px" title="0 = 不限（按覆盖率档来）；默认 6">
+          <div class="hint" id="artMaxHint" style="margin-top:4px">
+            默认 6 张。覆盖率档说“想画几张”，这里再压一道——0 表示不限。
+          </div>
+        </div>
+      </div>
+      <div class="field" style="margin-top:10px">
+        <label>参考基线 <span class="hint">拆片分析产出的 pace_baseline.json（可空；填了就用它的镜长/语速，语速选「跟随基线」才生效）</span></label>
+        <div style="display:flex;flex-wrap:wrap;gap:8px;align-items:center;margin-bottom:6px">
+          <select id="talkTpl" style="flex:1;min-width:260px"><option value="">不用模板（手填路径）</option></select>
+          <button class="ghost" id="tplRefreshBtn" type="button" title="重新读模板库">🔄</button>
+          <button class="ghost" id="tplDelBtn" type="button" hidden title="删除当前选中的模板（不影响已出片任务）">🗑</button>
+<span id="tplHint" hidden style="flex-basis:100%;font-size:12px;line-height:1.6;color:#e0a63a"></span>
+        </div>
+        <input type="text" id="talkBaseline" placeholder="output\run-xxx\pace_baseline.json 或该任务目录，也可填 tpl:<模板id>">
+      </div>
+      <div class="field" style="margin-top:10px">
+        <label>输出目录 <span class="hint">可选。留空 = 新建 run-目录；填已有目录 = 往那里续跑，提交前会先体检一次</span></label>
+        <input type="text" id="outDir" placeholder="留空自动新建，或填 output\_tests\talk-disk\r1 这样的已有目录">
+      </div>
+      <label style="display:flex;gap:10px;align-items:flex-start;margin:4px 0 12px;cursor:pointer;font-size:13px;line-height:1.55;color:#c9d4e3">
+        <input type="checkbox" id="talkForce"
+               style="width:16px;height:16px;flex:0 0 16px;margin:3px 0 0;padding:0;accent-color:#2dd4bf">
+        <span><b style="color:#e8eef7">忽略已有产物（强制重算）</b>
+          <span style="color:#8b98ab">同一个目录再出一遍时，T1–T5 默认"产物比上游新就沿用"；
+            <b style="color:#e8c07d">改了语速 / 音色 / 动效就必须勾这个</b>，否则整条链会 2 秒跳过、数一个不变</span></span>
+      </label>
+      <div class="actions">
+        <button class="ghost" id="proposeBtn" type="button"
+                title="先把这段稿会切成几句、每句多长、总共多久算一遍（只读估算，不调语音不渲染）；表里的文案可以逐行改，确认后再跑">📋 分镜提案</button>
+        <button class="btn-primary" id="submitBtn">开始配音出片</button>
+        <button class="ghost" id="batchBtn" type="button" title="正文里用单独一行 --- 分隔多篇口播稿，每篇各出一个任务；席位满了会自动排队（FIFO）">批量提交</button>
+        <span class="msg" id="submitMsg"></span>
+      </div>
+      <div class="meta-row" id="batchHint" hidden>批量模式：用单独一行 <b>---</b> 分隔每篇口播稿，一次按顺序提交，超出席位自动排队。</div>
+    </div>
+
+    <!-- 拆片分析（lane=reverse）：只读，输入是参考片路径，输出是两份 JSON -->
+    <div class="card" id="reverseCard" hidden>
+      <div class="card-h">🔍 新建拆片分析 <span class="hint">参考片 → 切镜/响度/语速画像 → pace_baseline.json（只读，不出片）</span></div>
+      <div class="field" style="margin-bottom:10px">
+        <label>参考片路径 <span class="hint">本机路径；批量时一行一条（也认 ；/ ; 分隔），超出席位自动排队</span></label>
+        <textarea class="pathbox" id="srcPath" rows="3" placeholder="output\run-1797739046-aad1668f\final\E01.mp4&#10;output\run-1797739046-aad1668f\final\E02.mp4"></textarea>
+      </div>
+      <div class="grid" style="grid-template-columns:repeat(2,minmax(0,1fr))">
+        <div class="field"><label>切镜灵敏度</label>
+          <select id="fScene">
+            <option value="0.20">敏感（0.20 · 快剪/多景别）</option>
+            <option value="0.30" selected>默认（0.30）</option>
+            <option value="0.45">保守（0.45 · 少报切点）</option>
+          </select>
+        </div>
+        <div class="field"><label>接触表镜数</label>
+          <select id="fSheet">
+            <option value="4">4 镜</option>
+            <option value="8" selected>8 镜（推荐）</option>
+            <option value="12">12 镜</option>
+            <option value="0">不出接触表（更快）</option>
+          </select>
+        </div>
+      </div>
+      <div class="field" style="margin:2px 0 10px">
+        <label>输出目录 <span class="hint">可选。留空 = 新建 run-目录；填已有目录 = 复用那里的 probe/画像，提交前会先体检一次</span></label>
+        <input type="text" id="revOutDir" placeholder="留空自动新建，或填 output\_tests\rev-force\r3 这样的已有目录">
+      </div>
+      <label style="display:flex;gap:10px;align-items:flex-start;margin:2px 0 14px;cursor:pointer;font-size:13px;line-height:1.55;color:#c9d4e3">
+        <input type="checkbox" id="forceRecompute"
+               style="width:16px;height:16px;flex:0 0 16px;margin:3px 0 0;padding:0;accent-color:#2dd4bf">
+        <span><b style="color:#e8eef7">忽略已有产物（强制重算）</b>
+          <span style="color:#8b98ab">同一个目录再拆一次时，默认沿用合格的 probe.json / pace_baseline.json；<b style="color:#e8c07d">改了灵敏度会自动重切</b>（元信息仍沿用上次 probe，只重算切点）；勾这个是"连元信息、接触表、画像一起丢掉重做"</span></span>
+      </label>
+      <div class="actions">
+        <button class="btn-primary" id="revSubmitBtn">开始拆解</button>
+        <button class="ghost" id="revBatchBtn" type="button" title="按行批量提交参考片，超出席位自动排队（FIFO）">批量拆解</button>
+        <span class="msg" id="revMsg"></span>
+      </div>
+      <div class="meta-row" style="margin-top:8px">同名字幕（E01.ass / E01.srt）会自动带上；没有字幕轨就只能量出切镜、静音、响度，语速留空。</div>
+
+      <!-- P33 只读读一遍：转录 / 句级时间轴 / 静音段 / 建议切点 / 命令预览。
+           和上面「开始拆解」是两回事：这条按钮不建任务、不进 pipeline，
+           只读源片，产物只写下面那个目录，源目录用 sha256 前后比对证明零写入。 -->
+      <div id="revReadBox" style="margin-top:14px;border-top:1px dashed #24303f;padding-top:12px">
+        <div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap">
+          <b style="font-size:13px;color:#e8eef7">🔎 只读读一遍</b>
+          <span class="hint" id="revReadEngine">正在查转录引擎…</span>
+        </div>
+        <div class="meta-row" style="margin-top:6px">
+          转录 + 句级时间轴 + 静音段 + 建议切点。不进任务、不出片；源目录零写入（前后 sha256 比对），产物只落下面这个目录。
+        </div>
+        <div class="grid" style="grid-template-columns:1.1fr 1.6fr;margin-top:10px">
+          <div class="field"><label>转写模型 <span class="hint">CPU 上 small 约 1.2× 实时</span></label>
+            <select id="revReadModel">
+              <option value="tiny">tiny（最快，错字多）</option>
+              <option value="small" selected>small（推荐）</option>
+              <option value="medium">medium（更准，慢 3 倍）</option>
+            </select>
+          </div>
+          <div class="field"><label>产出目录 <span class="hint">留空 = output\_tests\p33\&lt;片名&gt;-&lt;时间&gt;</span></label>
+            <input type="text" id="revReadDir" placeholder="output\_tests\p33\E01-read">
+          </div>
+        </div>
+        <div class="actions" style="margin-top:2px">
+          <button class="ghost" id="revReadBtn" type="button">读一遍（约 1–2 分钟）</button>
+          <span class="msg" id="revReadMsg"></span>
+        </div>
+        <div id="revReadOut" hidden style="margin-top:10px"></div>
+      </div>
+    </div>
+
+    <!-- 轻剪辑（lane=cut，P34）：唯一会写盘的支路。真切、真拼、真出片；
+         源目录只读（C1 记指纹、C4 再算一遍），产物只落自己的 output_dir。 -->
+    <div class="card" id="cutCard" hidden>
+      <div class="card-h">✂️ 新建轻剪辑 <span class="hint">源片 + 剪辑单 → 真切/真拼 → final/E01.mp4 + bundle/edit.json</span></div>
+      <div class="field" style="margin-bottom:10px">
+        <label>源片路径 <span class="hint">本机路径，一条一条来（不支持批量）。源目录一个字节都不写</span></label>
+        <textarea class="pathbox" id="cutSrc" rows="2" placeholder="output\_tests\p33-src\E01_36s.mp4"></textarea>
+      </div>
+      <div class="field" style="margin-bottom:10px">
+        <label>剪辑单 <span class="hint">一行一条：<b>起-止</b>；认 0-3.2 / 0:03.2-0:07.8 / 20.4-end。按给你的顺序拼</span></label>
+        <textarea class="pathbox" id="cutEdits" rows="4" placeholder="0-3.2&#10;7.8-12&#10;20.4-end"></textarea>
+      </div>
+      <div class="grid" style="grid-template-columns:1.4fr 0.9fr">
+        <div class="field"><label>输出目录 <span class="hint">留空 = 新建 run-目录；产物只写这里</span></label>
+          <input type="text" id="cutOutDir" placeholder="output\_tests\p34\e2e">
+        </div>
+        <div class="field"><label>重编码质量</label>
+          <select id="cutCrf">
+            <option value="18">18（更清楚，文件大）</option>
+            <option value="20" selected>20（推荐）</option>
+            <option value="23">23（更小，会糊一点）</option>
+          </select>
+        </div>
+      </div>
+      <div class="actions">
+        <button class="btn-primary" id="cutSubmitBtn">开始剪</button>
+        <!-- P35：读一遍 → 把建议切点排成剪辑单，只填表不提交 -->
+        <button class="ghost" id="cutFillBtn" type="button"
+                title="只读源片、只填剪辑单：不建任务、不切片；填完你可以随便改">🔎 读一遍并填单（不提交）</button>
+        <label class="inline" for="cutMinShot" title="一段至少多长；不够就把那一刀撤掉（撤了会列出来）">最短段
+          <input id="cutMinShot" type="number" step="0.1" min="0.2" value="1.0" style="width:64px"> 秒</label>
+        <span class="msg" id="cutMsg"></span>
+      </div>
+      <div id="cutFillOut" hidden style="margin-top:10px"></div>
+      <div class="meta-row" style="margin-top:8px">
+        真写盘：parts/ 逐段重编码（有音轨就带上）→ concat 拼成 final/E01.mp4 → bundle/edit.json + cutlist.txt。
+        每段都 probe 过才认，ffmpeg 退 0 不算数；越界/重叠/零长的剪辑单整单拒，不半截开跑。
+      </div>
+    </div>
+
+    <!-- 代码视频（P89）：只吃结构化剪辑表，不调模型、不吃素材、不联网。
+         六种镜头都是参数化的（数字/条高/点数都在表里），所以这一支路"先渲 5 张静帧确认"
+         的价值不高，P89 直接把 C1→C2→C4→C6 串起来跑通。 -->
+    <div class="card" id="codevCard" hidden>
+      <div class="card-h">🎞 新建代码视频 <span class="hint">剪辑表 → 逐帧渲 → final/E01.mp4；0 模型 0 素材 0 网络</span></div>
+      <!-- P123：起草。只填空、不提交——填进来还能改，改完照旧过 C1、照旧过门。
+           模型不在时后端会明说「手写表那条路一步没变」，不让人以为支路坏了。 -->
+      <div class="grid" style="grid-template-columns:2fr 0.72fr 0.72fr 1.1fr;margin-bottom:8px">
+        <div class="field"><label>一句大白话 <span class="hint">起草用；不会自动提交</span></label>
+          <input type="text" id="codevTopic" placeholder="比如：为什么睡够八小时还是困">
+        </div>
+        <div class="field"><label>秒数</label>
+          <input type="number" id="codevSecs" min="15" max="60" step="1" value="25" style="width:100%"
+                 title="15–60 秒；超出范围后端会拒">
+        </div>
+        <div class="field"><label>镜数</label>
+          <input type="number" id="codevShots" min="3" max="12" step="1" value="8" style="width:100%"
+                 title="3–12 镜；多了就每镜很短，少了信息塞不下">
+        </div>
+        <div class="field"><label>&nbsp;</label>
+          <button class="ghost" id="codevDraftBtn" type="button" style="width:100%"
+                  title="调一次对话模型，起草一张能过 C1 的剪辑表；只填进下面那个框，不建任务、不提交">🤖 起草剪辑表</button>
+        </div>
+      </div>
+      <!-- P124：接着上一稿改。起草是一回事，改一稿是另一回事——再点一次「起草」
+           会从主题重新发散，越改越远。这一行把上一版整份送回去，只动被点名的那几镜。 -->
+      <div class="grid" id="codevTweakRow" style="grid-template-columns:1fr auto;margin-bottom:8px" hidden>
+        <div class="field"><label>这一句改动 <span class="hint">只动被点名的镜，其余别碰</span></label>
+          <input type="text" id="codevTweak" placeholder="比如：第 2 镜标题改成「睡眠债」；第 5 镜换成折线">
+        </div>
+        <div class="field"><label>&nbsp;</label>
+          <button class="ghost" id="codevTweakBtn" type="button"
+                  title="把上次起草成功的那张表连同这句话送回去：没被点名的镜头应当一个字都没变">↩ 改这一稿</button>
+        </div>
+      </div>
+      <div class="field" style="margin-bottom:10px">
+        <label>剪辑表 <span class="hint">只收 JSON，别写中文 DSL：{"shots":[{type,dur,…}]}；类型 title / kpi / bars / line / steps / quote</span></label>
+        <textarea class="pathbox" id="codevEdit" rows="9" placeholder='{"title":"第九层声纹","shots":[{"type":"title","dur":3.2,"title":"第九层","kicker":"声纹追凶","sub":"…"}]}'></textarea>
+      </div>
+      <div class="grid" style="grid-template-columns:1.5fr 1.1fr 0.6fr">
+        <div class="field"><label>输出目录 <span class="hint">留空 = 新建 run-目录</span></label>
+          <input type="text" id="codevOutDir" placeholder="output\_tests\p89\ui_9x16">
+        </div>
+        <div class="field"><label>风格</label>
+          <select id="codevStyle">
+            <option value="signal" selected>signal（深蓝黑 + 青）</option>
+            <option value="archive">archive（暗棕 + 暖金）</option>
+            <option value="cold">cold（近黑 + 冰蓝）</option>
+          </select>
+        </div>
+        <div class="field"><label>画幅</label>
+          <select id="codevAr">
+            <option value="9:16" selected>9:16</option>
+            <option value="16:9">16:9</option>
+            <option value="1:1">1:1</option>
+          </select>
+        </div>
+      </div>
+      <div class="grid" style="grid-template-columns:0.7fr 0.9fr 0.8fr">
+        <div class="field"><label>帧率</label>
+          <select id="codevFps"><option value="30" selected>30</option><option value="24">24</option></select>
+        </div>
+        <div class="field"><label>静帧复用</label>
+          <select id="codevReuse">
+            <option value="1" selected>开（撞上限就真渲）</option>
+            <option value="0">关（每帧都真渲）</option>
+          </select>
+        </div>
+        <div class="field"><label>复用上限 <span class="hint">max_copy，帧</span></label>
+          <input type="number" id="codevMaxCopy" min="0" max="300" value="6" style="width:100%">
+        </div>
+      </div>
+      <!-- P91：卡点强度。0.25 = 只有提示音，0.9 = 重拍；换的是三个增益，不是音色 -->
+      <div class="grid" style="grid-template-columns:1fr 1fr">
+        <div class="field"><label>配乐</label>
+          <select id="codevMusic">
+            <option value="1" selected>开（C5 按镜卡点）</option>
+            <option value="0">关（静音占位，做对照）</option>
+          </select>
+        </div>
+        <div class="field"><label>卡点强度 <span class="hint">只改卡点/侧链增益，不改音色</span></label>
+          <select id="codevIntensity">
+            <option value="0.25">弱（0.25，几乎只留提示音）</option>
+            <option value="0.6" selected>中（0.6，听得见切镜）</option>
+            <option value="0.9">强（0.9，重拍）</option>
+          </select>
+        </div>
+      </div>
+      <!-- P92：接触表当门。P93：门看的是采样表（每镜 1 帧），不再等整段渲完 -->
+      <!-- P120：铺底三档。它不是音色滤镜，是"占不占人声频段"的选择：
+           pad 最厚也最像"哼"；piano 有起落；pulse 几乎清空 300Hz 以上，人声最突出 -->
+      <div class="field"><label>铺底 <span class="hint">pad 长音 / piano 分解和弦 / pulse 只留低频垫</span></label>
+        <select id="codevBed" title="换的是铺底那层的合成方式，不改卡点与强度">
+          <option value="auto" selected>auto（按片型自动挑，账里写为什么）</option>
+          <option value="pad">pad（和弦长音）</option>
+          <option value="piano">piano（分解和弦，有起有落）</option>
+          <option value="pulse">pulse（只留低频垫 + 节奏点）</option>
+        </select>
+      </div>
+      <div class="grid" style="grid-template-columns:1fr 1fr">
+        <div class="field"><label>接触表当门 <span class="hint">先采样再停住，等你看表</span></label>
+          <select id="codevGate">
+            <option value="0" selected>关（渲完直接合成）</option>
+            <option value="1">开（停在采样表等确认）</option>
+          </select>
+        </div>
+        <div class="field"><label>最多等 <span class="hint">秒；超时就不烧整段</span></label>
+          <input type="number" id="codevGateWait" min="5" max="1800" step="5" value="900" style="width:100%">
+        </div>
+      </div>
+      <!-- P113：附表行数。以前只能在配置里改 `codev_sheet_rows` 再重启，
+           而"这条片子想一屏多看两行"是这一条的事，不该动全局。 -->
+      <div class="grid" style="grid-template-columns:1fr 1fr">
+        <div class="field"><label>附表行数 <span class="hint">历史判不了的点一览最多画几行</span></label>
+          <input type="number" id="codevSheetRows" min="2" max="20" step="1" value="6" style="width:100%"
+                 title="2–20 行；超出的帧仍会数出来，只是不画（页面会写「只画了前 N 行」）">
+        </div>
+        <!-- P114：成片目标响度。合成时按这个数拉一道 loudnorm，C6 末尾的响度检测
+             用同一个目标算偏差——"改"和"量"共用一把尺子。填 0 = 不拉，保留原样。 -->
+        <div class="field"><label>目标响度 <span class="hint">LUFS；填 0 = 不拉</span></label>
+          <input type="number" id="codevLoudTarget" min="-30" max="0" step="0.5" value="-15" style="width:100%"
+                 title="短视频平台常用 −16…−12；默认 −15（偏下，给平台二次压缩留余量）。填 0 表示不在合成时改响度">
+        </div>
+        <!-- P116：条高口径。P117：默认改成"按画幅自动"——比例 ≥ 2.2:1（21:9、2.35:1）
+             用按短边，其余按画面高。理由见 scripts/codev_plan.py 的 hud_h_mode_for。 -->
+        <div class="field"><label>条高按什么算 <span class="hint">自动 = 超宽幅改短边</span></label>
+          <select id="codevHudMode" title="自动（默认）：宽高比 ≥ 2.2:1 用按短边，其余按画面高。按画面高：竖屏 1920→10px、4:3 1080→6px、2.35:1 816→4px（下限）。按短边：竖屏 1080→10px、21:9 也按 1080 那档走（10px）">
+            <option value="auto" selected>自动（按画幅建议）</option>
+            <option value="h">按画面高</option>
+            <option value="side">按短边（超宽用）</option>
+          </select>
+        </div>
+      </div>
+      <!-- P123：音效与清晰度。两个都只改"成片长什么样"，不进任何判据。
+           音效是现场合成的三个动作音（进场/数字落定/收尾），先叠进底乐再交给 C6，
+           所以不会多出一条独立音轨；4K 是基座宽高各乘 2，约 4 倍渲染时间。 -->
+      <div class="grid" style="grid-template-columns:1fr 1fr 1fr 1fr">
+        <div class="field"><label>音效 <span class="hint">三个动作音，叠进配乐</span></label>
+          <select id="codevSfx" title="都是现场合成、零素材：进场呼一声、数字落定嗒一下、收尾收一下">
+            <option value="1" selected>开（进场 / 落定 / 收尾）</option>
+            <option value="0">关（只留配乐与旁白）</option>
+          </select>
+        </div>
+        <div class="field"><label>音效套子 <span class="hint">自动 = 按镜型投票</span></label>
+          <select id="codevSfxKit" title="套子只改音色与长短，事件规则不动：数据块多的片更干更利，文字块多的片更长更软">
+            <option value="auto" selected>自动（按镜型选）</option>
+            <option value="pad">中性（都不抢）</option>
+            <option value="data">数据（短 / 硬 / 利）</option>
+            <option value="soft">文字（长 / 软 / 闷）</option>
+          </select>
+        </div>
+        <div class="field"><label>清晰度 <span class="hint" id="codevScaleHint">4K ≈ 4× 渲染时间</span></label>
+          <select id="codevScale" title="4K 是把基座宽高各乘 2：版式、安全区、条高整条链自动跟上，但每帧像素翻四倍，25 秒片约十几分钟">
+            <option value="1" selected>原档（1080 系）</option>
+            <option value="2">4K（2160×3840 / 3840×2160）</option>
+          </select>
+        </div>
+        <!-- P126：按镜 4K。整片 4K 的代价是 2.5 倍，而 4K 真正值钱的只有"字"——
+             只有标题镜、引用镜、多行说明镜值得按 4K 真渲，其余镜放大到同一画幅即可。
+             成片画幅仍是统一 4K；哪几镜是真 4K 会写进 frames/hi.json 与 C4 那行账。 -->
+        <div class="field"><label>哪些镜要 4K <span class="hint">空 = 整片按上面那一档</span></label>
+          <input type="text" id="codevHiShots" placeholder="auto / 2,5,7 / 2-4"
+                 title="按镜 4K：只把这几个镜按 4K 真渲，其余帧放大到同一画幅。auto = 自动挑字最多的镜（最多 4 镜）；也可以填 2,5,7 或 2-4。留空 = 按「清晰度」整片渲">
+        </div>
+        <!-- P129：降噪开关。P128 把 hqdn3d 设成 4K 全开，体积从 81.4MB 掉到 14.7MB、
+             时长 452.8→394.1 秒；但"全开"没有退路——如果哪天要的是"干净颗粒感"，
+             或者片子里本来就有细纹理（人物插画、渐变背景），降噪会把细节一起抹掉。
+             所以给它一个开关：light（默认，与 P128 实测同参数）/ off（原样不降噪）。
+             只对 4K 档有意义：1080 档本来就不走这条链。 -->
+        <div class="field"><label>4K 降噪 <span class="hint">只对 4K 档生效</span>
+          <!-- P130：这一档"体积多大、要等多久"两行预估。以前这两数是报告里的读数，
+               选档的人看不到；现在按片长等比例报出来（口径写明是 16.5 秒片实测外推）。 -->
+          <span class="hint" id="codevCostHint" style="display:block;margin-top:2px"></span></label>
+          <!-- P154：成本档记忆显式化。"下次进这一屏按上次的摆好"原先是默认行为，人难免疑心
+               "是不是它自己乱改的"；这里给一颗手让人把它固定下来，固定过就说"已固定"。 -->
+          <span class="hint" id="codevKeyPin" style="display:block;margin-top:2px"></span>
+          <select id="codevDenoise" title="light：hqdn3d=1.5:1.5:3:3（P128 实测 81.4MB→14.7MB、452.8→394.1 秒）；off：不降噪，保细节但体积大">
+            <option value="light" selected>轻降噪（默认，体积小）</option>
+            <option value="off">关（保细节 / 保留颗粒）</option>
+          </select>
+        </div>
+        <!-- P133：出片时那份"上一版对照片"留多久。
+             prev 是一份完整 mp4（1.8MB 级），留它是为了"这一版 vs 上一版"能算 SSIM；
+             但"要不要留"是个人的账：只想省体积就 off，想隔几天回看参照就 manual。 -->
+        <div class="field"><label>上一版对照片 <span class="hint">出片后比 SSIM 用</span></label>
+          <select id="codevPrevKeep"
+                  title="off：出片即删，不占体积（也就没有「比上一版」的数）；1h：留一小时（默认）；manual：留 30 天，方便过几天回来看参照">
+            <option value="1h" selected>留一小时（默认）</option>
+            <option value="off">出片即删（省一份体积）</option>
+            <option value="manual">留 30 天（当参照）</option>
+          </select>
+        </div>
+        <!-- P135：逐镜 SSIM 的预算（秒）。逐镜比是把每一镜都真跑一遍，12 镜约 5 秒；
+             但"片子特别长 + 机器被别的活占满"时会拖很久。这一格是那个闸：
+             超了就停手，账里写清"比到第几镜用了多少秒"。留空 / 0 = 不设上限。 -->
+        <div class="field"><label>逐镜比预算 <span class="hint">超了就停手，留空 = 不限</span></label>
+          <input type="number" id="codevSsimBudget" min="0" step="5" placeholder="90"
+                 title="逐镜 SSIM 最多跑多少秒：超了就不再往下比，详情里写「逐镜比到第 k 镜已用 X 秒」。留空或 0 = 不设上限">
+        </div>
+      </div>
+      <!-- P123：按片选音色 + 试听。以前音色只能在配置中心改，选完也不知道好不好听，
+           往往要渲完整段才知道"这把嗓子压不住这条片"。试听只合成一句，几秒就出声。 -->
+      <div class="grid" style="grid-template-columns:1.35fr 0.7fr 0.55fr 0.55fr">
+        <div class="field"><label>旁白音色 <span class="hint">留空 = 全局默认</span></label>
+          <input type="text" id="codevVoiceName" placeholder="zh-CN-YunxiNeural"
+                 title="edge-tts 的 voice id，形如 zh-CN-YunxiNeural；带地域段也认（zh-CN-liaoning-XiaobeiNeural）">
+        </div>
+        <div class="field"><label>语速 <span class="hint">自动 = 按镜长挑档</span></label>
+          <select id="codevVoiceRate">
+            <option value="" selected>自动（按镜长挑档）</option>
+            <option value="-12%">慢（−12%）</option>
+            <option value="+0%">常速（+0%）</option>
+            <option value="+12%">快（+12%）</option>
+          </select>
+        </div>
+        <div class="field"><label>念第几镜 <span class="hint">空 = 通用句；1,2,3 = 连念</span></label>
+          <input type="text" id="codevVoiceShot" placeholder="—"
+                 style="width:100%"
+                 title="填 1 起的镜号：试听就念这一镜真要念的那句，用来听句子顶不顶到镜长；填 1,2,3 或 1-3 就连着念，听句间的节奏">
+        </div>
+        <div class="field"><label>&nbsp;</label>
+          <button class="ghost" id="codevVoiceTryBtn" type="button" style="width:100%"
+                  title="合成一句样音就地播放；填了镜号就念那一镜的真句，空着就念一句通用试音">🔊 试听</button>
+        </div>
+      </div>
+      <div id="codevVoiceTryBox" style="margin:-4px 0 10px" hidden></div>
+      <div class="actions">
+        <button class="btn-primary" id="codevSubmitBtn">开始渲</button>
+        <button class="ghost" id="codevPreviewBtn" type="button"
+                title="只渲前 3 秒（约 90 帧），出 final/preview.mp4：先看版式和转场，再决定要不要烧整段">⏱ 渲 3 秒试片</button>
+        <button class="ghost" id="codevSampleBtn" type="button"
+                title="塞一张 6 镜样例表（标题/数字/条形/折线/步骤/引语各一），改字就能用">📋 填一张样例表</button>
+        <span class="msg" id="codevMsg"></span>
+      </div>
+      <div class="meta-row" style="margin-top:8px">
+        C1 认表 → C2 写自包含 scene.html → C3s 采样表（每镜 1 帧，约 8 秒）→ C3b 确认门（可选）→ C4 逐帧真渲并写 frames.json 账 → C3 接触表 → C5 配乐 → C6 合成 + ffprobe 验时长。
+        单镜 1–12s、总时长 15–60s；每镜可带 <b>trans</b>（dissolve / cut / wipe）；进度条由画面自己画（hud_bar=true），T5 不再补条。
+        试片只渲前 3 秒（表截断发生在 C1，后面的步都照截短后那张表走），成片叫 <b>preview.mp4</b>，不会覆盖整段的 E01.mp4。
+        开「接触表当门」时，任务会先渲每镜一帧拼成采样表就停下来（整段一帧都不烧），详情页出现「继续烧整段」按钮；没人点头到点就按"不烧"结束（不是默认放行）。
+      </div>
+    </div>
+
+    <!-- 批次面板（P9 单批 → P10 多批跟单）：一次提交的 N 条逐条看状态；
+         连开几批时顶部小标签切换，停止/重提只作用于当前这批。
+         刷新页面后从 localStorage 恢复（只存 id/标题/状态，不存稿子）。 -->
+    <div class="card" id="batchCard" hidden>
+      <div class="card-h">
+        <span id="bPanelTitle">📦 批次</span>
+        <span class="hint" id="bPanelSum"></span>
+        <span class="grow"></span>
+        <button class="ghost" id="bStopBtn" type="button" title="停掉这一批还在排队/运行的任务（其他批次与已完成的不动）">⏹ 停止剩余</button>
+        <button class="ghost" id="bRetryBtn" type="button" title="对没出片的条目复用原产出目录续跑：已完成的步骤不再重跑">↻ 续跑未完成</button>
+        <button class="ghost" id="bCloseBtn" type="button" title="只把这批从面板移除，任务不动">✕</button>
+      </div>
+      <div class="bchips" id="bPanelChips"></div>
+      <div class="bbar"><i id="bPanelBar"></i></div>
+      <div class="brows" id="bPanelRows"></div>
+      <div class="msg" id="bPanelMsg"></div>
+    </div>
+
+    <div class="card" id="progressCard" style="display:none">
+      <div class="card-h">⏳ 执行进度 <span class="hint" id="progHint"></span><span class="grow"></span><button class="ghost" id="stopBtn" style="display:none">⏹ 停止</button></div>
+      <div class="steps" id="stepsBox"></div>
+    </div>
+  </section>
+
+  <section id="laneListCol">
+    <div class="card">
+      <div class="card-h"><span id="listTitle">📚 口播任务</span> <span class="hint" id="listHint"></span><span class="grow"></span><button class="ghost" id="listDiagBtn" type="button" hidden
+        title="列表诊断：耗时告警 / 近七期冷耗时 / 失败聚类 / 预热权重。这四块原先摊在搜索框底下，把操作和列表隔开了；现在收在这里，点开才铺">📊 诊断</button><button class="ghost" id="refreshBtn">🔄 刷新</button></div>
+      <!-- P122：列表要能找、能删。四支路共用同一个渲染点（loadJobs），所以工具条只放一套：
+           搜索框 + 清空、选中计数、全选筛出的、删除选中。删除是两段式（先预览再确认），
+           回话落在 #jobNote 上——不用原生 confirm，那玩意在无头 Chromium 里会把渲染器卡死。 -->
+      <div id="jobTools">
+        <input id="jobQ" type="search" autocomplete="off" spellcheck="false"
+               title="按空格分多个词，全部命中才算。五种前缀只搜那一栏：原因:语音 / 目录:p89 / 标题:第九层 / 状态:失败 / 画幅:9:16；# 开头只搜 id。同一颗钉子点第二下撤掉前缀"
+               placeholder="搜 id、标题、状态（跑 / 排队 / 完成 / 失败）；也能只搜一栏：原因:语音 / 目录:p89 / 标题:第九层 / 状态:失败 / 画幅:9:16；# 开头只搜 id">
+        <!-- P145：前缀做成钉子，点了插在光标处（光标停在冒号后）。
+             P146：加上第五种「画幅」，并改成"点第二下撤掉"——换一栏不用手动删。 -->
+        <span id="jobQPre" class="q-pre-box"></span>
+        <button class="ghost" id="jobQClear" type="button" title="清空搜索（Esc）">清空</button>
+        <span class="hint" id="jobSelHint"></span>
+        <span class="grow"></span>
+        <button class="ghost" id="jobSelAll" type="button">全选筛出的</button>
+        <button class="ghost" id="jobDelSel" type="button" disabled>删除选中</button>
+      </div>
+      <div id="jobNote" class="hint" hidden></div>
+      <!-- P167：列表紧贴工具条。原来这中间夹着四块诊断（耗时告警 / 近七期冷耗时 /
+           失败聚类 / 预热权重），既把「搜索·清空·全选·删除」和第一行任务隔开两三百像素，
+           又从 #jobList 的 flex:1 里抢高度。四块原样搬进 #listDiag 浮层，DOM 挪到列表之后，
+           不参与布局；开合由卡头「📊 诊断」按钮管，块内的 hidden 逻辑一个字没改。 -->
+      <div id="jobList"><div class="empty">加载中…</div></div>
+      <div id="listDiag" hidden>
+        <div class="list-diag-h"><span>📊 列表诊断</span><span class="hint">耗时告警 · 近七期冷耗时 · 失败聚类 · 预热权重</span><span class="grow"></span><button class="ghost" id="listDiagClose" type="button">✕ 收起</button></div>
+        <!-- P167：这次列表跑了多久（一行灰字）。原先由 js 在 #jobList 前面现建现插，
+             正好插在工具条与第一行任务中间；现在给它一个固定落点。 -->
+        <div id="listDiagHost"></div>
+        <!-- P128：列表耗时退化告警。账在 logs/list-time.json（每次启动自己量），这里只读账。
+             只在"某支路比平常慢到三倍且绝对值过 300ms"时出现——常态不打扰。 -->
+        <div id="listTimeBar" class="list-time-bar" hidden></div>
+        <!-- P129：近七期冷耗时小表。默认收起（常态不占地方），点开才铺；表内自己滚，
+             不把整页撑长。与告警条共用同一次 /api/lanes/list-time 拉取。 -->
+        <details id="listTimeFold" class="hint" hidden style="margin:6px 0 4px"></details>
+        <!-- P131：失败原因聚类。一屏十几条失败往往只有两三种原因（同一次上游故障的连带），
+             一条条读等于把同一句话读十几遍。点一类就把这一类全部勾上。 -->
+        <div id="failGroupBar" class="fail-group-bar" hidden></div>
+        <!-- P131：预热权重的逐日折线。默认收起；七个点看得出"一直在用"还是"只有今天"。 -->
+        <details id="warmWeightFold" class="hint" hidden style="margin:6px 0 4px"></details>
+      </div>
+    </div>
+  </section>
+
+  <!-- 明细做成页面内的整宽区（不用遮罩弹层）：第一版用 position:fixed 的抽屉在部分
+       Chromium 构建里只画出顶部一条（DOM 命中正常、像素不刷新），改成页内区域最稳。 -->
+  <section class="detail" id="detailCard" hidden>
+    <div class="card">
+      <div class="card-h" id="detailHead"></div>
+      <div id="detailBody"></div>
+    </div>
+  </section>
+</main>
+
+<script src="/static/lanes_batch.js"></script>
+<script src="/static/lanes_panel.js"></script>
+<script src="/static/lanes.js"></script>
+<script src="/static/skin.js?v=163"></script>
+</body>
+</html>

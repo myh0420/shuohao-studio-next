@@ -1,0 +1,133 @@
+{
+ "at": "2026-12-26 19:01:15",
+ "ok": true,
+ "problems": [],
+ "warnings": [
+  "偏轻：整条比合格下限（-16）低 0.1 LU，人声容易被手机外放吃掉"
+ ],
+ "info": {
+  "lane": "codev",
+  "shots": 3,
+  "total_sec": 15.5,
+  "fps": 30,
+  "size": [
+   1080,
+   1920
+  ],
+  "frames": 465,
+  "rendered": 465,
+  "copied": 0,
+  "style": "signal",
+  "preview_sec": null,
+  "preview_of": null,
+  "final": "E01.mp4",
+  "audio": "人声 3 句 / 11.25s（超长截断 0 处） + 配乐 3 卡点 · RMS -18.0 dBFS",
+  "voice": {
+   "n": 3,
+   "sec": 15.5,
+   "speech_sec": 11.252,
+   "over_n": 0,
+   "trim_n": 0,
+   "engine": "edge-tts",
+   "name": "zh-CN-YunxiNeural",
+   "gen_ms": 17963,
+   "lines": [
+    {
+     "i": 0,
+     "t0": 0.0,
+     "voice_sec": 3.768,
+     "overrun_ms": 0,
+     "text": "表写坏了也能跑，再整段重造一次"
+    },
+    {
+     "i": 1,
+     "t0": 6.0,
+     "voice_sec": 3.984,
+     "overrun_ms": 0,
+     "text": "第二句，采样，续期，并排"
+    },
+    {
+     "i": 2,
+     "t0": 12.0,
+     "voice_sec": 3.5,
+     "overrun_ms": 0,
+     "text": "负镜长会交回该类型的默认镜长。（P102）"
+    }
+   ]
+  },
+  "voice_why": null,
+  "music": {
+   "hits": 3,
+   "sec": 15.5,
+   "rms_db": -18.0,
+   "peak_db": -4.6,
+   "bytes": 2734244,
+   "gen_ms": 312,
+   "root_hz": 110.0,
+   "seed": 99999,
+   "intensity": 0.9,
+   "hit_gain": 1.43,
+   "duck_db": -10.03
+  },
+  "contact": {
+   "shots": 3,
+   "cols": 3,
+   "rows": 1,
+   "min_dist": 15,
+   "dupes": 0
+  }
+ },
+ "metrics": {
+  "mp4_sec": 15.5,
+  "mp4_bytes": 2198960,
+  "final": "E01.mp4",
+  "hud": {
+   "verdict": "ok",
+   "samples": 465,
+   "fps": 30.0,
+   "stride": 1,
+   "step_px": 1.93,
+   "width_first": 0.1,
+   "width_max": 893.8,
+   "width_last": 893.8,
+   "bar_full_px": 896,
+   "fill_pct": 99.8,
+   "rate_ratio": 1.0,
+   "max_jump_px": 2.84,
+   "max_jump_steps": 1.47,
+   "frozen": 0,
+   "frozen_pct": 0.0,
+   "frozen_cmp": 463,
+   "freeze_window": 2,
+   "frozen_max_pct": 10.0,
+   "frozen_thr_px": 1.93,
+   "quant_px": 0.2,
+   "back_steps": 0,
+   "params_line": "台阶 1.93px · 窗口 2 帧 · 上限 10%",
+   "probe_widths": "span_sub",
+   "bar_off": 203,
+   "bar_h": 4,
+   "bar_left": 92,
+   "bg": 31.0,
+   "hi": 120.0,
+   "thr": 75.5,
+   "contrast": 89.0,
+   "error": null,
+   "sub_note": null,
+   "problems": [],
+   "warnings": []
+  },
+  "loud": {
+   "lufs": -16.11,
+   "tp": -1.35,
+   "lra": 3.4,
+   "target": -15.0,
+   "range": [
+    -16.0,
+    -12.0
+   ],
+   "verdict": "quiet",
+   "hint": "偏轻：整条比合格下限（-16）低 0.1 LU，人声容易被手机外放吃掉"
+  }
+ }
+}

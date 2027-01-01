@@ -1,0 +1,64 @@
+{
+ "batch": "P138",
+ "title": "离线账单独一本能并回去；列表四段计时把慢处点名到摘要",
+ "when": "2026-12-28",
+ "selftest": {
+  "p138": {"ok": 106, "fail": 0},
+  "p137": {"ok": 98, "fail": 0},
+  "p136": {"ok": 69, "fail": 0},
+  "p133": {"ok": 97, "fail": 0},
+  "p132": {"ok": 164, "fail": 0},
+  "p121": {"ok": 202, "fail": 0}
+ },
+ "regression": {"total": 175, "pass": 175, "fail": 0, "sec": 1251.4, "log": "docs\\P138\\regression.log"},
+ "report": {"han": 2511, "mask_hits": 0},
+ "shots": [
+  "ui-p138-listtick.png",
+  "ui-p138-anonline.png",
+  "ui-p138-anonlist.png",
+  "ui-p138-anonbar.png",
+  "ui-p138-anonbar2.png",
+  "ui-p138-anonabsorb.png",
+  "ui-p138-pinrenew.png",
+  "ui-p138-pinrenewed.png",
+  "ui-p138-voicefail.png"
+ ],
+ "charts": ["p138-costonline.png", "p138-listtick.png"],
+ "root_cause": {
+  "voice_engine": "本机到 speech.platform.bing.com:443 的 TCP 能连上，TLS 被中间那层 RST（WinError 10054）；只测 TCP 会误判可用，实测 remix 返回 400 而不是 503",
+  "fix": "voice_engine_probe 探到 TLS 握手为止，stage 分 tcp/tls；remix handler 先探后动，不通直接 503 + kind=engine_offline，段缓存一个字节不搬",
+  "probe_readout": {"ok": false, "stage": "tls", "ms": 361}
+ },
+ "ledger": {
+  "real": {"path": "logs/codev-cost.json", "rows": 22, "buckets": {"1080|na|full": 10, "1080|na|try": 10, "4K|off|full": 2}},
+  "offline": {"path": "logs/codev-cost-test.json", "rows": 8, "buckets": {"1080|na|full": 6, "1080|na|try": 2}},
+  "audit": "logs/codev-cost-merge.json"
+ },
+ "timing": {"total_ms": 65, "rows_ms": 0, "base_ms": 2, "sum_ms": 61, "pack_ms": 0, "n": 61, "all": 487, "prev_total_ms": 48, "prev_sum_ms": 46},
+ "ui_readouts": {
+  "list_tick": "这次列表 65 毫秒：取任务 0 毫秒 / 判定 2 毫秒 / 摘要 61 毫秒 / 拼装 0 毫秒（这一屏 61 条，表里 487 条）",
+  "anon_entry": "另有 8 条离线账（不算这一档），点开看",
+  "anon_list_first": "1080|na|full · 12-28 20:28 · 25.2 秒 / 0.002 MB 无工作号",
+  "absorb_dry": "将要并 8 条进真账；各桶只留 10 条，会挤掉 8 条旧的，并完各桶：1080|na|full 10 / 1080|na|try 10 / 4K|off|full 2 · 再点一下「确认并进来」才动盘",
+  "drop_dry": "将要剔 8 条，离线账剩：1080|na|full 0 / 1080|na|try 0",
+  "pin_banner": "⏳「上一版」钉住快到期了：e0321ab2（剩 1 天） 续 30 天 …… 今天不再提示",
+  "pin_renewed": "已续 30 天：e0321ab2（钉到 2027-01-28）",
+  "voice_fail": "网络不通，不是片子的问题：这台机器现在连不上语音引擎。端口能连上、加密握手没成（多半是本机网络代理或防火墙把它掐了）：[WinError 10054] 远程主机强迫关闭了一个现有的连接。 旁白这一轨先空着，画面一个字节都没动；等网通了再点一次就行。",
+  "console_errors": []
+ },
+ "defects_fixed": [
+  "探活只测 TCP 会误判引擎可用（改成探 TLS 握手）",
+  "重混失败回执和片子的故障长得一样（按 kind 分开说，并写明画面没动）",
+  "新加的待办计时行用了 11.5px，撞 P121「页面不再有 11.5px 小字」（提到 12px）",
+  "listTick 的字号口径与 P121 冲突（改代码，不改断言）"
+ ],
+ "regressions_fixed_in_tests": [
+  "P121 断言「前端不再有 11.5px 小字」失败 got=1 → 修 listTickBar 的字号后 202 项全过"
+ ],
+ "files_touched": [
+  "webapp/handlers_lanes.py",
+  "webapp/server.py",
+  "webapp/static/lanes.js",
+  "tests/lanes/selftest_p138_batch.py"
+ ]
+}

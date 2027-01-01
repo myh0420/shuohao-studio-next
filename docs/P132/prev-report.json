@@ -1,0 +1,20 @@
+{
+ "jid": "ad96b7e6",
+ "status": "done",
+ "sec": 3.0,
+ "output": "output\\_tests\\p129\\denoise-light",
+ "prev_dir": null,
+ "log": [
+  {
+   "t": 3.0,
+   "status": "done",
+   "step": "交付自检(代码视频)"
+  }
+ ],
+ "metrics": {
+  "prev": null,
+  "cost_key": null
+ },
+ "gate": null,
+ "final_mb": 3.037
+}

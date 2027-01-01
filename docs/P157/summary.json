@@ -1,0 +1,120 @@
+{
+  "batch": "P157",
+  "title": "缺读数说明哪期没跑、这一期带记号、这一段口径、上一次几点、页签小点、记住视图",
+  "at": "2026-12-30 21:00",
+  "items": [
+    {
+      "no": 1,
+      "what": "逐支路差里缺读数的那几支，分开说清是「这一期没跑」还是「对比那期没跑」，标题行尾挂名单",
+      "where": "webapp/static/lanes.js：ltLanesDiffHtml（新增 missCur / missOld 两个数组与 missTxt，标题行尾追加两个括号；汇总行 sum 仍走旧句式）",
+      "now": "「「图形口播」这一期没跑（对比那期 45.16 秒，这一期没读数），没法比」／「「剧情短剧」对比那期没跑（这一期 8.00 秒，那期没读数），没法比」；标题「与这一期（12-30 19:11:46）逐支路比，共 5 条：（这一期没跑：图形口播、轻剪辑）（对比那期没跑：剧情短剧）」",
+      "rule": "两支按「读数缺在哪一边」分，不合并同类项；名单按出现在行里的顺序；汇总行不分边、仍用旧句式",
+      "proof": "真机标题正是上面两个括号，三行 miss 各自说清方向、两行 fast 在后；单测造了「一支只有旧账、一支只有新账」的数据逐字比对，并核对 miss 行仍排在变慢组之后、快组之前"
+    },
+    {
+      "no": 2,
+      "what": "「近 5 期」里这一期那行一眼认出来（行首金点 + 左侧金边 + 行尾金色「这一期」+ data-ltcur 记号）",
+      "where": "webapp/static/lanes.js：ltLaneHistHtml（行首 span 金点、border-left:2px solid var(--gold)、margin-left:-7px;padding-left:5px、data-ltcur=\"1\"）",
+      "now": "「● 对比12-30 20:42:02 冷 989ms · 热 — · 条数没记 这一期」",
+      "rule": "金边往左探出 7px 由 margin-left 抵掉，不占行内宽度、不挤数字；只有一行带 data-ltcur；旧文案「（就是这一期）」不再输出",
+      "proof": "真机截图 ui-p157-cur-dot.png 实读整行；单测三期账里确认 data-ltcur 只出现一次、金边样式在、旧文案不在"
+    },
+    {
+      "no": 3,
+      "what": "「近 5 期」的窗口口径照实说：不是最近五趟就说清后面还有几期（替换上一批第 3 条建议）",
+      "where": "webapp/static/lanes.js：ltLaneHistHtml（新增 newerN / headScope / newNote 分档；newerN 必须先于 newNote 计算）",
+      "now": "有后续期时「这一段 5 期（这一期 + 往前最多 4 期；这一期之后还有 7 期没列在这）」+「这一段最新一期（12-30 13:00:00 冷 2.30 秒）和这一路平常差不多」；这一期就是最新那期时仍「这一路最近 5 期」+「最近一期」",
+      "rule": "窗口实取「这一期 + 往前最多 4 期」，标题与顶上那句同步分档，不各说各的",
+      "proof": "真机两种口径都实读（ui-p157-cur-out.png）；单测造八期，分别从最早那期与最新那期点进去，两档都对上"
+    },
+    {
+      "no": 4,
+      "what": "趟数那句补「上一次是几点」，按支路记上次进来的时刻，分今天/昨天/更早三档",
+      "where": "webapp/static/lanes.js：LANE_LAST_KEY（新）、ltLaneLastRead、ltLaneLastWrite、ltLastTxt、ltTodayTxt(lane, prevMs)、switchLane（进新支路前先读旧的再写新的）",
+      "now": "「… · 今天来这一路第 2 趟，上一次是 20:42」",
+      "rule": "一分钟内当同一趟不说话；今天说 HH:MM、昨天说「昨天 HH:MM」、更早说「MM-DD HH:MM」；没进过的支路读出 0，不凭空编",
+      "proof": "真机穿搭截图 ui-p157-last.png；单测四档（90 秒 / 20 秒 / 26 小时 / 5 天）与「写过能读回、没进过为 0」"
+    },
+    {
+      "no": 5,
+      "what": "支路页签上标出「最近一次变慢的那一支」（淡金小点 + 悬停说慢了多少）",
+      "where": "webapp/static/lanes.js：ltSlowLaneMap（新，取 history 最后两期按 lane 比 cold_ms，命中 d>50 && rt>=1.2）、renderLanes（挂 .lane-dot、title 追加）；webapp/static/lanes.html：.lane-tab{position:relative} 与 .lane-dot",
+      "now": "「拆片分析」右上角淡金小点，悬停提示尾部多一句「最近一期比上一期慢了 136ms」",
+      "rule": "有一期没读数、变快、涨幅不到 50ms 或不到 1.2 倍都不点；只有一期账时一个都不点",
+      "proof": "真机截图 ui-p157-lane-dot.png（当期 20:35:24 → 20:40:29，reverse 314.1 → 449.9，慢 136ms、1.43 倍）；单测五种情形。注：交付时最新两期已换成 20:42:02 → 20:44:29（talk +35ms、cut +17.9ms 均不足门槛、其余变快），故当前页签无小点，属正确行为"
+    },
+    {
+      "no": 6,
+      "what": "记住「只看变慢的」这个视图：换一期摊开、刷新回来都还是它",
+      "where": "webapp/static/lanes.js：LT_DIFFONLY_KEY（新）、ltDiffOnlyOn、ltDiffOnlySave、ltApplyDiffOnly（收行与手文案抽成一份口径）、ltDiffOnlyToggle（只翻转并存储）、ltHistAtPick（摊开时按 dataset 静默恢复）",
+      "now": "点手后存 1、手写「看全部（还有 1 条没收着）」；换一期摊开仍只看变慢的（收着 2 条）；刷新后照样收着 2 条",
+      "rule": "ltApplyDiffOnly 的 on 表示「这一刻是不是只看变慢的」（dataset 由调用方先定）；静默恢复不弹回话；汇总行始终留着",
+      "proof": "真机三处实读（ui-p157-remember.png + 账里 mem/mem2）；单测翻转两次的存值与收行集合、新摊开一块不收行"
+    }
+  ],
+  "fixed_bugs": [
+    {
+      "what": "三个 P157 新函数写好了却没挂到 LanesUI 上（ltApplyDiffOnly / ltSlowLaneMap / renderLanes）：页面是闭包，没导出就是「点了没反应」，而这种事在截图上完全看不出来",
+      "how": "自测「导出接线」那一节逐个核对 window.LanesUI 的键，先报了 5 个 FAIL（3 个导出 + 1 处旧文案断言 + 1 处桩缺 const）",
+      "fix": "在导出块 P157 注释下补三项与配套常量（LT_DIFFONLY_KEY / LANE_LAST 相关读取口子），并复跑单测 83/83 全绿"
+    }
+  ],
+  "tests": {
+    "file": "tests/lanes/selftest_p157_batch.py",
+    "sections": 7,
+    "asserts": 83,
+    "passed": 83,
+    "failed": 0,
+    "log": "selftest.log",
+    "preexisting": [
+      "tests/lanes/selftest_p150_batch.py：块里那行旧文案「就是这一期」的断言改认 P157 的金点 + 金色「这一期」",
+      "tests/lanes/selftest_p151_batch.py：parts 补 ltDiffOnlyOn + ltApplyDiffOnly（ltHistAtPick 现在摊开时读「记住的视图」）",
+      "tests/lanes/selftest_p153_batch.py：切支路那句的断言改认 ltTodayTxt(lane, prevEnter)（多了一个参数）",
+      "tests/lanes/selftest_p154_batch.py：miss 那行断言改认「这一期没跑 / 对比那期没跑 + 没读数」；累计那句断言改认带参数的调用",
+      "tests/lanes/selftest_p155_batch.py：手那颗的断言改认 ltApplyDiffOnly（收行逻辑已抽出）；parts 补 LT_DIFFONLY_KEY / ltDiffOnlyOn / ltDiffOnlySave / ltApplyDiffOnly，桩 box 补 querySelector",
+      "tests/lanes/selftest_p156_batch.py：手文案「还有 N 条没收着」改到 src_apply 里查；两处 parts 与桩 box 同样补齐"
+    ]
+  },
+  "readouts": {
+    "miss_title": "与这一期（12-30 19:11:46）逐支路比，共 5 条：（这一期没跑：图形口播、轻剪辑）（对比那期没跑：剧情短剧）",
+    "miss_rows": [
+      "「图形口播」这一期没跑（对比那期 45.16 秒，这一期没读数），没法比",
+      "「剧情短剧」对比那期没跑（这一期 8.00 秒，那期没读数），没法比",
+      "「轻剪辑」这一期没跑（对比那期 3.00 秒，这一期没读数），没法比"
+    ],
+    "cur_row": "● 对比12-30 20:42:02 冷 989ms · 热 — · 条数没记 这一期",
+    "head_scope_out": "这一段 5 期（这一期 + 往前最多 4 期；这一期之后还有 7 期没列在这）",
+    "new_note_out": "这一段最新一期（12-30 13:00:00 冷 2.30 秒）和这一路平常差不多",
+    "today_say": "切到「图形口播」了 · 刚才在「代码视频」（在那儿待了 不到 1 分钟；20:44 切的） · 今天来这一路第 2 趟，上一次是 20:42",
+    "lane_dot_hit": { "at_old": "2026-12-30 20:35:24", "at_new": "2026-12-30 20:40:29", "lane": "reverse", "from_ms": 314.1, "to_ms": 449.9, "d_ms": 136, "ratio": 1.43 },
+    "lane_dot_now": { "at_old": "2026-12-30 20:42:02", "at_new": "2026-12-30 20:44:29", "hits": [], "note": "talk +35.0ms、cut +17.9ms、drama +2.9ms 均不足 50ms 门槛，codev 与 reverse 变快" },
+    "diffonly": { "saved": "1", "hand": "看全部（还有 2 条没收着）", "vis": ["slow 显", "slow 显", "slow 显", "fast 隐", "fast 隐", "sum 显"], "after_reload": { "on": "1", "hiddenRows": 2 } },
+    "console_errors": 0
+  },
+  "artifacts": [
+    "docs/P157-六条把话说准.md",
+    "docs/P157/summary.json",
+    "docs/P157/ui-p157-miss.png",
+    "docs/P157/ui-p157-cur-dot.png",
+    "docs/P157/ui-p157-cur-out.png",
+    "docs/P157/ui-p157-last.png",
+    "docs/P157/ui-p157-lane-dot.png",
+    "docs/P157/ui-p157-remember.png",
+    "docs/P157/ui-p157-browser.json",
+    "docs/P157/p157-six.png",
+    "docs/P157/p157-chain.png",
+    "docs/P157/selftest.log",
+    "docs/P157/regression-round1.log",
+    "docs/P157/regression-round2.log"
+  ],
+  "service": {
+    "port": 8799,
+    "pid": 26356,
+    "up_after_s": 2.0,
+    "codev_jobs": 0
+  },
+  "regression": {
+    "round1": { "total": 194, "passed": 194, "failed": 0, "failed_items": [], "elapsed_s": 1709.6, "log": "regression-round1.log", "note": "前两次试跑共有 6 + 3 条红，全是旧批次断言认旧字面（P150/P151/P153/P154/P155/P156），回修断言后第三次全绿；两次试跑日志留档 regression-round1-firsttry.log / regression-round1-secondtry.log" },
+    "round2": { "total": 194, "passed": 194, "failed": 0, "elapsed_s": 1691.4, "log": "regression-round2.log" }
+  }
+}

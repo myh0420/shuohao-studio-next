@@ -1,0 +1,149 @@
+{
+  "batch": "P155",
+  "title": "支路名说人话、补两路名、只看变慢的、别挤掉这一期、手上带读数、合成一句",
+  "at": "2026-12-30 15:26",
+  "items": [
+    {
+      "no": 1,
+      "what": "切支路回话里说「刚才在「图形口播」」，不说「刚才在 talk」",
+      "where": "webapp/static/lanes.js：laneName（新）、LANE_TITLE（补齐六路）、switchLane（换屏那句 + 留屏两档共三处拼接）、ltLanePick（「已经在某一路了」那句）",
+      "now": "换屏那句的来源半句与留屏两档都走 laneName(id)：目标与来源都用中文名；表里没有的支路才回退成 id",
+      "rule": "只改显示，不动 data- 属性里的 id；laneName 对空值返回空，不抛",
+      "proof": "真机实读「切到「代码视频」了 · 刚才在「图形口播」（在那儿待了 不到 1 分钟；14:05 切的）」，has_raw=false，回话里已无裸 talk/codev"
+    },
+    {
+      "no": 2,
+      "what": "补 drama / persona 的中文名（与后端注册表同名），并修掉三处裸 id 显示",
+      "where": "webapp/static/lanes.js：LANE_TITLE（补 drama=剧情短剧、persona=数字人出镜）、ltLanesDiffHtml、ltLaneHistHtml 块标题、ltRowDetailHtml 里那颗「近 5 期」栓的支路名（显示改中文、data-ltsetlane/data-ltlanehist 仍是 id）",
+      "now": "逐支路差与「近 5 期」块标题、「这一期谁慢」表里的支路名都说中文名；点下去切支路仍按 id",
+      "rule": "显示与动作分开：文字走 laneName，属性值保持裸 id；注册表是唯一权威来源",
+      "proof": "真机页面里六条支路都显示中文名（图形口播 / 剧情短剧 / 代码视频 / 拆片分析 / 轻剪辑）；现造 drama/persona 账实读「「剧情短剧」4.10 秒 → 8.20 秒，这一期慢 4.10 秒（2.0 倍）；「数字人出镜」2.10 秒 → 2.20 秒，这一期慢 100ms」，bare_drama=false"
+    },
+    {
+      "no": 3,
+      "what": "逐支路差给一颗「只看变慢的」：点了收起没变慢的行，再点都看回来",
+      "where": "webapp/static/lanes.js：ltLanesDiffHtml（每行 data-ltdiffrow=slow|fast|same|miss、标题写共几条几条变慢、挂 data-ltdiffonly 手）、ltDiffOnlyToggle（新）、ltHistAtPick（绑定那颗手）",
+      "now": "标题「与这一期（…）逐支路比，共 6 条、其中 4 条变慢：只看变慢的（4 条）」；点了只剩变慢几行、手变「看全部」、回话报「只看变慢的：4 条，其余 2 条先收着。」；再点「都看回来了（6 条）」",
+      "rule": "切换只改本块显示（hidden），不重画、不动已选对比期；没有变慢的行时不给这颗手",
+      "proof": "真机六行里慢四行：点后逐行读可见性 [slow 显, slow 显, fast 隐, fast 隐, slow 显, slow 显]；再点六行全显；console_errors=0"
+    },
+    {
+      "no": 4,
+      "what": "对比满了要挤掉「这一期」：先拦下来，并说清怎么办",
+      "where": "webapp/static/lanes.js：ltSlowPin（willKick 判断放在 push 之前）",
+      "now": "钉第 5 期前先算会挤掉谁：若正是「这一期」，不钉不重画，回「钉这一期会把「这一期」（…）挤出去，块尾那句就没参照了；先在对比里点掉另一期，再钉。」",
+      "rule": "拦的时候对比仍是 4 期、块不重画、手仍挂着；挤掉的不是这一期时照旧钉并把挤掉谁说清",
+      "proof": "真机四期已满、这一期排最前：回话正是上面那句，hand_still=true，块未重画，对比仍四期；另测挤掉别的期时照旧钉进去并把挤掉谁报出来"
+    },
+    {
+      "no": 5,
+      "what": "那颗手带上读数：这期到底多慢",
+      "where": "webapp/static/lanes.js：ltColdOf（新）、ltLaneHistHtml 里 slowTag（手与「已经在对比里」两处共用）",
+      "now": "手上写「把全账最慢那期（12-30 13:07:58 · 11.75 秒）钉进对比」，「已经在对比里了」那句也带读数",
+      "rule": "账里没这一路 / 没这一期 / 账是空的，一律返 0，界面上只写期号，不拿 0 凑成读数",
+      "proof": "真机实读带读数的整句；单测把缺路、缺期、空账三种情况都验一遍（都返 0）"
+    },
+    {
+      "no": 6,
+      "what": "趟数与「今天累计待了多久」合成一句",
+      "where": "webapp/static/lanes.js：ltTripCount（新，从 ltTripTxt 抽出）、ltTodayTxt（新）、switchLane（改用合并版，去掉单独的 totalTxt）",
+      "now": "「今天来这一路第 2 趟，累计 2 分钟」；头一趟说「今天来这一路头一趟」；累计不到一分钟只报趟数；老句式 ltTripTxt 保留不动",
+      "rule": "计数只自增一次（ltTripCount 自增并返回趟数）；累计口径不变（按日历日、一段封顶 12 小时）",
+      "proof": "真机来回切：to talk「今天来这一路第 2 趟，累计 2 分钟」，to codev「今天来这一路第 3 趟，累计 3 分钟」，趟数一次一跳；落盘 trips={d:2026-12-30,c:{codev:4,talk:2}}"
+    }
+  ],
+  "fixed_bugs": [
+    {
+      "what": "第五条第一版把别处函数的私有格式化工具借到「近 5 期」模板里，真机一打开就 ReferenceError: fmt is not defined，整块「近 5 期」都不出来（看着像点了没反应）",
+      "how": "取证脚本调用 ltLaneHistPick 直接抛异常；单测只查字符串在不在，查不出来",
+      "fix": "在 ltLaneHistHtml 自己的作用域里定一份同口径 fmt（≥1000ms 按秒两位，否则毫秒取整），并在注释里写明不要再跨函数借"
+    },
+    {
+      "what": "「这一期谁慢」那张表里支路名显示的是裸 id（talk / drama），同一张表本可以用中文名",
+      "how": "本批补 drama/persona 时顺手查到，与第一条同一类毛病",
+      "fix": "显示改 laneName(l)，data-ltsetlane / data-ltlanehist 保持裸 id，跳转不受影响"
+    }
+  ],
+  "tests": {
+    "file": "tests/lanes/selftest_p155_batch.py",
+    "sections": 7,
+    "asserts": 79,
+    "passed": 79,
+    "failed": 0,
+    "log": "selftest.log",
+    "preexisting": [
+      "tests/lanes/selftest_p122_batch.py：切支路清勾选的距离窗口 400 → 900 字符（中间多了注释与合并句，口径没变）",
+      "tests/lanes/selftest_p148_batch.py：两段桩补 LANE_TITLE + laneName（这张表的支路名改走中文名）",
+      "tests/lanes/selftest_p149_batch.py：补 LANE_TITLE + laneName；留屏尾巴断言认「你先前在「X」」新写法",
+      "tests/lanes/selftest_p150_batch.py：[2] 桩补 LANE_TITLE + laneName + ltColdOf；[5] 两条断言改成认中文名写法",
+      "tests/lanes/selftest_p151_batch.py：两段桩补 LANE_TITLE + laneName + ltColdOf + ltDiffOnlyToggle",
+      "tests/lanes/selftest_p152_batch.py：桩补 LANE_TITLE + laneName + ltColdOf",
+      "tests/lanes/selftest_p153_batch.py：桩补 ltTripCount；三处断言改成合并版口径（ltTodayTxt / todayTxt / 计数落在 ltTripCount）",
+      "tests/lanes/selftest_p154_batch.py：一处断言改成认 ltTodayTxt（累计仍在这一句里）"
+    ]
+  },
+  "readouts": {
+    "list_time_at": "2026-12-30 14:03:07",
+    "history_periods": 7,
+    "talk_cold_series_ms": [1316.9, 844.7, 10310.1, 983.4, 11753.7, 9350.4, 1334.3],
+    "lane_say": "切到「代码视频」了 · 刚才在「图形口播」（在那儿待了 不到 1 分钟；14:05 切的） · 今天来这一路头一趟",
+    "lane_names": { "drama": "剧情短剧", "persona": "数字人出镜", "talk": "图形口播", "codev": "代码视频" },
+    "diff_hand": "只看变慢的（4 条）",
+    "diff_rows_slow": 4,
+    "diff_rows_all": 6,
+    "diff_only_say": "只看变慢的：4 条，其余 2 条先收着。",
+    "diff_all_say": "都看回来了（6 条）",
+    "slow_hand_text": "把全账最慢那期（12-30 13:07:58 · 11.75 秒）钉进对比",
+    "pin_refuse_note": "钉这一期会把「这一期」（12-30 14:03:07）挤出去，块尾那句就没参照了；先在对比里点掉另一期，再钉。",
+    "today_say": "今天来这一路第 2 趟，累计 2 分钟",
+    "today_say_next": "今天来这一路第 3 趟，累计 3 分钟",
+    "console_errors": 0
+  },
+  "artifacts": [
+    "docs/P155-支路名与只看变慢的.md",
+    "docs/P155-架构层分组与领域视图.md",
+    "docs/P155/summary.json",
+    "docs/P155/ui-p155-say-lane.png",
+    "docs/P155/ui-p155-diff-only-hand.png",
+    "docs/P155/ui-p155-diff-only-on.png",
+    "docs/P155/ui-p155-slow-read.png",
+    "docs/P155/ui-p155-pin-refuse.png",
+    "docs/P155/ui-p155-today-one.png",
+    "docs/P155/ui-p155-browser.json",
+    "docs/P155/p155-six.png",
+    "docs/P155/p155-chain.png",
+    "docs/P155/selftest.log",
+    "docs/P155/regression-round1.log",
+    "docs/P155/regression-round2.log"
+  ],
+  "service": {
+    "port": 8799,
+    "pid": 7216,
+    "up_after_s": 2.0,
+    "codev_jobs": 0
+  },
+  "regression": {
+    "round1": {
+      "total": 192,
+      "passed": 186,
+      "failed": 6,
+      "failed_items": [
+        "selftest_p122_batch（切支路清勾选的距离窗口）",
+        "selftest_p148_batch（两段桩缺 laneName）",
+        "selftest_p149_batch（桩缺 laneName，另有一处旧文案断言）",
+        "selftest_p150_batch（桩缺 laneName/ltColdOf，两条文案断言）",
+        "selftest_p151_batch（两段桩缺 laneName/ltColdOf/ltDiffOnlyToggle）",
+        "selftest_p152_batch（桩缺 laneName/ltColdOf）"
+      ],
+      "log": "regression-round1.log",
+      "note": "六处全是旧桩/旧断言没跟上本批口径，按上一批做法逐处补齐并改口径"
+    },
+    "round2": {
+      "total": 192,
+      "passed": 192,
+      "failed": 0,
+      "elapsed_s": 1831.7,
+      "log": "regression-round2.log"
+    }
+  }
+}

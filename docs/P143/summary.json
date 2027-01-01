@@ -1,0 +1,103 @@
+{
+ "batch": "P143",
+ "title": "读数带时刻与点了会去哪",
+ "at": "2026-12-29",
+ "items": [
+  {
+   "n": 1,
+   "what": "骨架上方补一行：两档各占几行 + 共几行 + 实测时刻",
+   "real": {
+    "hint_with_ledger": "正在切到「代码视频」… · 骨架按账：147 占 9 / 118 占 5（共 24 行 · 12-29 14:03 实测）",
+    "hint_without_ledger": "骨架用默认档（89 / 147），这一路还没量过",
+    "rows": 24,
+    "count_147": 9,
+    "count_118": 5,
+    "heights": [148, 147, 147, 118, 118, 148, 118, 143, 113, 118, 118, 142, 142, 142, 148, 147, 147, 147, 147, 147, 147, 147, 171, 171],
+    "hint_at_refetch": "正在切到「代码视频」… · 骨架按账：147 占 9 / 118 占 5（共 24 行 · 12-29 14:29 实测）",
+    "shots_tried": 3
+   },
+   "note": "两档计数改成从原始行高数组逐个数；前批文档里按人眼估的 15 / 6 与实测差 6 行。交付那张图是第三次抓的（前两次只切到耗时账那一屏，一高一矮的灰条被挤出画面）"
+  },
+  {
+   "n": 2,
+   "what": "失败行原因可点：开这条任务详情并滚到问题块；没有问题块就滚第一块并说明",
+   "real": {
+    "warmfail_rows": 5,
+    "clickable_why": 5,
+    "click_jid": "f753ae83",
+    "landed": "🧾 这条片子（第一块，视口内 top=589）",
+    "why_note": "这条任务没有「这条片子的问题」那一块——目录里没有可读的摘要文件，所以没有片子级的问题可列，先停在这片的第一块。",
+    "with_report_jid": "2090b9c9",
+    "with_report_landed": "🧾 这条片子 CODEV.md 旁白掉线那一条（top=543，视口内）"
+   },
+   "note": "这套样本里没有一条真带「问题」块的任务，probFinder 两条都退到第一块；所以兜底说明必须写，否则人以为跳错"
+  },
+  {
+   "n": 3,
+   "what": "对账读数带时刻；过一天给一句可以重对",
+   "real": {
+    "wide_line": "6 小时（扫 190 个目录 / 5ms · 12-29 14:03） / 1 天（还没试过） / 7 天（还没试过）",
+    "wide_line_later": "6 小时（扫 190 个目录 / 8ms · 12-29 15:37） / 1 天（还没试过） / 7 天（还没试过）",
+    "age_within_day": "",
+    "age_three_days": "　· 上次对账在 3 天前，可以点一次「哪一趟？」重对"
+   },
+   "note": "把 Date.now 往前推三天验的过期分支；账本身没动"
+  },
+  {
+   "n": 4,
+   "what": "成本格改口径时列表跟着改；同一档标出「列表也只列这一头」",
+   "real": {
+    "cost_kind_line": "「这一档一般」算哪些片子：都算 / 只算整片（列表也只列这一头） / 只算试片　这一档：整片 10 条 / 试片 0 条",
+    "list_only_line": "现在只列整片　看全部（成本账的「这一档一般」也跟着算这一头）",
+    "stored": "lanes.codev.costkind = full"
+   },
+   "note": "fromList 标记挡住回环：列表那头设过之后，成本格不再反过来重载一次列表"
+  },
+  {
+   "n": 5,
+   "what": "C7 那行挂「再探一次」（POST 现探），通了就地撤掉，不通换成本次的结论",
+   "real": {
+    "probe_1": {"ok": false, "stage": "tls", "ms": 3012, "why": "[WinError 10054] 远程主机强迫关闭了一个现有的连接。"},
+    "probe_2": {"ok": false, "stage": "tls", "ms": 403, "why": "[WinError 10054] 远程主机强迫关闭了一个现有的连接。"},
+    "probe_3": {"ok": false, "stage": "tls", "ms": 1373, "why": "[WinError 10054] 远程主机强迫关闭了一个现有的连接。"},
+    "line_after": "上次没成 语音引擎还是没通 · 结论：断在 tls 段：[WinError 10054]… · 怎么办：这不是音色填错…　再探一次　12-29 14:04",
+    "line_after_later": "同一行在补取证那一把是 12-29 15:37（交付的截图就是这一把）"
+   },
+   "note": "GET 只读账、POST 才现探；两张路由表各验一条，防止插错表"
+  },
+  {
+   "n": 6,
+   "what": "旁白失败账落盘，跨刷新还在",
+   "real": {
+    "key": "lanes.codev.voxfail",
+    "keep": 20,
+    "write_in_s": 2,
+    "keys_after_write": ["2090b9c9"],
+    "after_reload": "上次没成 语音引擎没通（不是片子的问题） · 结论：…（最近 2 次都断在 tls 段） · 怎么办：…　再探一次　12-29 14:03",
+    "drop_both_ids": true
+   },
+   "note": "全 id 与短 id 互为前缀时一起清，否则同一次失败留两条"
+  }
+ ],
+ "selftest": {"passed": 113, "failed": 0, "log": "docs/P143/selftest.log"},
+ "selftest_prev_batch": {"passed": 72, "failed": 0, "note": "P142 那套替身补了本批新依赖的三个函数后复跑"},
+ "regression": {
+  "rounds": 2,
+  "items": 180,
+  "round1": {"passed": 180, "failed": 0, "known_failed": 0, "s": 1199.8, "log": "docs/P143/regression-round1.log"},
+  "round2": {"passed": 180, "failed": 0, "known_failed": 0, "s": 2003.1, "log": "docs/P143/regression-round2.log", "note": "同机另有一个 pip 下载在跑，耗时被拖到 2003 秒；结论与第一轮一致"},
+  "void": {"passed": 179, "failed": 1, "why": "P142 单测替身缺本批新函数，不是功能回归", "log": "docs/P143/regression-void-p142harness.log"}
+ },
+ "shots": [
+  "ui-p143-skel-hint.png",
+  "ui-p143-warmwhy.png",
+  "ui-p143-whyjump.png",
+  "ui-p143-whyjump2.png",
+  "ui-p143-wide-at.png",
+  "ui-p143-kindlink.png",
+  "ui-p143-c7.png",
+  "ui-p143-c7-reload.png",
+  "ui-p143-c7-probe.png"
+ ],
+ "charts": ["p143-skel-hint.png", "p143-readout-age.png"]
+}

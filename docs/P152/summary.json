@@ -1,0 +1,201 @@
+{
+  "batch": "P152",
+  "title": "去最新、行内比这一期、钉到四期看走势、细到几天前、切档、待多久",
+  "at": "2026-12-30",
+  "items": [
+    {
+      "no": 1,
+      "what": "表头那句后面给一颗「去最新那一期看」",
+      "where": "webapp/static/lanes.js · ltFoldHtml（gapHead 那行加 data-ltgapnewest）/ ltWireRows（绑那颗手）/ ltGapNewestPick（新增）/ listTimeBar（账无条件挂到 state）",
+      "now": "点「去最新那一期看」→ 摊开 2026-12-30 09:01:57 那一行，回话「摊开了最新那一期（12-30 09:01:57）——热耗与条数就记在这一份整行读数里。」",
+      "rule": "最新一期取 hist[hist.length-1]（账越旧在上，末位才是最新）；在该 details 里找 [data-ltrow=at] 替人点一下（走 ltRowPick）；账里翻不到就回 warn「摊不开」，不假装点着",
+      "proof": "docs/P152/ui-p152-newest.png"
+    },
+    {
+      "no": 2,
+      "what": "「近 5 期」每行行尾标出与「这一期」的差",
+      "where": "webapp/static/lanes.js · ltLaneHistRows（返回加 one）/ ltLaneHistHtml（先算 curOne，行尾挂 ltVsCurTxt）/ ltVsCurTxt（新增）",
+      "now": "这一期那一行标「（就是这一期）」；其余四行行尾：· 比这一期慢 510ms（3.0 倍）、· 比这一期慢 17.49 秒（69.8 倍）、· 比这一期慢 16.03 秒（64.0 倍）、· 比这一期慢 17.27 秒（68.9 倍）",
+      "rule": "差值 ≤0.5ms 说「· 和这一期一样」；比值 ≥1.2 才给倍数；任一方没读数返回空串；弱色 var(--fg4)",
+      "proof": "docs/P152/ui-p152-vs-cur.png"
+    },
+    {
+      "no": 3,
+      "what": "对比从两期放到三四期，多给一句走势",
+      "where": "webapp/static/lanes.js · LT_CMP_MAX（=4，新增）/ ltCmpPick（上限改 4）/ ltCmpTxt（签名 a1..a4 + 多期分支）/ ltLaneHistHtml（块尾说明）",
+      "now": "三期实读「3 期对比：12-30 08:53:15 冷 17.74 秒 → 12-30 08:59:13 冷 765ms → 12-30 09:01:57 冷 254ms；从 17.74 秒 到 254ms，快了 17.49 秒（69.8 倍）——中间每一段都在落，是一路好下来的。」",
+      "rule": "两期仍输出原句「两期对比：…」（旧断言与人的习惯都靠它）；三期以上先排时间、逐段判涨落（都在涨 / 都在落 / 有涨有落并数段数 / 没有变化）；倍数与行内差值同一把尺（比值 ≥1.2）",
+      "proof": "docs/P152/ui-p152-cmp3.png"
+    },
+    {
+      "no": 4,
+      "what": "留屏再细一档「N 天前」",
+      "where": "webapp/static/lanes.js · ltKeepWhen（插 0<days<=3 档）",
+      "now": "塞一条两天前留的 → 刷新回来「（上次留的：2 天前 09:06 留的，刷新回来也还在）」",
+      "rule": "按日历日算天数：0 天今天、1 天昨天、2–3 天「N 天前 HH:MM」、>3 天退回 MM-DD HH:MM",
+      "proof": "docs/P152/ui-p152-keep-days.png"
+    },
+    {
+      "no": 5,
+      "what": "成本档对不上时给一颗「切到「X」那一档」的手",
+      "where": "webapp/static/lanes.js · cvAgoJump（异档分支由纯 warn 改挂手）/ cvApplyKey（新增）/ loadCodevCost",
+      "now": "点那颗手 → 画幅=4K（codevScale=2）、降噪=off，这一档最近两条账摊开，回话「已经按这条账把成本这一格切到「4K|off|full」了：画幅改成「4K」、不降噪，这一档最近几条账又摊在这儿了。」",
+      "rule": "拆 key.split('|') 取画幅与降噪：4K→'2'、否则 '1'；off→'off'、否则 'light'；各派发一次 change（包 try，桩里无 Event）；再重拉这一档的账并摊开；文案由「换个档再看就找得到」改「账没丢：这条还在盘上的账里。」",
+      "proof": "docs/P152/ui-p152-mismatch.png + docs/P152/ui-p152-cost-applied.png"
+    },
+    {
+      "no": 6,
+      "what": "切支路回话带「在那儿待了多久」",
+      "where": "webapp/static/lanes.js · let ltLaneSinceMs（新增）/ ltDwellTxt（新增）/ switchLane（第三档回话 + 末尾记时刻）",
+      "now": "在 talk 待 65 秒后切回 → 「切到「代码视频」了 · 刚才在 talk（在那儿待了 1 分钟；09:08 切的）」",
+      "rule": "<1min 不到 1 分钟、<60min N 分钟、<24h N 小时 M 分（整点不带零分）、否则 N 天 M 小时；<=0 或非数返回空；switchLane 末尾无条件记 Date.now()",
+      "proof": "docs/P152/ui-p152-dwell.png"
+    }
+  ],
+  "tests": {
+    "file": "tests/lanes/selftest_p152_batch.py",
+    "sections": 7,
+    "asserts": 81,
+    "passed": 81,
+    "failed": 0,
+    "log": "docs/P152/selftest.log",
+    "sections_detail": [
+      {"name": "去最新那一期", "asserts": 12},
+      {"name": "行内差值", "asserts": 13},
+      {"name": "钉四期与走势", "asserts": 17},
+      {"name": "留屏天数", "asserts": 9},
+      {"name": "切那一档", "asserts": 13},
+      {"name": "待了多久", "asserts": 8},
+      {"name": "导出接线", "asserts": 9}
+    ],
+    "preexisting": [
+      {
+        "file": "tests/lanes/selftest_p151_batch.py",
+        "asserts": 74,
+        "passed": 74,
+        "note": "三处：桩补抽 LT_CMP_MAX 与 ltVsCurTxt（ltCmpTxt / ltLaneHistHtml 新读了它们）；「第三期挤掉」契约被 4 期上限推翻，改断言；「再点已选那期」期望由剩一期改剩两期"
+      },
+      {
+        "file": "tests/lanes/selftest_p150_batch.py",
+        "asserts": 66,
+        "passed": 66,
+        "note": "桩补抽 ltVsCurTxt 与 LT_CMP_MAX"
+      },
+      {
+        "file": "tests/lanes/selftest_p149_batch.py",
+        "asserts": 71,
+        "passed": 71,
+        "note": "未受影响"
+      },
+      {
+        "file": "tests/lanes/selftest_p148_batch.py",
+        "asserts": 100,
+        "passed": 100,
+        "note": "未受影响"
+      },
+      {
+        "file": "tests/lanes/selftest_p147_batch.py",
+        "asserts": 91,
+        "passed": 91,
+        "note": "未受影响"
+      },
+      {
+        "file": "tests/lanes/selftest_p146_batch.py",
+        "asserts": 66,
+        "passed": 66,
+        "note": "未受影响"
+      }
+    ]
+  },
+  "readouts": {
+    "lt_real": {
+      "at": "2026-12-30 09:01:57",
+      "alarms": 3,
+      "history": 7,
+      "note": "全真账，未注入；成本账那一段只把 job 改成 deadbeef 造「列表里翻不到」，键与时刻全真"
+    },
+    "newest": {
+      "newest_at": "2026-12-30 09:01:57",
+      "detail_at": "2026-12-30 09:01:57",
+      "detail_len": 309,
+      "note": "摊开了最新那一期（12-30 09:01:57）——热耗与条数就记在这一份整行读数里。"
+    },
+    "vs": {
+      "lane": "talk",
+      "cur_at": "2026-12-30 09:01:57",
+      "with_vs": 4,
+      "rows": [
+        "对比12-30 09:01:57 冷 254ms · 热 — · 条数没记 （就是这一期）",
+        "对比12-30 08:59:13 冷 765ms · 热 — · 条数没记 · 比这一期慢 510ms（3.0 倍）",
+        "对比12-30 08:53:15 冷 17.74 秒 · 热 — · 条数没记 · 比这一期慢 17.49 秒（69.8 倍）",
+        "对比12-30 07:05:46 冷 16.29 秒 · 热 — · 条数没记 · 比这一期慢 16.03 秒（64.0 倍）",
+        "对比12-30 05:50:52 冷 17.52 秒 · 热 — · 条数没记 · 比这一期慢 17.27 秒（68.9 倍）"
+      ]
+    },
+    "cmp3": {
+      "picked": ["2026-12-30 08:53:15", "2026-12-30 08:59:13", "2026-12-30 09:01:57"],
+      "colds": [17740, 765, 254],
+      "max": 4,
+      "cmp_txt": "3 期对比：12-30 08:53:15 冷 17.74 秒 → 12-30 08:59:13 冷 765ms → 12-30 09:01:57 冷 254ms；从 17.74 秒 到 254ms，快了 17.49 秒（69.8 倍）——中间每一段都在落，是一路好下来的。"
+    },
+    "keep": {
+      "at": "2026-12-28 09:06:xx",
+      "kept_when": "2 天前 09:06",
+      "boot": "这一档扫了 190 个目录 / 5ms（两天前留的那条） （上次留的：2 天前 09:06 留的，刷新回来也还在） 不用留了"
+    },
+    "mismatch": {
+      "injected_job": "deadbeef",
+      "warn": "账里有这条（deadbeef），可是列表里已经翻不到它了——片子大概被删了，账还留着。 把这行账拷出来 去账里看这一档",
+      "after": "已经切到「代码视频」了，可这一格摊开的是「1080|na|full」那一档——这条账在「4K|off|full」那一档，这一格按画幅和整片/试片分档，两边对不上。账没丢：这条还在盘上的账里。 切到「4K|off|full」那一档",
+      "applied": {
+        "text": "已经按这条账把成本这一格切到「4K|off|full」了：画幅改成「4K」、不降噪，这一档最近几条账又摊在这儿了。",
+        "scale": "2",
+        "dn": "off",
+        "ago_open": true
+      }
+    },
+    "dwell": {
+      "lane": "codev",
+      "text": "切到「代码视频」了 · 刚才在 talk（在那儿待了 1 分钟；09:08 切的）"
+    },
+    "console_errors": []
+  },
+  "artifacts": {
+    "report": "docs/P152-去最新行内比钉四期.md",
+    "report_chars": 2545,
+    "redact_hits": 0,
+    "shots": [
+      "docs/P152/ui-p152-newest.png",
+      "docs/P152/ui-p152-vs-cur.png",
+      "docs/P152/ui-p152-cmp3.png",
+      "docs/P152/ui-p152-keep-days.png",
+      "docs/P152/ui-p152-mismatch.png",
+      "docs/P152/ui-p152-cost-applied.png",
+      "docs/P152/ui-p152-cost-applied-say.png",
+      "docs/P152/ui-p152-dwell.png"
+    ],
+    "charts": ["docs/P152/p152-six.png", "docs/P152/p152-chain.png"],
+    "browser_records": ["docs/P152/ui-p152-browser.json"],
+    "logs": ["docs/P152/selftest.log", "docs/P152/regression-round1.log"]
+  },
+  "service": {
+    "port": 8799,
+    "pid": 25428,
+    "note": "重启脚本重启，up after 2.0s，重启后代码生成任务 0 条"
+  },
+  "regression": {
+    "items": 189,
+    "rounds": [
+      {
+        "round": 1,
+        "passed": 189,
+        "failed": 0,
+        "known_failed": 0,
+        "seconds": 1364.2,
+        "note": "一轮全绿：跑全量之前先把七份支路单测逐份单跑一遍（81/74/66/71/100/91/66 全过），把上一批那种「桩缺依赖导致连锁红」挡在回归之外",
+        "log": "docs/P152/regression-round1.log"
+      }
+    ],
+    "status": "done"
+  }
+}

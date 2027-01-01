@@ -1,0 +1,171 @@
+{
+ "batch": "P162",
+ "title": "皮肤二期：一份定义两页共用 + 玻璃/光斑/渐变数字补真信号 + 两套新皮（波普 / 熔岩）",
+ "at": "2026-12-31 12:50",
+ "items": [
+  {
+   "no": 1,
+   "what": "皮肤从「只有支路工作台有」变成「一份定义、两个页面共用」",
+   "where": "webapp/static/skin.css（八套皮肤 + 通用装饰）与 skin.js（切换与记忆）；lanes.html 与 index.html 各引一次",
+   "now": "每套皮肤把两页各自的变量名都写了一遍（支路那套叫 bg/card/r，主站叫 surface/accent2/radius），少写一套另一页就静默不变",
+   "rule": "同一个产品两副面孔，比任何配色都更像拼出来的；皮肤是产品级的东西，不能写在某个页面的样式表里",
+   "proof": "单测逐套核对两页变量名齐全、支路页里已无内联皮肤块；真机主站侧栏底部自己挂出八颗"
+  },
+  {
+   "no": 2,
+   "what": "把「平」补成真信号：玻璃、双层光斑、渐变数字、卡片顶高光、按钮内外光",
+   "where": "skin.css 的通用装饰段（跟 --sk-num / --pattern / --sk-bar 三个自有变量走）",
+   "now": "顶栏与侧栏 saturate 160% + blur 14px；每套至少两层径向光斑、第三层把边缘压暗；数字自上而下由亮到淡；卡片顶部内高光 + 1px 顶亮边；主操作按钮渐变 + 内高光 + 外发光",
+   "rule": "仪表盘与表格的差别不在配色，在「有没有一层光」；卡片平涂，配色再准也像一张表",
+   "proof": "单测核对八套光斑层数、玻璃两条属性、渐变字落在元素上、卡片顶高光在；真机八套整屏"
+  },
+  {
+   "no": 3,
+   "what": "动效只给「此刻是活的」三处，并尊重系统的减少动效",
+   "where": "skin.css 的 sk-scan / sk-breathe / sk-glow 三个 keyframes 与 prefers-reduced-motion 兜底",
+   "now": "当前页签一道 3.4 秒扫描光；侧栏当前项竖条 2.6 秒呼吸；品牌字 5.2 秒慢呼吸；其余静止——卡片不飘、按钮不抖、列表不淡入",
+   "rule": "全都动等于都没动；动效只该给「此刻是活的」那几处",
+   "proof": "单测核对扫描光只挂当前页签、减少动效时全停；真机截图可见页签那道光"
+  },
+  {
+   "no": 4,
+   "what": "补两套性格最冲的皮：网点波普（贴纸感）与熔岩（底部火光）",
+   "where": "skin.css 的 html[data-skin=comic] 与 html[data-skin=ember]",
+   "now": "波普：白描边 2px + 带色硬投影 6px 洋红 + 13px 网点 + 实心黄页签；熔岩：三层光斑最重的一层在正下方 + 内发光 + 18px 最大圆角；八套圆角 0/2/4/6/12/14/16/18",
+   "rule": "硬投影必须带色——纯黑压在深底上等于没有投影，「贴纸感」做不出来就在这一条",
+   "proof": "单测核对八套圆角互不相同、波普用的是带色硬投影；真机八套整屏"
+  },
+  {
+   "no": 5,
+   "what": "挂载点两种形态都认；选择存新键并回写老键",
+   "where": "skin.js 的 auto() / mount() / apply()；两页 head 里的极早脚本",
+   "now": "有 #skinBar 就用它（支路顶栏），没有就往侧栏底部塞一条（主站）；存 shuohao.skin 同时回写 lanes.skin，读的时候新键优先、老键兜底，老键不删",
+   "rule": "能就地改的别 reload，能记住的别每次问；换皮这件事用户不该做第二次操作",
+   "proof": "单测核对两条挂载路径、两键都写、老键不删；真机八次点击各记各的"
+  },
+  {
+   "no": 6,
+   "what": "主站细节：早执行脚本防闪、空图标消 404、侧栏那排点缩到一行",
+   "where": "index.html 的 head；skin.css 的 .sidebar-skin",
+   "now": "主站 head 也先落 data-skin 再画样式；补空 favicon；侧栏圆点 16px、标签独占一行，八颗不折行",
+   "rule": "首屏那一帧闪比任何精修都刺眼；控制台里的红字会让人怀疑整套东西没做完",
+   "proof": "单测核对早脚本位置在皮肤样式之前；真机主站整屏，控制台零错误"
+  }
+ ],
+ "fixed_bugs": [
+  {
+   "what": "「默认那套什么都不改」在观感被否掉之后成了漏洞——等于把最差的一套摆在首页",
+   "how": "上一批把默认套当「这批之前的观感」做对照；用户一句「不酷炫」，默认套就成了最难看的那套",
+   "fix": "默认改深空（三层光斑 + 玻璃 + 渐变数字），对照改由「用户选哪一套」自己承担"
+  },
+  {
+   "what": "静态检查按行切，把跨行的变量值误判成散落的死色",
+   "how": "扫「有没有写死的淡青」时，光斑那几行跨了行、行首不是变量名，被当成散落色报了出来",
+   "fix": "先把整段 --pattern 的值剥掉再扫——静态检查要按语法单元切，不能按行切"
+  },
+  {
+   "what": "共享层的单测只读自己那个页面，皮肤一搬走整段失效",
+   "how": "上一批那份单测通篇读支路工作台一个文件；P162 把皮肤搬去共享文件后，那几条断言全部找不到目标",
+   "fix": "改成读「页面 + 皮肤样式 + 切换脚本」三处合起来的文本，从此不假设它写在哪个文件里；复跑 72 项全绿"
+  }
+ ],
+ "tests": {
+  "file": "tests/lanes/selftest_p162_batch.py",
+  "sections": 6,
+  "asserts": 43,
+  "passed": 43,
+  "failed": 0,
+  "log": "selftest-p162.log",
+  "preexisting_updated": "tests/lanes/selftest_p161_batch.py（按共享层形制改写，72 项全绿）"
+ },
+ "readouts": {
+  "skin_buttons": 8,
+  "site_buttons": 8,
+  "site_bar_in_sidebar": true,
+  "rows": 226,
+  "boot_once": {
+   "default": 1,
+   "console": 1,
+   "film": 1,
+   "neon": 1,
+   "paper": 1,
+   "amber": 1,
+   "comic": 1,
+   "ember": 1
+  },
+  "radius_by_skin": {
+   "default": "12px",
+   "console": "0px",
+   "film": "16px",
+   "neon": "14px",
+   "paper": "2px",
+   "amber": "4px",
+   "comic": "6px",
+   "ember": "18px"
+  },
+  "bg_by_skin": {
+   "default": "rgb(10, 13, 18)",
+   "console": "rgb(7, 9, 12)",
+   "film": "rgb(20, 16, 12)",
+   "neon": "rgb(8, 6, 15)",
+   "paper": "rgb(241, 236, 225)",
+   "amber": "rgb(10, 8, 5)",
+   "comic": "rgb(18, 19, 26)",
+   "ember": "rgb(13, 7, 5)"
+  },
+  "console_errors": 0,
+  "site_console_errors": 0
+ },
+ "artifacts": [
+  "docs/P162-皮肤二期-一份定义两页共用.md",
+  "docs/P162/summary.json",
+  "docs/P162/p162-six.png",
+  "docs/P162/p162-eight.png",
+  "docs/P162/skin-default.png",
+  "docs/P162/skin-console.png",
+  "docs/P162/skin-film.png",
+  "docs/P162/skin-neon.png",
+  "docs/P162/skin-paper.png",
+  "docs/P162/skin-amber.png",
+  "docs/P162/skin-comic.png",
+  "docs/P162/skin-ember.png",
+  "docs/P162/site-default.png",
+  "docs/P162/site-comic.png",
+  "docs/P162/site-paper.png",
+  "docs/P162/site-neon.png",
+  "docs/P162/ui-p162-skins.json",
+  "docs/P162/selftest-p162.log",
+  "docs/P162/regression-round1.log",
+  "docs/P162/regression-round2.log"
+ ],
+ "service": {
+  "port": 8799,
+  "pid": 32664,
+  "note": "静态文件改动，未重启服务"
+ },
+ "regression": {
+  "round1": {
+   "log": "regression-round1.log",
+   "total": 199,
+   "passed": 199,
+   "failed": 0,
+   "known": 0,
+   "elapsed_s": 1736.2
+  },
+  "round2": {
+   "log": "regression-round2.log",
+   "total": 199,
+   "passed": 199,
+   "failed": 0,
+   "known": 0,
+   "elapsed_s": 1550.5
+  }
+ },
+ "not_done": [
+  "图表与时间线仍按固定色画（换皮会露旧色）——下一批让它们听换肤事件重绘",
+  "空态与错态尚未换皮（只有正常态在皮里）",
+  "皮肤定义还不能导出／导入成可分享的一份配置",
+  "逐套对比度体检未做（浅底那套尤其需要）",
+  "数字人形象库 / 上百套模板 / Three.js：仍挂门禁或未启动，本批未动"
+ ]
+}

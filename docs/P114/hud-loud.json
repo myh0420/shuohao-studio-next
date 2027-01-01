@@ -1,0 +1,59 @@
+{
+ "hud": {
+  "verdict": "ok",
+  "samples": 465,
+  "fps": 30.0,
+  "stride": 1,
+  "step_px": 1.93,
+  "width_first": 0.1,
+  "width_max": 893.8,
+  "width_last": 893.8,
+  "bar_full_px": 896,
+  "fill_pct": 99.8,
+  "rate_ratio": 1.0,
+  "max_jump_px": 2.8426966292134814,
+  "max_jump_steps": 1.48,
+  "frozen": 0,
+  "frozen_pct": 0.0,
+  "frozen_cmp": 463,
+  "freeze_window": 2,
+  "frozen_max_pct": 10.0,
+  "frozen_thr_px": 1.93,
+  "quant_px": 0.2,
+  "back_steps": 0,
+  "params_line": "台阶 1.93px · 窗口 2 帧 · 上限 10%",
+  "probe_widths": "span_sub",
+  "bar_off": 203,
+  "bar_h": 4,
+  "bar_left": 92,
+  "bg": 31.0,
+  "hi": 120.0,
+  "thr": 75.5,
+  "contrast": 89.0,
+  "error": null,
+  "sub_note": null,
+  "problems": [],
+  "warnings": []
+ },
+ "loud": {
+  "lufs": -15.03,
+  "tp": -2.53,
+  "lra": 2.0,
+  "target": -15.0,
+  "range": [
+   -16.0,
+   -12.0
+  ],
+  "verdict": "ok",
+  "hint": "",
+  "gain_db": 0.67,
+  "before": {
+   "lufs": -15.67,
+   "tp": -3.27
+  }
+ },
+ "loud_fix": {
+  "gain_db": 0.67,
+  "before_lufs": -15.67
+ }
+}

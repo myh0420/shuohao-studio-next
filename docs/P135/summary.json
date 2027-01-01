@@ -1,0 +1,57 @@
+{
+ "at": "2026-12-28 16:51:06",
+ "selftest_log": true,
+ "cost_dry": {
+  "plan": [
+   {
+    "from": "1080|na",
+    "n": 10,
+    "moved": {
+     "full": 8,
+     "try": 2
+    },
+    "to": [
+     "1080|na|full",
+     "1080|na|try"
+    ]
+   }
+  ],
+  "dry_run": true,
+  "need_confirm": true
+ },
+ "pin_now": null,
+ "rerun_try_n": 6,
+ "rerun_try_of": "b8846b83",
+ "shots": [
+  "ui-p135-budgetfield.png",
+  "ui-p135-list.png",
+  "ui-p135-merge.png",
+  "ui-p135-pin-after.png",
+  "ui-p135-pin-before.png",
+  "ui-p135-probe.png",
+  "ui-p135-probejump.png",
+  "ui-p135-reruntry.png"
+ ],
+ "ui": {
+  "probe_cls": "probe-pill probe-jump",
+  "probe_jid": "4d395f7c",
+  "probe_jumped": true,
+  "film_top": 80,
+  "pin_before": "钉住这版 30 天",
+  "pin_after": "解钉（已钉到 2027-01-27）",
+  "pin_restored": true,
+  "merge_btn_after": "确认并进来",
+  "merge_tip": "将要并：1080|na（10 条 → 整片 8 / 试片 2）　· 真并之前会先备份一份 logs/codev-cost.bak-*.json，并写 logs/codev-cost-merge.json",
+  "rerun_block": "续跑试过 6 次，最近这几条： 12-28 16:23 · 放行 · HTTP 200 · 已起跑（第 5 次） （p135-ui） 12-28 16:18 · 放行 · HTTP 200 · 已起跑（第 4 次） （p135-ui） 12-28 16:15 · 挡下 · HTTP 409 · 还在跑（running）"
+ },
+ "regression": {
+  "items": 172,
+  "passed": 172,
+  "failed": 0,
+  "sec": 1032.7
+ },
+ "selftest": {
+  "passed": 140,
+  "failed": 0
+ }
+}

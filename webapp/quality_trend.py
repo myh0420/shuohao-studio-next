@@ -28,6 +28,8 @@ import os
 import time
 from pathlib import Path
 
+import lane_scope  # P80：支路口径的唯一入口
+
 HERE = Path(__file__).resolve().parent
 PROJECT_ROOT = HERE.parent
 OUTPUT_ROOT = PROJECT_ROOT / "output"
@@ -61,6 +63,25 @@ def _game(run_dir):
             len(sub.get("issues") or []), len(sub.get("notes") or []))
 
 
+def _lane_of(run_dir):
+    """这一跑属于哪个支路。只读产物，不查库。
+
+    支路 runner 会往 run 目录里落一个 `.lane`（talk / reverse / cut / persona），
+    剧情短剧主链不落这个文件 —— 所以"有 .lane 且不是 drama"就一定是支路 run。
+    趋势图量的是 ⑩ 漂移（分镜连续性），支路根本没有 ⑩，混进来只会是
+    一串"没有分数"的空行，把曲线挤扁。P80：归一化交给 lane_scope.lane_of，
+    本文件不自己写 strip/lower/缺省值。
+    """
+    p = Path(run_dir) / ".lane"
+    try:
+        if p.is_file():
+            v = p.read_text(encoding="utf-8", errors="replace").strip().lower()
+            return lane_scope.lane_of({"lane": v}) if v else "unknown"
+    except Exception:
+        pass
+    return lane_scope.LANE_DRAMA
+
+
 def collect(output_root=None):
     """扫描 output/run-*，返回按时间排序的趋势行。只读产物，不臆造。"""
     root = Path(output_root or OUTPUT_ROOT)
@@ -68,6 +89,8 @@ def collect(output_root=None):
     for d in sorted(root.glob("run-*")):
         if not d.is_dir():
             continue
+        if not lane_scope.allows("trend", {"lane": _lane_of(d)}):
+            continue        # P79：支路 run 没有 ⑩ 分数，不进趋势（P80：口径问 lane_scope）
         qc = _read_json(d / "qc-layers.json")
         run = _read_json(d / "run.json")
         spec = _read_json(d / "storyboard" / "delivery-spec.json") or {}

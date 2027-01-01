@@ -18,7 +18,9 @@ async function loadReuseCandidates() {
   if (!sel) return;
   const keep = sel.value;
   try {
-    const res = await fetch(API + '/api/jobs');
+    // P79：只取剧情短剧的 run。复用角色/场景是短剧的语义，支路目录里没有 cast/art，
+    // 但少发一点数据也更干净（这里不受「任务范围」开关影响，永远只问短剧）。
+    const res = await fetch(API + '/api/jobs?lane=drama');
     if (!res.ok) return;
     const jobs = await res.json();
     const rows = (Array.isArray(jobs) ? jobs : [])
@@ -605,6 +607,30 @@ function _patchStepRow(row, old, m) {
     const e = row.querySelector('.sr-err');
     if (e) { e.textContent = m.err; e.style.display = m.err ? '' : 'none'; }
   }
+  // P63：曲线只在"点数/形状"真的变了时重建；每 2s 轮询都重画会让整行闪。
+  if (old.spark !== m.spark) {
+    const e = row.querySelector('.sr-spark');
+    if (e) {
+      if (m.spark) e.outerHTML = m.spark;
+      else e.remove();
+    } else if (m.spark) {
+      const anchor = row.querySelector('.sr-err');
+      if (anchor) anchor.insertAdjacentHTML('beforebegin', m.spark);
+      else row.insertAdjacentHTML('beforeend', m.spark);
+    }
+  }
+  // P65：时长徽标同理——只在数值真的变了时替换，别每轮都换节点（会把 title 的悬停打断）。
+  if (old.dur !== m.dur) {
+    const e = row.querySelector('.sr-dur');
+    if (e) {
+      if (m.dur) e.outerHTML = m.dur;
+      else e.remove();
+    } else if (m.dur) {
+      const anchor = row.querySelector('.sr-err');
+      if (anchor) anchor.insertAdjacentHTML('beforebegin', m.dur);
+      else row.insertAdjacentHTML('beforeend', m.dur);
+    }
+  }
   if (old.tip !== m.tip) {
     const e = row.querySelector('.sr-err');
     // 用属性赋值而不是 setAttribute：setAttribute 不解 HTML 实体，
@@ -889,8 +915,73 @@ function usageBlock(job) {
   </div>`;
 }
 
-// 详情弹窗里的「主任务 / 子任务」层级说明。
-// 两条任务详情看起来一模一样，是因为报告/合集是产出目录级共享文件；
+// P71 上游健康表：出图与对话两个熔断器并成一张表。
+// 以前这两件事各记各的账，排障时只能翻两处日志拼时间线。这里只显示「域 · 上游 · 计数 · 已拦」，
+// 不显示路径、不显示 key —— 这份数据会落盘进产出目录，也可能贴给外部看。
+function upstreamHealthHtml(up) {
+  if (!up || typeof up !== 'object') return '';
+  const scopes = Array.isArray(up.scopes) ? up.scopes : [];
+  const src = up.source === 'live' ? '实时' : '本次运行落盘';
+  const opened = Number(up.opened_total || 0);
+  const skipped = Number(up.skipped_total || 0);
+  const buckets = Number(up.buckets_total || 0);
+  const head = `<div style="color:var(--text1);font-weight:600;margin-bottom:4px;">🧯 上游健康
+      <span style="color:var(--text2);font-weight:400;font-size:11px;">（${src} ·
+      ${buckets} 个指纹在计 · 开闸 ${opened} 处 · 累计拦下 ${skipped} 次）</span></div>`;
+  if (!scopes.length) {
+    return `<div style="margin-bottom:16px;padding:10px 12px;background:var(--surface2);border:1px solid var(--border);border-radius:6px;font-size:12px;line-height:1.8;">
+      ${head}<div style="color:var(--text2);font-size:11px;">本次没有登记任何上游域（未触发出图/对话熔断器）。</div></div>`;
+  }
+  const row = (d, it) => {
+    const on = !!it.opened;
+    const color = on ? 'var(--danger,#e2686a)' : 'var(--text1)';
+    const tag = on
+      ? `<span style="color:var(--danger,#e2686a);font-weight:600;">已开闸</span>`
+      : `<span style="color:var(--text2);">在计</span>`;
+    // P72：子进程上报的行要能一眼分辨 —— 它不是在父进程里算出来的，
+    // 而是 ⑨ 每段一个进程撞出来的账，pid 数就是"几个进程都撞了"。
+    const child = it.from === 'child'
+      ? `<span style="margin-left:6px;padding:0 4px;border-radius:3px;background:rgba(106,168,224,.16);color:var(--accent2,#6aa8e0);font-size:10px;">子进程${it.pids ? ' ×' + it.pids : ''}</span>`
+      : '';
+    return `<tr>
+      <td style="color:var(--text2);padding:2px 8px 2px 0;white-space:nowrap;">${esc(d.scope || '')}</td>
+      <td style="color:${color};padding:2px 8px 2px 0;word-break:break-all;">${esc(it.fp || '—')}${child}</td>
+      <td style="color:var(--text2);padding:2px 8px 2px 0;white-space:nowrap;text-align:right;">${Number(it.count || 0)}</td>
+      <td style="color:var(--text2);padding:2px 0;white-space:nowrap;text-align:right;">${Number(it.skipped || 0)}</td>
+      <td style="padding:2px 0 2px 8px;white-space:nowrap;">${tag}</td></tr>`;
+  };
+  const rows = [];
+  scopes.forEach(d => {
+    const items = Array.isArray(d.items) ? d.items : [];
+    if (!items.length) {
+      const off = d.enabled === false;
+      rows.push(`<tr><td style="color:var(--text2);padding:2px 8px 2px 0;white-space:nowrap;">${esc(d.scope || '')}</td>
+        <td style="color:var(--text2);padding:2px 8px 2px 0;">${off ? '已关闭（配置）' : '无记录'}</td>
+        <td style="color:var(--text2);padding:2px 8px 2px 0;text-align:right;">0</td>
+        <td style="color:var(--text2);padding:2px 0;text-align:right;">0</td>
+        <td style="padding:2px 0 2px 8px;color:var(--text2);">—</td></tr>`);
+      return;
+    }
+    items.forEach(it => rows.push(row(d, it)));
+  });
+  const note = opened
+    ? `<div style="margin-top:6px;font-size:11px;color:var(--text2);">开闸后同一「类型 · 主机」不再发起请求，其余上游照跑。窗口过期会放一次探针；要立刻重试，需重跑该步或改配置。</div>`
+    : `<div style="margin-top:6px;font-size:11px;color:var(--text2);">没有上游被关闸：计数器只记录同因失败的次数，达到阈值才会开闸。</div>`;
+  return `<div style="margin-bottom:16px;padding:10px 12px;background:var(--surface2);border:1px solid var(--border);border-radius:6px;font-size:12px;line-height:1.8;">
+    ${head}
+    <table style="width:100%;border-collapse:collapse;font-size:11px;">
+      <thead><tr>
+        <th style="text-align:left;color:var(--text2);font-weight:400;padding:0 8px 2px 0;">域</th>
+        <th style="text-align:left;color:var(--text2);font-weight:400;padding:0 8px 2px 0;">上游指纹</th>
+        <th style="text-align:right;color:var(--text2);font-weight:400;padding:0 8px 2px 0;">同因</th>
+        <th style="text-align:right;color:var(--text2);font-weight:400;padding:0 0 2px 0;">已拦</th>
+        <th style="text-align:left;color:var(--text2);font-weight:400;padding:0 0 2px 8px;">状态</th>
+      </tr></thead>
+      <tbody>${rows.join('')}</tbody>
+    </table>${note}</div>`;
+}
+
+// 详情弹窗里的「主任务 / 子任务」层级说明。// 两条任务详情看起来一模一样，是因为报告/合集是产出目录级共享文件；
 // 这里显式画出父子关系，并说明共享语义，避免被误认为重复脏数据。
 function jobTreeBlock(job) {
   if (!job) return '';
@@ -1412,6 +1503,22 @@ function jobConfigBlock(cfg) {
     <div style="display:grid;grid-template-columns:1fr 1fr;gap:8px;font-size:13px;">${items}</div>
   </div>`;
 }
+// P79：支路任务的详情说明条。主线详情是为剧情短剧写的（⑩ 进度、六步向导、分镜看板、
+// 分集重出……），套在口播/拆片任务上全是空壳按钮；这一条把"为什么不一样"说清楚，
+// 并给出回支路工作台的入口。
+function laneDetailNoticeHtml(job) {
+  const lane = (job && job.lane) || 'drama';
+  const short = (typeof LANE_BADGE !== 'undefined' && LANE_BADGE[lane]) || lane;
+  const full = (typeof LANE_FULL !== 'undefined' && LANE_FULL[lane]) || lane;
+  return `<div style="margin-bottom:16px;padding:10px 12px;border:1px solid var(--border);border-radius:6px;background:var(--surface2);font-size:12px;line-height:1.8;">
+    <b>${esc(short)}</b> · 这条任务走的是支路流水线「${esc(full)}」，不是剧情短剧主链。
+    所以这里没有 ⑩ 漂移进度条、六步向导、分镜看板与合集按钮 —— 那些东西在这个目录里根本不存在，
+    留着只会是一排点不动的灰按钮。重启也请在支路工作台里做：主线重启会按 ①~⑪ 重跑，
+    等于把这份支路产出当成短剧重做一遍。
+    <div style="margin-top:8px;"><a class="btn btn-secondary btn-sm" href="/lanes" target="_blank" rel="noopener">↗ 打开支路工作台</a></div>
+  </div>`;
+}
+
 async function showJobDetail(jid) {
   // 如果已有详情/日志弹窗，关闭它们（同一时刻只留一个浮层）
   closeJobDetail();
@@ -1421,12 +1528,22 @@ async function showJobDetail(jid) {
     const res = await fetch(API + '/api/job/' + jid);
     const job = await res.json();
     if (job.error) throw new Error(job.error);
-    await resolveActiveQcProgress(job);   // 首帧就取到 ⑩ 子任务进度，打开即见进度条
-    // 打开某个任务的详情 → 把表单回填成「这个任务实际用的参数」。
-    // 否则用户看到的永远是 index.html 里的静态默认值（120 秒），会以为自己的 90 秒
-    // 没生效；续跑时也会把被重置后的默认值当成新参数提交。
-    // 传 job.params：产物实测值优先（分步任务的 job.config 可能只是全局默认值）。
-    syncFormFromJobCfg(job.config, job.params);
+    // P79：支路任务与剧情短剧任务走两套布局。默认（lane 为空/为 drama）完全走原来的
+    // 剧情短剧版，一点不改；只有 lane 明确是别的支路时才裁掉剧情专属块。
+    const jobLane = (job.lane || 'drama');
+    const isLane = jobLane !== 'drama';
+    // 剧情专属块 → 支路任务上整段不输出（连元素都不给，免得 refreshDetail 往上写空壳）
+    const dramaOnly = (html) => (isLane ? '' : html);
+    if (!isLane) {
+      await resolveActiveQcProgress(job);   // 首帧就取到 ⑩ 子任务进度，打开即见进度条
+      // 打开某个任务的详情 → 把表单回填成「这个任务实际用的参数」。
+      // 否则用户看到的永远是 index.html 里的静态默认值（120 秒），会以为自己的 90 秒
+      // 没生效；续跑时也会把被重置后的默认值当成新参数提交。
+      // 传 job.params：产物实测值优先（分步任务的 job.config 可能只是全局默认值）。
+      // ★ 支路任务不回填：那是"新建剧情短剧"的表单，拿口播参数去覆盖它，
+      //   下一次新建短剧就带着口播的集数/画质跑，属于跨支路污染。
+      syncFormFromJobCfg(job.config, job.params);
+    }
     // 重启范围由 detailRestartHtml(job) 按本任务类型实时算（分步子任务只重跑点名阶段，
     // 主任务/续跑全量断点续跑），这样弹窗里停止后不必重开就能看到重启入口。
 
@@ -1436,7 +1553,8 @@ async function showJobDetail(jid) {
     overlay.innerHTML = `
       <div style="background:var(--surface);border:1px solid var(--border);border-radius:var(--radius);max-width:700px;width:100%;max-height:80vh;overflow-y:auto;padding:24px;position:relative;">
         <button onclick="closeJobDetail()" style="position:absolute;top:12px;right:12px;background:none;border:none;color:var(--text2);font-size:20px;cursor:pointer;">✕</button>
-        <h3 style="margin:0 0 16px;font-size:16px;color:var(--text1);">任务详情 · ${job.id}</h3>
+        <h3 style="margin:0 0 16px;font-size:16px;color:var(--text1);">任务详情 · ${job.id}${isLane ? ' <span style="font-size:12px;color:var(--text2);">（支路任务）</span>' : ''}</h3>
+        ${isLane ? laneDetailNoticeHtml(job) : ''}
         <div id="detailStatusBox" style="display:grid;grid-template-columns:1fr 1fr;gap:8px;margin-bottom:16px;font-size:13px;">
           <div><span style="color:var(--text2)">状态：</span>${job.status === 'done' ? '✓ 完成' : job.status === 'running' ? '⟳ 运行中' : job.status === 'cancelled' ? '⏹ 已取消' : '✗ 失败'}</div>
           <div><span style="color:var(--text2)">开始时间：</span>${job.started_at}</div>
@@ -1446,17 +1564,19 @@ async function showJobDetail(jid) {
         <div id="detailStopSlot">${detailStopHtml(job)}</div>
         <div id="detailQcSlot"></div>
         ${usageBlock(job)}
-        <div id="detailTreeBox">${jobTreeBlock(job)}</div>
-        ${jobParamsBlock(job)}
+        ${upstreamHealthHtml(job.upstream)}
+        ${dramaOnly(`<div id="detailTreeBox">${jobTreeBlock(job)}</div>`)}
+        ${dramaOnly(jobParamsBlock(job))}
         ${job.errors && job.errors.length ? `<div style="margin-bottom:16px;padding:10px;background:rgba(255,118,117,.1);border-radius:6px;font-size:13px;color:var(--danger);"><b>错误（致命，任务已失败）：</b>${job.errors.map(esc).join('<br>')}</div>` : ''}
-        <div id="detailPlanSlot">${detailPlanSlotHtml(job)}</div>
+        ${dramaOnly(`<div id="detailPlanSlot">${detailPlanSlotHtml(job)}</div>`)}
         ${job.warnings && job.warnings.length ? `<div style="margin-bottom:16px;padding:10px;background:rgba(255,196,0,.1);border-radius:6px;font-size:13px;color:var(--warn,#e6a700);"><b>告警（${job.warnings.length} 条，不影响任务完成）：</b><br>${job.warnings.map(esc).join('<br>')}</div>` : ''}
         <div style="font-size:13px;color:var(--text2);margin-bottom:8px;">步骤 (<span id="detailStepsCount">${job.steps?.length || 0}</span>) · <b style="color:var(--text1);">仅本任务本次执行</b>
           <div style="font-size:11px;margin-top:2px;">重启会清空并重写这里的步骤；下方节点圆点是同一 run 目录下所有任务合并后的完成度。</div>
           ${_isStepJob(job) ? `<div style="font-size:11px;margin-top:2px;color:var(--accent2);">步进模式：这里只列本次实际走到（含）之前的阶段，后续节点等点「继续下一步」再逐条出现。</div>` : ''}
         </div>
         <div id="detailStepsBox" style="font-size:12px;line-height:1.8;" data-jid="${job.id}">${renderStepsHtml(job.steps)}</div>
-        <div style="margin-top:12px;font-size:13px;">
+        ${stageSpansHtml(job.stage_spans)}
+        ${dramaOnly(`<div style="margin-top:12px;font-size:13px;">
           🛡️ 兜底守护：<b>${job.fallback_enabled ? '已开启' : '未开启'}</b>
           <button class="btn btn-secondary btn-sm" onclick="toggleFallback('${job.id}', ${job.fallback_enabled ? 'false' : 'true'})">${job.fallback_enabled ? '关闭' : '开启'}</button>
           <span style="color:var(--text2);font-size:11px;">（开启后任务失败会自动续跑）</span>
@@ -1505,7 +1625,7 @@ async function showJobDetail(jid) {
             <div id="wizProgressFoot"></div>
           </div>
         </div>
-        <div id="detailOutLinks">${detailOutLinksHtml(job)}</div>
+        <div id="detailOutLinks">${detailOutLinksHtml(job)}</div>`)}
       </div>
     `;
     document.body.appendChild(overlay);
@@ -1513,13 +1633,15 @@ async function showJobDetail(jid) {
     // 步骤行首屏已经在 HTML 里，直接登记状态，避免第一次轮询把整块重建一次
     _detailStepsBoxRef = document.getElementById('detailStepsBox');
     _detailStepModels = (job.steps || []).map(stepRowModel);
-    // 首帧 HTML 已按当前 ready 渲染好，登记缓存，避免第一轮轮询把它整块重设一次
-    _detailStgInlineHtml = detailStgInlineHtml(job);
-    _detailOutLinksHtml = detailOutLinksHtml(job);
+    if (!isLane) {
+      // 首帧 HTML 已按当前 ready 渲染好，登记缓存，避免第一轮轮询把它整块重设一次
+      _detailStgInlineHtml = detailStgInlineHtml(job);
+      _detailOutLinksHtml = detailOutLinksHtml(job);
+      _detailRestartHtml = detailRestartHtml(job);
+      await loadEpRegen(job);
+      renderWizard(job);
+    }
     _detailStopHtml = detailStopHtml(job);
-    _detailRestartHtml = detailRestartHtml(job);
-    await loadEpRegen(job);
-    renderWizard(job);
     _detailModal = overlay;
     overlay.addEventListener('click', (e) => { if (e.target === overlay) closeJobDetail(); });
     // 弹窗已就位：启动专属步骤轮询（与页签无关，概览/向导/重启后打开同样实时刷新）
@@ -1686,15 +1808,20 @@ async function runsGcPreview() {
       body.innerHTML = `<div style="padding:10px 0;">没有符合条件（保留最新 ${keep} 个、超过 ${days} 天）的目录可删。${blk}</div>`;
       return;
     }
+    // P79：清盘是全局动作（磁盘只有一块，不分支路），但每条目录属于哪个支路要能看见，
+    // 不然容易在清理口播旧 run 时顺手把剧情短剧的最新产出删掉。
+    const laneLabel = (v) => (v && typeof LANE_BADGE !== 'undefined' && LANE_BADGE[v]) || (v || '—');
     body.innerHTML = `
       <table style="width:100%;border-collapse:collapse;color:var(--text1);">
         <thead><tr style="color:var(--text2);font-size:11px;">
           <th style="text-align:left;padding:4px 8px;">目录</th>
+          <th style="text-align:left;padding:4px 8px;">支路</th>
           <th style="text-align:right;padding:4px 8px;">大小</th>
           <th style="text-align:right;padding:4px 8px;">年龄</th>
           <th style="text-align:right;padding:4px 8px;">引用任务</th></tr></thead>
         <tbody>${_runsGcState.items.map((it) => `<tr style="border-top:1px solid var(--border);">
           <td style="padding:5px 8px;">${esc(it.name)}</td>
+          <td style="padding:5px 8px;color:var(--text2);">${esc(laneLabel(it.lane))}</td>
           <td style="padding:5px 8px;text-align:right;">${it.size_h}</td>
           <td style="padding:5px 8px;text-align:right;">${it.age_days} 天</td>
           <td style="padding:5px 8px;text-align:right;${it.refs ? 'color:var(--warn,#e6a700);' : ''}">${it.refs || '—'}</td>

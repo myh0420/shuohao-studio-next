@@ -1,0 +1,105 @@
+{
+ "shots": [
+  "ui-p137-costhint.png",
+  "ui-p137-badlist.png",
+  "ui-p137-baddry.png",
+  "ui-p137-rerun.png",
+  "ui-p137-voicebtns.png",
+  "ui-p137-voicerun.png"
+ ],
+ "say": {
+  "costHint": {
+   "text": "1080 档这一档一般 25 秒 / 不到 0.01 MB（近 5 条中位数）　·降噪只在 4K 生效，这一档不分降噪档\n最近一次 25 秒 / 不到 0.01 MB · 12-28 18:44",
+   "title": "服务端账 1080|na|full：这一档共 10 条（中位数取最近 5 条）；点「最近一次」那一行是桶里最后一条",
+   "ws": "pre-line"
+  },
+  "bad": {
+   "btn": "体检：18 条可疑（没记工作号 / 秒数与体积对不上）",
+   "list": {
+    "n": 18,
+    "first": "1080|na|full · 12-28 17:03 · 25.2 秒 / 0.002 MB 没记工作号（离线 / 试片 / 测试跑混进来的账）",
+    "open": true
+   }
+  },
+  "badDry": {
+   "tip": "将要剔 1 条，剔完各桶剩：1080|na|full 9 / 1080|na|try 10 / 4K|off|full 2　· 再点一下「确认剔掉」才动盘",
+   "btn": ""
+  },
+  "realDrop": {
+   "pick": {
+    "bucket": "1080|na|full",
+    "at": "2026-12-28 17:03:45",
+    "job": ""
+   },
+   "before_bad": 18,
+   "drop": {
+    "ok": true,
+    "dry_run": false,
+    "drop_n": 1,
+    "will": [
+     {
+      "bucket": "1080|na|full",
+      "at": "2026-12-28 17:03:45",
+      "job": ""
+     }
+    ],
+    "miss": [],
+    "backup": "codev-cost.bak-20261228-201248.json",
+    "audit": "codev-cost-merge.json",
+    "at": "2026-12-28 20:12:48",
+    "buckets_after": {
+     "1080|na|full": 9,
+     "1080|na|try": 10,
+     "4K|off|full": 2
+    }
+   },
+   "drop_http": 200,
+   "mid_bad": 17,
+   "undo_dry_http": 200,
+   "undo_dry": {
+    "ok": true,
+    "from": "codev-cost.bak-20261228-201248.json",
+    "at": "2026-12-28 20:12:48",
+    "kept": "",
+    "audit": "",
+    "dry_run": true,
+    "rows_backup": {
+     "1080|na|full": 10,
+     "1080|na|try": 10,
+     "4K|off|full": 2
+    },
+    "rows_now": {
+     "1080|na|full": 9,
+     "1080|na|try": 10,
+     "4K|off|full": 2
+    },
+    "delta": 1
+   },
+   "undo_http": 200,
+   "undo_ok": true,
+   "after_bad": 18,
+   "after_cost_hint_bucket_rows": [
+    "1080|na|full",
+    "1080|na|try",
+    "4K|off|full"
+   ]
+  },
+  "costHintAfter": "1080 档这一档一般 25 秒 / 不到 0.01 MB（近 5 条中位数）　·降噪只在 4K 生效，这一档不分降噪档 ⏎ 最近一次 25 秒 / 不到 0.01 MB · 12-28 18:44",
+  "banner": null,
+  "rerun": {
+   "text": "续跑试过 6 次：放行 5 次（16:07 起 · 最近 16:23） · 这次能起是因为：已起跑 · 挡下 1 次：还在跑 1 展开逐条（最近 5 条） · 这份账在产出目录的 rerun_try.json 里，环着留 20 条"
+  },
+  "voiceLine": {
+   "text": "表 3 镜 · 15.00s · 9:16 · signal · 30 fps 帧 450 帧 / 真渲 450 · 复用 0 （0%） 成片 1.88 MB · ffprobe 15.00s · E01.mp4（字节只做参考） 进度条 画在画面里（hud_bar=true，T5 不再补） 接触表 3 镜拼成 3×1 格 · 相邻镜最小差 11 配乐 3 次卡点 · 15.00s · RMS -18 dBFS · 峰值 -6.19 · 强度 0.60（卡点 ×1.07、侧链 -5.85 dB） · 根音 110Hz",
+   "hasRemix": true,
+   "btnTitle": "不重渲画面：把旁白这一轨重新合成，再和成片里的视频流装回同一个 mp4（-c:v copy，画面零变化；三镜十五秒约十几秒）。用默认音色",
+   "hasFocus": true
+  },
+  "voiceRun": "没成：重合成失败：Cannot connect to host speech.platform.bing.com:443 ssl:<ssl.SSLContext object at 0x000002AE2C3B3250> [指定的网络名不再可用。]"
+ },
+ "consoleErrors": [],
+ "viewport": {
+  "width": 1680,
+  "height": 1200
+ }
+}

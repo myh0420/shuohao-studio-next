@@ -1,0 +1,202 @@
+{
+ "batch": "P147",
+ "title": "让已经摊在那儿的数点得动",
+ "at": "2026-12-29",
+ "items": [
+  {
+   "no": 1,
+   "what": "成本格「最近一次」那句话变成可点，摊出这一档最近几条账",
+   "where": "webapp/static/lanes.js · cvAgoRows / cvAgoHtml / cvAgoMount / cvCostAgoHtml / cvCostGap / cvCostKindBar",
+   "now": "这一档「4K|off|full」最近 2 条账（越新在上；只记落过盘的片）：12-28 16:24 · 17 秒 · 6.5 MB · 4K · full / 12-28 16:19 · 17 秒 · 6.5 MB · 4K · full",
+   "rule": "取这一档账的最后三条倒序；秒数≥60 转「X.X 分钟」，四舍五入到整秒；体积一位小数；分辨率与 kind 取自档名；这一档没账就退回纯文字、不给链接；切档时摊开层跟着换账（cvAgoOn 记开关）",
+   "proof": "docs/P147/ui-p147-cost-3rows.png"
+  },
+  {
+   "no": 2,
+   "what": "告警条「上一期（时刻）慢多少」里的时刻可点，摊出近几期那张表并标黄那一行",
+   "where": "webapp/static/lanes.js · ltDeltaTxt（第 5 参 pickable）/ ltPrevHtml / ltPrevMount / listTimeBar",
+   "now": "告警说的「上一期」就是下面黄底那一行（12-29 20:50）；再点一次那个时刻收起",
+   "rule": "第 5 参默认关，关着时输出与上一批逐字相同（占位符替换法，保证旧断言不挂）；开着才把时刻包成链接；摊开层复用历史表、给那一行加黄底与「← 这一期」",
+   "proof": "docs/P147/ui-p147-lt-prev.png"
+  },
+  {
+   "no": 3,
+   "what": "摊开层「这几次散在 3 天」里的日期变成可点，只看那一天",
+   "where": "webapp/static/lanes.js · roweightSpanTxt（第 2 参 pickable）/ roweightBriefHtml / roweightDayPick / roweightToggle",
+   "now": "现在只看 12-29 这一天量的那几次；再点一次这天，或点这句话恢复全部。留 4 行、藏 12-27 与 12-28",
+   "rule": "只把链接那几行留下、其余整行隐藏（不是删）；不带链接的那一句（「一共量过 N 次」）只加粗不隐藏；再点同一天或点提示句恢复；重开摊开层时清空筛选",
+   "proof": "docs/P147/ui-p147-day-filter.png"
+  },
+  {
+   "no": 4,
+   "what": "画幅从行内灰字提到行首，做成虚线小标",
+   "where": "webapp/static/lanes.js · arPillHtml + 行模板 .l1；webapp/static/lanes.html .ar-pill",
+   "now": "65 行里 58 行行首有「9:16」小标，悬停写「画幅 9:16（竖屏）。搜「画幅:9:16」只列同一画幅的那些行」",
+   "rule": "9:16 说竖屏、1:1 说方图、认不出的照原样不猜；没有画幅字段的行不写「未知」占位；12px 字号（说明字不低于 12px 的老规矩），虚线框与实线的其它胶囊区分",
+   "proof": "docs/P147/ui-p147-ar-pill.png"
+  },
+  {
+   "no": 5,
+   "what": "钉住这行回话时给回执，不再无声消失",
+   "where": "webapp/static/lanes.js · jobNoteAuto（pin 分支）",
+   "now": "…读数与时刻都换成刚才这一趟了　已钉住（auto 标记已去掉、手 0 个）",
+   "rule": "钉住时只把尾巴换成「已钉住」，不动正文；顺手清掉自动消失的定时器与那只手，避免出现点不完的链",
+   "proof": "docs/P147/ui-p147-pin-receipt.png"
+  },
+  {
+   "no": 6,
+   "what": "鼠标停在回话上时不消失，移开重新计时",
+   "where": "webapp/static/lanes.js · jobNoteAuto（clearT / arm / pin 三个内部函数）",
+   "now": "悬停 4.2 秒仍在（auto=1）；移开 3.6 秒后消失（该行已隐藏）",
+   "rule": "悬停清定时器、移开从整段等待时间重新计，不是续计；钉住的回话本来就不走，悬停对它无影响",
+   "proof": [
+    "docs/P147/ui-p147-hover-keep.png",
+    "docs/P147/ui-p147-pin-receipt.png"
+   ]
+  }
+ ],
+ "tests": {
+  "file": "tests/lanes/selftest_p147_batch.py",
+  "sections": 7,
+  "asserts": 87,
+  "passed": 87,
+  "failed": 0,
+  "log": "docs/P147/selftest.log",
+  "preexisting": [
+   {
+    "file": "tests/lanes/selftest_p146_batch.py",
+    "asserts": 65,
+    "passed": 65,
+    "note": "本批换了三处实现，三条源码断言改断新调用；「钉住后回话一字不改」改成前缀匹配（本批有意加「已钉住」）"
+   },
+   {
+    "file": "tests/lanes/selftest_p145_batch.py",
+    "asserts": 76,
+    "passed": 76,
+    "note": "手写依赖清单第二次漏新依赖：补抽 cvCostAgoHtml、cvAgoRows"
+   },
+   {
+    "file": "tests/lanes/selftest_p136_batch.py",
+    "asserts": 69,
+    "passed": 69,
+    "note": "切片断言被同名点击抢窗口（第五坑），锚点从「第一次出现某变量名」改成「那句判空本身」"
+   },
+   {
+    "file": "tests/lanes/selftest_boot.py",
+    "asserts": 96,
+    "passed": 96,
+    "note": "第二轮偶发：后台补全线程抢在读数前把缓存补满，假补全改慢 0.4 秒；连跑三次均全过"
+   }
+  ]
+ },
+ "readouts": {
+  "day_filter": {
+   "links": ["12-29", "12-28", "12-27"],
+   "shown_after_pick": ["12-29", "12-29", "12-29", "12-29"],
+   "hidden_after_pick": ["12-27", "12-28"],
+   "tip": "现在只看 12-29 这一天量的那几次；再点一次这天，或点这句话恢复全部。"
+  },
+  "lt_prev": {
+   "picked_at": "2026-12-29 20:50:42",
+   "table": "近 5 期（单位 ms，冷读）",
+   "rows": [
+    "12-29 22:03:34 15855 / 24 行 / 64 / 4638 / 21 / 452 / 启动",
+    "12-29 20:50:42（黄底 ← 这一期）17378 / 16 / 54 / 5979 / 17 / 452 / 启动",
+    "12-29 18:42:58 9127 / 11 / 46 / 6899 / 33 / 452 / 启动",
+    "12-29 16:40:05 — — — 1391 — — 定时",
+    "12-29 15:02:11 — — — 1299 — — 定时"
+   ]
+  },
+  "cost_3rows": {
+   "bucket": "4K|off|full",
+   "bucket_n": 2,
+   "lines": 2,
+   "detail": "12-28 16:24 与 12-28 16:19，均 17 秒 · 6.5 MB · 4K · full",
+   "note": "这一档只有两条真账，就摊两条，不凑三条"
+  },
+  "ar_pill": {
+   "rows": 65,
+   "with_pill": 58,
+   "sample": "完成 2090b9c9 2026-12-28 18:00 9:16",
+   "note": "另外 7 行没有画幅字段，按老规矩不写占位"
+  },
+  "job_note": {
+   "first": "已重对：这一档扫了 190 个目录 / 5ms，读数与时刻都换成刚才这一趟了 还想再看一遍",
+   "pinned": "…刚才这一趟了 已钉住",
+   "auto_after_pin": "(无)",
+   "hand_after_pin": 0
+  },
+  "hover": {
+   "kept_seconds": 4.2,
+   "gone_seconds": 3.6,
+   "auto_while_hover": "1"
+  },
+  "console_errors": []
+ },
+ "review_side_task": {
+  "note": "本批没有附带方案评审任务；只把上一批留下的两处旧债（源码切片断言、手写依赖清单）在本批里还掉"
+ },
+ "artifacts": {
+  "report": "docs/P147-让已经摊在那儿的数点得动.md",
+  "report_chars": 2981,
+  "redact_hits": 0,
+  "shots": [
+   "docs/P147/ui-p147-day-filter.png",
+   "docs/P147/ui-p147-lt-prev.png",
+   "docs/P147/ui-p147-cost-3rows.png",
+   "docs/P147/ui-p147-ar-pill.png",
+   "docs/P147/ui-p147-ar-pill-zoom.png",
+   "docs/P147/ui-p147-pin-receipt.png",
+   "docs/P147/ui-p147-hover-keep.png"
+  ],
+  "charts": [
+   "docs/P147/p147-six.png",
+   "docs/P147/p147-open.png"
+  ],
+  "browser_records": [
+   "docs/P147/ui-p147-browser.json"
+  ],
+  "logs": [
+   "docs/P147/selftest.log",
+   "docs/P147/regression-round1.log",
+   "docs/P147/regression-round2.log",
+   "docs/P147/regression-round3.log"
+  ]
+ },
+ "service": {
+  "port": 8799,
+  "pid": 11552,
+  "note": "重启脚本 .tmp/p126_restart.py，up after 3.0s，重启后 codev 任务 0 条"
+ },
+ "regression": {
+  "items": 184,
+  "rounds": [
+   {
+    "round": 1,
+    "passed": 183,
+    "failed": 1,
+    "known_failed": 0,
+    "note": "与真机取证错开；挂的是旧用例里那条「点一下填进去只动这一格」，不是功能坏，是切片窗口被新挂的点击挤走（第五坑）",
+    "log": "docs/P147/regression-round1.log"
+   },
+   {
+    "round": 2,
+    "passed": 183,
+    "failed": 1,
+    "known_failed": 0,
+    "note": "挂开机自检里「缓存只剩半张仍标缺口」那一条：后台补全线程抢在读数前补满缓存，属时序假设；假补全改慢 0.4 秒后单跑三次全过",
+    "log": "docs/P147/regression-round2.log"
+   },
+   {
+    "round": 3,
+    "passed": 184,
+    "failed": 0,
+    "known_failed": 0,
+    "seconds": 1123.4,
+    "note": "独占机器重跑，两处时序问题均修完，全绿",
+    "log": "docs/P147/regression-round3.log"
+   }
+  ],
+  "status": "done"
+ }
+}

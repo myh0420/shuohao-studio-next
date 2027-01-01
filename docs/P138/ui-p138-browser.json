@@ -1,0 +1,59 @@
+{
+ "shots": [
+  "ui-p138-listtick.png",
+  "ui-p138-anonline.png",
+  "ui-p138-anonlist.png",
+  "ui-p138-anonbar.png",
+  "ui-p138-anonabsorb.png",
+  "ui-p138-pinrenew.png",
+  "ui-p138-pinrenewed.png"
+ ],
+ "say": {
+  "listTick": {
+   "text": "这次列表 48 毫秒：取任务 1 毫秒 / 判定 0 毫秒 / 摘要 46 毫秒 / 拼装 0 毫秒（这一屏 61 条，表里 487 条）",
+   "title": "摘要那段是线程池读盘：每条要读 edit.json / frames.json 这类小文件，条数越多越慢；取任务、判定、拼装都在内存里，理论上都是毫秒级"
+  },
+  "anonLine": {
+   "text": "另有 8 条离线账（不算这一档），点开看",
+   "title": "P137 起，没记工作号的记录（离线跑 / 试片脚本 / 单测）单独记在 codev-cost-test.json，不进「这一档一般」",
+   "cost": "1080 档这一档一般 25 秒 / 不到 0.01 MB（近 5 条中位数）　·降噪只在 4K 生效，这一档不分降噪档\n最近一次 25 秒 / 不到 0.01 MB · 12-28 18:44"
+  },
+  "anonList": {
+   "n": 8,
+   "first": "1080|na|full · 12-28 20:28 · 25.2 秒 / 0.002 MB 无工作号",
+   "last": "1080|na|full · 12-28 20:02 · 25.2 秒 / 0.002 MB 无工作号",
+   "open": true,
+   "tip": "这 8 条没记工作号，所以不算进「这一档一般」：1080|na|full 6 / 1080|na|try 2　·可以剔掉，也可以并进真账；两本都会先备份",
+   "bar": [
+    "全选",
+    "全部剔掉（8 条）",
+    "全部并入真账（8 条）"
+   ]
+  },
+  "absorbDry": {
+   "tip": "将要并 8 条进真账；各桶只留 10 条，会挤掉 8 条旧的，并完各桶：1080|na|full 10 / 1080|na|try 10 / 4K|off|full 2　· 再点一下「确认并进来」才动盘",
+   "btn": ""
+  },
+  "dropDry": {
+   "tip": "将要剔 8 条，离线账剩：1080|na|full 0 / 1080|na|try 0　· 再点一下「确认剔掉」才动盘",
+   "btn": ""
+  },
+  "banner": {
+   "html": "⏳ 「上一版」钉住快到期了：<b>e0321ab2（剩 1 天） <a href=\"javascript:void(0)\" style=\"color:var(--warn)\" onclick=\"LanesUI.pinSoonRenew('e0321ab2');return false\" title=\"和 prev 块上那颗按钮同一个口子：钉 30 天\">续 30 天</a></b>　想留着就点「续 30 天」；不理它就会按「最多留几份」被裁掉。<a href=\"javascript:void(0)\" style=\"color:var(--fg2);margin-left:8px\" onclick=\"LanesUI.pinSoonOff();return false\">今天不再提示</a>",
+   "text": "⏳ 「上一版」钉住快到期了：e0321ab2（剩 1 天） 续 30 天 想留着就点「续 30 天」；不理它就会按「最多留几份」被裁掉。今天不再提示"
+  },
+  "pinRenewed": {
+   "note": "已续 30 天：e0321ab2（钉到 2027-01-28）",
+   "bannerHidden": true
+  },
+  "remix": {
+   "status": 400,
+   "kind": "",
+   "error": "重合成失败：Cannot connect to host speech.platform.bing.com:443 ssl:<ssl.SSLContext object at 0x0000027F1D1100F0> [指定的网络名不再可用。]",
+   "probe": null
+  }
+ },
+ "consoleErrors": [
+  "Failed to load resource: the server responded with a status of 400 (Bad Request)"
+ ]
+}

@@ -1,0 +1,59 @@
+<!doctype html>
+<html lang="zh-CN"><head><meta charset="utf-8">
+<style>
+  :root{--bg:#0d0f13;--card:#151922;--line:#242b38;--fg:#e6e9ef;--fg3:#8b95a7;--ok:#3fb950;--bad:#e5484d;--warn:#e0a63a;--acc:#4aa8ff}
+  *{box-sizing:border-box}
+  body{margin:0;background:var(--bg);color:var(--fg);font:14px/1.6 "Microsoft YaHei",system-ui,sans-serif;padding:26px 30px 30px}
+  h1{font-size:19px;margin:0 0 4px}
+  .sub{color:var(--fg3);font-size:12.5px;margin-bottom:18px}
+  .cols{display:grid;grid-template-columns:1fr 1fr;gap:18px}
+  .col-h{font-size:13px;letter-spacing:.04em;color:var(--fg3);margin:0 0 8px;text-transform:uppercase}
+  .box{background:var(--card);border:1px solid var(--line);border-radius:10px;padding:12px 14px;margin-bottom:10px}
+  .box b{font-size:13.5px}
+  .tag{display:inline-block;font-size:11px;padding:1px 7px;border-radius:20px;margin-left:6px;vertical-align:1px}
+  .t-ok{background:rgba(63,185,80,.14);color:var(--ok);border:1px solid rgba(63,185,80,.35)}
+  .t-no{background:rgba(229,72,77,.12);color:var(--bad);border:1px solid rgba(229,72,77,.35)}
+  .t-w{background:rgba(224,166,58,.13);color:var(--warn);border:1px solid rgba(224,166,58,.35)}
+  .kv{color:var(--fg3);font-size:12.5px;margin-top:5px}
+  code{background:#0b0e13;border:1px solid var(--line);border-radius:5px;padding:0 5px;font-size:12px;color:#c8d3e6}
+  .note{margin-top:16px;border-left:3px solid var(--acc);padding:8px 12px;background:rgba(74,168,255,.07);border-radius:0 8px 8px 0;font-size:12.5px;color:#c3cede}
+  .foot{margin-top:14px;color:var(--fg3);font-size:12px}
+</style></head><body>
+<h1>P36 接线图：P30 原语层 → talk 的 T4/T5</h1>
+<div class="sub">规矩：能等价替换的换，换不了的写清为什么不换（不是"看起来全用上了"）</div>
+
+<div class="cols">
+  <div>
+    <div class="col-h">接了（3 处，都有回退）</div>
+    <div class="box"><b>① 探针</b><span class="tag t-ok">等价可证</span>
+      <div class="kv"><code>talk._probe_video</code> → <code>media.probe.probe(count_packets=True)</code></div>
+      <div class="kv">三态语义逐条对齐：<b>None</b>＝没装 ffprobe / <b>broken</b>＝读不出来 / 正常＝包数·时长</div>
+    </div>
+    <div class="box"><b>② 响度量测</b><span class="tag t-ok">等价可证</span>
+      <div class="kv"><code>talk._loudnorm_af</code> 的量测腿 → <code>media.audio.measure</code></div>
+      <div class="kv">只换"量"这一步；af 模板仍由 talk 拼（那是 T5 的口径）</div>
+    </div>
+    <div class="box"><b>③ 成片第二名证人</b><span class="tag t-w">只加不换</span>
+      <div class="kv"><code>talk._final_ok</code> 之外加 <code>media.checker.check</code></div>
+      <div class="kv">原判据一个字没改；证人只在硬失败（黑帧过半·没画面·空文件）时改判</div>
+    </div>
+  </div>
+  <div>
+    <div class="col-h">不接（2 处，理由写进注释）</div>
+    <div class="box"><b>字幕烧录</b><span class="tag t-no">不接</span>
+      <div class="kv">T5 是一条命令出片。接 <code>caption.burn</code> 等于多一次全片重编码（1080×1920·180s ≈ +60s），还要换掉已验证的 crf/音频/ass 相对路径契约</div>
+    </div>
+    <div class="box"><b>拼接</b><span class="tag t-no">不接</span>
+      <div class="kv"><code>concat</code> 是"成品片段 + <code>-c copy</code>"，T5 是"静帧序列 + 独立音轨合成"。硬接＝多两遍转码，还会打乱 <code>fps=30 → ass</code> 的先后契约（P2：ass 在 fps 前，字幕整句不出现）</div>
+    </div>
+    <div class="box"><b>接的过程中挖到的真 bug</b><span class="tag t-w">已修</span>
+      <div class="kv"><code>-count_packets</code> 被插到 <code>-print_format</code> 和 <code>json</code> 中间 → 所有片子"数包"都判坏；<code>from media import probe</code> 拿到的是函数不是模块；0 字节的失败不带 <code>meta.issues</code></div>
+    </div>
+  </div>
+</div>
+
+<div class="note">
+  单测 <b>37/0</b>（14.4s）· 真跑一条 6.7s 口播 6 步全 ok（job <code>11328dd3</code>，响度 <b>-14.5 LUFS</b> 就是接线活着的证据）· 回归 <b>83/0</b>（303.6s）
+</div>
+<div class="foot">证人开销：6.7s 片 1.31s；36s 片 2.72s（结论 warn：黑帧 26%，只提醒不越权）</div>
+</body></html>

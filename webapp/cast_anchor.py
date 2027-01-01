@@ -277,7 +277,7 @@ def resolve_and_remember(spec_dir, char_name, char_id=None):
 if __name__ == "__main__":
     import tempfile
 
-    # 自测夹具也重定向到仓库内 .tmp（E 盘），避免写 C 盘 AppData/Local/Temp
+    # 自测夹具也重定向到仓库内 .tmp，避免写系统临时目录
     _tmpd = Path(__file__).resolve().parent.parent / ".tmp"
     _tmpd.mkdir(parents=True, exist_ok=True)
     tmp = Path(tempfile.mkdtemp(prefix="castanchor_", dir=str(_tmpd)))

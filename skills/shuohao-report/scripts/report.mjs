@@ -475,6 +475,211 @@ ${rows}
 }
 
 /* ------------------------------------------------------------------ */
+/* 上游健康面板                                                        */
+/* ------------------------------------------------------------------ */
+
+/**
+ * 报告顶部常驻的「上游健康」面板（P73）。
+ *
+ * 为什么要在报告里再放一份：熔断痕迹以前只在任务详情弹窗的「🧯 上游健康」
+ * 块里可见（P71），而验收报告的人往往只打开 report.html —— 报告全绿、实际
+ * 三次撞同一个 503 被开闸跳过，这种"报告看不出成本"的情况必须消掉。
+ *
+ * 数据来源：run 目录的 upstream_health.json（P71 落盘，P72 会并进子进程流水账）。
+ * 与告警面板同理，报告渲染时的快照早于 ⑪/⑫ 这些后续步骤，页面打开时再拉一次覆盖。
+ */
+
+const HEALTH_I18N = {
+  zh: {
+    title: '上游健康',
+    hint: '本次 run 里被同因熔断拦下的上游调用',
+    scope: '上游域',
+    fp: '指纹',
+    hits: '同因',
+    skipped: '拦下',
+    state: '状态',
+    opened: '已开闸',
+    counting: '在计',
+    // 这几条要进内联脚本，必须是纯字符串模板（函数会在 JSON.stringify 时被丢掉）
+    childTpl: '子进程 ×%d',
+    openedTpl: '开闸 %d 处',
+    countingTpl: '%d 个指纹在计',
+    childNoteTpl: '含子进程上报 %d 条',
+    footerTpl: '生成于 %s',
+    clean: '未发生同因熔断',
+    cleanNote: '所有上游调用都按预期返回，没有触发熔断',
+  },
+  en: {
+    title: 'Upstream Health',
+    hint: 'Upstream calls tripped by same-cause breakers in this run',
+    scope: 'Scope',
+    fp: 'Fingerprint',
+    hits: 'Hits',
+    skipped: 'Blocked',
+    state: 'State',
+    opened: 'OPEN',
+    counting: 'counting',
+    childTpl: 'child ×%d',
+    openedTpl: '%d open',
+    countingTpl: '%d fingerprint(s) counting',
+    childNoteTpl: '%d records from child processes',
+    footerTpl: 'generated %s',
+    clean: 'No same-cause trip',
+    cleanNote: 'Every upstream call returned as expected',
+  },
+};
+
+/** 把健康表拍平成行（各 scope 的 items 摊开），空表返回 []。 */
+export function healthRows(health) {
+  const scopes = (health && Array.isArray(health.scopes)) ? health.scopes : [];
+  const rows = [];
+  for (const s of scopes) {
+    const items = Array.isArray(s.items) ? s.items : [];
+    for (const it of items) {
+      rows.push({
+        scope: String(s.scope ?? s.label ?? '?'),
+        fp: String(it.fp ?? '?'),
+        hits: Number(it.count || 0),
+        skipped: Number(it.skipped || 0),
+        opened: !!it.opened,
+        pids: Number(it.pids || 0),
+        child: it.from === 'child',
+        enabled: s.enabled !== false,
+      });
+    }
+    // 有域但一个指纹都没有：也要留一行，否则"在监 N 个域全绿"这句话没人看得见
+    if (!items.length) {
+      rows.push({ scope: String(s.scope ?? s.label ?? '?'), fp: '', hits: 0, skipped: 0,
+        opened: false, pids: 0, child: s.from === 'child', enabled: s.enabled !== false });
+    }
+  }
+  return rows;
+}
+
+const fillTpl = (tpl, v) => String(tpl || '').replace('%d', String(v)).replace('%s', String(v));
+
+function healthCounts(health, t) {
+  if (!health || typeof health !== 'object') return '';
+  const opened = Number(health.opened_total || 0);
+  const buckets = Number(health.buckets_total || 0);
+  if (opened) return fillTpl(t.openedTpl, opened);
+  if (buckets) return fillTpl(t.countingTpl, buckets);
+  return t.clean;
+}
+
+/**
+ * 进度条判冻"口径"条（P77）。
+ *
+ * 为什么单独一条：判冻的窗口不是常量，是按台阶算出来的（台阶越小窗口越短，最短 2 帧）。
+ * 报告页只写"冻帧 38%"而不写按什么尺子量的，看报告的人无法判断这个数可不可信 ——
+ * 台阶不足 3px 时窗口已经退到 2 帧，"冻帧比例"就快变成两帧之差的噪声了。
+ *
+ * 数据来源：run 目录的 talk_report.json 的 metrics.hud（check_talk 落盘，含 params_line）。
+ * 没有这份文件（没跑口播质检 / 老 run）时返回空串，不占版面。
+ */
+const HUD_I18N = {
+  zh: {
+    title: '进度条判冻口径',
+    hint: '这条数是按这把尺子量的',
+    label: '口径',
+    frozen: '冻帧',
+    weak: '口径偏弱：台阶不足 3px，窗口已退到 %d 帧，冻帧比例代表性不足',
+    skipped: '本次未量进度条',
+  },
+  en: {
+    title: 'Progress-bar freeze measurement',
+    hint: 'what ruler produced this number',
+    label: 'Ruler',
+    frozen: 'Frozen',
+    weak: 'Weak ruler: step < 3px, window already at 2 frames; ratio is low-confidence',
+    skipped: 'progress bar not measured this run',
+  },
+};
+
+export function renderHudBand(hud, lang = 'zh', opts = {}) {
+  const t = HUD_I18N[lang] ?? HUD_I18N.zh;
+  if (!hud || typeof hud !== 'object') return '';
+  const line = String(hud.params_line || '');
+  const skipped = !!hud.skipped;
+  if (!line && !skipped) return '';
+  const stepPx = Number(hud.step_px || 0);
+  const weak = stepPx > 0 && stepPx < 3;
+  const frozen = Number(hud.frozen_pct || 0);
+  const verdict = String(hud.verdict || '');
+  const src = opts.src || '';
+  const chips = [];
+  chips.push(`<span class="rp-hb-k">${esc(t.label)}</span>`
+    + `<span class="rp-hb-v">${esc(line || t.skipped)}</span>`);
+  if (verdict && verdict !== 'no_bar') {
+    chips.push(`<span class="rp-hb-k">${esc(t.frozen)}</span>`
+      + `<span class="rp-hb-n${frozen > 10 ? ' rp-hb-n-bad' : ''}">${frozen.toFixed(1)}%</span>`);
+  }
+  if (weak) {
+    chips.push(`<span class="rp-hb-warn">${esc(fillTpl(t.weak, Number(hud.freeze_window || 2)))}</span>`);
+  }
+  return `<div class="rp-hudbar" id="rp-hud" data-src="${esc(src)}">`
+    + `<span class="rp-hb-ico">📏</span><b>${esc(t.title)}</b>`
+    + chips.join('')
+    + `<span class="rp-hb-h">${esc(t.hint)}</span></div>`;
+}
+
+/** 从 <run>/talk_report.json 抽 metrics.hud；读不到返回 null。 */
+function readHudParams(runDir) {
+  if (!runDir) return null;
+  const p = join(runDir, 'talk_report.json');
+  try {
+    if (!existsSync(p)) return null;
+    const j = JSON.parse(readFileSync(p, 'utf8'));
+    const hud = (j && j.metrics && j.metrics.hud) || null;
+    return hud && typeof hud === 'object' ? hud : null;
+  } catch {
+    return null;
+  }
+}
+
+
+export function renderHealth(health, lang = 'zh', opts = {}) {
+  const t = HEALTH_I18N[lang] ?? HEALTH_I18N.zh;
+  const src = opts.src || '';
+  const rows = healthRows(health);
+  const openedTotal = Number((health && health.opened_total) || 0);
+  const buckets = Number((health && (health.buckets_total ?? rows.filter((r) => r.fp).length)) || 0);
+  if (!rows.length && !buckets) return '';
+
+  const body = rows.length
+    ? rows.map((r) => {
+      const state = r.opened
+        ? `<span class="rp-hl-st rp-hl-open">${esc(t.opened)}</span>`
+        : `<span class="rp-hl-st">${esc(r.enabled ? t.counting : 'off')}</span>`;
+      const fp = r.fp
+        ? esc(r.fp) + (r.child ? `<span class="rp-hl-child">${esc(fillTpl(t.childTpl, r.pids))}</span>` : '')
+        : `<span class="rp-hl-dim">—</span>`;
+      return `<tr class="rp-hl-r${r.opened ? ' rp-hl-trip' : ''}"><td>${esc(r.scope)}</td>`
+        + `<td class="rp-hl-fp">${fp}</td><td class="rp-hl-n">${r.hits || '—'}</td>`
+        + `<td class="rp-hl-n">${r.skipped || '—'}</td><td>${state}</td></tr>`;
+    }).join('\n')
+    : `<tr><td colspan="5" class="rp-hl-dim">${esc(t.cleanNote)}</td></tr>`;
+
+  const child = Number((health && health.child_records) || 0);
+  const at = String((health && health.generated_at) || '');
+  const foot = [child ? fillTpl(t.childNoteTpl, child) : '', at ? fillTpl(t.footerTpl, at) : '']
+    .filter(Boolean).join(' · ');
+
+  return `<div class="rp-health" id="rp-health" data-src="${esc(src)}">
+<div class="rp-hl-hd"><span class="rp-hl-ico">🩺</span><b>${esc(t.title)}</b>`
+    + `<span class="rp-hl-c${openedTotal ? ' rp-hl-c-trip' : ''}">${esc(healthCounts(health, t))}</span>`
+    + `<span class="rp-hl-h">${esc(t.hint)}</span></div>
+<table class="rp-hl-t"><thead><tr><th>${esc(t.scope)}</th><th>${esc(t.fp)}</th>`
+    + `<th class="rp-hl-n">${esc(t.hits)}</th><th class="rp-hl-n">${esc(t.skipped)}</th>`
+    + `<th>${esc(t.state)}</th></tr></thead>
+<tbody id="rp-hl-b">
+${body}
+</tbody></table>
+${foot ? `<div class="rp-hl-f">${esc(foot)}</div>` : ''}
+</div>`;
+}
+
+/* ------------------------------------------------------------------ */
 /* 写回影响面板                                                        */
 /* ------------------------------------------------------------------ */
 
@@ -577,7 +782,7 @@ export function buildToolLinks(outDir, lang = 'zh') {
  * 可 Cmd+F」的设计主张是冲突的。所以留了「平铺全部」开关：按下之后所有面板同时
  * 显示，搜索恢复全局。默认分栏，因为五份加起来将近六十万字符，一次全渲染很沉。
  */
-export function renderShell(panes, { title = '', lang = 'zh', subtitle = '', alerts = [], alertsSrc = '', impactHtml = '', toolLinks = '' } = {}) {
+export function renderShell(panes, { title = '', lang = 'zh', subtitle = '', alerts = [], alertsSrc = '', healthHtml = '', hudHtml = '', impactHtml = '', toolLinks = '' } = {}) {
   const t = SHELL_I18N[lang] ?? SHELL_I18N.zh;
   const nav = panes
     .map(
@@ -693,6 +898,58 @@ body{
 .rp-al-d{flex:1 1 auto;font-size:12px;color:var(--ink-3);word-break:break-word}
 @media print{.rp-alerts{break-inside:avoid}}
 
+/* ---- 上游健康面板：报告顶上的一行"谁被关了闸"，与告警面板并列 ---- */
+.rp-health{
+  margin:16px 18px 0;padding:10px 14px;border:1px solid var(--rule-2);
+  border-left:4px solid #2c6e8f;border-radius:8px;background:var(--panel);
+}
+.rp-hl-hd{display:flex;align-items:center;gap:8px;font-size:13px;color:var(--ink)}
+.rp-hl-hd b{font-weight:650}
+.rp-hl-ico{color:#2c6e8f;font-size:14px}
+.rp-hl-c{font-size:11.5px;color:var(--ink-2);font-weight:600}
+.rp-hl-c-trip{color:#8a3324}
+.rp-hl-h{font-size:11.5px;color:var(--ink-3)}
+.rp-hl-t{width:100%;border-collapse:collapse;margin-top:8px;font-size:12px}
+.rp-hl-t th{
+  text-align:left;font-weight:600;font-size:10.5px;letter-spacing:.08em;
+  color:var(--ink-3);text-transform:uppercase;padding:0 8px 4px 0;border-bottom:1px solid var(--rule);
+}
+.rp-hl-t td{padding:4px 8px 4px 0;border-top:1px solid var(--rule);vertical-align:baseline}
+.rp-hl-r.rp-hl-trip td{background:var(--seal-soft)}
+.rp-hl-fp{word-break:break-all}
+.rp-hl-n{white-space:nowrap;text-align:right;font-variant-numeric:tabular-nums}
+th.rp-hl-n{text-align:right}
+.rp-hl-st{font-size:10.5px;color:var(--ink-3)}
+.rp-hl-open{
+  padding:1px 6px;border-radius:4px;background:var(--seal);color:#fff;font-weight:700;
+}
+.rp-hl-child{
+  margin-left:6px;padding:0 5px;border-radius:3px;background:#e7f0f5;color:#20566f;
+  font-size:10px;font-weight:600;
+}
+.rp-hl-dim{color:var(--ink-3)}
+.rp-hl-f{margin-top:6px;font-size:11px;color:var(--ink-3)}
+@media print{.rp-health{break-inside:avoid}}
+
+/* ---- 判冻口径条：一行说清"这把尺子"，免得冻帧比例成了没法核对的孤立数 ---- */
+.rp-hudbar{
+  margin:8px 18px 0;padding:8px 14px;border:1px solid var(--rule-2);border-radius:8px;
+  background:var(--panel);display:flex;flex-wrap:wrap;align-items:baseline;gap:10px;
+  font-size:12.5px;color:var(--ink);
+}
+.rp-hb-ico{color:#2c6e8f;font-size:14px}
+.rp-hudbar b{font-weight:650;font-size:13px}
+.rp-hb-k{font-size:10.5px;letter-spacing:.08em;color:var(--ink-3);text-transform:uppercase}
+.rp-hb-v{font-variant-numeric:tabular-nums;color:var(--ink)}
+.rp-hb-n{font-variant-numeric:tabular-nums;font-weight:650}
+.rp-hb-n-bad{color:#8a3324}
+.rp-hb-warn{
+  padding:1px 7px;border-radius:4px;background:#fbeecd;color:#6b4a12;
+  font-size:11px;font-weight:600;
+}
+.rp-hb-h{margin-left:auto;font-size:11px;color:var(--ink-3)}
+@media print{.rp-hudbar{break-inside:avoid}}
+
 /* ---- 写回影响面板：连边改序后，告诉用户哪些集要重拼 / 哪些段要重出 ---- */
 .rp-impact{
   margin:12px 18px 0;padding:10px 14px;border:1px solid var(--rule-2);
@@ -743,6 +1000,8 @@ ${panes.map((p) => `/* ===== ${p.id} ===== */\n${p.css}`).join('\n')}
     </div>
   </nav>
   <main class="rp-main">
+${healthHtml}
+${hudHtml}
 ${renderAlerts(alerts, lang, { src: alertsSrc })}
 ${impactHtml}
 ${body}
@@ -777,6 +1036,51 @@ ${body}
     var c=box.querySelector('.rp-al-c');
     if(c)c.textContent=String(j.warnings.length);
     box.hidden=false;
+  }).catch(function(){});
+})();
+</script>
+<script>
+/* 上游健康面板：与告警同理，⑨之后（⑪合集 / ⑫成片）才撞上的熔断，渲染快照里没有。
+   页面打开时再拉一次 upstream_health.json 覆盖表格；file:// 打开被拦掉就静默失败。 */
+(function(){
+  var box=document.getElementById('rp-health');
+  if(!box)return;
+  var src=box.getAttribute('data-src');
+  if(!src||!window.fetch)return;
+  var T=${JSON.stringify((HEALTH_I18N[lang]??HEALTH_I18N.zh))};
+  function esc(s){return String(s==null?'':s).replace(/[&<>"]/g,function(c){return {'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c];});}
+  function tpl(x,v){return String(x||'').replace('%d',String(v)).replace('%s',String(v));}
+  fetch(src,{cache:'no-store'}).then(function(r){return r.ok?r.json():null;}).then(function(j){
+    if(!j||!j.scopes)return;
+    var rows=[],opened=0,buckets=0,child=0;
+    (j.scopes||[]).forEach(function(s){
+      var items=s.items||[];
+      items.forEach(function(it){
+        rows.push({scope:s.scope||'?',fp:it.fp||'',hits:Number(it.count||0),
+          sk:Number(it.skipped||0),open:!!it.opened,pids:Number(it.pids||0),
+          child:it.from==='child',en:s.enabled!==false});
+        if(it.fp)buckets++; if(it.opened)opened++;
+      });
+      if(!items.length)rows.push({scope:s.scope||'?',fp:'',hits:0,sk:0,open:false,pids:0,child:false,en:s.enabled!==false});
+    });
+    child=Number(j.child_records||0);
+    var html='';
+    rows.forEach(function(r){
+      var st=r.open?('<span class="rp-hl-st rp-hl-open">'+esc(T.opened)+'</span>')
+        :('<span class="rp-hl-st">'+esc(r.en?T.counting:'off')+'</span>');
+      var fp=r.fp?(esc(r.fp)+(r.child?('<span class="rp-hl-child">'+esc(tpl(T.childTpl,r.pids))+'</span>'):''))
+        :'<span class="rp-hl-dim">—</span>';
+      html+='<tr class="rp-hl-r'+(r.open?' rp-hl-trip':'')+'"><td>'+esc(r.scope)+'</td>'
+        +'<td class="rp-hl-fp">'+fp+'</td><td class="rp-hl-n">'+(r.hits||'—')+'</td>'
+        +'<td class="rp-hl-n">'+(r.sk||'—')+'</td><td>'+st+'</td></tr>';
+    });
+    var tb=document.getElementById('rp-hl-b');
+    if(tb&&html)tb.innerHTML=html;
+    var c=box.querySelector('.rp-hl-c');
+    if(c){
+      c.textContent=opened?tpl(T.openedTpl,opened):(buckets?tpl(T.countingTpl,buckets):T.clean);
+      c.className='rp-hl-c'+(opened?' rp-hl-c-trip':'');
+    }
   }).catch(function(){});
 })();
 </script>
@@ -1295,6 +1599,44 @@ function main(argv) {
     alertsSrc = relative(outDir, wPath).split('\\').join('/') || 'run-warnings.json';
   }
 
+  // ── 上游健康表（P73）─────────────────────────────────────────
+  // 与告警同一个位置、同一个时机：run 目录的 upstream_health.json。
+  // 报告顶部放这张表，是为了让"只看报告"的人也知道这次 run 被关过闸。
+  let healthHtml = '';
+  const healthFlag = flag(argv, '--health');
+  if (healthFlag) {
+    const hPath = resolve(healthFlag);
+    try {
+      if (existsSync(hPath)) {
+        const h = JSON.parse(readFileSync(hPath, 'utf8'));
+        healthHtml = renderHealth(h, lang, {
+          src: relative(outDir, hPath).split('\\').join('/') || 'upstream_health.json',
+        });
+      }
+    } catch (e) {
+      console.error(`⚠️ 上游健康表读取失败：${e.message}`);
+    }
+  }
+
+  // ── 判冻口径条（P77）────────────────────────────────────────
+  // 与健康表同源同位置：run 目录里的 talk_report.json（check_talk 落盘）。
+  // 传 --hud 可显式指定；不传就在告警/健康表同一个 run 目录里找。
+  let hudHtml = '';
+  try {
+    const hudFlag = flag(argv, '--hud');
+    const runDir = hudFlag ? dirname(resolve(hudFlag))
+      : healthFlag ? dirname(resolve(healthFlag))
+        : warningsFlag ? dirname(resolve(warningsFlag)) : '';
+    const hud = readHudParams(runDir);
+    if (hud) {
+      hudHtml = renderHudBand(hud, lang, {
+        src: relative(outDir, join(runDir, 'talk_report.json')).split('\\').join('/'),
+      });
+    }
+  } catch (e) {
+    console.error(`⚠️ 判冻口径读取失败：${e.message}`);
+  }
+
   // ── 写回影响清单 ─────────────────────────────────────────────
   // 静态快照内联进报告（file:// 双击也能看）。清单由画布写回 handler 落在
   // storyboard/writeback-impact.json；重拼后 action 会被清掉，重渲染即消失。
@@ -1316,10 +1658,12 @@ function main(argv) {
   // 方位检视器由第⑧步同批产出，存在就在导航底部挂相对链接（file:// 双击可用）。
   const toolLinks = buildToolLinks(outDir, lang);
 
-  writeFileSync(outPath, renderShell(panes, { title, lang, subtitle: sub, alerts, alertsSrc, impactHtml, toolLinks }));
+  writeFileSync(outPath, renderShell(panes, { title, lang, subtitle: sub, alerts, alertsSrc, healthHtml, hudHtml, impactHtml, toolLinks }));
   console.log(`✓ ${panes.length} 个面板 → ${relative(process.cwd(), outPath) || outPath}`);
   for (const p of panes) console.log(`    ${lang === 'en' ? p.meta.labelEn : p.meta.label}  ${p.title || ''}`);
   if (alerts.length) console.log(`    ⚠ 执行告警  ${alerts.length} 条`);
+  if (healthHtml) console.log('    🩺 上游健康面板 已显示');
+  if (hudHtml) console.log('    📏 判冻口径条 已显示');
   if (impactHtml) console.log('    ↻ 写回影响面板 已显示');
   if (toolLinks) console.log('    🗺 方位检视器入口 已挂载');
 }

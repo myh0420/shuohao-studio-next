@@ -1,0 +1,25 @@
+{
+ "cost": {
+  "real": {
+   "1080|na|full": 10,
+   "1080|na|try": 10,
+   "4K|off|full": 2
+  },
+  "offline": {
+   "1080|na|full": 6,
+   "1080|na|try": 2
+  },
+  "bad_n": 18
+ },
+ "tick": {
+  "total_ms": 65,
+  "rows_ms": 0,
+  "base_ms": 2,
+  "sum_ms": 61,
+  "pack_ms": 0,
+  "n": 61,
+  "all": 487,
+  "prev_total_ms": 48,
+  "prev_sum_ms": 46
+ }
+}

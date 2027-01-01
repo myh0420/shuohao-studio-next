@@ -12,6 +12,9 @@ from server import (
     PLACEHOLDER_KEYS,
     PROJECT_ROOT,
     SKILLS_DIR,
+    _LIST_VIEW_WARM,
+    _MIRROR_SYNC_DONE,
+    _MIRROR_SYNC_RESULT,
     _config_lock,
     _mf,
     _proxy_alive,
@@ -90,6 +93,40 @@ def sanitize_config_update(incoming):
 
 class Config_Mixin:
     """Config_Mixin handler 方法集(多继承到 server.Handler)"""
+
+    def _h_get_ping(self, ctx):
+        # 只为"服务活没活"存在：不扫目录、不读 jobs.db、不序列化任务列表。
+        # 桌面壳（electron/main.js 的 checkHealth）用它做就绪探测——原来探 /api/jobs，
+        # 408 条任务时那条要 2.5–3.0 秒，而壳只等 1.5 秒，于是"服务明明活着"也会判成
+        # 未就绪，进而去 spawn 第二个 server，被 .jobs/server.lock 挡回，白等 40 秒弹框。
+        # 健康检查不该付业务查询的代价。
+        pass  # no ctx fields used
+        self._send_json({"ok": True, "pid": os.getpid()})
+        return
+
+    def _h_get_boot(self, ctx):
+        """P77：启动/后台修复的账。ping 只回答"活没活"，这里回答"账修到哪了"。
+
+        只读内存里的两个状态（对账结果、索引预热结果），外加一次小文件 stat，
+        不扫目录、不查库 —— 它会被健康检查反复问，不能有业务代价。
+        """
+        pass  # no ctx fields used
+        out = {"ok": True, "pid": os.getpid()}
+        try:
+            done = _MIRROR_SYNC_DONE.is_set()
+            ms = dict(_MIRROR_SYNC_RESULT or {})
+            ms["state"] = "done" if done else "running"
+            out["mirror_sync"] = ms
+            out["mirror_slow"] = bool(ms.get("slow"))
+        except Exception:
+            out["mirror_sync"] = {}
+        try:
+            out["list_view"] = dict(_LIST_VIEW_WARM.get("result") or {})
+            out["list_view"]["done"] = bool(_LIST_VIEW_WARM.get("done"))
+        except Exception:
+            out["list_view"] = {}
+        self._send_json(out)
+        return
 
     def _h_get_config(self, ctx):
         pass  # no ctx fields used

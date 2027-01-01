@@ -1,0 +1,212 @@
+{
+  "batch": "P151",
+  "title": "表头说一次、行能点、选两期、说清多旧、带钟点、别拿错档",
+  "at": "2026-12-30",
+  "items": [
+    {
+      "no": 1,
+      "what": "整份账都没那一栏时，收到表头说一次；期里静默",
+      "where": "webapp/static/lanes.js · ltGapHeadTxt（新增）/ ltRowGapTxt（silentHot、silentJobs 重构）/ ltFoldHtml（summary 下挂黄字）",
+      "now": "表头：「这份逐期账里「热耗时」和「这一路当期多少条」两栏都还没开始记（不是零，是没有这一栏）——点某一期摊开时不再每期重复这句；表头那个「条数」是整份列表的条数、不是这一路的，热与条数只在最新那一份整行读数里。」点开任一期，块里已无「只记了冷读」「这一期的账里还没有」",
+      "rule": "先判整份 n 期是否全无 hot_ms / jobs：全无 → 表头说一次、期里一个字都不念；只缺一栏只提一栏；两栏都全返回空串。只有「这一期缺而别期有」才在期里念长句 + 判据",
+      "proof": "docs/P151/ui-p151-head-gap.png"
+    },
+    {
+      "no": 2,
+      "what": "「近 5 期」里某一期也能点，就地摊开那一期",
+      "where": "webapp/static/lanes.js · ltLaneHistHtml（行加 data-ltlaneat）/ ltHistAtPick（新增）/ ltWireLaneHist（多绑一路）",
+      "now": "点 2026-12-30 05:50:52 → 下面出现 lt-hist-at：「这一期（12-30 05:50:52，定时量的，当期列表 452 条）各支路原始读数：…」再点同一行 → 收起（reopened: false）",
+      "rule": "就地插在那一行下面，内容复用 ltRowDetailHtml；再点同一行移除；账里没有那期回话「「MM-DD HH:MM:SS」这一期在账里找不到了，摊不开。」；块里只绑 [data-ltsetlane]，不绑 [data-ltlanehist]（防套娃）",
+      "proof": "docs/P151/ui-p151-row-at.png"
+    },
+    {
+      "no": 3,
+      "what": "选两期对比出差值",
+      "where": "webapp/static/lanes.js · ltCmpAt / ltCmpPinsHtml / ltCmpTxt / ltCmpPick / ltCmpSel（均新增）/ ltLaneHistHtml（两颗钉 + 差值行）/ ltLaneHistPick（换支路清空）",
+      "now": "钉 05:50:52 与 01:50:53 → 「两期对比：12-30 01:50:53 冷 725ms → 12-30 05:50:52 冷 17.52 秒，慢了 16.80 秒（24.2 倍）。」",
+      "rule": "最多两期，第三期挤掉最早选的；自动按时间排先后；同期对同期说「一样」不给倍数；单位自动降级（毫秒/秒），绝对量与倍数一起给；换支路清空（拿别路期号比是假比）",
+      "proof": "docs/P151/ui-p151-cmp.png"
+    },
+    {
+      "no": 4,
+      "what": "留屏说清「什么时候留的」",
+      "where": "webapp/static/lanes.js · ltPad2 / ltNowStr / ltKeepWhen（新增）/ keepHard（多存 at）/ noteKeepSave / bootNoteKeep / switchLane 第二档",
+      "now": "存的那一份：{\"text\":\"已重对：这一档扫了 190 个目录 / 5ms，读数与时刻都换成刚才这一趟了\",\"kind\":\"ok\",\"at\":\"2026-12-30 07:10:12\"}；刷新后：「…（上次留的：今天 07:10 留的，刷新回来也还在）　不用留了」",
+      "rule": "写的时候记钟点；回来按今天 / 昨天 / 更早三档说（今天 HH:MM、昨天 HH:MM、MM-DD HH:MM），读不出来就不说；点「不用留了」存储清空",
+      "proof": "docs/P151/ui-p151-keep-when.png"
+    },
+    {
+      "no": 5,
+      "what": "切支路回话带钟点",
+      "where": "webapp/static/lanes.js · ltClockTxt（新增）/ switchLane 第三档回话",
+      "now": "「切到「图形口播」了　· 刚才在 codev（07:10 切的）」，2.6 秒自己走开，不挂钉子",
+      "rule": "只出 HH:MM 不带秒（回话只活 2.6 秒）；补零；接在「刚才在 X」后面括号里",
+      "proof": "docs/P151/ui-p151-clock.png"
+    },
+    {
+      "no": 6,
+      "what": "成本档对不上要说清，并说账没丢",
+      "where": "webapp/static/lanes.js · cvAgoJump（先算 curKey、比 got.key）",
+      "now": "先在 4K 档落空，再改画幅为 1080、点第二颗手 → 「已经切到「代码视频」了，可这一格摊开的是「1080|na|full」那一档——这条账在「4K|off|full」那一档，这一格按画幅和整片/试片分档，两边对不上。账没丢：这条还在盘上的账里，换个档再看就找得到。」",
+      "rule": "同档仍说旧话；不同档改提醒（warn），必须点明这一格摊的是哪档、这条账在哪档、为什么分档，最后先给「没丢」再给「换个档找」",
+      "proof": "docs/P151/ui-p151-cost-mismatch.png + docs/P151/ui-p151-cost-two.png"
+    }
+  ],
+  "tests": {
+    "file": "tests/lanes/selftest_p151_batch.py",
+    "sections": 7,
+    "asserts": 74,
+    "passed": 74,
+    "failed": 0,
+    "log": "docs/P151/selftest.log",
+    "sections_detail": [
+      {"name": "表头一句", "asserts": 9},
+      {"name": "行能点", "asserts": 12},
+      {"name": "选两期", "asserts": 14},
+      {"name": "留屏时间", "asserts": 11},
+      {"name": "钟点", "asserts": 5},
+      {"name": "档位", "asserts": 6},
+      {"name": "导出接线", "asserts": 14}
+    ],
+    "preexisting": [
+      {
+        "file": "tests/lanes/selftest_p150_batch.py",
+        "asserts": 66,
+        "passed": 66,
+        "note": "六处：三处短句档断言改成「期里静默 + 表头说」（契约变了）；三处桩补抽 ltGapHeadTxt / ltCmpPinsHtml·ltCmpTxt + ltCmpAt / ltNowStr·ltKeepWhen·ltPad2；一处 noteKeepSave 前缀放宽以容纳新 at 字段"
+      },
+      {
+        "file": "tests/lanes/selftest_p129_batch.py",
+        "asserts": 122,
+        "passed": 122,
+        "note": "桩补抽 ltGapHeadTxt 与 ltHasKey（ltFoldHtml 新调了前者，不抽就 ReferenceError）；第一轮全量因此挂过，属桩缺依赖不是断言变了"
+      },
+      {
+        "file": "tests/lanes/selftest_p130_batch.py",
+        "asserts": 85,
+        "passed": 85,
+        "note": "同上：桩补抽 ltHasKey / ltGapHeadTxt"
+      },
+      {
+        "file": "tests/lanes/selftest_p145_batch.py",
+        "asserts": 76,
+        "passed": 76,
+        "note": "同上：桩补抽 ltHasKey / ltGapHeadTxt"
+      },
+      {
+        "file": "tests/lanes/selftest_p149_batch.py",
+        "asserts": 71,
+        "passed": 71,
+        "note": "未受影响"
+      },
+      {
+        "file": "tests/lanes/selftest_p148_batch.py",
+        "asserts": 100,
+        "passed": 100,
+        "note": "未受影响"
+      },
+      {
+        "file": "tests/lanes/selftest_p147_batch.py",
+        "asserts": 91,
+        "passed": 91,
+        "note": "未受影响"
+      },
+      {
+        "file": "tests/lanes/selftest_p146_batch.py",
+        "asserts": 66,
+        "passed": 66,
+        "note": "未受影响"
+      }
+    ]
+  },
+  "readouts": {
+    "lt_real": {
+      "at": "2026-12-30 07:05:46",
+      "alarms": 3,
+      "history": 7,
+      "note": "全真账，未注入；成本账那一段只把 job 改成 deadbeef 造「列表里翻不到」，键与时刻全真"
+    },
+    "head": {
+      "head_txt": "这份逐期账里「热耗时」和「这一路当期多少条」两栏都还没开始记（不是零，是没有这一栏）——点某一期摊开时不再每期重复这句；表头那个「条数」是整份列表的条数、不是这一路的，热与条数只在最新那一份整行读数里。",
+      "warn_color_raw": "var(--warn)",
+      "detail_has_gap_say": false
+    },
+    "rowAt": {
+      "at": "2026-12-30 05:50:52",
+      "box_cls": "lt-hist-at",
+      "text_head": "这一期（12-30 05:50:52，定时量的，当期列表 452 条）各支路原始读数：talk 近 5 期 冷 17.52 秒 · 热 — · 条数没记 …",
+      "reopened_after_second_click": false
+    },
+    "cmp": {
+      "sel": ["2026-12-30 05:50:52", "2026-12-30 01:50:53"],
+      "cmp_txt": "两期对比：12-30 01:50:53 冷 725ms → 12-30 05:50:52 冷 17.52 秒，慢了 16.80 秒（24.2 倍）。"
+    },
+    "clock": {"lane": "talk", "text": "切到「图形口播」了 · 刚才在 codev（07:10 切的）"},
+    "keep": {
+      "stored": "{\"text\":\"已重对：这一档扫了 190 个目录 / 5ms，读数与时刻都换成刚才这一趟了\",\"kind\":\"ok\",\"at\":\"2026-12-30 07:10:12\"}",
+      "boot": "已重对：这一档扫了 190 个目录 / 5ms，读数与时刻都换成刚才这一趟了 （上次留的：今天 07:10 留的，刷新回来也还在） 不用留了",
+      "dropped": {"hidden": true, "stored": null}
+    },
+    "mismatch": {
+      "injected_job": "deadbeef",
+      "warn": "账里有这条（deadbeef），可是列表里已经翻不到它了——片子大概被删了，账还留着。 把这行账拷出来 去账里看这一档",
+      "after": "已经切到「代码视频」了，可这一格摊开的是「1080|na|full」那一档——这条账在「4K|off|full」那一档，这一格按画幅和整片/试片分档，两边对不上。账没丢：这条还在盘上的账里，换个档再看就找得到。",
+      "ago_open": true,
+      "ago_head": "这一档「1080|na|full」最近 3 条账（越新在上；只记落过盘的片）：…"
+    },
+    "console_errors": []
+  },
+  "artifacts": {
+    "report": "docs/P151-表头说一次行能点.md",
+    "report_chars": 2906,
+    "redact_hits": 0,
+    "shots": [
+      "docs/P151/ui-p151-head-gap.png",
+      "docs/P151/ui-p151-row-at.png",
+      "docs/P151/ui-p151-cmp.png",
+      "docs/P151/ui-p151-clock.png",
+      "docs/P151/ui-p151-keep-when.png",
+      "docs/P151/ui-p151-cost-two.png",
+      "docs/P151/ui-p151-cost-mismatch.png"
+    ],
+    "charts": ["docs/P151/p151-six.png", "docs/P151/p151-chain.png"],
+    "browser_records": ["docs/P151/ui-p151-browser.json"],
+    "logs": ["docs/P151/selftest.log", "docs/P151/regression-round1.log", "docs/P151/regression-round2.log", "docs/P151/regression-round3.log"]
+  },
+  "service": {
+    "port": 8799,
+    "pid": 28288,
+    "note": "重启脚本重启，up after 18.0s，重启后代码生成任务 0 条"
+  },
+  "regression": {
+    "items": 188,
+    "rounds": [
+      {
+        "round": 1,
+        "passed": 185,
+        "failed": 3,
+        "known_failed": 0,
+        "note": "三份旧单测（p129 / p130 / p145）同因：桩单独抽 ltFoldHtml，而它新调了 ltGapHeadTxt，缺抽即 ReferenceError；属桩缺依赖，非断言变更",
+        "log": "docs/P151/regression-round1.log"
+      },
+      {
+        "round": 2,
+        "passed": 187,
+        "failed": 1,
+        "known_failed": 0,
+        "note": "唯一失败 selftest_circuit_journal（熔断退避自测 69/3，日志见「限流 503」重试）；单独重跑该份 72/0，靠真实计时数退避次数，跑全量抢时间会抖，与本批改动无关",
+        "log": "docs/P151/regression-round2.log"
+      },
+      {
+        "round": 3,
+        "passed": 188,
+        "failed": 0,
+        "known_failed": 0,
+        "seconds": 1476.6,
+        "note": "一轮全绿",
+        "log": "docs/P151/regression-round3.log"
+      }
+    ],
+    "status": "done"
+  }
+}

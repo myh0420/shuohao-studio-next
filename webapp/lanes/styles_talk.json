@@ -1,0 +1,39 @@
+{
+ "_note": "口播图板的美术规范。P0 只落 3 套（悬疑档案 / 编辑风 / 等距现场），对应 explainer-video 的 STYLE.md 手抄值，不引入任何 npm 依赖。P88 起每套多一个 scene 段：程序化氛围层（光斑/颗粒/扫描线/暗角）的配方，四个数都是 0-1。",
+ "version": 2,
+ "styles": {
+  "mystery-dossier": {
+   "label": "悬疑档案（LEMMiNO 风）",
+   "bg": "#0d0f13",
+   "fg": "#e8e6e1",
+   "dim": "#8b8f96",
+   "accent": "#c9a227",
+   "panel": "#161a21",
+   "rule": "#2a303a",
+   "scene": { "glow": 0.75, "dust": 0.45, "scan": 0.3, "vignette": 0.55 },
+   "notes": "低饱和冷黑底 + 单一琥珀强调；标题字重高、字距紧；证据板留大量负空间"
+  },
+  "editorial-halftone": {
+   "label": "编辑半调（Vox 风）",
+   "bg": "#f4f1ea",
+   "fg": "#141414",
+   "dim": "#6b6b6b",
+   "accent": "#c0392b",
+   "panel": "#e7e2d6",
+   "rule": "#cfc7b5",
+   "scene": { "glow": 0.14, "dust": 0.18, "scan": 0.06, "vignette": 0.1 },
+   "notes": "纸感米白 + 朱红强调；大标题压边、引文用衬线感；数据卡靠对比条。亮底上氛围必须更淡——颗粒在米白上会直接变成脏点"
+  },
+  "isometric-crime": {
+   "label": "等距现场（Fern 风）",
+   "bg": "#0b1520",
+   "fg": "#e6f0f7",
+   "dim": "#7d94a6",
+   "accent": "#39c2d7",
+   "panel": "#132333",
+   "rule": "#1f3a4d",
+   "scene": { "glow": 0.7, "dust": 0.4, "scan": 0.26, "vignette": 0.5 },
+   "notes": "深蓝底 + 青色强调；地点板用平面图/动线，人物板只做剪影不做脸"
+  }
+ }
+}

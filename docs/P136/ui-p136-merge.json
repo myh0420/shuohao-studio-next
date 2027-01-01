@@ -1,0 +1,22 @@
+{
+ "say": {
+  "before": {
+   "btn": "账里还有 1 个旧键，看一眼要并什么",
+   "tip": ""
+  },
+  "preview": {
+   "btn": "确认并进来",
+   "tip": "将要并：1080|na（1 条 → 整片 1 / 试片 0）　· 真并之前会先备份一份 logs/codev-cost.bak-*.json，并写 logs/codev-cost-merge.json"
+  },
+  "undoWin": {
+   "btn": "撤销（5s）",
+   "tip": "",
+   "shown": "inline"
+  },
+  "undone": {
+   "btn": "已撤销",
+   "tip": "已撤销（从 codev-cost.bak-20261228-180641.json 恢复，撤销前的账另存 codev-cost.undo-20261228-180642.json）",
+   "oldBack": true
+  }
+ }
+}

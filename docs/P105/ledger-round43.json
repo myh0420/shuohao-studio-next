@@ -1,0 +1,106 @@
+{
+ "v": 1,
+ "round": 43,
+ "reopens_total": 43,
+ "events": [
+  {
+   "at": "2026-12-25 18:42:48",
+   "ev": "reopen",
+   "by": "detail-button",
+   "src_bytes": 627,
+   "reopens_total": 43,
+   "prev": "gate.prev42.json"
+  },
+  {
+   "at": "2026-12-25 18:42:58",
+   "ev": "open",
+   "sheet": "sample",
+   "wait_sec": 600,
+   "shots": 3,
+   "sample_ms": 7844,
+   "sample_total_ms": null,
+   "cost": {
+    "sample_ms": 7844,
+    "est_full_sec": 172,
+    "frames": 465,
+    "pct": 4.6
+   }
+  },
+  {
+   "at": "2026-12-25 18:43:19",
+   "ev": "patch",
+   "shot": 2,
+   "fields": [
+    "items"
+   ],
+   "resampled": [
+    2,
+    3
+   ],
+   "ms": 16192,
+   "total_sec": 15.5,
+   "frames": 465,
+   "cmp": "patch_compare_2_1.jpg",
+   "dupes": [],
+   "cost_pct": 14.0,
+   "digest": "第2镜 柱=采样=0.42/续期=0.61/并排=0.55",
+   "by": "script:p104_flow"
+  },
+  {
+   "at": "2026-12-25 18:43:19",
+   "ev": "renew",
+   "renewals": 1,
+   "wait_sec": 600,
+   "waited_total": 820.6
+  },
+  {
+   "at": "2026-12-25 18:43:52",
+   "ev": "confirm",
+   "waited": 32.3,
+   "waited_total": 852.9,
+   "renewals": 1,
+   "by": "ui"
+  },
+  {
+   "at": "2026-12-25 18:44:25",
+   "ev": "render",
+   "ms": 33036,
+   "start_frames": 180,
+   "total_frames": 465,
+   "saved_pct": 38.7,
+   "from_shot": 2,
+   "why": "hash",
+   "note": "前缀比过 4 个点",
+   "checked": [
+    {
+     "idx": 30,
+     "grad": 6.1,
+     "ok": true
+    },
+    {
+     "idx": 90,
+     "grad": 6.1,
+     "ok": true
+    },
+    {
+     "idx": 120,
+     "grad": 6.1,
+     "ok": true
+    },
+    {
+     "idx": 179,
+     "grad": 6.12,
+     "ok": true
+    }
+   ],
+   "checked_count": 4
+  }
+ ],
+ "waited_before": 798.8,
+ "prev": "gate.prev42.json",
+ "opened_at": "2026-12-25 18:42:58",
+ "closed_at": "2026-12-25 18:43:52",
+ "exit": "confirm",
+ "waited": 32.3,
+ "waited_total": 852.9
+}

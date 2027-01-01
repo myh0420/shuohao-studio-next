@@ -1,0 +1,73 @@
+{
+ "steps": [
+  {
+   "step": "preview",
+   "plan": [
+    {
+     "from": "1080|na",
+     "n": 1,
+     "moved": {
+      "full": 1,
+      "try": 0
+     },
+     "to": [
+      "1080|na|full",
+      "1080|na|try"
+     ]
+    }
+   ]
+  },
+  {
+   "step": "merge",
+   "http": 200,
+   "backup": "codev-cost.bak-20261228-180359.json",
+   "audit": "codev-cost-merge.json",
+   "buckets": {}
+  },
+  {
+   "step": "undo",
+   "http": 200,
+   "ok": true,
+   "restored": null,
+   "undo_of": null
+  }
+ ],
+ "before": {
+  "1080|na|full": 10,
+  "1080|na|try": 10,
+  "4K|off|full": 2
+ },
+ "seeded": {
+  "1080|na|full": 10,
+  "1080|na|try": 10,
+  "4K|off|full": 2,
+  "1080|na": 1
+ },
+ "after_merge": {
+  "1080|na|full": 10,
+  "1080|na|try": 10,
+  "4K|off|full": 2
+ },
+ "merge_sec": 0.19,
+ "after_undo": {
+  "1080|na|full": 10,
+  "1080|na|try": 10,
+  "4K|off|full": 2,
+  "1080|na": 1
+ },
+ "undo_ok": true,
+ "reject_bad_name": {
+  "_http": 400,
+  "_body": "{\"error\": \"只认 codev-cost.bak-*.json 这种备份\"}"
+ },
+ "reject_missing": {
+  "_http": 400,
+  "_body": "{\"error\": \"备份不在了：codev-cost.bak-19990101-000000.json\"}"
+ },
+ "restored_at_end": {
+  "1080|na|full": 10,
+  "1080|na|try": 10,
+  "4K|off|full": 2
+ },
+ "same_as_start": true
+}

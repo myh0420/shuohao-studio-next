@@ -51,7 +51,8 @@ CREATE TABLE IF NOT EXISTS jobs (
     stage_plan       TEXT,          -- 分步任务本次跑的阶段（JSON 数组）
     mode             TEXT,          -- auto=一键成片 / step=步进手动（两种运行模式并存）
     archived         INTEGER DEFAULT 0,  -- 1=历史镜像软归档，列表默认不显示但数据保留
-    usage_json       TEXT           -- P0-3 usage 汇总（token/调用次数，JSON；缺则 {}
+    usage_json       TEXT,          -- P0-3 usage 汇总（token/调用次数，JSON；缺则 {}
+    lane             TEXT           -- 支路口径：drama / talk / reverse / persona（缺省按 drama）
 );
 
 CREATE TABLE IF NOT EXISTS meta (
@@ -184,6 +185,13 @@ class JobDB:
                                          check_same_thread=False)
             self._conn.execute("PRAGMA busy_timeout=15000")
             self._conn.execute("PRAGMA journal_mode=WAL")
+            # P44：WAL 下默认 synchronous=FULL，每次 commit 都要等一次 fsync。实测提交期
+            # 「落库」一段 685ms 墙钟、本线程 CPU 0ms —— 时间全花在等盘上（机器同时跑
+            # 别的东西时更糟）。WAL + NORMAL 只在 checkpoint 时 fsync：掉电最多丢最后几条
+            # 提交（库里仍是完整一致的状态），而这里的「最后几条」还有 webapp/.jobs/*.json
+            # 镜像做第二份，启动对账会补回来。要旧行为可 SHUOHAO_DB_SYNC=FULL。
+            _sync_pragma = "FULL" if os.environ.get("SHUOHAO_DB_SYNC", "").upper() == "FULL" else "NORMAL"
+            self._conn.execute("PRAGMA synchronous=%s" % _sync_pragma)
             self._conn.executescript(_SCHEMA)
             # 老库没有层级/归档三列：CREATE TABLE IF NOT EXISTS 不会改已有表，必须显式补列。
             # 逐列探测，重复启动/多进程同时启动都不会报错。
@@ -191,7 +199,10 @@ class JobDB:
             for _col, _ddl in (("parent_id", "TEXT"), ("run_kind", "TEXT"),
                                ("stage_plan", "TEXT"), ("mode", "TEXT"),
                                ("archived", "INTEGER DEFAULT 0"),
-                               ("usage_json", "TEXT")):
+                               ("usage_json", "TEXT"),
+                               # 支路口径（2026-12-20）：此前 lane 只活在内存里，服务一重启
+                               # row_to_job 就没这个键 → 口播任务被当成 drama，续跑也会走错管线。
+                               ("lane", "TEXT")):
                 if _col not in _cols:
                     try:
                         self._conn.execute("ALTER TABLE jobs ADD COLUMN %s %s" % (_col, _ddl))
@@ -283,14 +294,15 @@ class JobDB:
             "mode": job.get("mode") or "auto",
             "archived": int(job.get("archived", 0) or 0),
             "usage_json": json.dumps(job.get("usage") or {}, ensure_ascii=False),
+            "lane": job.get("lane") or "drama",
         }
         sql = (
             "INSERT INTO jobs(id,status,output_rel,output_dir,config_json,started_at,"
             "finished_at,last_update,fallback_enabled,fallback_restarts,errors_json,"
-            "warnings_json,steps_json,novel_text,parent_id,run_kind,stage_plan,mode,archived,usage_json) VALUES("
+            "warnings_json,steps_json,novel_text,parent_id,run_kind,stage_plan,mode,archived,usage_json,lane) VALUES("
             ":id,:status,:output_rel,:output_dir,:config_json,:started_at,:finished_at,"
             ":last_update,:fallback_enabled,:fallback_restarts,:errors_json,"
-            ":warnings_json,:steps_json,:novel_text,:parent_id,:run_kind,:stage_plan,:mode,:archived,:usage_json) "
+            ":warnings_json,:steps_json,:novel_text,:parent_id,:run_kind,:stage_plan,:mode,:archived,:usage_json,:lane) "
             "ON CONFLICT(id) DO UPDATE SET "
             "status=excluded.status,output_rel=excluded.output_rel,output_dir=excluded.output_dir,"
             "config_json=excluded.config_json,started_at=excluded.started_at,finished_at=excluded.finished_at,"
@@ -299,7 +311,8 @@ class JobDB:
             "warnings_json=excluded.warnings_json,steps_json=excluded.steps_json,"
             "novel_text=excluded.novel_text,parent_id=excluded.parent_id,"
             "run_kind=excluded.run_kind,stage_plan=excluded.stage_plan,"
-            "mode=excluded.mode,archived=excluded.archived,usage_json=excluded.usage_json"
+            "mode=excluded.mode,archived=excluded.archived,usage_json=excluded.usage_json,"
+            "lane=excluded.lane"
         )
         return self._exec(sql, data)
 
@@ -333,6 +346,9 @@ class JobDB:
             "mode": row.get("mode") or "auto",
             "archived": int(row.get("archived") or 0),
             "usage": _j("usage_json", {}),
+            # 老库（lane 列刚补上）里这一列是 NULL → 只有显式写了才保留，
+            # 否则留给上层按 ".lane" 文件/默认 drama 兜底。
+            "lane": (row.get("lane") or ""),
         }
 
     def get_job(self, jid):

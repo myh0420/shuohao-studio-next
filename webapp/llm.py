@@ -447,13 +447,123 @@ def _llm_chat(prompt, cfg, spec, max_tokens=8192, temperature=0.7, tries=3):
     if not chain:
         raise RuntimeError("未配置可用的 LLM 模型（模型配置页的「对话模型」）")
 
+    # 熔断开关在开链前配好：三个键缺省即"开 / 3 次 / 900 秒"
+    _bs = _llm_breakers()
+    if _bs is not None:
+        try:
+            _on = _t.get("llm_circuit", "on")
+            _bs.configure(
+                enabled=(_on not in (False, 0, "off", "false", "0", "no")),
+                n=int(_t.get("llm_circuit_n") or 3),
+                window=float(_t.get("llm_circuit_window") or 900),
+            )
+        except Exception:
+            pass
+    return _llm_chat_chain(prompt, cfg, chain, max_tokens, temperature, tries,
+                           timeout, total_budget, deadline,
+                           long_on=_long_on, long_timeout=_long_timeout)
+
+
+# ── P70：LLM 侧的同因熔断 ────────────────────────────────────────────────
+# 出图那侧（P68）证明了一件事：同一台主机反复撞墙，靠"每次多重试几次"是救不回来的。
+# 对话这侧更贵——故障转移链是「模型数 × 重试数 × 单次超时」，而 ④剧本/⑦分镜是
+# **逐集**各调一次、还并发。账号被限（403 unusual activity）或本地网关没起（10061）
+# 时，一集 3 模型 × 3 次 × 180 秒，10 集就是几小时。
+#
+# 与出图那侧的两点不同，值得写在这里：
+#   1. 这里是**分桶**熔断（BreakerSet）：A 主机超时、B 主机 403 会交替出现，
+#      单个熔断器会被"指纹变了"反复清零，谁都开不了。
+#   2. 链级短路：一条链上的主机全关了闸，就立刻抛错，不再发起任何请求——
+#      这样"第二集"是毫秒级失败，而不是把同样的墙再撞一遍。
+_LLM_BREAKERS = None
+
+
+def _llm_breakers():
+    """进程级 LLM 熔断器（懒建，失败即降级为无熔断）。
+
+    懒建的原因：llm.py 在服务启动最早期就被 server.py 导入，而 lanes 包会连带
+    context/registry。熔断是加固手段，不该有资格让整条对话链路起不来。
+    """
+    global _LLM_BREAKERS
+    if _LLM_BREAKERS is None:
+        try:
+            from lanes.circuit import BreakerSet, register_scope
+            _LLM_BREAKERS = BreakerSet(n=3, window=900.0, enabled=True)
+            # 登记进 run 级「上游健康表」：报告与详情页要能一眼看见"这次哪些上游被关过闸"
+            register_scope("LLM 对话", _LLM_BREAKERS)
+        except Exception as _e:
+            sys.stderr.write("[llm] 同因熔断不可用（%s），本次按无熔断运行\n" % str(_e)[:120])
+            _LLM_BREAKERS = False
+    return _LLM_BREAKERS or None
+
+
+def _spec_host(sp):
+    """spec 的主机标识（熔断按主机分桶）：host 或 host:port，小写。
+
+    ★ 必须带端口：本机 8797 与 8798 是两台不同的网关，其中一台没起不该把另一台
+      也关掉。指纹默认会去掉 127.x 的端口，所以这里把 host 显式传给 BreakerSet。
+    """
+    try:
+        from urllib.parse import urlparse
+        u = urlparse(str((sp or {}).get("api_base") or ""))
+        host = (u.hostname or "").lower()
+        if not host:
+            return ""
+        return "%s:%d" % (host, u.port) if u.port else host
+    except Exception:
+        return ""
+
+
+def _llm_circuit_reset():
+    """清空熔断状态（单测与"修好 key 了，重来"用）。"""
+    _bs = _llm_breakers()
+    if _bs is not None:
+        _bs.reset()
+    return None
+
+
+def _llm_chat_chain(prompt, cfg, chain, max_tokens, temperature, tries,
+                    timeout, total_budget, deadline, long_on=False, long_timeout=600):
+    """在一条给定链上跑完故障转移（从 _llm_chat 抽出，便于用假 chain 真测网络行为）。
+
+    P70 熔断的三处：
+      · 开链前摘掉已关闸的主机；一个不剩就**立刻抛错**（毫秒级，不再发请求）；
+      · 模型所在主机开着闸就跳过它那 tries 次重试（记账后换下一个模型）；
+      · 每次失败喂指纹、成功即复位该主机。
+    413（output_budget_deadlock）不算熔断原因：那是"这个 prompt 没人接得下"，
+    换模型是正当的，不该因此关掉一台好好的主机。
+    """
+    import urllib.request
+    import urllib.error
+
+    _bs = _llm_breakers()
+    live = list(chain)
+    if _bs is not None:
+        live = [sp for sp in chain if not _bs.is_host_open(_spec_host(sp))]
+        _dropped = len(chain) - len(live)
+        if _dropped:
+            _bs.block(None, _dropped * tries)
+            sys.stderr.write("[llm] 跳过 %d 个已熔断的模型（%s）\n"
+                             % (_dropped, _bs.summary()))
+        if not live:
+            raise RuntimeError(
+                "LLM 全部熔断中，本次不再发起任何请求：%s（llm_circuit=off 或等 "
+                "llm_circuit_window 秒后自动放探针）" % _bs.summary())
+
     overall_err = "未知错误"
-    for sp in chain:
+    for sp in live:
         # 预算耗尽：不再试后续模型（避免整链把步骤拖死）
         if time.time() > deadline:
             overall_err += " | 总预算 %ds 已耗尽，跳过后续模型" % total_budget
             sys.stderr.write("[llm] %s\n" % overall_err)
             break
+        # 链内动态闸门：上一个模型可能刚刚把同一台主机的闸撞开（它们常常共用
+        # api_base），那这个模型的 tries 次就一次都别发了。
+        if _bs is not None and _bs.is_host_open(_spec_host(sp)):
+            _bs.block(None, tries)
+            sys.stderr.write("[llm] 模型 %s 的主机已熔断，跳过（不发请求）\n" % sp.get("name"))
+            overall_err = "模型 %s: 主机已熔断，未发请求" % sp.get("name")
+            continue
         try:
             _url = sp["api_base"] + sp["endpoint"]
             _payload = json.dumps({
@@ -466,6 +576,11 @@ def _llm_chat(prompt, cfg, spec, max_tokens=8192, temperature=0.7, tries=3):
             for attempt in range(tries):
                 if time.time() > deadline:
                     last_err = "总预算 %ds 已耗尽" % total_budget
+                    break
+                # 同一模型的重试也要让熔断说话：第 1 次就把闸门撞开了，
+                # 剩下 2 次（各带退避）纯属又撞两遍同一堵墙。
+                if _bs is not None and attempt > 0 and _bs.is_host_open(_spec_host(sp)):
+                    last_err += "（主机已熔断，放弃剩余 %d 次重试）" % (tries - attempt)
                     break
                 api_key = sp["pool"].pick()
                 _hdrs = {"Authorization": "Bearer " + api_key,
@@ -507,10 +622,10 @@ def _llm_chat(prompt, cfg, spec, max_tokens=8192, temperature=0.7, tries=3):
                         except Exception:
                             pass
                     # P15 智能兜底：P14 一次出成功但被预算截断（半截 JSON）时，重投一次。
-                    if _long_on and _p15_should_retry(200, body, _p15_finish_reason(body)):
+                    if long_on and _p15_should_retry(200, body, _p15_finish_reason(body)):
                         sys.stderr.write("[llm:%s] 输出被截断(length)，启用 P15 兜底重投一次\n"
                                          % sp.get("name"))
-                        _fb = _p15_retry_once(_url, _payload, cfg, _hdrs, _long_timeout, sp)
+                        _fb = _p15_retry_once(_url, _payload, cfg, _hdrs, long_timeout, sp)
                         if _fb is not None:
                             return _fb
                         sys.stderr.write("[llm:%s] P15 兜底未成功，沿用本次截断结果\n"
@@ -521,6 +636,9 @@ def _llm_chat(prompt, cfg, spec, max_tokens=8192, temperature=0.7, tries=3):
                         sys.stderr.write("[llm:%s] %s，换下一个模型\n"
                                          % (sp.get("name"), last_err))
                         break
+                    # 成功即复位该主机：这台能通，之前攒的失败不该再关着它的闸
+                    if _bs is not None:
+                        _bs.feed(True, host=_spec_host(sp))
                     return _out
                 except urllib.error.HTTPError as e:
                     # P1：按状态记账（401/403/quota 立即冷却），不改重试/deadline 逻辑
@@ -536,10 +654,10 @@ def _llm_chat(prompt, cfg, spec, max_tokens=8192, temperature=0.7, tries=3):
                         sp["pool"].note_fail(api_key, e.code, _etype, _retry)
                     # P15 智能兜底：仅 413 output_budget_deadlock（P14 无人能一次承接）时重投一次。
                     # 其它 HTTP 错误（401/429/500…）是故障转移链的职责，不在这里兜。
-                    if _long_on and _p15_should_retry(e.code, _eb_full, ""):
+                    if long_on and _p15_should_retry(e.code, _eb_full, ""):
                         sys.stderr.write("[llm:%s] P14 输出预算死局(413)，启用 P15 兜底重投一次\n"
                                          % sp.get("name"))
-                        _fb = _p15_retry_once(_url, _payload, cfg, _hdrs, _long_timeout, sp)
+                        _fb = _p15_retry_once(_url, _payload, cfg, _hdrs, long_timeout, sp)
                         if _fb is not None:
                             return _fb
                     last_err = "HTTP %s: %s" % (e.code, _eb_full[:200])
@@ -548,6 +666,19 @@ def _llm_chat(prompt, cfg, spec, max_tokens=8192, temperature=0.7, tries=3):
                     if hasattr(sp["pool"], "note_fail"):
                         sp["pool"].note_fail(api_key, None)
                     last_err = str(e)[:200]
+                # 每次失败都喂一次指纹。413（output_budget_deadlock）不算：
+                # 那是「这个 prompt 没人接得下」，换模型是正当的，不该关掉好主机。
+                # ★ 必须把 api_base 拼进去：urllib 的 "HTTP Error 403: Forbidden"
+                #   和 "urlopen error [WinError 10060] ..." 都**不带 URL**，只喂原文
+                #   抽不出主机 —— 指纹退化成 "HTTP 403"，所有主机共用一个桶，
+                #   分桶就白做了（这是本批实测抓出来的第一个坑）。
+                if _bs is not None and "HTTP 413" not in last_err:
+                    _just = _bs.feed(False, "%s %s" % (last_err, sp.get("api_base") or ""),
+                                     host=_spec_host(sp))
+                    if _just:
+                        sys.stderr.write(
+                            "[llm] 同因熔断开闸：%s —— 后续同类请求不再发出"
+                            "（llm_circuit=off / llm_circuit_n 可调）\n" % _just)
                 if attempt < tries - 1:
                     sys.stderr.write("[llm:%s] 第 %d 次调用失败（%s），重试中\n" % (sp.get("name"), attempt + 1, last_err))
                     _sleep = 5 * (attempt + 1)
@@ -560,7 +691,8 @@ def _llm_chat(prompt, cfg, spec, max_tokens=8192, temperature=0.7, tries=3):
             sys.stderr.write("[llm] 模型 %s 连续失败，尝试故障转移下一个模型\n" % sp.get("name"))
         except Exception as e:
             overall_err = "模型 %s: %s" % (sp.get("name"), str(e)[:200])
-    raise RuntimeError("LLM 调用失败（已尝试 %d 个模型）: %s" % (len(chain), overall_err))
+    raise RuntimeError("LLM 调用失败（已尝试 %d 个模型）: %s"
+                       % (len(live), overall_err))
 
 
 def _call_agnes_text(prompt, cfg, spec, max_tokens=16384):

@@ -1,0 +1,205 @@
+{
+ "before": {
+  "at": "2026-12-26 14:07:24",
+  "ok": true,
+  "problems": [],
+  "warnings": [],
+  "info": {
+   "lane": "codev",
+   "shots": 3,
+   "total_sec": 15.5,
+   "fps": 30,
+   "size": [
+    1080,
+    1920
+   ],
+   "frames": 465,
+   "rendered": 465,
+   "copied": 0,
+   "style": "signal",
+   "preview_sec": null,
+   "preview_of": null,
+   "final": "E01.mp4",
+   "audio": "music（3 次卡点 · RMS -18.0 dBFS · 强度 0.9 · 近似 −16 LUFS 未做门限）",
+   "music": {
+    "hits": 3,
+    "sec": 15.5,
+    "rms_db": -18.0,
+    "peak_db": -4.6,
+    "bytes": 2734244,
+    "gen_ms": 312,
+    "root_hz": 110.0,
+    "seed": 99999,
+    "intensity": 0.9,
+    "hit_gain": 1.43,
+    "duck_db": -10.03
+   },
+   "contact": {
+    "shots": 3,
+    "cols": 3,
+    "rows": 1,
+    "min_dist": 15,
+    "dupes": 0
+   }
+  },
+  "metrics": {
+   "mp4_sec": 15.5,
+   "mp4_bytes": 2197895,
+   "final": "E01.mp4",
+   "hud": {
+    "verdict": "ok",
+    "samples": 465,
+    "fps": 30.0,
+    "stride": 1,
+    "step_px": 1.93,
+    "width_first": 0.1,
+    "width_max": 893.8,
+    "width_last": 893.8,
+    "bar_full_px": 896,
+    "fill_pct": 99.8,
+    "rate_ratio": 1.0,
+    "max_jump_px": 2.8426966292134814,
+    "max_jump_steps": 1.48,
+    "frozen": 0,
+    "frozen_pct": 0.0,
+    "frozen_cmp": 463,
+    "freeze_window": 2,
+    "frozen_max_pct": 10.0,
+    "frozen_thr_px": 1.93,
+    "quant_px": 0.2,
+    "back_steps": 0,
+    "params_line": "台阶 1.93px · 窗口 2 帧 · 上限 10%",
+    "probe_widths": "span_sub",
+    "bar_off": 203,
+    "bar_h": 4,
+    "bar_left": 92,
+    "bg": 31.0,
+    "hi": 120.0,
+    "thr": 75.5,
+    "contrast": 89.0,
+    "error": null,
+    "sub_note": null,
+    "problems": [],
+    "warnings": []
+   },
+   "loud": {
+    "lufs": -15.67,
+    "tp": -3.27,
+    "lra": 2.0,
+    "target": -15.0,
+    "range": [
+     -16.0,
+     -12.0
+    ],
+    "verdict": "ok",
+    "hint": ""
+   }
+  }
+ },
+ "after": {
+  "at": "2026-12-26 14:08:05",
+  "ok": true,
+  "problems": [],
+  "warnings": [],
+  "info": {
+   "lane": "codev",
+   "shots": 3,
+   "total_sec": 15.5,
+   "fps": 30,
+   "size": [
+    1080,
+    1920
+   ],
+   "frames": 465,
+   "rendered": 465,
+   "copied": 0,
+   "style": "signal",
+   "preview_sec": null,
+   "preview_of": null,
+   "final": "E01.mp4",
+   "audio": "music（3 次卡点 · RMS -18.0 dBFS · 强度 0.9 · 近似 −16 LUFS 未做门限）",
+   "music": {
+    "hits": 3,
+    "sec": 15.5,
+    "rms_db": -18.0,
+    "peak_db": -4.6,
+    "bytes": 2734244,
+    "gen_ms": 312,
+    "root_hz": 110.0,
+    "seed": 99999,
+    "intensity": 0.9,
+    "hit_gain": 1.43,
+    "duck_db": -10.03
+   },
+   "contact": {
+    "shots": 3,
+    "cols": 3,
+    "rows": 1,
+    "min_dist": 15,
+    "dupes": 0
+   }
+  },
+  "metrics": {
+   "mp4_sec": 15.5,
+   "mp4_bytes": 2197895,
+   "final": "E01.mp4",
+   "hud": {
+    "verdict": "ok",
+    "samples": 465,
+    "fps": 30.0,
+    "stride": 1,
+    "step_px": 1.93,
+    "width_first": 0.1,
+    "width_max": 893.8,
+    "width_last": 893.8,
+    "bar_full_px": 896,
+    "fill_pct": 99.8,
+    "rate_ratio": 1.0,
+    "max_jump_px": 2.8426966292134814,
+    "max_jump_steps": 1.48,
+    "frozen": 0,
+    "frozen_pct": 0.0,
+    "frozen_cmp": 463,
+    "freeze_window": 2,
+    "frozen_max_pct": 10.0,
+    "frozen_thr_px": 1.93,
+    "quant_px": 0.2,
+    "back_steps": 0,
+    "params_line": "台阶 1.93px · 窗口 2 帧 · 上限 10%",
+    "probe_widths": "span_sub",
+    "bar_off": 203,
+    "bar_h": 4,
+    "bar_left": 92,
+    "bg": 31.0,
+    "hi": 120.0,
+    "thr": 75.5,
+    "contrast": 89.0,
+    "error": null,
+    "sub_note": null,
+    "problems": [],
+    "warnings": []
+   },
+   "loud_fix": {
+    "gain_db": 0.67,
+    "before_lufs": -15.67
+   },
+   "loud": {
+    "lufs": -15.03,
+    "tp": -2.53,
+    "lra": 2.0,
+    "target": -15.0,
+    "range": [
+     -16.0,
+     -12.0
+    ],
+    "verdict": "ok",
+    "hint": "",
+    "gain_db": 0.67,
+    "before": {
+     "lufs": -15.67,
+     "tp": -3.27
+    }
+   }
+  }
+ }
+}

@@ -205,6 +205,37 @@ a { color: var(--accent2); text-decoration: none; }
   margin-right: 4px;
 }
 .step.done .step-num { background: var(--success); color: #000; }
+/* P60：运行中步骤的进度条与心跳行。条只在"有分母"时出现（4px 细条，
+   和数据卡片的进度条同一口径）；没分母时只留一行字，绝不画 0% 的空条。 */
+.step .bt {
+  display: block;
+  height: 4px;
+  margin: 6px 2px 3px;
+  background: var(--surface2);
+  border-radius: 2px;
+  overflow: hidden;
+}
+.step .bt i { display: block; height: 100%; background: var(--accent); transition: width .5s linear; }
+.step .bt-t {
+  display: block;
+  font-size: 10px;
+  line-height: 1.4;
+  opacity: .92;
+  word-break: break-word;
+  letter-spacing: .2px;
+}
+.step.stalled { color: var(--danger); border-bottom-color: var(--danger); }.step.stalled .bt { background: rgba(226, 104, 106, .25); }
+.step.stalled .bt i { background: var(--danger); }
+.step.stalled .bt-t { font-weight: 600; }
+/* P61：已结束步骤的迷你进度曲线（读自 .beat.jsonl 台账）。默认沉一点，
+   只有 hover 时抬亮——它是"复盘用的证据"，不该抢运行中那一条的注意力。 */
+.step .spark { display: block; margin: 4px auto 2px; opacity: .55; }
+.step .spark polyline { stroke: var(--accent); }
+.step.done .spark { opacity: .7; }
+.step.failed .spark polyline { stroke: var(--danger); }
+.step:hover .spark { opacity: 1; }
+.step .ab-reason { color: var(--danger); }
+.step .warn-reason { color: #e0a63a; }
 .step.running .step-num { background: var(--accent); color: #fff; animation: pulse 1s infinite; }
 @keyframes pulse { 0%,100%{opacity:1} 50%{opacity:.5} }
 
@@ -268,10 +299,27 @@ a { color: var(--accent2); text-decoration: none; }
 .job-novel { color:var(--accent2);margin-right:8px; }
 .job-id { color:var(--text2);font-weight:400;font-size:12px; }
 .job-meta { font-size: 11px; color: var(--text2); }
+/* P76：复查段没救回来 —— 红一点，和"另有开闸计数"的常态小标区分开 */
+.job-health-bad { color: #e2686a; }
 /* 主任务 / 子任务分组 */
 .job-badge { display:inline-block;padding:1px 7px;border-radius:10px;font-size:10px;line-height:1.7;border:1px solid var(--border);margin-right:6px;vertical-align:middle;font-weight:600; }
 .job-badge.main { color:var(--accent2);border-color:var(--accent2);background:rgba(108,92,231,.10); }
 .job-badge.sub { color:var(--text2);background:var(--surface); }
+/* 支路徽标：口播/拆片任务与剧情短剧共用任务队列，靠这个一眼区分（颜色区分支路） */
+.job-badge.lane { color:#7bd88f;border-color:#3f7a52;background:rgba(63,122,82,.12);white-space:nowrap; }
+.job-badge.lane.reverse { color:#8fb8ff;border-color:#41628f;background:rgba(65,98,143,.14); }
+.job-badge.lane.persona { color:#e0a3ff;border-color:#7a4b93;background:rgba(122,75,147,.14); }
+.job-badge.lane.cut { color:#ffd479;border-color:#8a6a2a;background:rgba(138,106,42,.16); }
+/* P79：任务范围切换（剧情短剧 / 全部支路）。两个小胶囊，选中态用主色描边。 */
+.scope-tabs { display:inline-flex;gap:0;border:1px solid var(--border);border-radius:8px;overflow:hidden; }
+.scope-tab { background:transparent;border:none;color:var(--text2);font-size:12px;padding:5px 10px;cursor:pointer;white-space:nowrap; }
+.scope-tab + .scope-tab { border-left:1px solid var(--border); }
+.scope-tab:hover { color:var(--text1);background:var(--surface2); }
+.scope-tab.on { color:#0d1117;background:var(--accent2);font-weight:600; }
+/* P80：概览卡片标题上的范围后缀与任务页的「口径」小字 */
+.stat-scope { color:var(--text2);font-size:11px;font-weight:400;letter-spacing:0; }
+.scope-note { color:var(--text2);font-size:11px;white-space:nowrap;max-width:280px;overflow:hidden;text-overflow:ellipsis; }
+.scope-note .scope-dot { color:var(--accent2);font-size:9px;vertical-align:middle; }
 .job-children { margin-left:36px;padding-left:14px;border-left:2px solid var(--border); }
 .job-card.child { background:var(--surface);margin-bottom:10px; }
 .job-toggle { background:none;border:1px solid var(--border);border-radius:6px;color:var(--text2);font-size:11px;padding:4px 8px;cursor:pointer;white-space:nowrap;flex-shrink:0; }
@@ -329,3 +377,22 @@ a { color: var(--accent2); text-decoration: none; }
 /* 空状态 */
 .empty { text-align: center; padding: 60px 20px; color: var(--text2); }
 .empty-icon { font-size: 48px; margin-bottom: 16px; }
+
+/* P63：详情步骤行的迷你台账曲线（短视频主链）。默认压低，hover 才亮，
+   避免十几行步骤全挂曲线时把「名称 + 错误摘要」的阅读节奏打断。 */
+.sr-spark { display: inline-block; vertical-align: middle; margin-left: 8px; opacity: .5; }
+.sr-spark polyline { stroke: var(--accent); stroke-linejoin: round; stroke-linecap: round; }
+.step-row:hover .sr-spark { opacity: 1; }
+
+/* P78：启动账小标（页头右上）。常态 hidden，只有镜像对账慢/在跑、索引预热中、
+   自检未过时才出现。它替代不了 /api/ping（那回答"活没活"），只回答"账修到哪了"。
+   样式与列表行的 🧯 小标同一套色：warn 用金、bad 用红。 */
+.boot-badge {
+  display: inline-flex; align-items: center; gap: 4px;
+  padding: 2px 8px; border-radius: 10px;
+  font-size: 12px; line-height: 18px; white-space: nowrap;
+  border: 1px solid transparent;
+}
+.boot-badge[hidden] { display: none; }
+.boot-badge.boot-warn { color: #c9a227; border-color: rgba(201,162,39,.45); background: rgba(201,162,39,.10); }
+.boot-badge.boot-bad  { color: #e2686a; border-color: rgba(226,104,106,.45); background: rgba(226,104,106,.10); }

@@ -1,0 +1,17 @@
+{
+ "w": 1080,
+ "h": 1920,
+ "kind": "portrait",
+ "margin": 92,
+ "safe_top": 92,
+ "safe_bottom": 216,
+ "pad_top": 192,
+ "pad_bottom": 216,
+ "hud_y": 1716,
+ "hud_h": 7,
+ "content_bottom": 1704,
+ "overlap_n": 0,
+ "overlap_worst": 0,
+ "overlap_first_t": null,
+ "note": "竖屏：底边 短边20%（1080→216），给进度条与字幕让位"
+}

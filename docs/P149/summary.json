@@ -1,0 +1,164 @@
+{
+  "batch": "P149",
+  "title": "把「不知道」和「零」分开",
+  "at": "2026-12-30",
+  "items": [
+    {
+      "no": 1,
+      "what": "某一期读数里「热 / 条数」缺记时，末尾补一句为什么缺",
+      "where": "webapp/static/lanes.js · ltRowGapTxt（新增）/ ltRowDetailHtml（末尾挂 gap）",
+      "now": "点 12-30 00:04:32 那行摊开，块尾多一行黄字：这一期的账里还没有「热耗时」这一列（记的时候只量了冷读），不是热读慢成 0；各支路「这一路当期多少条」也没记：老账只存了耗时，没存支路条数（表头那一栏「条数」是整份列表的条数，不是这一路的）。12-30 00:48:12 那期两列都有，整句不出现",
+      "rule": "用 hasOwnProperty 区分三种缺：整期没这一列、有列但为零、部分支路缺（报缺几条）；条数那半句必须明写「表头那一栏是整份的，不是这一路的」；什么都不缺时不输出",
+      "proof": "docs/P149/ui-p149-gap-why.png"
+    },
+    {
+      "no": 2,
+      "what": "账里有、列表里翻不到时，挂一颗「把这行账拷出来」",
+      "where": "webapp/static/lanes.js · cvAgoRowOf（新增）/ cvAgoJump（落空分支带 act）",
+      "now": "把账里一条的 job 改写成列表里不存在的 deadbeef，点时刻后回话：「账里有这条（deadbeef），可是列表里已经翻不到它了——片子大概被删了，账还留着。 把这行账拷出来」；点手后：「这行账已经拷到剪贴板了：{\"at\":\"2026-12-28 16:24:39\",\"job\":\"deadbeef\",\"sec\":16.5,\"mb\":6.487,\"kind\":\"full\"}」",
+      "rule": "按 at 等值（可带 job 前缀）在全部桶里倒序找；找到才挂手，找不到仍回纯文字；复制前用 typeof 兜底判断，拷不出来就把那一行原文直接念出来，不吞错",
+      "proof": "docs/P149/ui-p149-copy-row.png + docs/P149/ui-p149-copy-note.png"
+    },
+    {
+      "no": 3,
+      "what": "画幅小标在筛选中变选中态（实线描边 + 底色 + 勾 + 提示改成撤掉）",
+      "where": "webapp/static/lanes.js · qArActive（新增）/ arPillHtml · webapp/static/lanes.html .ar-pill.on",
+      "now": "点 9:16：class 从 ar-pill 变 ar-pill on，文字「9:16」变「9:16 ✓」，标题变「点一下撤掉，回到全部」，65 行→54 行；再点一次回到 ar-pill、65 行",
+      "rule": "读的是搜框真状态（半角/全角冒号都认、值写一半也认），不另存一份筛选状态；选中与否只影响样式与尾巴，不影响筛选本身",
+      "proof": "docs/P149/ui-p149-ar-on.png"
+    },
+    {
+      "no": 4,
+      "what": "搜框里打了日期形状的词，零行时说清这里不认日期并指路",
+      "where": "webapp/static/lanes.js · qDateHintTxt（新增）/ loadJobs 零行分支",
+      "now": "打 12-29：筛出 0 / 共 65，空态两行——「这一支路没有匹配「12-29」的任务。」下一行「「12-29」这种日期不在搜框里找：搜框只按标题 / 原因 / 目录 / 状态 / 画幅找。要看某一天量了几次，去列表耗时那张表里点日期。」",
+      "rule": "认 MM-DD 与 YYYY-MM-DD 两种形状；只在零行且不是关键词筛选态时出现；不命中形状时仍走原来那句「换个词，或点清空」",
+      "proof": "docs/P149/ui-p149-date-hint.png"
+    },
+    {
+      "no": 5,
+      "what": "摊开块里的支路名能点过去，点自己那一路不重画",
+      "where": "webapp/static/lanes.js · ltLanePick（新增）/ ltRowDetailHtml 的 laneCell / ltRowPick 绑 [data-ltsetlane]",
+      "now": "点 talk：S.lane 从 codev 变 talk，列表标题从「代码生成视频」变「📚 口播任务」；点当前这一路回「已经在「talk」这一路了，不用再切。」块不消失",
+      "rule": "插入块之后逐个重绑（每次重画都重绑，避免点不动）；同支路只回话不重画，否则刚摊开的块会被丢掉；块尾提示补一句「支路名能点，点了切过去」",
+      "proof": "docs/P149/ui-p149-gap-why.png（块内五个支路名均可点）"
+    },
+    {
+      "no": 6,
+      "what": "钉住之后补第二档「留到离开这屏」，切支路也还在",
+      "where": "webapp/static/lanes.js · jobNote（act 支持数组）/ jobNoteAuto（noteKeep / dropKeep / keep）/ switchLane",
+      "now": "钉住后两颗手「取消钉住」「留到离开这屏」；点后者回话变「…　留着了：切到别的支路也还在　不用留了」；切到 talk 后仍在，尾巴是「（刚才那一屏留的）」；点「不用留了」收回",
+      "rule": "act 同时接受单对象与数组，旧调用不改；留屏只存正文与语气，切支路时不重算；切回来那句要标来处，别让人以为是新发生的事",
+      "proof": "docs/P149/ui-p149-keep.png + docs/P149/ui-p149-keep-switch.png"
+    }
+  ],
+  "tests": {
+    "file": "tests/lanes/selftest_p149_batch.py",
+    "sections": 7,
+    "asserts": 71,
+    "passed": 71,
+    "failed": 0,
+    "log": "docs/P149/selftest.log",
+    "preexisting": [
+      {
+        "file": "tests/lanes/selftest_p146_batch.py",
+        "asserts": 66,
+        "passed": 66,
+        "note": "钉住从一颗手变两颗：桩里补 NOTE.acts，三处 NOTE.act.label/run 换 NOTE.acts[0]，断言改为「一共两颗手，分别叫取消钉住 / 留到离开这屏」；假回话节点补 querySelector / appendChild 最小实现"
+      },
+      {
+        "file": "tests/lanes/selftest_p147_batch.py",
+        "asserts": 91,
+        "passed": 91,
+        "note": "同上补 NOTE.acts；三条源码断言换成新串（两颗手那两行 + 留屏那行），另加一条「一共两颗手」；中途一次替换写丢断言缩进，py_compile 报 else 行语法错，补回后通过"
+      },
+      {
+        "file": "tests/lanes/selftest_p148_batch.py",
+        "asserts": 100,
+        "passed": 100,
+        "note": "四处随实现变化：① 落空分支要用的找行函数补进抽取列表；② 摊开块那节不再整段抽依赖（会把含 await 的复制函数拽进桩里直接语法错），改逐个单抽并单独注入支路常量；③ 画幅小标那节补抽选中态判断；④ 钉住桩从单手改双手"
+      }
+    ]
+  },
+  "readouts": {
+    "lt_real": {
+      "at": "2026-12-30 00:48:12",
+      "alarms": 0,
+      "history": 7,
+      "note": "本机各支路耗时均不超阈值，告警条不画；为验第 1 条，按真账字段把 reverse 那行放大成一条告警（ratio 4.4），表里的行仍是真账"
+    },
+    "gap": {
+      "at": "2026-12-30 00:04:32",
+      "gap_txt": "这一期的账里还没有「热耗时」这一列（记的时候只量了冷读），不是热读慢成 0；各支路「这一路当期多少条」也没记：老账只存了耗时，没存支路条数（表头那一栏「条数」是整份列表的条数，不是这一路的）。",
+      "rows": "talk 冷 1.00 秒 / drama 冷 11ms / codev 冷 152ms / reverse 冷 322ms / cut 冷 16ms，热与条数均写「—」「条数没记」",
+      "lane_links": ["talk", "drama", "codev", "reverse", "cut"]
+    },
+    "lanejump": {"before": "codev", "after": "talk", "list_title": "📚 口播任务"},
+    "copylost": {
+      "injected": {"key": "1080|na|full", "job": "deadbeef", "at": "2026-12-28 16:24:39"},
+      "row_found": true,
+      "row_key": "4K|off|full",
+      "warn": "账里有这条（deadbeef），可是列表里已经翻不到它了——片子大概被删了，账还留着。 把这行账拷出来",
+      "after": "这行账已经拷到剪贴板了：{\"at\":\"2026-12-28 16:24:39\",\"job\":\"deadbeef\",\"sec\":16.5,\"mb\":6.487,\"kind\":\"full\"}"
+    },
+    "arpick": {
+      "before": {"cls": "ar-pill", "txt": "9:16", "rows": 65},
+      "on": {"cls": "ar-pill on", "txt": "9:16 ✓", "active": true, "rows": 54},
+      "off": {"cls": "ar-pill", "rows": 65}
+    },
+    "datehint": {
+      "rows": 0,
+      "empty": "这一支路没有匹配「12-29」的任务。 「12-29」这种日期不在搜框里找：搜框只按标题 / 原因 / 目录 / 状态 / 画幅找。要看某一天量了几次，去列表耗时那张表里点日期。"
+    },
+    "keep": {
+      "pinned_hands": ["取消钉住", "留到离开这屏"],
+      "kept": "…刚才这一趟了　留着了：切到别的支路也还在　不用留了",
+      "after_switch": "…刚才这一趟了　（刚才那一屏留的）　不用留了",
+      "dropped_hidden": true
+    },
+    "console_errors": []
+  },
+  "artifacts": {
+    "report": "docs/P149-把不知道和零分开.md",
+    "report_chars": 2412,
+    "redact_hits": 0,
+    "shots": [
+      "docs/P149/ui-p149-gap-why.png",
+      "docs/P149/ui-p149-copy-row.png",
+      "docs/P149/ui-p149-copy-note.png",
+      "docs/P149/ui-p149-ar-on.png",
+      "docs/P149/ui-p149-date-hint.png",
+      "docs/P149/ui-p149-keep.png",
+      "docs/P149/ui-p149-keep-switch.png"
+    ],
+    "charts": [
+      "docs/P149/p149-six.png",
+      "docs/P149/p149-chain.png"
+    ],
+    "browser_records": ["docs/P149/ui-p149-browser.json"],
+    "logs": [
+      "docs/P149/selftest.log",
+      "docs/P149/regression-round1.log"
+    ]
+  },
+  "service": {
+    "port": 8799,
+    "pid": 17544,
+    "note": "重启脚本重启，up after 3.0s，重启后 codev 任务 0 条"
+  },
+  "regression": {
+    "items": 186,
+    "rounds": [
+      {
+        "round": 1,
+        "passed": 186,
+        "failed": 0,
+        "known_failed": 0,
+        "seconds": 1206.9,
+        "note": "旧账（前三批单测）在跑全量之前已逐份修完并通过，本轮一轮全绿，无返工",
+        "log": "docs/P149/regression-round1.log"
+      }
+    ],
+    "status": "done"
+  }
+}

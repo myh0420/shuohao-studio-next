@@ -1,0 +1,23 @@
+{
+  "version": 2,
+  "note": "图板登记处：加一类板 = 往 boards/ 里加一个 js + 这里加一行，不动 Python。order 即内联顺序。vendor 是第三方库，排在内核之前内联（目前只有 three）。",
+  "core": "core.js",
+  "vendor": [
+    { "file": "vendor/three.min.js", "lib": "three" }
+  ],
+  "boards": [
+    { "id": "three-intro", "prop": "intro", "label": "片头", "file": "boards/three-intro.js" },
+    { "id": "hook-title", "prop": "hook", "label": "钩子", "file": "boards/hook-title.js" },
+    { "id": "claim-board", "prop": "claim", "label": "论点", "file": "boards/claim-board.js" },
+    { "id": "quote-card", "prop": "quote", "label": "引文", "file": "boards/quote-card.js" },
+    { "id": "data-card", "prop": "number", "label": "数据", "file": "boards/data-card.js" },
+    { "id": "compare-panel", "prop": "compare", "label": "对比", "file": "boards/compare-panel.js" },
+    { "id": "timeline-rail", "prop": "timeline", "label": "时间", "file": "boards/timeline-rail.js" },
+    { "id": "place-map", "prop": "place", "label": "地点", "file": "boards/place-map.js" },
+    { "id": "person-card", "prop": "person", "label": "人物", "file": "boards/person-card.js" },
+    { "id": "chapter-card", "prop": "chapter", "label": "章节", "file": "boards/chapter-card.js" },
+    { "id": "flow-steps", "prop": "flow", "label": "流程", "file": "boards/flow-steps.js" },
+    { "id": "route-map", "prop": "route", "label": "动线", "file": "boards/route-map.js" },
+    { "id": "stat-grid", "prop": "metrics", "label": "指标", "file": "boards/stat-grid.js" }
+  ]
+}

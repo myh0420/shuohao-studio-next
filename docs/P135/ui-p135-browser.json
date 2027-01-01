@@ -1,0 +1,56 @@
+{
+ "say": {
+  "budgetField": {
+   "has": true,
+   "tag": "INPUT",
+   "type": "number",
+   "ph": "90",
+   "title": "逐镜 SSIM 最多跑多少秒：超了就不再往下比，详情里写「逐镜比到第 k 镜已用 X 秒」。留空或 0 = 不设上限",
+   "label": "逐镜比预算 超了就停手，留空 = 不限"
+  },
+  "probe": {
+   "has": true,
+   "cls": "probe-pill probe-jump",
+   "tag": "A",
+   "text": "试片 1.0s",
+   "jid": "4d395f7c",
+   "title": "只渲了前 1.0s，整段 15.0s 还没渲。试片与整片分开记账（成本账里是另一桶），不参与「比上次提交」　· 点开看整段（这条试片所在的详情）"
+  },
+  "probeJump": {
+   "jumped": true,
+   "title": "🎞 P132 上一版",
+   "filmTop": 80,
+   "filmText": "🧾 这条片子 CODEV.md P132 上一版 · 9:16 · 1 镜 30 帧 30fps成片 preview.mp4（0.20 MB / 1.00s）这一轮：整段重造（盘上还没有帧）",
+   "opened": true
+  },
+  "pinBefore": {
+   "has": true,
+   "text": "并排画质：SSIM 1.0000（这一版 vs 上一版） · 逐镜都一样（3 镜），这一版实质没变 · 出片时把对照片放到 final/prev/ 后当场算的，prev 只留一小时，所以别指望明天还能翻到对比图；prev 现占 1.9 MB（1 份 / 最多留 3 份） · 钉住这版 30 天",
+   "link": "钉住这版 30 天",
+   "linkTitle": "钉住：把 prev 里现存的成片保护 30 天，过期后仍按上限裁"
+  },
+  "pinAfter": {
+   "has": true,
+   "text": "并排画质：SSIM 1.0000（这一版 vs 上一版） · 逐镜都一样（3 镜），这一版实质没变 · 出片时把对照片放到 final/prev/ 后当场算的，prev 只留一小时，所以别指望明天还能翻到对比图；prev 现占 1.9 MB（1 份 / 最多留 3 份） · 解钉（已钉到 2027-01-27）",
+   "link": "解钉（已钉到 2027-01-27）"
+  },
+  "pinRestored": true,
+  "mergeBtn": {
+   "has": true,
+   "text": "账里还有 1 个旧键，看一眼要并什么",
+   "title": "旧键是 P133 加第三段之前记的账：1080|na　· 先预览（不动盘），看过再确认"
+  },
+  "mergePreview": {
+   "btn": "确认并进来",
+   "tip": "将要并：1080|na（10 条 → 整片 8 / 试片 2）　· 真并之前会先备份一份 logs/codev-cost.bak-*.json，并写 logs/codev-cost-merge.json"
+  },
+  "mergeWrapText": "确认并进来将要并：1080|na（10 条 → 整片 8 / 试片 2） · 真并之前会先备份一份 logs/codev-cost.bak-*.json，并写 logs/codev-cost-merge.json",
+  "rerunHave": 6,
+  "rerunTry": {
+   "rendered": true,
+   "has": true,
+   "text": "续跑试过 6 次，最近这几条： 12-28 16:23 · 放行 · HTTP 200 · 已起跑（第 5 次） （p135-ui） 12-28 16:18 · 放行 · HTTP 200 · 已起跑（第 4 次） （p135-ui） 12-28 16:15 · 挡下 · HTTP 409 · 还在跑（running），等它收尾再续跑 （p135-ui） 12-28 16:14 · 放行 · HTTP 200 · 已起跑（第 3 次） （p135-ui） 12-28 16:11 · 放行 · HTTP 200 · 已起跑（第 2 次） （p135-ui） · 这份账在产出目录的 rerun_try.json 里，环着留 20 条"
+  }
+ },
+ "at": "2026-12-28T08:49:56.722Z"
+}

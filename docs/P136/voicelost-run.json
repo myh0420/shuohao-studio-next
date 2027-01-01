@@ -1,0 +1,37 @@
+{
+ "jid": "2090b9c9",
+ "status": null,
+ "errors": [],
+ "audio": "music（3 次卡点 · RMS -18.0 dBFS · 强度 0.6 · 近似 −16 LUFS 未做门限） ＋ 音效 5 个（in×3 / out×1 / tick×1）",
+ "voice": null,
+ "voice_why": "合成失败：Cannot connect to host speech.platform.bing.com:443 ssl:<ssl.SSLContext object at 0x000002384026EB70> [指定的网络名不再可用。]",
+ "mix": {
+  "ok": true,
+  "msg": "",
+  "voice_lost": "合成失败：Cannot connect to host speech.platform.bing.com:443 ssl:<ssl.SSLContext object at 0x000002384026EB70> [指定的网络名不再可用。]"
+ },
+ "cost_key": "1080|na|full",
+ "output": null,
+ "metrics": {
+  "mp4_sec": 15.0,
+  "mp4_bytes": 2030836,
+  "cost_key": "1080|na|full",
+  "loud": {
+   "lufs": -15.02,
+   "tp": -1.44,
+   "lra": 1.7,
+   "target": -15.0,
+   "range": [
+    -16.0,
+    -12.0
+   ],
+   "verdict": "ok",
+   "hint": "",
+   "gain_db": 0.67,
+   "before": {
+    "lufs": -15.67,
+    "tp": -2.27
+   }
+  }
+ }
+}

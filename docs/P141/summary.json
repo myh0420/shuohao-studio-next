@@ -1,0 +1,54 @@
+{
+ "batch": "P141",
+ "title": "骨架两档、账按天折、翻多远可选",
+ "selftest": {"file": "tests/lanes/selftest_p141_batch.py", "pass": 58, "fail": 0, "log": "docs/P141/selftest.log"},
+ "regression": {
+  "cmd": "run_all --only lanes,webapp -q",
+  "total": 178,
+  "round1": {"pass": 176, "fail": 2, "failed_items": ["selftest_p130_batch", "selftest_p133_batch"], "log": "docs/P141/regression-round1.log"},
+  "round2": {"pass": 178, "fail": 0, "seconds": 1069.5, "log": "docs/P141/regression.log"}
+ },
+ "readings": {
+  "skel_talk": {"rows": 8, "big": 0, "heights": [89, 89, 89, 89, 89, 89, 89, 89]},
+  "skel_codev": {"rows": 8, "big": 4, "heights": [89, 147, 89, 147, 89, 147, 89, 147]},
+  "real_rowheight_codev_62": {"89": 16, "91": 1, "94": 2, "113": 11, "118": 9, "142": 3, "143": 1, "147": 12, "148": 5, "171": 2},
+  "hist": {"days": 1, "rows": 15, "closed_chars": 59, "opened_chars": 336, "box_h": 200, "content_h": 406, "overflow": "auto",
+           "closed_txt": "最近 15 次改动 · 1 天（新在上） ▸ 12-28 · 15 次 剔掉坏条目 9 条 / 旧键重新分桶 15 条"},
+  "wide": {"choices": ["6h", "1d", "7d"], "default": "7d", "after_click_1d_ls": "1d"},
+  "warmfail": {"rows": 3, "all_have_retry_button": true, "txt": "摘要没补上 再试一次"},
+  "kind_try": {
+   "hint": "1080 档里还没有试片（这一档 10 条全是整片）　看这 10 条\n离线账（没挂工作号的那些）里有 8 条试片，点下面那行能看",
+   "bar": "这一档：整片 10 条 / 试片 0 条"
+  },
+  "elsewhere": {"1080|na": {"full": 10, "try": 8}, "n": 18},
+  "kind_n": {"1080|na|full": {"full": 10, "try": 0}, "1080|na|try": {"full": 0, "try": 10}, "4K|off|full": {"full": 2, "try": 0}}
+ },
+ "shots": [
+  "ui-p141-skel-talk.png", "ui-p141-skel-codev.png",
+  "ui-p141-hist-closed.png", "ui-p141-hist-open.png",
+  "ui-p141-wide.png", "ui-p141-wide-1d.png",
+  "ui-p141-warmretry.png", "ui-p141-kindtry.png", "ui-p141-list.png"
+ ],
+ "charts": ["p141-skel.png", "p141-hist.png"],
+ "accounts": ["ui-p141-browser.json", "ui-p141-browser2.json"],
+ "assertions_touched": 5,
+ "assertions_detail": [
+  "P130 「1080 档明说不在账里」：改读 innerHTML，桩补 cvKindCounts / cvAnonBaseKey / elsewhere 空实现",
+  "P133 「1080 档真没账才照实说没有」：同上，改读 innerHTML 并判包含",
+  "P140 骨架像素断言：改判「有 height:Npx 且 flex:none」，不写死像素",
+  "P140 宽窗：改判请求带 cvWideSec()、不再出现常量名",
+  "P140 历史逐条三色：改判「组头在、逐条在展开后才在」"
+ ],
+ "old_bugs_fixed": [
+  "成本格 else 分支第一版用完整键取 elsewhere，永远问到自己那一段（空段），试片空态显示 0；改用 cvAnonBaseKey 摘第三段",
+  "成本格 else 分支新文案在「这一档全是整片、离线账只有整片」时误说「还没出过片」；调整优先级为 试片>整片>没出过片",
+  "成本格改 innerHTML 后 box.style 未判空，P130 桩（box={}）抛 TypeError；页面侧加降级",
+  "cvCostHint 新依赖 cvKindCounts / cvAnonBaseKey / esc 在桩里缺失；一律 typeof 判可用再调"
+ ],
+ "tool_pitfalls": [
+  "_js.func_of 只抽一个函数时，它引用的同级助手不会跟过来；要么一起抽，要么在函数内 typeof 判可用",
+  "假元素的 textContent 不会随 innerHTML 同步，改渲染方式必须同步改测试读数",
+  "PIL 画不出 ▸ / ▾，说明图里换成 + / -",
+  "长卡先算总高：右栏 8 行示意排不下，改 6 行并注明"
+ ]
+}

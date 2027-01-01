@@ -1,0 +1,114 @@
+{
+ "when": "2026-12-27 21:19:34",
+ "edit_sec": 40.0,
+ "shots": 8,
+ "dur_per_shot": 5.0,
+ "runs": [
+  {
+   "scale": 2,
+   "hi": "auto",
+   "job": "e0004047",
+   "status": "done",
+   "sec": 394.1,
+   "marks": [
+    {
+     "at": 0.0,
+     "step": "",
+     "status": "running"
+    },
+    {
+     "at": 289.9,
+     "step": "C6 合成质检",
+     "status": "running"
+    },
+    {
+     "at": 375.7,
+     "step": "C6 响度回正",
+     "status": "running"
+    },
+    {
+     "at": 394.1,
+     "step": "交付自检(代码视频)",
+     "status": "done"
+    }
+   ],
+   "c4": "",
+   "bytes": 15438767,
+   "w": 2160,
+   "h": 3840,
+   "err": "",
+   "mp4": "output\\_tests\\p128\\long40s8s-4khi\\final\\E01.mp4"
+  }
+ ],
+ "hi": {
+  "ok": true,
+  "w": 2160,
+  "h": 3840,
+  "frames": 1200,
+  "hi": [
+   {
+    "ok": true,
+    "shots": [
+     3
+    ],
+    "f0": 300,
+    "n": 150,
+    "span": 150,
+    "dur": 5.0,
+    "size": [
+     2160,
+     3840
+    ],
+    "ms": 43179,
+    "rendered": 150,
+    "copied": 0,
+    "waste": 0.0
+   },
+   {
+    "ok": true,
+    "shots": [
+     5
+    ],
+    "f0": 600,
+    "n": 150,
+    "span": 150,
+    "dur": 5.0,
+    "size": [
+     2160,
+     3840
+    ],
+    "ms": 41499,
+    "rendered": 150,
+    "copied": 0,
+    "waste": 0.0
+   }
+  ],
+  "hi_frames": 300,
+  "up_frames": 900,
+  "up_ms": 75626,
+  "miss": [],
+  "miss_n": 0,
+  "ms": 161512,
+  "runs": [
+   {
+    "shots": [
+     3
+    ],
+    "n": 150,
+    "real": 150,
+    "waste": 0.0
+   },
+   {
+    "shots": [
+     5
+    ],
+    "n": 150,
+    "real": 150,
+    "waste": 0.0
+   }
+  ],
+  "sessions": 2,
+  "waste_frames": 0,
+  "why": "字多的 2 镜按 2160x3840 真渲（2 趟会话，多渲 0 帧），其余 900 帧从低清放大到同一画幅"
+ }
+}

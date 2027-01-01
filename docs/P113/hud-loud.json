@@ -1,0 +1,61 @@
+{
+ "job": "13527233",
+ "hud": {
+  "verdict": "ok",
+  "samples": 465,
+  "fps": 30.0,
+  "stride": 1,
+  "step_px": 1.93,
+  "width_first": 0,
+  "width_max": 894,
+  "width_last": 894,
+  "bar_full_px": 896,
+  "fill_pct": 99.8,
+  "rate_ratio": 1.0,
+  "max_jump_px": 3,
+  "max_jump_steps": 1.56,
+  "frozen": 0,
+  "frozen_pct": 0.0,
+  "frozen_cmp": 462,
+  "freeze_window": 3,
+  "frozen_max_pct": 10.0,
+  "frozen_thr_px": 2.89,
+  "quant_px": 2.0,
+  "back_steps": 0,
+  "params_line": "台阶 1.93px · 窗口 3 帧 · 上限 10%",
+  "probe_widths": "span",
+  "bar_off": 203,
+  "bar_h": 4,
+  "bar_left": 92,
+  "bg": 30.0,
+  "hi": 126.0,
+  "thr": 78.0,
+  "contrast": 96.0,
+  "error": null,
+  "problems": [],
+  "warnings": [
+   "判冻口径偏弱：台阶仅 1.93px（< 3px），窗口已退到 3 帧，冻帧比例的代表性不足 —— 提高码率或加粗进度条后再判更可信"
+  ]
+ },
+ "loud": {
+  "lufs": -17.06,
+  "tp": -4.87,
+  "lra": 2.7,
+  "target": -14.0,
+  "range": [
+   -16.0,
+   -12.0
+  ],
+  "verdict": "quiet",
+  "hint": "偏轻：整条比目标低 1.1 LU，人声容易被手机外放吃掉"
+ },
+ "final": "E01.mp4",
+ "mp4_sec": 15.5,
+ "mp4_bytes": 2196599,
+ "report_ok": true,
+ "problems": [],
+ "warnings": [
+  "判冻口径偏弱：台阶仅 1.93px（< 3px），窗口已退到 3 帧，冻帧比例的代表性不足 —— 提高码率或加粗进度条后再判更可信",
+  "偏轻：整条比目标低 1.1 LU，人声容易被手机外放吃掉"
+ ]
+}

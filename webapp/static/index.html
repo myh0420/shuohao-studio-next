@@ -3,13 +3,18 @@
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
-<title>短剧制作流水线</title>
+<title>木鱼工作室 · 短剧制作流水线</title>
+<link rel="icon" href="data:,">
 <link rel="stylesheet" href="/static/app.css">
+<!-- P162：皮肤与支路工作台共用一处。必须放在样式表之前落定，否则首屏会先按默认配色画一帧再跳色。 -->
+<script>try{var _s=localStorage.getItem('shuohao.skin')||localStorage.getItem('lanes.skin')||'default';document.documentElement.setAttribute('data-skin',_s);}catch(e){}</script>
+<!-- P162：皮肤层单独一份（八套），两页共用；放在 app.css 之后，特异性压得住各页布局样式 -->
+<link rel="stylesheet" href="/static/skin.css?v=163">
 </head>
 <body>
 <div class="app">
   <div class="sidebar">
-    <div class="sidebar-logo">🎬 短剧制作流水线</div>
+    <div class="sidebar-logo">🎬 木鱼工作室</div>
     <nav class="sidebar-nav">
       <div class="nav-item active" data-page="dashboard">
         <span class="nav-icon">📊</span> 概览
@@ -19,6 +24,17 @@
       </div>
       <div class="nav-item" data-page="jobs">
         <span class="nav-icon">📋</span> 任务列表
+      </div>
+      <!-- 支路工作台是独立页面（图形口播 / 数字人 / 拆片），不塞进这套 panel 路由：
+           用 stopImmediatePropagation 挡掉 core.js 绑在 .nav-item 上的 switchPage。 -->
+      <div class="nav-item" data-page="lanes"
+           onclick="event.stopImmediatePropagation();location.href='/lanes'">
+        <span class="nav-icon">🎙</span> 口播支路
+      </div>
+      <!-- P163：创作库（形象库 + 模板库）也是独立页，同样走 stopImmediatePropagation -->
+      <div class="nav-item" data-page="studio"
+           onclick="event.stopImmediatePropagation();location.href='/lanes/studio'">
+        <span class="nav-icon">🎭</span> 创作库
       </div>
       <div class="nav-item" data-page="config">
         <span class="nav-icon">⚙️</span> 配置
@@ -36,6 +52,7 @@
         <div class="header-sub" id="pageSub">短剧制作全流程自动化</div>
       </div>
       <div style="display:flex;align-items:center;gap:8px;">
+        <div id="bootBadge" class="boot-badge" data-no-i18n hidden></div>
         <button class="btn btn-secondary btn-sm" id="langBtn" data-no-i18n
                 title="切换界面语言 / Switch UI language" onclick="toggleLang()">🌐 English</button>
         <button class="btn btn-secondary btn-sm" id="trendBtn" data-no-i18n
@@ -49,14 +66,15 @@
       <!-- 概览 -->
       <div class="panel active" id="page-dashboard">
         <div class="stats" id="statsCards">
-          <div class="stat-card"><div class="stat-num" id="statTotal">0</div><div class="stat-label">总任务</div></div>
-          <div class="stat-card"><div class="stat-num" id="statDone">0</div><div class="stat-label">已完成</div></div>
-          <div class="stat-card"><div class="stat-num" id="statRunning">0</div><div class="stat-label">运行中</div></div>
-          <div class="stat-card"><div class="stat-num" id="statError">0</div><div class="stat-label">失败</div></div>
+          <div class="stat-card"><div class="stat-num" id="statTotal">0</div><div class="stat-label">总任务<span class="stat-scope" data-scope-label></span></div></div>
+          <div class="stat-card"><div class="stat-num" id="statDone">0</div><div class="stat-label">已完成<span class="stat-scope" data-scope-label></span></div></div>
+          <div class="stat-card"><div class="stat-num" id="statRunning">0</div><div class="stat-label">运行中<span class="stat-scope" data-scope-label></span></div></div>
+          <div class="stat-card"><div class="stat-num" id="statError">0</div><div class="stat-label">失败<span class="stat-scope" data-scope-label></span></div></div>
         </div>
         <div class="card">
           <div class="card-title" style="display:flex;align-items:center;gap:10px;flex-wrap:wrap;">
             <span>📋 最近任务</span>
+            <div id="dashScope"></div>
             <button class="btn btn-secondary btn-sm" onclick="switchPage('jobs')">📋 查看全部任务</button>
             <button class="btn btn-secondary btn-sm" onclick="openRunsGc()">🧹 清理旧 run</button>
           </div>
@@ -288,8 +306,16 @@
       <!-- 任务列表 -->
       <div class="panel" id="page-jobs">
         <div id="jobsToolbar" style="display:flex;justify-content:space-between;align-items:center;margin-bottom:16px;gap:10px;flex-wrap:wrap;">
-          <div class="card-title" style="margin:0;">📋 全部任务</div>
+          <div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap;">
+            <div class="card-title" style="margin:0;">📋 全部任务</div>
+            <!-- P79：任务范围切换。四个支路共用一张任务表，主站默认只看剧情短剧，
+                 需要时（比如排查某条支路的任务）切到「全部支路」，行上有支路徽标。 -->
+            <div id="jobsScope"></div>
+          </div>
           <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;">
+            <!-- P80：一次取数的口径/耗时/账行数。列表"突然少了"时先看这一行：
+                 scope 变了还是数据变了，账里能分清。 -->
+            <div id="scopeNote" class="scope-note" title="最近一次取数用的支路口径、耗时与口径账行数"></div>
             <button class="btn btn-primary btn-sm" onclick="switchPage('newjob')" title="前往新建任务页">🚀 新建任务</button>
             <label style="display:flex;align-items:center;gap:6px;font-size:13px;color:var(--text2);cursor:pointer;">
               <input type="checkbox" id="selectAll" onchange="toggleSelectAll(this)"> 全选
@@ -675,5 +701,7 @@
 <script src="/static/config.js"></script>
 <script src="/static/boot.js"></script>
 <script src="/static/i18n.js"></script>
+<!-- P162：皮肤条由脚本自己挂到侧栏底部（没有 #skinBar 时就地造一个），与支路工作台同一批按钮 -->
+<script src="/static/skin.js?v=163"></script>
 </body>
 </html>

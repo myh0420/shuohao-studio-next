@@ -1,0 +1,190 @@
+{
+ "when": "2026-12-27 19:24:21",
+ "edit_sec": 40.0,
+ "shots": 8,
+ "runs": [
+  {
+   "scale": 1,
+   "hi": "",
+   "job": "750c7472",
+   "status": "done",
+   "sec": 152.2,
+   "marks": [
+    {
+     "at": 0.0,
+     "step": "",
+     "status": "running"
+    },
+    {
+     "at": 119.4,
+     "step": "C6 合成质检",
+     "status": "running"
+    },
+    {
+     "at": 152.2,
+     "step": "交付自检(代码视频)",
+     "status": "done"
+    }
+   ],
+   "c4": "",
+   "bytes": 5393143,
+   "w": 1080,
+   "h": 1920,
+   "err": "",
+   "mp4": "output\\_tests\\p127\\long1080\\final\\E01.mp4"
+  },
+  {
+   "scale": 2,
+   "hi": "",
+   "job": "89108cbf",
+   "status": "done",
+   "sec": 418.0,
+   "marks": [
+    {
+     "at": 0.0,
+     "step": "",
+     "status": "running"
+    },
+    {
+     "at": 326.1,
+     "step": "C6 合成质检",
+     "status": "running"
+    },
+    {
+     "at": 418.0,
+     "step": "交付自检(代码视频)",
+     "status": "done"
+    }
+   ],
+   "c4": "",
+   "bytes": 16887025,
+   "w": 2160,
+   "h": 3840,
+   "err": "",
+   "mp4": "output\\_tests\\p127\\long4k\\final\\E01.mp4"
+  },
+  {
+   "scale": 2,
+   "hi": "auto",
+   "job": "9d04fe78",
+   "status": "done",
+   "sec": 452.8,
+   "marks": [
+    {
+     "at": 0.0,
+     "step": "",
+     "status": "running"
+    },
+    {
+     "at": 310.7,
+     "step": "C6 合成质检",
+     "status": "running"
+    },
+    {
+     "at": 452.8,
+     "step": "交付自检(代码视频)",
+     "status": "done"
+    }
+   ],
+   "c4": "",
+   "bytes": 85381591,
+   "w": 2160,
+   "h": 3840,
+   "err": "",
+   "mp4": "output\\_tests\\p127\\long4khi\\final\\E01.mp4"
+  }
+ ],
+ "hi": {
+  "ok": true,
+  "w": 2160,
+  "h": 3840,
+  "frames": 1200,
+  "hi": [
+   {
+    "shot": 5,
+    "ok": true,
+    "f0": 600,
+    "n": 150,
+    "want": 150,
+    "size": [
+     2160,
+     3840
+    ],
+    "ms": 49131,
+    "rendered": 150,
+    "copied": 0
+   },
+   {
+    "shot": 8,
+    "ok": true,
+    "f0": 1050,
+    "n": 150,
+    "want": 150,
+    "size": [
+     2160,
+     3840
+    ],
+    "ms": 53971,
+    "rendered": 150,
+    "copied": 0
+   }
+  ],
+  "hi_frames": 300,
+  "up_frames": 900,
+  "up_ms": 87968,
+  "miss": [],
+  "miss_n": 0,
+  "ms": 193874,
+  "why": "字多的 2 镜按 2160x3840 真渲，其余 900 帧从低清放大到同一画幅"
+ },
+ "frame_diff": [
+  {
+   "i": 0,
+   "diff": 0.13,
+   "size4k": [
+    2160,
+    3840
+   ],
+   "in_hi": false
+  },
+  {
+   "i": 300,
+   "diff": 0.13,
+   "size4k": [
+    2160,
+    3840
+   ],
+   "in_hi": false
+  },
+  {
+   "i": 600,
+   "diff": 4.13,
+   "size4k": [
+    2160,
+    3840
+   ],
+   "in_hi": true
+  },
+  {
+   "i": 900,
+   "diff": 0.13,
+   "size4k": [
+    2160,
+    3840
+   ],
+   "in_hi": false
+  },
+  {
+   "i": 1198,
+   "diff": 1.44,
+   "size4k": [
+    2160,
+    3840
+   ],
+   "in_hi": true
+  }
+ ],
+ "ratio_full": 2.75,
+ "ratio_hi": 2.98,
+ "save_vs_full": -0.083
+}

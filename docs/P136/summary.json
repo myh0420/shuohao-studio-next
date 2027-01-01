@@ -1,0 +1,94 @@
+{
+ "batch": "P136",
+ "six": [
+  "旁白掉线真跑一条片并标在列表上",
+  "成本旧键在真账上并一次",
+  "prev 钉住快到期提醒",
+  "续跑回执按原因归类",
+  "逐镜预算给建议值",
+  "合并按钮 5 秒撤销"
+ ],
+ "selftest": {
+  "file": "tests/lanes/selftest_p136_batch.py",
+  "pass": 69,
+  "fail": 0
+ },
+ "regression": {
+  "items": 173,
+  "pass": 173,
+  "fail": 0,
+  "known_fail": 0,
+  "sec": 1178.3
+ },
+ "realrun": {
+  "jid": "2090b9c9",
+  "sec": null,
+  "frames": null,
+  "bytes": null,
+  "streams": null,
+  "voiceless_kind": "voice",
+  "voice_why": "合成失败：Cannot connect to host speech.platf",
+  "rerun_n": 1,
+  "second_prev_ssim": 1.0,
+  "second_bs_ms": 2307,
+  "second_bs_n": 3
+ },
+ "cost_merge": {
+  "backup": "codev-cost.bak-20261228-175017.json",
+  "before": {
+   "1080|na": 10,
+   "1080|na|full": 10,
+   "1080|na|try": 8,
+   "4K|off|full": 2
+  },
+  "after": {
+   "1080|na|full": 10,
+   "1080|na|try": 10,
+   "4K|off|full": 2
+  },
+  "audit": "codev-cost-merge.json"
+ },
+ "cost_undo": {
+  "undo_ok": true,
+  "restored_matches": true,
+  "reject_bad_name": 400,
+  "reject_missing": 400
+ },
+ "budget": {
+  "n": 1,
+  "ms_per_shot": 769.0,
+  "shots": 3,
+  "suggest": 5
+ },
+ "ledger_now": {
+  "1080|na|full": 10,
+  "1080|na|try": 10,
+  "4K|off|full": 2
+ },
+ "doc": {
+  "file": "P136-旁白掉线可见与成本旧键真并与钉住到期与续跑归类与预算依据与合并可撤销.md",
+  "hanzi": 2923
+ },
+ "shots": [
+  "ui-p136-budgetfield.png",
+  "ui-p136-merge-before.png",
+  "ui-p136-merge-preview.png",
+  "ui-p136-merge-undone.png",
+  "ui-p136-merge-undowin.png",
+  "ui-p136-pin-soon.png",
+  "ui-p136-pinrow.png",
+  "ui-p136-reruntry-open.png",
+  "ui-p136-reruntry.png",
+  "ui-p136-voiceless.png"
+ ],
+ "charts": [
+  "p136-undo.png",
+  "p136-voicelost.png"
+ ],
+ "defects_found": [
+  "钉完 pin.json 落在 final/prev/，摘要缓存签名不变 → 列表十分钟内还显示没钉（加 _sum_drop）",
+  "建议值点一下会覆盖人已填的数（改判空就返回）",
+  "老账 mb 极小 → 显示 0.00 MB（改不到 0.01 MB / 没记体积）",
+  "撤销成功后按钮被 cvMergeMount 复位成入口文案（是对的，取证断言改看 tip）"
+ ]
+}

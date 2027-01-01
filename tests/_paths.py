@@ -11,7 +11,7 @@
     from _paths import ROOT, SCRIPTS, WEBAPP                       # noqa: E402
 
 约定：
-  ROOT     项目根（E:/mayuh/AI/shuohao-studio-next）
+  ROOT     项目根（向上找到含 webapp/server.py 与 scripts/ 的那一层）
   SCRIPTS  ROOT/scripts      —— 被侧测试的生产脚本都在这里
   WEBAPP   ROOT/webapp       —— 后端服务与 handler
   SKILLS   ROOT/skills       —— 技能包（自测留在各自包里）

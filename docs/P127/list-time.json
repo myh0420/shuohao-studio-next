@@ -1,0 +1,208 @@
+{
+ "at": "2026-12-27 20:06:04",
+ "delay_sec": 45.0,
+ "rows": [
+  {
+   "lane": "talk",
+   "cold_ms": 652.5,
+   "hot_ms": 79.8,
+   "bytes": 196215
+  },
+  {
+   "lane": "reverse",
+   "cold_ms": 2304.6,
+   "hot_ms": 58.7,
+   "bytes": 70828
+  },
+  {
+   "lane": "codev",
+   "cold_ms": 35.7,
+   "hot_ms": 4.2,
+   "bytes": 34436
+  },
+  {
+   "lane": "cut",
+   "cold_ms": 31.3,
+   "hot_ms": 2.7,
+   "bytes": 11463
+  },
+  {
+   "lane": "drama",
+   "cold_ms": 29.5,
+   "hot_ms": 22.7,
+   "bytes": 10342
+  },
+  {
+   "lane": "全部",
+   "cold_ms": 239.2,
+   "hot_ms": 90.8,
+   "bytes": 312859
+  }
+ ],
+ "history": [
+  {
+   "at": "2026-12-27 19:07:47",
+   "rows": [
+    {
+     "lane": "talk",
+     "cold_ms": 8274.1,
+     "hot_ms": 197.0,
+     "bytes": 196215
+    },
+    {
+     "lane": "reverse",
+     "cold_ms": 3463.4,
+     "hot_ms": 127.4,
+     "bytes": 70828
+    },
+    {
+     "lane": "codev",
+     "cold_ms": 47.2,
+     "hot_ms": 7.8,
+     "bytes": 32039
+    },
+    {
+     "lane": "cut",
+     "cold_ms": 14.4,
+     "hot_ms": 3.7,
+     "bytes": 11463
+    },
+    {
+     "lane": "drama",
+     "cold_ms": 15.6,
+     "hot_ms": 3.1,
+     "bytes": 10342
+    },
+    {
+     "lane": "全部",
+     "cold_ms": 323.4,
+     "hot_ms": 114.0,
+     "bytes": 310462
+    }
+   ]
+  },
+  {
+   "at": "2026-12-27 19:25:41",
+   "rows": [
+    {
+     "lane": "talk",
+     "cold_ms": 3183.9,
+     "hot_ms": 4405.1,
+     "bytes": 196215
+    },
+    {
+     "lane": "reverse",
+     "cold_ms": 881.2,
+     "hot_ms": 40.9,
+     "bytes": 70828
+    },
+    {
+     "lane": "codev",
+     "cold_ms": 34.7,
+     "hot_ms": 20.9,
+     "bytes": 34435
+    },
+    {
+     "lane": "cut",
+     "cold_ms": 52.3,
+     "hot_ms": 23.6,
+     "bytes": 11463
+    },
+    {
+     "lane": "drama",
+     "cold_ms": 23.6,
+     "hot_ms": 22.5,
+     "bytes": 10342
+    },
+    {
+     "lane": "全部",
+     "cold_ms": 121.6,
+     "hot_ms": 109.4,
+     "bytes": 312858
+    }
+   ]
+  },
+  {
+   "at": "2026-12-27 19:27:33",
+   "rows": [
+    {
+     "lane": "talk",
+     "cold_ms": 792.4,
+     "hot_ms": 84.8,
+     "bytes": 196215
+    },
+    {
+     "lane": "reverse",
+     "cold_ms": 152.3,
+     "hot_ms": 40.4,
+     "bytes": 70828
+    },
+    {
+     "lane": "codev",
+     "cold_ms": 28.1,
+     "hot_ms": 6.2,
+     "bytes": 34435
+    },
+    {
+     "lane": "cut",
+     "cold_ms": 13.1,
+     "hot_ms": 2.9,
+     "bytes": 11463
+    },
+    {
+     "lane": "drama",
+     "cold_ms": 11.3,
+     "hot_ms": 3.4,
+     "bytes": 10342
+    },
+    {
+     "lane": "全部",
+     "cold_ms": 132.3,
+     "hot_ms": 114.9,
+     "bytes": 312858
+    }
+   ]
+  },
+  {
+   "at": "2026-12-27 20:06:04",
+   "rows": [
+    {
+     "lane": "talk",
+     "cold_ms": 652.5,
+     "hot_ms": 79.8,
+     "bytes": 196215
+    },
+    {
+     "lane": "reverse",
+     "cold_ms": 2304.6,
+     "hot_ms": 58.7,
+     "bytes": 70828
+    },
+    {
+     "lane": "codev",
+     "cold_ms": 35.7,
+     "hot_ms": 4.2,
+     "bytes": 34436
+    },
+    {
+     "lane": "cut",
+     "cold_ms": 31.3,
+     "hot_ms": 2.7,
+     "bytes": 11463
+    },
+    {
+     "lane": "drama",
+     "cold_ms": 29.5,
+     "hot_ms": 22.7,
+     "bytes": 10342
+    },
+    {
+     "lane": "全部",
+     "cold_ms": 239.2,
+     "hot_ms": 90.8,
+     "bytes": 312859
+    }
+   ]
+  }
+ ]
+}

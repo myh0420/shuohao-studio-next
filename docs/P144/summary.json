@@ -1,0 +1,122 @@
+{
+ "batch": "P144",
+ "title": "结论后面再走一步",
+ "at": "2026-12-29",
+ "items": [
+  {
+   "n": 1,
+   "what": "骨架那句自己可点：点开看这一路最近几次是怎么量的",
+   "real": {
+    "hint": "正在切到「代码视频」… · 骨架按账：147 占 9 / 118 占 5（共 24 行 · 12-29 16:09 实测） 这是怎么量出来的",
+    "link_tag": "A",
+    "link_text": "这是怎么量出来的",
+    "href": "javascript:void(0)",
+    "skel_rows_when_hint_written": 8
+   },
+   "note": "这句只在「账回来时列表还是骨架」那一刻写；65 条任务一秒就回，取证时把 jobs 压慢 5 秒，并等那颗链接自己长出来再截，没等固定秒数"
+  },
+  {
+   "n": 2,
+   "what": "点开后摊平最近六次采样：时刻 / 行程 / 两档各占几行，最后一次标「骨架按的就是这一次」",
+   "real": {
+    "rows_in_layer": 6,
+    "last_mark_n": 1,
+    "samples": [
+     "12-29 16:08 · 24 行 → 147 占 9 / 118 占 5",
+     "12-29 16:09 · 2 行 → 113 占 1 / 143 占 1",
+     "12-29 16:09 · 3 行 → 113 占 1 / 143 占 1",
+     "12-29 16:09 · 2 行 → 113 占 1 / 143 占 1",
+     "12-29 16:09 · 24 行 → 147 占 9 / 118 占 5",
+     "12-29 16:09 · 24 行 → 147 占 9 / 118 占 5 ← 骨架按的就是这一次"
+    ],
+    "pixels_note": true
+   },
+   "note": "那三次 2–3 行是切支路瞬间量的（列表正在换），照实留下不剔；后端只留最近六条摘要，所以这一层描述的是「最近怎么量的」，不是「从来没变过」"
+  },
+  {
+   "n": 3,
+   "what": "列表耗时告警：行首写明这一期是启动量还是定时量，支路名可点跳过去",
+   "real": {
+    "line": "列表加载变慢（这一期是启动时量的）：reverse 这次 100 条约 22.68ms/条，平常 7.84ms/条（4.4 倍）。账里条数够，按每条毫秒判（慢到三倍且每条超过 1.2ms 才报）；只看冷耗时，账在 logs/list-time.json（留最近 20 期）。",
+    "lane_links": 1,
+    "boot_n": 1,
+    "timer_n": 0,
+    "ledger_today": "本机今天 19 期各支路都正常，alarms 为空——告警条只在出事时画",
+    "injected": {"lane": "reverse", "ratio": 4.4, "how": "把真账 reverse 那一行的 now_ms / now_per 乘 4.42 并置 alarm=true，其余字段原样回给页面"}
+   },
+   "note": "这张截图喂了一份账（route 改 alarms 字段），不是当前真账的结论；页面画告警条的逻辑照跑"
+  },
+  {
+   "n": 4,
+   "what": "旁白失败账：C7 那行说「账里还有 N 条」，点开摊平整本账，能单条撤",
+   "real": {
+    "seed_keys": ["2090b9c9", "2090b9c9-1", "2090b9c9-2"],
+    "c7_line": "上次没成 语音引擎没通（第 1 次） · 结论：连得上那台机器，加密这一步被掐了 · 怎么办：等一会儿再探一次 再探一次 账里还有 3 条 08:09",
+    "entry_text": "账里还有 3 条",
+    "box_rows": 3,
+    "box_text": "这本账里记着 3 条（最多留 20 条，成功一次就自动清掉那一条）：2090b9c9 08:09 语音引擎没通（第 1 次）撤掉 2090b9c9-1 07:09 …第 2 次… 2090b9c9-2 06:09 …第 3 次…",
+    "after_drop": {"rows": 2, "ls_n": 2, "still_open": true}
+   },
+   "note": "voxFailLoad 见到 S.voxFail 有值就直接返回，往盘上塞账后必须先清 LanesUI.state.voxFail 再 load 一次，否则页面读到 0 条"
+  },
+  {
+   "n": 5,
+   "what": "成本格：这一档少于三条时明说「这个数只有 N 条垫着，别当准数」",
+   "real": {
+    "bucket": "4K|off|full",
+    "switch": "codevScale=2、codevDenoise=off",
+    "line": "「这一档一般」算哪些片子：都算 只算整片 只算试片 这一档：整片 2 条 / 试片 0 条（这个数只有 2 条垫着，别当准数）账动过的历史",
+    "warn_n": 1,
+    "has_warn_color": true,
+    "kind_n_real": {"1080|na|full": {"full": 10, "try": 0}, "1080|na|try": {"full": 0, "try": 10}, "4K|off|full": {"full": 2, "try": 0}}
+   },
+   "note": "1080 那一桶整片 10 条不触发；4K|off 这一桶真机上正好 2 条，是真账上遇到的真情况，不是喂的"
+  },
+  {
+   "n": 6,
+   "what": "搜索框三种前缀：原因 / 目录 / 标题（全角半角冒号都认），不带前缀仍是整条串搜",
+   "real": {
+    "all": 65,
+    "why_C6": 2,
+    "bare_C6": 3,
+    "title_yuyin": 0,
+    "why_hits": ["9:24 · 还没出片 试片 1.0s C6 合成: 成片不完整（0.00s / 应 1.00s）", "9:23 · 还没出片 试片 1.0s C6 合成: 成片不完整（0.00s / 应 1.00s）"],
+    "placeholder": "按空格分词，全部命中才算；可写 原因: 目录: 标题: 只搜那一栏"
+   },
+   "note": "不带前缀搜 C6 会多出一条标题里带 C6 的；这正是加前缀的理由"
+  },
+  {
+   "n": 7,
+   "what": "顺带：对账过期那句本身改成按钮「点这里重对一次」，点了当场重对",
+   "real": {
+    "line_age_3d": "6 小时（扫 190 个目录 / 5ms · 12-26 16:10） … · 上次对账在 3 天前，点这里重对一次",
+    "link_text": "点这里重对一次",
+    "after_click": "6 小时（扫 190 个目录 / 8ms · 12-29 16:10） …",
+    "changed": true
+   },
+   "note": "过期态是让这一次对账按「三天前」记账得到的（hook Date.now 减三天，取完读数立刻还原）—— 不是把账改旧，点完记的也是真时刻"
+  }
+ ],
+ "selftest": {"passed": 70, "failed": 0, "log": "docs/P144/selftest.log"},
+ "selftest_prev_batch": {"p143": {"passed": 113, "failed": 0, "log": "docs/P144/selftest-p143.log"}, "p142": {"passed": 72, "failed": 0, "log": "docs/P144/selftest-p142.log"}, "note": "两套替身都补了本批新依赖：voxFailList、假 bar 的 querySelector"},
+ "regression": {
+  "rounds": 2,
+  "items": 180,
+  "round1": {"passed": 181, "failed": 0, "s": 1004.5, "log": "docs/P144/regression-round1.log", "note": "头一把是 180 过 1 挂，挂的是 P122 单测 44 条红——替身没抽 qPrefixTerm/qPrefixHay；补齐后重跑这一把全绿"},
+  "round2": {"passed": 181, "failed": 0, "s": 992.6, "log": "docs/P144/regression-round2.log", "note": "同机无别的大任务，两轮耗时差 11.9 秒，结论一致"},
+ },
+ "shots": [
+  "ui-p144-skel-more.png",
+  "ui-p144-brief.png",
+  "ui-p144-listtime.png",
+  "ui-p144-voxfail-row.png",
+  "ui-p144-voxfail-box.png",
+  "ui-p144-voxfail-drop.png",
+  "ui-p144-cost-warn.png",
+  "ui-p144-qinput.png",
+  "ui-p144-qwhy.png",
+  "ui-p144-wide-again.png",
+  "ui-p144-wide-redone.png"
+ ],
+ "charts": ["p144-brief-layers.png", "p144-exits.png"]
+}

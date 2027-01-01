@@ -45,6 +45,8 @@ from board import (
     _generate_keyframes, _generate_storyboard_agnes, _render_run_reports, _staging_has_manual_placements)
 from board_video import generate_videos_for_board  # noqa: E402
 from cast_anchor import looks_group as _looks_group_char, resolve_and_remember as _resolve_cast_spec
+# P68：同因熔断（纯标准库，无 IO）
+from lanes.circuit import CircuitBreaker, SingleBreakerView, register_scope
 from anchor_spec import repair_anchor as _repair_cast_anchor
 
 from provider_gen import comfy_local_ready
@@ -1237,6 +1239,48 @@ def _S9_cast(ctx):
         except (TypeError, ValueError):
             _tv_conc = 3
         cast_dir = output_path / "cast"
+        # P68：出图熔断器。真实代价：5 个角色 × 每个 5 次重试全部撞在同一个
+        # 「WinError 10060 连不上 api.agnes.ai」，44 分钟烧完 0 张图。
+        # 判据只看"同因"——同一指纹（异常类型 + 主机）连续 image_circuit_n 次就开闸，
+        # 之后所有出图调用直接 skip，把结论写成一条 warn，而不是继续撞超时。
+        # image_circuit=off 时把阈值抬到不可能达到，等价于永不熔断（不引入分支）。
+        _cb_on = str(cfg.get("image_circuit", "on")).strip().lower() not in ("0", "off", "false", "no")
+        _breaker = CircuitBreaker(
+            n=(int(cfg.get("image_circuit_n") or 3) if _cb_on else 10 ** 9),
+            window=float(cfg.get("image_circuit_window") or 900),
+        )
+        # 登记进 run 级「上游健康表」（P71）：出图与对话共用一个视图，
+        # 报告与任务详情页直接读它，不用翻两处日志拼时间线。
+        try:
+            register_scope("③出图", SingleBreakerView(_breaker, enabled=_cb_on))
+        except Exception:
+            pass
+
+        def _img(name, argv, timeout=900):
+            """出图子进程的唯一入口：闸门开着就跳过并记账，否则跑完把结果喂给熔断器。
+
+            「退出码 3 = 网关 202 已受理」不是失败，统一在这里纠正成 ok 再喂，
+            免得异步受理的格子把计数推高、把闸门误开。
+            """
+            if _breaker.opened:
+                _breaker.block()
+                steps.append({"name": name, "status": "skip",
+                              "stdout": "出图已熔断：%s；不再起子进程" % _breaker.reason})
+                _notify()
+                return
+            run(name, argv, strict=False, timeout=timeout)
+            _last = steps[-1] if steps else {}
+            if (_last.get("status") == "warn"
+                    and "已提交异步生成" in (_last.get("stdout") or "")):
+                _last["status"] = "ok"
+                _last["async"] = True
+                _notify()
+            _txt = "%s\n%s" % (_last.get("stderr") or "", _last.get("stdout") or "")
+            if _breaker.feed(_last.get("status") in ("ok", "skip"), _txt):
+                steps.append({"name": "③出图熔断", "status": "warn",
+                              "stdout": _breaker.reason + "；后续角色的出图不再起子进程"})
+                _notify()
+
         if has_agnes:
             cast_dir.mkdir(parents=True, exist_ok=True)
             try:
@@ -1251,6 +1295,14 @@ def _S9_cast(ctx):
                                       "stdout": f"取消请求已生效，停止处理后续角色（已处理至：{char_name}）"})
                         _notify()
                         break
+                    # P68：闸门已开 → 跳过该角色全部出图（连 intake/圣经卡也不再跑：
+                    # 图出不来，后续本地步骤只会制造"看着跑完了其实没图"的假象）。
+                    # 步骤表里留一条 skip，不静默消失。
+                    if _breaker.opened:
+                        steps.append({"name": f"③出图-{char_name}", "status": "skip",
+                                      "stdout": "出图已熔断：%s；跳过该角色" % _breaker.reason})
+                        _notify()
+                        continue
                     # 重启续跑：该角色十视图拼贴已完成（ten-view.v1.png 存在即拼贴成功）则跳过整段，
                     # 避免重做出图 —— Agnes 常 503，重跑既耗时又易再次中断
                     # 跨 run 复用（cast.lock.json）同样跳过：复制来的十视图视为已完成，
@@ -1436,8 +1488,8 @@ def _S9_cast(ctx):
                     for view in ("front-full", "face-front", *turn_views):
                         env["AGNES_API_KEY"] = agnes_pool.pick()  # 仍保留：profile=agnes 时 single 走此 key；media-gateway 等由脚本自行按 profile 解析
                         # ⑥ 正/侧脸出图也走配置模型（image_profile）：--profile 透传，与 gen-studio（十视图）同源
-                        run(f"③gen-{char_name}({view})", [NODE, mjs, "gen", asset_path, view, "--profile", img_profile],
-                            strict=False, timeout=900)
+                        _img(f"③gen-{char_name}({view})", [NODE, mjs, "gen", asset_path, view, "--profile", img_profile],
+                             timeout=900)
                     env["AGNES_API_KEY"] = agnes_pool.pick()
                     # 十视图参考图模式透传给 character-refs（TEN_VIEW_REFS 环境变量优先于 skill 自己的配置）
                     env["TEN_VIEW_REFS"] = str(cfg.get("ten_view_refs") or "both")
@@ -1482,15 +1534,9 @@ def _S9_cast(ctx):
                         _tv_args += ["--concurrency", str(_tv_conc)]
                         if _stage_requested("assets_chars"):
                             _tv_args.append("--force")
-                        run(f"③ten-view-{char_name}", _tv_args, strict=False, timeout=2400)
                         # 退出码 3 = 网关 202 已受理（direct 整卡在队列里），**不是失败**。
-                        # run(strict=False) 会把它统一记成 warn，这里按 stdout 标记纠回 ok，
-                        # 免得报告里出现「⑥ 假告警」，真正的进度由下面的异步等待步骤体现。
-                        if (steps and steps[-1].get("status") == "warn"
-                                and "已提交异步生成" in (steps[-1].get("stdout") or "")):
-                            steps[-1]["status"] = "ok"
-                            steps[-1]["async"] = True
-                            _notify()
+                        # 这条纠正已收进 _img()：先纠成 ok 再喂熔断器，免得异步受理把闸门误开。
+                        _img(f"③ten-view-{char_name}", _tv_args, timeout=2400)
                         # 异步收口：等本角色被 202 的格子落盘 → 重跑同命令（已有格 skip，重拼贴）
                         # direct 例外：整卡不能重跑（恒重出），只做 --settle 后处理。
                         _tenview_async_settle(output_path, _safe_name(char_name), _tv_args,
@@ -1500,8 +1546,8 @@ def _S9_cast(ctx):
                                               asset_path=asset_path)
                     else:
                         # 回退：直接 gen ten-view（让模型一次生成完整十视图，预算给到 1800s）
-                        run(f"③ten-view-{char_name}", [NODE, mjs, "gen", asset_path, "ten-view"],
-                            strict=False, timeout=1800)
+                        _img(f"③ten-view-{char_name}", [NODE, mjs, "gen", asset_path, "ten-view"],
+                             timeout=1800)
                     env.pop("TEN_VIEW_REFS", None)
                     env.pop("TEN_VIEW_DIRECT_PRIORITY", None)
                     # ⑥ 失败补跑：agnes 偶发 503（image queue is full），gen 内部重试耗尽仍可能缺图。
@@ -1522,8 +1568,8 @@ def _S9_cast(ctx):
                         for _v in ("front-full", "face-front"):
                             if _v in _missing:
                                 env["AGNES_API_KEY"] = agnes_pool.pick()
-                                run(f"③补跑-{char_name}({_v})", [NODE, mjs, "gen", asset_path, _v, "--profile", img_profile],
-                                    strict=False, timeout=900)
+                                _img(f"③补跑-{char_name}({_v})", [NODE, mjs, "gen", asset_path, _v, "--profile", img_profile],
+                                     timeout=900)
                         if "ten-view" in _missing or "face-front" in _missing:
                             env["AGNES_API_KEY"] = agnes_pool.pick()
                             env["TEN_VIEW_REFS"] = str(cfg.get("ten_view_refs") or "both")
@@ -1536,16 +1582,13 @@ def _S9_cast(ctx):
                                 # 补跑检测仍只看 ten-view.v1.png。
                                 _rerun_args = [NODE, mjs, _tv_cmd, asset_path, "--profile", img_profile,
                                                "--concurrency", str(_tv_conc)]
-                                run(f"③补跑-{char_name}(ten-view·{'direct' if _tv_mode == 'direct' else 'studio'})",
-                                    _rerun_args, strict=False, timeout=2400)
-                                # 补跑同样可能撞上 202（网关已受理、图在队列里）：退出码 3 被
-                                # run(strict=False) 记成 warn，这里纠回 ok 并就地等收口 ——
+                                _img(f"③补跑-{char_name}(ten-view·{'direct' if _tv_mode == 'direct' else 'studio'})",
+                                     _rerun_args, timeout=2400)
+                                # 补跑同样可能撞上 202（网关已受理、图在队列里）：_img 已把
+                                # 「退出码 3」纠成 ok 并打上 async 标记，这里只顺着做一次收口等待 ——
                                 # 否则下面的「补跑后仍缺 ten-view」硬门会误报 error。
-                                if (steps and steps[-1].get("status") == "warn"
-                                        and "已提交异步生成" in (steps[-1].get("stdout") or "")):
-                                    steps[-1]["status"] = "ok"
-                                    steps[-1]["async"] = True
-                                    _notify()
+                                if (steps and steps[-1].get("status") == "ok"
+                                        and steps[-1].get("async")):
                                     _tenview_async_settle(
                                         output_path, _safe_name(char_name), _rerun_args,
                                         run, steps, _notify,
@@ -1554,8 +1597,8 @@ def _S9_cast(ctx):
                                         asset_path=asset_path)
                             else:
                                 # studio 不可用才退回旧单图生成（只跑一次）
-                                run(f"③补跑-{char_name}(ten-view)", [NODE, mjs, "gen", asset_path, "ten-view"],
-                                    strict=False, timeout=1800)
+                                _img(f"③补跑-{char_name}(ten-view)", [NODE, mjs, "gen", asset_path, "ten-view"],
+                                     timeout=1800)
                             env.pop("TEN_VIEW_REFS", None)
                             env.pop("TEN_VIEW_DIRECT_PRIORITY", None)
                         # 【硬门】补跑后仍缺 ten-view：生成本角色 error 步骤并登记 ctx.tv_incomplete。

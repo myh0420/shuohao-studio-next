@@ -1,0 +1,99 @@
+{
+ "shots": [
+  "skin-default.png",
+  "skin-console.png",
+  "skin-film.png",
+  "skin-neon.png",
+  "skin-paper.png",
+  "skin-amber.png",
+  "skin-neon-row.png"
+ ],
+ "skins": [
+  "default",
+  "console",
+  "film",
+  "neon",
+  "paper",
+  "amber"
+ ],
+ "consoleErrors": [],
+ "rows": 226,
+ "say_default": {
+  "skin": "default",
+  "bg": "#0b0d10",
+  "accent": "#39c2d7",
+  "r": "10px",
+  "cardRadius": "10px",
+  "cardShadow": "none",
+  "cardTopBorder": "1px solid",
+  "pattern": "radial-gradient(1200px 600px at 20% -10%,#132029 0%,#0b0d10 55%) no-repeat",
+  "noReload": 1,
+  "bodyBg": "rgb(11, 13, 16)",
+  "laneTabOn": "rgb(57, 194, 215)"
+ },
+ "say_console": {
+  "skin": "console",
+  "bg": "#07090c",
+  "accent": "#3ddc97",
+  "r": "0px",
+  "cardRadius": "0px",
+  "cardShadow": "none",
+  "cardTopBorder": "1px solid",
+  "pattern": "repeating-linear-gradient(0deg,rgba(61,220,151,.05) 0 1px,transparent 1px 30px),\n         ",
+  "noReload": 1,
+  "bodyBg": "rgb(7, 9, 12)",
+  "laneTabOn": "rgb(61, 220, 151)"
+ },
+ "say_film": {
+  "skin": "film",
+  "bg": "#14100c",
+  "accent": "#e0a458",
+  "r": "16px",
+  "cardRadius": "16px",
+  "cardShadow": "rgba(255, 240, 220, 0.06) 0px 1px 0px 0px inset, rgb(0, 0, 0) 0px 22px 48px -28px",
+  "cardTopBorder": "1px solid",
+  "pattern": "repeating-linear-gradient(180deg,rgba(255,240,220,.022) 0 2px,transparent 2px 5px),\n      ",
+  "noReload": 1,
+  "bodyBg": "rgb(20, 16, 12)",
+  "laneTabOn": "rgb(224, 164, 88)"
+ },
+ "say_neon": {
+  "skin": "neon",
+  "bg": "#08060f",
+  "accent": "#b17cff",
+  "r": "14px",
+  "cardRadius": "14px",
+  "cardShadow": "rgba(177, 124, 255, 0.1) 0px 0px 0px 1px inset, rgb(107, 63, 209) 0px 24px 60px -34px",
+  "cardTopBorder": "1px solid",
+  "pattern": "repeating-linear-gradient(135deg,rgba(177,124,255,.07) 0 2px,transparent 2px 14px),\n      ",
+  "noReload": 1,
+  "bodyBg": "rgb(8, 6, 15)",
+  "laneTabOn": "rgb(177, 124, 255)"
+ },
+ "say_paper": {
+  "skin": "paper",
+  "bg": "#f1ece1",
+  "accent": "#8a6b3f",
+  "r": "2px",
+  "cardRadius": "2px",
+  "cardShadow": "none",
+  "cardTopBorder": "3px double",
+  "pattern": "radial-gradient(700px 420px at 50% -18%,#fffdf6 0%,transparent 70%)",
+  "noReload": 1,
+  "bodyBg": "rgb(241, 236, 225)",
+  "laneTabOn": "rgb(138, 107, 63)"
+ },
+ "say_amber": {
+  "skin": "amber",
+  "bg": "#0a0805",
+  "accent": "#f5b942",
+  "r": "4px",
+  "cardRadius": "4px",
+  "cardShadow": "none",
+  "cardTopBorder": "1px solid",
+  "pattern": "repeating-linear-gradient(180deg,rgba(0,0,0,.34) 0 1px,transparent 1px 3px),\n             ",
+  "noReload": 1,
+  "bodyBg": "rgb(10, 8, 5)",
+  "laneTabOn": "rgb(245, 185, 66)"
+ }
+}

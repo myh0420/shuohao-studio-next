@@ -1,0 +1,170 @@
+{
+  "probe": "6e6bb73b",
+  "steps": [],
+  "codev_before": {
+    "hint": "33 条 · 近期中位耗时 269s",
+    "note": "",
+    "noteHidden": true,
+    "selHint": "",
+    "delBtn": "删除选中",
+    "delBtnOff": true,
+    "rows": 33,
+    "ids": [
+      "6e6bb73b",
+      "13527233",
+      "005cf3fa",
+      "1f380227",
+      "b77222d6",
+      "f753ae83"
+    ],
+    "q": ""
+  },
+  "arm": {
+    "text": "确认删",
+    "arm": true,
+    "title": "再点一次就删掉（3 秒内有效）"
+  },
+  "arm_after_3s": {
+    "text": "✕",
+    "arm": false
+  },
+  "search_one": {
+    "hint": "筛出 1 / 共 33 · 近期中位耗时 269s",
+    "note": "",
+    "noteHidden": true,
+    "selHint": "",
+    "delBtn": "删除选中",
+    "delBtnOff": true,
+    "rows": 1,
+    "ids": [
+      "6e6bb73b"
+    ],
+    "q": "6e6bb73b"
+  },
+  "after_del": {
+    "hint": "筛出 0 / 共 32 · 近期中位耗时 269s",
+    "note": "删了 1 条",
+    "noteHidden": false,
+    "selHint": "",
+    "delBtn": "删除选中",
+    "delBtnOff": true,
+    "rows": 0,
+    "ids": [],
+    "q": "6e6bb73b"
+  },
+  "codev_after_clear": "32 条 · 近期中位耗时 269s",
+  "after_del_search": {
+    "hint": "筛出 0 / 共 32 · 近期中位耗时 269s",
+    "note": "",
+    "noteHidden": true,
+    "selHint": "",
+    "delBtn": "删除选中",
+    "delBtnOff": true,
+    "rows": 0,
+    "ids": [],
+    "q": "6e6bb73b"
+  },
+  "pick_two": {
+    "hint": "32 条 · 近期中位耗时 269s",
+    "note": "",
+    "noteHidden": true,
+    "selHint": "选中 2 条",
+    "delBtn": "删除选中 2 条",
+    "delBtnOff": false,
+    "rows": 32,
+    "ids": [
+      "13527233",
+      "005cf3fa",
+      "1f380227",
+      "b77222d6",
+      "f753ae83",
+      "31f95cc6"
+    ],
+    "q": ""
+  },
+  "preview": {
+    "hint": "32 条 · 近期中位耗时 269s",
+    "note": "要删 2 条。再点一次这颗键就删，3 秒内有效；删的是任务库里的记录，盘上的产物不动。",
+    "noteHidden": false,
+    "selHint": "选中 2 条",
+    "delBtn": "确认删 2 条",
+    "delBtnOff": false,
+    "rows": 32,
+    "ids": [
+      "13527233",
+      "005cf3fa",
+      "1f380227",
+      "b77222d6",
+      "f753ae83",
+      "31f95cc6"
+    ],
+    "q": ""
+  },
+  "pick_undo": {
+    "hint": "32 条 · 近期中位耗时 269s",
+    "note": "要删 2 条。再点一次这颗键就删，3 秒内有效；删的是任务库里的记录，盘上的产物不动。",
+    "noteHidden": false,
+    "selHint": "",
+    "delBtn": "删除选中",
+    "delBtnOff": true,
+    "rows": 32,
+    "ids": [
+      "13527233",
+      "005cf3fa",
+      "1f380227",
+      "b77222d6",
+      "f753ae83",
+      "31f95cc6"
+    ],
+    "q": ""
+  },
+  "probe_gone": true,
+  "cut_empty": {
+    "hint": "筛出 0 / 共 61 · 近期中位耗时 6s",
+    "note": "",
+    "noteHidden": true,
+    "selHint": "",
+    "delBtn": "删除选中",
+    "delBtnOff": true,
+    "rows": 0,
+    "ids": [],
+    "q": "这个词肯定搜不到P122"
+  },
+  "cut_empty_text": "这一支路没有匹配「这个词肯定搜不到P122」的任务。换个词，或点工具条上的「清空」。",
+  "cut_status": {
+    "hint": "筛出 58 / 共 61 · 近期中位耗时 6s",
+    "note": "",
+    "noteHidden": true,
+    "selHint": "",
+    "delBtn": "删除选中",
+    "delBtnOff": true,
+    "rows": 58,
+    "ids": [
+      "8c7e9ab2",
+      "e12e7f73",
+      "158c6b09",
+      "2a802e65",
+      "88c98c08",
+      "cc838be7"
+    ],
+    "q": "完成"
+  },
+  "esc": {
+    "hint": "61 条 · 近期中位耗时 6s",
+    "note": "",
+    "noteHidden": true,
+    "selHint": "",
+    "delBtn": "删除选中",
+    "delBtnOff": true,
+    "rows": 61,
+    "ids": [
+      "8c7e9ab2",
+      "e12e7f73",
+      "158c6b09",
+      "2a802e65",
+      "88c98c08",
+      "cc838be7"
+    ],
+    "q": ""
+  }
+}

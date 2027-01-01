@@ -1,0 +1,27 @@
+{
+ "median_before": {
+  "1080|na|full": {
+   "n": 2,
+   "sec": 35.0,
+   "mb": 3.0
+  }
+ },
+ "median_after": {
+  "1080|na|full": {
+   "n": 3,
+   "sec": 30.0,
+   "mb": 2.0
+  },
+  "4K|off|full": {
+   "n": 2,
+   "sec": 16.5,
+   "mb": 6.5
+  }
+ },
+ "js_txt": "这一档一般：1080|na|full：35 秒 → 30 秒（2 条 → 3 条）；4K|off|full：并完才有数（2 条）→ 17 秒 / 6.50 MB",
+ "js_empty": "",
+ "js_same_count": "",
+ "js_err": "",
+ "dry_ok": true,
+ "dry_move_rows": 3
+}

@@ -1,0 +1,142 @@
+{
+ "batch": "P153",
+ "title": "P153：比上一期、比这一路平常、最慢那期、记住上次的档、第几趟、上周几",
+ "at": "2026-12-30 11:02 +08:00",
+ "items": [
+  {
+   "no": 1,
+   "what": "摊开最新那一期后，回话顺带说「比上一期快/慢多少」",
+   "where": "ltGapNewestPick / ltVsPrevTxt（新）/ 相邻两期只比当前站的这一路",
+   "now": "摊开那句后面再挂一段：快了 41ms（8.1 倍）；慢说「慢了」；差半毫秒说「和上一期一样」；比值不到 1.2 只给毫秒数；上一期时刻写到秒",
+   "rule": "不跨支路比（各支路冷读不是一个量级）；两期任一方没读数就不说",
+   "proof": "真机：「代码视频」这一路 6ms，比上一期（12-30 10:31:32）快了 41ms（8.1 倍）。"
+  },
+  {
+   "no": 2,
+   "what": "「近 5 期」行尾再补「是这一路平常的几倍」",
+   "where": "ltNormMs（新）/ ltVsNormTxt（新）/ ltLaneHistHtml",
+   "now": "块标题先说一次这一路平常（历次冷读中位数），行尾补「是这一路平常的 N 倍」或「和这一路平时差不多」",
+   "rule": "中位数只写一次（块标题），行尾只说倍数；样本不到两条不说平常",
+   "proof": "真机：标题「这一路平常 1.32 秒（历次中位数）」；行尾「是这一路平常的 12.6 倍」"
+  },
+  {
+   "no": 3,
+   "what": "三期以上对比收尾点一句「最慢是这期」",
+   "where": "ltCmpTxt（多期分支）/ slow + slowTxt",
+   "now": "最慢就在最后那期就说「最慢的就是最后那期自己」，否则点名时刻与倍数",
+   "rule": "两期对比不含「最慢」（两期只有先后）；比值不到 1.2 不给倍数",
+   "proof": "真机：最慢是 12-30 10:31:32 的 16.64 秒，比最后那期慢 15.32 秒（12.6 倍）"
+  },
+  {
+   "no": 4,
+   "what": "上次切过的成本档记在本机，下次进这一屏直接摆好",
+   "where": "CV_KEY_STORE / cvKeySaveNow / cvKeyRestore / cvScaleHint 开头 / cvCostHint",
+   "now": "画幅与降噪记在本地，进页面先摆好再拉账（不派发 change），成本格说明「按上次用的档摆好了：4K / 不降噪」",
+   "rule": "只恢复一次；存值不合法就退回默认档；这句档没变就一直带着，人真改档才收",
+   "proof": "真机：进页面画幅 4K、降噪 off，成本格带「按上次用的档摆好了：4K / 不降噪」"
+  },
+  {
+   "no": 5,
+   "what": "切支路回话补「今天第几趟来这一路」",
+   "where": "LANE_TRIPS_KEY / ltTripTxt（新）/ switchLane",
+   "now": "按日历日给每支护路记趟数：头一趟说「今天头一趟来这一路」，之后「今天第 N 趟来这一路」",
+   "rule": "无论回话走哪一档都计一趟；跨日从头算；本地存储异常不影响切支路",
+   "proof": "真机：切到「图形口播」了 · 刚才在 codev（在那儿待了 不到 1 分钟；10:34 切的） · 今天头一趟来这一路"
+  },
+  {
+   "no": 6,
+   "what": "留屏四到七天说「上周三 / 本周三 HH:MM」",
+   "where": "ltKeepWhen（days 4–7 档）/ 自然周判断",
+   "now": "四到七天按自然周判上/本周，输出「上周五 18:20」；超过七天退回月日钟点",
+   "rule": "自然周（本周一往前算的那一周是上周）；两天以内那几档不动",
+   "proof": "真机：（上次留的：上周五 18:20 留的，刷新回来也还在）"
+  }
+ ],
+ "fixed_bugs": [
+  {
+   "what": "本屏计时变量初值是 0，进页面后第一次切支路会说出「待了 20817 天 2 小时」",
+   "fix": "初值改成进页面的时刻；超过三天按没量到处理",
+   "found": "P153 真机取证 ⑤ 段"
+  },
+  {
+   "what": "成本格「按上次用的档摆好了」原设计写成一次性消费，被第二刷擦掉，真机永远看不到",
+   "fix": "改成档没变就一直带着（记下恢复成的档位），人按账切档时才收",
+   "found": "P153 真机取证 ④ 段（第一版取证读到的成本格是空的）"
+  }
+ ],
+ "tests": {
+  "file": "selftest_p153_batch.py",
+  "sections": 7,
+  "asserts": 84,
+  "passed": 84,
+  "failed": 0,
+  "log": "selftest.log",
+  "preexisting": [
+   "P152 单测桩补 ltNormMs / ltVsNormTxt（新助手函数没注入会直接报错）→ 81 项全过",
+   "P151 单测桩同上 → 74 项全过",
+   "P150 单测桩同上 → 66 项全过",
+   "P130 单测桩补 cvKeySavedSay / cvKeyRestoredKey（成本格新引用的两个变量）→ 85 项全过",
+   "P133 单测桩同上 → 97 项全过",
+   "P152 单测「计时变量是模块级的」断言放宽为允许初值是进页面时刻"
+  ]
+ },
+ "readouts": {
+  "list_time_at": "12-30 10:34:03",
+  "history_periods": 7,
+  "lane_talk_colds": ["1.32 秒", "16.64 秒", "681ms", "254ms", "765ms"],
+  "lane_talk_norm_median": "1.32 秒（历次中位数）",
+  "vs_prev": "「代码视频」这一路 6ms，比上一期（12-30 10:31:32）快了 41ms（8.1 倍）",
+  "cmp3": "09:07:18 冷 681ms → 10:31:32 冷 16.64 秒 → 10:34:03 冷 1.32 秒；有涨有落（1 段涨、1 段落）；最慢是 10:31:32 的 16.64 秒，比最后那期慢 15.32 秒（12.6 倍）",
+  "cost_restore": "画幅 4K / 降噪 off；成本格「…·按上次用的档摆好了：4K / 不降噪」",
+  "trip": "切到「代码视频」了 · 刚才在 talk（在那儿待了 不到 1 分钟；10:34 切的） · 今天头一趟来这一路",
+  "keep_week": "（上次留的：上周五 18:20 留的，刷新回来也还在）",
+  "console_errors": 0
+ },
+ "artifacts": {
+  "report": "P153-比上一期比平常最慢那期.md",
+  "report_hanzi": 2223,
+  "report_leak_hits": 0,
+  "charts": ["p153-six.png (1280x1606)", "p153-chain.png (1280x1016)"],
+  "shots": [
+   "ui-p153-cost-restored-say.png",
+   "ui-p153-vs-prev-say.png",
+   "ui-p153-newest-open.png",
+   "ui-p153-norm-ratio.png",
+   "ui-p153-cmp3-slowest.png",
+   "ui-p153-trip-say.png",
+   "ui-p153-keep-week.png"
+  ],
+  "browser_ledger": "ui-p153-browser.json"
+ },
+ "service": {
+  "port": 8799,
+  "pid": 26448,
+  "up_after_s": 2.0,
+  "codev_jobs": 0
+ },
+ "regression": {
+  "round1": {
+   "total": 190,
+   "passed": 188,
+   "failed": 2,
+   "failed_items": ["selftest_p130_batch（桩缺两个新变量）"],
+   "log": "regression-round1.log",
+   "note": "两个失败都是同一份旧桩没跟上新的成本格变量，已修"
+  },
+  "round2": {
+   "total": 190,
+   "passed": 189,
+   "failed": 1,
+   "failed_items": ["selftest_p133_batch（同一处旧桩缺变量）"],
+   "log": "regression-round2.log",
+   "note": "补上 p133 桩之后单跑 97/0"
+  },
+  "round3": {
+   "total": 190,
+   "passed": 190,
+   "failed": 0,
+   "elapsed_s": 1229.3,
+   "log": "regression-round3.log"
+  }
+ }
+}

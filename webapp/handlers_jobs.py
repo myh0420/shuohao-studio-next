@@ -19,6 +19,7 @@ from server import (
     SKILLS_DIR,
     _PipelineCancelled,
     _PIPELINE_CFG_KEYS,
+    _normalize_lane_enum,
     _TLS,
     _cancel_job_runtime,
     _char_desc_apply,
@@ -74,6 +75,7 @@ from server import (
     resolve_profile_keys,
     seg_ids_to_eps,
     run_checked,
+    run_lane,
     run_pipeline,
     subprocess,
     sys,
@@ -84,6 +86,74 @@ from server import (
 
 import doc_editor
 from doc_editor import DocError, DocValidationError
+import list_view          # P77：run 目录里的列表视图索引（L2）
+import lane_scope         # P80：支路口径的唯一入口（缺省口径表 + 取数账）
+import hashlib            # P81：口径账里的客户端指纹（只存 UA 哈希前缀，不存原文）
+import job_runtime        # P106：帧图探活结果落盘（列表行与详情同源）
+import thumbs            # P174：封面按需缩图（同目录落盘复用）
+import alive_index        # P170：探活账汇总（491 条里只有 16 条探过，别再逐个问）
+import cover_index        # P170：覆盖账汇总（371 个目录里只有 19 个有 cover.json）
+
+
+# ── 排队先来后到（P7.1）──────────────────────────────────────────────────
+# P7 的排队是"谁先醒谁拿名额"：三条任务每秒醒一次抢同一把锁，后提交的
+# 先拿到名额也完全可能（实测就出现过）。批量出片时用户按顺序提交，出来的
+# 顺序却乱掉，很难理解。这里给每个排队任务一个提交时定下的序号，只有
+# "同支路里排在自己前面的人都已经让出名额"才准进 —— 即 FIFO。
+_QUEUE_SEQ_MAX = 1 << 30     # 没有序号的（老记录/重启残留）排在所有有序号的后面
+_QUEUE_STALE_SEC = 120.0     # 排队任务每秒刷 last_update，2 分钟不刷即视为已死
+
+
+def _queue_key(job):
+    """排队排序键：(序号, 入队时间)。没有序号的用极大值兜底，再按时间。"""
+    try:
+        _seq = int((job or {}).get("queue_seq") or 0)
+    except (TypeError, ValueError):
+        _seq = 0
+    return (_seq if _seq > 0 else _QUEUE_SEQ_MAX,
+            str((job or {}).get("queued_at") or ""))
+
+
+def _next_queue_seq(jobs_map):
+    """下一个排队序号：比内存里所有已有序号都大（重启后仍接在老的后面）。"""
+    _mx = 0
+    for _j in (jobs_map or {}).values():
+        try:
+            _s = int((_j or {}).get("queue_seq") or 0)
+        except (TypeError, ValueError):
+            _s = 0
+        if _s > _mx:
+            _mx = _s
+    return _mx + 1
+
+
+def _queue_ahead(jobs_map, jid, lane):
+    """同支路里排在本任务**前面**的排队任务数（不含自己）。
+
+    心跳停掉（last_update 超过 _QUEUE_STALE_SEC 没刷）或 worker 线程已死的
+    排队任务不算数：它们的 _wait_for_slot 已经不在跑了，永远等不到名额，
+    真让它们占着队首会把整条支路堵死。
+    """
+    _me = (jobs_map or {}).get(jid) or {}
+    _my = _queue_key(_me)
+    _now = time.time()
+    _n = 0
+    for _jid, _j in (jobs_map or {}).items():
+        if _jid == jid:
+            continue
+        if (_j.get("lane") or "drama") != lane:
+            continue
+        if _j.get("status") != "queued":
+            continue          # 已取消/已转 running 的都不再占位
+        _th = _j.get("_thread")
+        if _th is not None and not _job_worker_alive(_j):
+            continue
+        _lu = _j.get("last_update")
+        if isinstance(_lu, (int, float)) and (_now - _lu) > _QUEUE_STALE_SEC:
+            continue          # 心跳停了 = 没人在等这个名额了
+        if _queue_key(_j) < _my:
+            _n += 1
+    return _n
 
 
 def _q1(qs, key, default=""):
@@ -134,6 +204,345 @@ def _fix_zombie_steps(job, steps):
     return out
 
 
+def _tmark(tag, jid=""):
+    """LANES_TIMING=1 时把时间点追加进 logs/lane_timing.log（诊断用，不影响业务）。"""
+    if os.environ.get("LANES_TIMING") != "1":
+        return
+    try:
+        with open(Path(__file__).resolve().parent.parent / "logs" / "lane_timing.log", "a",
+                  encoding="utf-8") as f:
+            f.write("%s\t%s\t%s\n" % (time.strftime("%H:%M:%S"), tag, jid))
+    except Exception:
+        pass
+
+
+def _health_flags(rel):
+    """P74：任务列表行的上游健康小标（开闸几处 / 拦下几次）。
+
+    只读 run 目录里那个几百字节的 sidecar；没有文件、读坏了、或者全 0（常态）
+    一律返回 {} —— 列表行不该为"全绿"占位置，也不该因为一个坏 json 报错。
+    """
+    try:
+        if not rel:
+            return {}
+        p = Path(PROJECT_ROOT) / rel / "upstream_health.json"
+        if not p.is_file():
+            return {}
+        d = json.loads(p.read_text(encoding="utf-8", errors="replace"))
+        if not isinstance(d, dict):
+            return {}
+        o = int(d.get("opened_total") or 0)
+        s = int(d.get("skipped_total") or 0)
+        if not (o or s):
+            return {}
+        out = {"opened": o, "skipped": s,
+               "buckets": int(d.get("buckets_total") or 0)}
+        # P76：复查段（闸开时放出去验的那一段）的结局 —— 让列表行能区分
+        # 「复查白跑一次」与「复查把闸救回来了」，不用进详情页。
+        vp = d.get("video_probe")
+        if isinstance(vp, dict) and vp.get("ok") is not None:
+            out["probe_ok"] = bool(vp.get("ok"))
+            out["probe_seg"] = str(vp.get("seg") or "")[:24]
+        return out
+    except Exception:
+        return {}
+
+
+def _list_ttl():
+    """P76：列表三样磁盘事实的缓存时长（秒），默认 20，`SHUOHAO_LIST_TTL` 可覆盖。
+
+    为什么从 3 秒放到 20 秒：这三样每算一遍是 2 秒出头（381 行），而它们只在 run
+    收尾那一刻变一次。3 秒 TTL 意味着"每三次轮询就有一次真算"，20 秒则把那笔钱
+    摊薄到十分之一；代价是新跑完的 run 最多晚 20 秒显示「报告」——界面本来就在轮询
+    刷新，这个延迟看不出来。要立刻反映磁盘变化，请求带 `?fresh=1` 绕过缓存。
+    设 0 或非法值回落 20；要关缓存就把 TTL 设成极小（如 0.01）而不是 0。
+    """
+    try:
+        v = float(os.environ.get("SHUOHAO_LIST_TTL", "") or 0)
+    except Exception:
+        v = 0.0
+    return v if v > 0 else 20.0
+
+
+_HEALTH_CACHE = {}          # rel -> (ts, flags)。sidecar 一旦写完就不再变，重复 stat 是白花
+_HEALTH_TTL = _list_ttl()   # 秒（P76：默认 20，可被 SHUOHAO_LIST_TTL 覆盖）
+_HEALTH_MAX = 2000          # 防无限长：超过就整表清空（410 条任务时远不到）
+_FLAGS_CACHE = {}           # rel -> (ts, 产出旗标)：报告/看板/预览在不在
+_TITLE_CACHE = {}           # rel -> (ts, 小说名)：名字取自产出目录里的稿子，读完不会变
+
+
+def lane_of(job):
+    """任务属于哪个支路。
+
+    P80 起真正的实现在 lane_scope.py（一张表四个工作台共用，口径必须只有一份）。
+    这里保留同名函数，是因为 jobs.db 回放脚本、P79 单测、若干历史调用点都按这个名字
+    取；它们等价于 `lane_scope.lane_of`，不要再在本文件里加分支。
+    """
+    return lane_scope.lane_of(job)
+
+
+def lane_match(job, scope):
+    """这一行是否落在给定范围内（转给 lane_scope.match）。"""
+    return lane_scope.match(job, scope)
+
+
+def _ua_tag(handler):
+    """客户端指纹：UA 的 sha1 前 6 位。只留指纹，不留原文。
+
+    口径账要能回答"谁在每 2 秒拉一次 415 行"：浏览器轮询、桌面壳探测、
+    脚本回放是三拨人。存原文等于在日志里落了设备指纹，没必要；6 位足够
+    区分"同一拨 / 不同拨"，撞了也不影响判断。
+    """
+    try:
+        ua = str((getattr(handler, "headers", None) or {}).get("User-Agent", "") or "")
+    except Exception:
+        ua = ""
+    if not ua:
+        return ""
+    return hashlib.sha1(ua.encode("utf-8", "replace")).hexdigest()[:6]
+
+
+def _cache_clear_all():
+    """`?fresh=1` 的旁路：三张表一起清，下一次请求就是全真算。返回清掉的条数。"""
+    n = len(_HEALTH_CACHE) + len(_FLAGS_CACHE) + len(_TITLE_CACHE)
+    _HEALTH_CACHE.clear()
+    _FLAGS_CACHE.clear()
+    _TITLE_CACHE.clear()
+    return n
+
+
+def _cache_get(cache, key, ttl, now):
+    hit = cache.get(key)
+    if hit and now - hit[0] < ttl:
+        return True, hit[1]
+    return False, None
+
+
+def _cache_put(cache, key, val, now, cap=_HEALTH_MAX):
+    if len(cache) >= cap:
+        cache.clear()
+    cache[key] = (now, val)
+    return val
+
+
+def _health_flags_cached(rel, now=None):
+    """带短 TTL 的 `_health_flags`。
+
+    列表是轮询接口，而 sidecar 是 run 结束后写死的：同一行 3 秒内被问十次，
+    答案不会变。缓存把"每行一次 stat"摊成"每 3 秒每行一次"，同时保留"新 run
+    3 秒内就能看到小标"的时效。命中缓存时连路径拼接都省掉。
+    """
+    if not rel:
+        return {}
+    now = time.time() if now is None else now
+    ok, val = _cache_get(_HEALTH_CACHE, rel, _HEALTH_TTL, now)
+    if ok:
+        return val
+    return _cache_put(_HEALTH_CACHE, rel, _health_flags(rel), now)
+
+
+def _flags_cached(rel, now=None):
+    """`_job_output_flags` 的短 TTL 版。这个才是列表接口的大头（实测 381 行 1.4s）。
+
+    它是**磁盘事实**（报告/看板/预览文件在不在），3 秒内重复算纯属浪费；
+    刚跑完的 run 最多晚 3 秒显示"报告"，对轮询界面无感。
+    """
+    if not rel:
+        return _job_output_flags(rel)
+    now = time.time() if now is None else now
+    ok, val = _cache_get(_FLAGS_CACHE, rel, _HEALTH_TTL, now)
+    if ok:
+        return val
+    return _cache_put(_FLAGS_CACHE, rel, _job_output_flags(rel), now)
+
+
+def _title_cached(rel, now=None):
+    """`novel_title_from_output` 的短 TTL 版（实测 381 行 1.9s，比旗标还贵）。
+
+    名字来自产出目录里的稿子/大纲，run 结束就不再变；每次列表都重新读一遍纯属白花。
+    """
+    now = time.time() if now is None else now
+    ok, val = _cache_get(_TITLE_CACHE, rel, _HEALTH_TTL, now)
+    if ok:
+        return val
+    return _cache_put(_TITLE_CACHE, rel, novel_title_from_output(rel), now)
+
+
+def _abs_run_dir(rel):
+    """rel → 绝对 run 目录；rel 为空/越界/不存在一律 None（索引绝不写到根目录去）。"""
+    if not rel:
+        return None
+    try:
+        p = (Path(PROJECT_ROOT) / rel).resolve()
+        if not _is_within(p, PROJECT_ROOT) or not p.is_dir():
+            return None
+        return p
+    except Exception:
+        return None
+
+
+def _facts_live(rel):
+    """真算三样磁盘事实（L1 缓存之外的那一次），返回 (flags, title, health)。"""
+    return (_flags_cached(rel), _title_cached(rel), _health_flags_cached(rel))
+
+
+def _facts_for(rel, job, idx=None, fresh=False, fin=None, terminal=None,
+               dirty=None):
+    """列表行要的三样事实：先查汇总索引，不命中才真算，算完塞回索引。
+
+    P77：L1（内存 TTL）解决轮询，L2（`.jobs/list_index.json` 一份汇总）解决**重启后
+    的第一屏** —— L1 重启即空，而索引在磁盘上，第一屏不用再把 412 个 run 真算一遍。
+
+    为什么是"一份汇总"而不是"每个 run 一份"：这台机器上一次小文件 open+read 就要
+    2–4 ms，412 个文件读下来 1.5 秒以上，等于没优化（实测 383 命中仍要 1.9 秒）。
+
+    只有终态目录才读/写索引；`fin` 是目录级指纹（`_rel_fingerprints` 汇总）。
+    `dirty` 传进来一个 list，写入内存索引时把 1 塞进去，调用方据此决定要不要落盘。
+    """
+    st = str(job.get("status") or "") if job else ""
+    fin = str(fin if fin is not None else (job.get("finished_at") or ""))
+    if terminal is None:
+        terminal = st in list_view.TERMINAL
+    if idx is not None and not fresh and terminal:
+        e = list_view.get(idx, rel, fin)
+        if e is not None:
+            return (e.get("flags") or {}, str(e.get("title") or ""),
+                    e.get("health") or {}, "index")
+    flags, title, health = _facts_live(rel)
+    if idx is not None and terminal and _abs_run_dir(rel) is not None:
+        if list_view.put(idx, rel, fin, flags, title, health) and dirty is not None:
+            dirty.append(1)
+    return flags, title, health, "live"
+
+
+def _rel_fingerprints(jobs_map):
+    """rel → (目录级 finished_at, 是否还有任务在这个目录里跑)。
+
+    索引是"目录的事实"，不是"任务的事实"：一个 run 目录常被主任务 + 重跑 + 子步骤
+    共用。所以指纹按目录汇总（取最新 finished_at），并且只要目录里还有任务在跑，
+    这行就一律走真算 —— 那个目录正在被写，任何缓存都会说谎。
+    """
+    out = {}
+    for j in jobs_map.values():
+        if not j:
+            continue
+        rel = j.get("output_rel") or ""
+        if not rel:
+            continue
+        fin = str(j.get("finished_at") or "")
+        busy = str(j.get("status") or "") not in list_view.TERMINAL
+        cur = out.get(rel)
+        if cur is None:
+            out[rel] = [fin, busy]
+        else:
+            if fin > cur[0]:
+                cur[0] = fin
+            if busy:
+                cur[1] = True
+    return {k: (v[0], v[1]) for k, v in out.items()}
+
+
+def _warm_list_views(jobs_map, jobs_dir=None):
+    """启动后台预热：把汇总索引里缺的/过期的终态目录补上，然后一次性落盘。
+
+    在镜像对账之后跑（那时候 jobs 才是最终态）。按目录归并：同一 run 目录只算一次，
+    目录里还有任务在跑就整体跳过。返回统计；调用方负责打日志。
+    """
+    t0 = time.time()
+    built = skipped = bad = 0
+    _jd = jobs_dir or JOBS_DIR
+    idx = list_view.load(_jd)
+    dirty = []
+    fps = _rel_fingerprints(jobs_map)
+    # P168：补写索引会连续读上千个小文件，机械盘上整段都在跟页面请求抢 IO。
+    # 每 6 个 run 让一次路（页面安静 1 秒才接着写），别让"替第一次付账"变成"第一次更慢"。
+    try:
+        from server import warm_checkpoint as _wc
+    except Exception:                # noqa: BLE001  单测里可能没有 server
+        def _wc(*a, **k):
+            return False
+    _paused = 0
+    for _i, (rel, (fin, busy)) in enumerate(fps.items()):
+        try:
+            if _wc(_i, 6, 1.0, 0.15, 8.0, "list-view"):
+                _paused += 1
+            if busy:
+                skipped += 1
+                continue
+            if list_view.get(idx, rel, fin) is not None:
+                skipped += 1
+                continue
+            if _abs_run_dir(rel) is None:
+                bad += 1
+                continue
+            _facts_for(rel, {}, idx=idx, fin=fin, terminal=True, dirty=dirty)
+            built += 1
+        except Exception:
+            bad += 1
+    dropped = list_view.prune(idx, set(fps.keys()))
+    if dirty or dropped:
+        list_view.save(_jd, idx)
+    # P170：顺手把两个"装饰字段"的汇总索引备好，以后列表不用问目录。
+    # - 探活账：`.alive` 全在 `.jobs` 这一层，一次 scandir 就列完，几毫秒。
+    # - 覆盖账：`cover.json` 散在 371 个 run 目录里，只能一个个目录看名字；
+    #   这是本函数里唯一"按目录数走"的一段，每 12 个让一次路，别跟页面抢盘。
+    _deco = {}
+    try:
+        _deco["alive_idx"] = alive_index.build_from_dir(_jd)
+    except Exception:
+        _deco["alive_idx"] = -1
+    try:
+        _f, _s, _cut = cover_index.backfill(
+            _jd, gate=lambda i: _wc(i, 12, 1.0, 0.1, 6.0, "cover-ix"))
+        _deco["cover_idx"] = _f
+        _deco["cover_skip"] = _s
+        _deco["cover_cut"] = bool(_cut)
+    except Exception:
+        _deco["cover_idx"] = -1
+    return {"built": built, "skipped": skipped, "bad": bad,
+            "pruned": dropped, "rels": len(fps), "jobs": len(jobs_map),
+            "paused_at": _paused,
+            "total_ms": round((time.time() - t0) * 1000.0, 1),
+            "deco": _deco}
+
+
+def _ts_job(s):
+    """任务开始时刻（字符串）→ epoch 秒；读不出给 None（不要猜 0，会算出负数）。"""
+    try:
+        return time.mktime(time.strptime(str(s or "").strip(), "%Y-%m-%d %H:%M:%S"))
+    except Exception:
+        return None
+
+def _codev_head(cfg):
+    """代码视频任务卡的标题（P89）。
+
+    codev 没有稿子，`input.txt` 也不会由 C1 写——列表行若无标题就只剩一个 id。
+    这里从剪辑表里取标题（取不到就退回"N 镜 · 时长"），**只读一遍 JSON，不校验**：
+    标题是给人看的，表对不对由 C1 判，别让这里先动嘴。
+    """
+    import json as _json
+    raw = str((cfg or {}).get("codev_edit") or "")
+    if not raw.strip():
+        return ""
+    try:
+        doc = _json.loads(raw)
+    except Exception:
+        return "代码视频（剪辑表待校验）"
+    if not isinstance(doc, dict):
+        return "代码视频（剪辑表待校验）"
+    title = " ".join(str(doc.get("title") or "").split())
+    shots = doc.get("shots") if isinstance(doc.get("shots"), list) else []
+    dur = 0.0
+    for s in shots:
+        try:
+            dur += float((s or {}).get("dur") or 0)
+        except Exception:
+            pass
+    tail = "%d 镜 · %.1fs" % (len(shots), dur) if shots else ""
+    head = ("代码视频 · " + title) if title else "代码视频"
+    return ("%s（%s）" % (head, tail))[:46] if tail else head[:46]
+
+
 class Jobs_Mixin:
     """Jobs_Mixin handler 方法集(多继承到 server.Handler)"""
 
@@ -173,8 +582,12 @@ class Jobs_Mixin:
         body = data if isinstance(data, dict) else {}
         ids = body.get("ids") or []
         clear_all = bool(body.get("clear_all", False))
+        # P79：清空要认支路。用户在「剧情短剧」页点清空，不能把口播/拆片那一堆
+        # 已完成记录一起带走 —— 那是另一个工作台的东西，删了没法从界面找回来。
+        clear_lane = str(body.get("lane") or "").strip().lower() if clear_all else ""
         with jobs_lock:
-            res = _delete_jobs_cascade(ids, clear_all=clear_all)
+            res = _delete_jobs_cascade(ids, clear_all=clear_all,
+                                       clear_lane=clear_lane)
         self._send_json({"ok": True, "deleted": res["deleted"],
                          "cascade": res["cascade"], "cancelled": res["cancelled"],
                          "skipped_running": res["skipped_running"],
@@ -263,6 +676,37 @@ class Jobs_Mixin:
         pub = {k: v for k, v in job.items() if not k.startswith("_")}
         # 终态任务不许残留 running 步骤，否则前端会把它渲染成「正在执行」（见 _fix_zombie_steps）。
         pub["steps"] = _fix_zombie_steps(job, pub.get("steps") or [])
+        # P60：心跳里的 idle/stall 是"距今多久"，只能在读的这一刻算（写入时恒为 0）。
+        # 不做这一步，一个真卡死 3 分钟的步骤会永远显示"1 秒前有动静"。
+        try:
+            from lanes import heartbeat as _hbk
+            _hbk.refresh(pub["steps"])
+            # P61：把这一跑的台账读成"每步一条缩略曲线"，附在 steps 上。
+            # 只读一次（≤512KB），每步最多 24 个点——详情页画 sparkline 用。
+            _out_dir = job.get("output_dir") or (
+                str(PROJECT_ROOT / job["output_rel"]) if job.get("output_rel") else "")
+            _series = _hbk.read_series(_out_dir) if _out_dir else {}
+            # P65：每个子步骤"一共多久 / 几拍 / 空洞几秒"。步骤行上带时长之后，
+            # 一条 warn 才说得清是"出过小问题"还是"白等了 265 秒"。
+            _spans = _hbk.read_step_spans(_out_dir) if _out_dir else {}
+            for _s in pub["steps"]:
+                if isinstance(_s, dict):
+                    _s["beat_series"] = _series.get(_s.get("name") or "") or None
+                    _d = _spans.get(_s.get("name") or "") or {}
+                    if _d.get("span") is not None:
+                        _s["beat_span"] = _d["span"]
+                        _s["beat_beats"] = _d.get("beats") or 0
+                        if _d.get("hole"):
+                            _s["beat_hole"] = max(float(_s.get("beat_hole") or 0),
+                                                  float(_d["hole"]))
+            # P64：每"大步"（PIPELINE 里的 Step）的真实耗时，由主线程在 Step 边界写。
+            # 它与步骤级曲线互补：曲线回答"这一步还在动吗"，这里回答"这一步一共多久"。
+            _stages = _hbk.read_stages(_out_dir) if _out_dir else {}
+            pub["stage_spans"] = sorted(
+                [v for v in _stages.values() if v.get("span") is not None],
+                key=lambda d: -float(d.get("span") or 0))
+        except Exception:
+            pass
         # 前端详情弹窗/向导统一读 job.output，而磁盘只存 output_rel；
         # 以前没补这个别名，详情里的「产出目录」显示 —、报告/合集按钮整块不渲染。
         pub["output"] = pub.get("output") or pub.get("output_rel") or ""
@@ -281,6 +725,37 @@ class Jobs_Mixin:
         pub["parent"] = parent
         pub["children"] = children
         pub["sibling_count"] = sibling_count
+        # P71 上游健康表：先读本 run 目录的 sidecar（那是"这一跑当时"的账），
+        # 没有就回落到当前进程的实时快照（在跑的任务本来就没落盘）。
+        try:
+            import upstream_health as _uh
+            _out_dir2 = job.get("output_dir") or (
+                str(PROJECT_ROOT / job["output_rel"]) if job.get("output_rel") else "")
+            _health = _uh.read_upstream_health(_out_dir2) if _out_dir2 else None
+            if not _health:
+                _health = _uh.collect_health()
+                _health["source"] = "live"
+            _health["line"] = _uh.one_line(_health)
+            pub["upstream"] = _health
+        except Exception:
+            pub["upstream"] = None
+        # P132 补：codev 这条片子自己的出片数（体积 / 成本桶 / 与上一次的 SSIM）。
+        # 页面原来读 job.metrics，可 /api/job/<id> 从来没透出过这个字段——单测只验了
+        # 模板里写了那一行，真机上永远退到全局基线，等于白做。这里把
+        # output/codev_report.json 里的 metrics 摘要挂上来，那一行才有真数。
+        try:
+            _cd = job.get("output_dir") or (
+                str(PROJECT_ROOT / job["output_rel"]) if job.get("output_rel") else "")
+            _cm = None
+            _rp = Path(_cd) / "codev_report.json" if _cd else None
+            if _rp is not None and _rp.is_file():
+                _doc = json.loads(_rp.read_text(encoding="utf-8"))
+                _m = _doc.get("metrics") if isinstance(_doc, dict) else None
+                if isinstance(_m, dict):
+                    _cm = _m
+            pub["codev_metrics"] = _cm
+        except Exception:
+            pub["codev_metrics"] = None
         self._send_json(pub)
         return
 
@@ -507,17 +982,83 @@ class Jobs_Mixin:
         return
 
     def _h_get_jobs(self, ctx):
+        _t_jobs = time.time()
         qs = ctx.qs
+        # P79：主站（剧情短剧）只看 drama —— 任务队列是公用的，但流水线完全不同。
+        # 以前这里不分，414 行里 373 行是口播/拆片/轻剪，主线任务被挤到看不见，
+        # 列表上的「报告/看板/⑩」按钮对支路任务全是灰的，看起来像"坏了"。
+        # P80：口径不再在这里现写，统一问 lane_scope，并且必须报出入口名（jobs.list）。
+        # 缺省仍是 all：/api/jobs 是公用接口，桌面壳与脚本不该被改口径。
+        _lane_scope = lane_scope.scope_for("jobs.list", (qs.get("lane", [""])[0]))
+        _lane_all = _lane_scope == lane_scope.SCOPE_ALL
         with_steps = (qs.get("with_steps", ["0"])[0] or "0") not in ("0", "", "false")
+        # durs=1：给每条任务的步骤补上台账时长（beat_span/beat_beats/beat_hole）。
+        # 六步向导的 12 个节点要靠它显示"这一步多久"，否则只有绿点、看不出谁最贵。
+        durs = (qs.get("durs", ["0"])[0] or "0") not in ("0", "", "false")
+
+        def _cover_of(rel):
+            """列表行那六个字「覆盖 465 · 继承 180」（P109）。
+
+            详情页的累计账要扫当前账 + 几十份归档账，列表不能那么干；所以由详情那次
+            计算顺手落一份 `cover.json`（span / rendered_span / copied_span / rounds），
+            列表只读这一个小文件。文件不在（还没出片 / 老目录）就返回 None，不挂标记——
+            不拿"没算"伪装成"全覆盖"。
+
+            P170：改读 `.jobs/cover_index.json` 那一份汇总。以前这里是 `每条 is_file 一次`，
+            而 371 个目录里只有 19 个真有这份文件（命中率 5%）—— 冷目录项下 371 次 stat
+            实测 13.7 秒，就为了 19 行的六个字。这正是那两次"偶发 11 秒 / 28 秒"的来源。
+            """
+            try:
+                return cover_index.get(rel)
+            except Exception:
+                return None
+
+        # P76：fresh=1 绕过列表三样缓存的 TTL。刚跑完任务、刚删了产出目录这类
+        # "我要立刻看到磁盘真况"的时刻用它；不传就走缓存（轮询的常态）。
+        # P77：fresh=1 现在同时无视 L2 索引（并顺手把索引重写一遍），否则
+        # "删了产出目录但索引还说有报告"这种脏读就永远修不掉。
+        _fresh_idx = bool((qs.get("fresh", ["0"])[0] or "0") not in ("0", "", "false"))
+        if _fresh_idx:
+            _cache_clear_all()
+        # P170：本轮问了几次探活账、命中几次（诊断要能说"问 226 次、命中 16"）。
+        _n_alive = _n_alive_hit = 0
+        _n_cover = _n_cover_hit = 0
+        # P170：两份装饰账**各读一次**，循环里只查内存里的那份。
+        # 逐行现读的代价实测过：491 行 alive 1546 ms、cover 868 ms —— 全花在
+        # 每行 stat 一次"这个索引文件变了没"，而它一次请求之内根本不会变。
+        # 拿不到就当空账（这行的标记先不挂），绝不让读索引失败拖垮整个列表。
+        try:
+            _alive_idx = alive_index._ensure()
+        except Exception:
+            _alive_idx = {"v": 1, "entries": {}}
+        try:
+            _cover_idx = cover_index.load()
+        except Exception:
+            _cover_idx = {"v": 1, "entries": {}}
+        # P170：锁内构建这一段（进锁到出锁）单独立一个读数 —— 否则"总 1.3 秒、
+        # 逐行取事实 1 毫秒"，多出来的那一秒只能靠猜是在哪一段。
+        _t_build = time.time()
         with jobs_lock:
             child_count = {}
             for j in jobs.values():
                 pid = j.get("parent_id") or ""
                 if pid:
                     child_count[pid] = child_count.get(pid, 0) + 1
+            # 锁内只做引用拷贝（浅拷贝列表，元素还是同一个 dict）：锁外读
+            # status/finished_at 时不会再被 worker 改到一半，也不需要拿锁。
+            _jobs_by_id = {jid: dict(j) for jid, j in jobs.items()}
             result = []
             for jid, j in jobs.items():
                 rel = j.get("output_rel", "")
+                # 支路口径：`(lane or 'drama')` —— null 是历史行（支路字段是后加的），
+                # 它们本来就是剧情短剧，不能因为字段空就当"其它支路"藏起来。
+                if not _lane_all and not lane_scope.match(j, _lane_scope):
+                    continue
+                # P170：一条任务只问一次探活账（以前问两次，第二次读的是同一个文件）。
+                _fd, _fdn, _ = alive_index.ok(jid, idx=_alive_idx)
+                _n_alive += 1
+                if _fd is not None:
+                    _n_alive_hit += 1
                 item = {
                     "id": jid,
                     "status": j["status"],
@@ -525,20 +1066,159 @@ class Jobs_Mixin:
                     "started_at": j.get("started_at", ""),
                     "finished_at": j.get("finished_at", ""),
                     "child_count": child_count.get(jid, 0),
+                    "lane": lane_scope.lane_of(j),
+                    # P106：帧图探活过了没有（None = 没探过，不挂标记）。
+                    # 落盘在 `.jobs/<jid>.alive`，所以刷新页面、重启服务都还是同一句话。
+                    # P170：以前这两行各开一次**同一个** `.alive`，491 条就是 862 次
+                    # "问一下在不在"（实测冷 5.0 秒，命中率 3%）。现在一次查表出两个字段。
+                    "frames_dead": _fd,
+                    # 有几个点打不开：部分死的时候列表行要说"2 个"，不能只说"打不开"。
+                    "frames_dead_n": _fdn,
+                    # P109：覆盖/继承两个数进列表行——不点开详情也看得出"这条片子整段被真算过多少"。
+                    # P170：这一项挪到锁外（见下），拿全局锁读盘会卡住所有 worker 落库。
+                    "cover": None,
                 }
                 item.update(_job_tree_meta(j))
                 if with_steps:
-                    item["steps"] = [{"name": s.get("name", ""), "status": s.get("status", "")}
-                                     for s in _fix_zombie_steps(j, j.get("steps") or [])]
+                    _st = [{"name": s.get("name", ""), "status": s.get("status", "")}
+                           for s in _fix_zombie_steps(j, j.get("steps") or [])]
+                    item["steps"] = _st
+                    # P65：向导要"每个节点多久"，而读台账必须在锁外做（400KB 的一跑
+                    # 台账读一次几毫秒，但拿全局锁读就会卡住所有 worker 的进度落库）。
+                    if durs:
+                        item["_out_dir"] = j.get("output_dir") or ""
                 result.append(item)
         # 磁盘 stat 移到锁外：任务多/磁盘慢时，_job_output_flags 会占住全局锁，
         # 阻塞所有 worker 的进度落库，还会拖慢 Electron 的健康检查。
+        # P170：锁内构建这一段（进锁到出锁）单独立一个读数，否则"总 1.3 秒、
+        # 逐行取事实 1 毫秒"，多出来的一秒只能靠猜是在哪儿。
+        _build_ms = (time.time() - _t_build) * 1000.0
+        _rel_fp = _rel_fingerprints(_jobs_by_id)
+        # P77：整份索引只读一次。命中就省掉这一行的所有 stat 与读稿子；
+        # 没命中的行照旧真算，算完塞回内存，请求末尾统一写回一次。
+        # P79：fresh=1 不再"从空索引开始重建"。原来那样做，配合支路过滤就会出现
+        # 「只 fresh 了剧情短剧 → 索引里被重建成只剩这 39 行」的坑：其它支路 300 多个
+        # 目录的条目被整批丢掉，下一次切「全部支路」全部真算（并且看起来像索引坏了）。
+        # 现在的做法是：照常载入旧索引，只是本次返回的每一行都强制真算（fresh=True
+        # 往下传给 _facts_for），再把算出来的值盖回去；末尾按**全部任务**的 rel 剪枝，
+        # 真正被删掉的目录依然会被清掉，语义不缩水。
+        _idx = list_view.load(JOBS_DIR)
+        _t_compute = time.time()
+        _dirty = []
         for item in result:
-            item.update(_job_output_flags(item.get("output", "")))
-            # 小说名供任务列表区分任务（outline.json 的 source；带缓存，不重复读盘）
-            item["novel_title"] = novel_title_from_output(item.get("output", ""))
+            _rel = item.get("output", "")
+            # P75：这三样（产出旗标 / 小说名 / 健康小标）都是"run 结束后就不变"的磁盘事实，
+            # 而列表是轮询接口 —— 每个都走 3 秒 TTL，命中时省掉 stat 和读稿子。
+            # P77：L1 之外再加 L2（`.jobs/list_index.json`）。L1 在进程重启后是空的，
+            # 而那正是"打开界面第一屏"要付 2 秒的时刻；L2 在磁盘上，重启后仍在。
+            _job = _jobs_by_id.get(item["id"]) or {}
+            _fin, _busy = _rel_fp.get(_rel, ("", False))
+            _fl, _ti, _hf, _src = _facts_for(
+                _rel, _job, idx=_idx, fresh=(_fresh_idx or _busy), fin=_fin,
+                terminal=(not _busy), dirty=_dirty)
+            item.update(_fl)
+            item["novel_title"] = _ti
+            item["_view_src"] = _src
+            # P74：列表行的上游健康小标。只 stat + 读一个几百字节的 sidecar，
+            # 没有就什么都不加 —— 详情页那张大表不搬到列表上（那是 400 行 × 一个文件）。
+            if _hf:
+                item["health"] = _hf
+            # P170：「覆盖 465 · 继承 180」挪到锁外，并且改读一份汇总索引 ——
+            # 以前每条 is_file 一次，371 个目录里只有 19 个有这份文件（命中率 5%），
+            # 冷目录项下白付 13.7 秒。索引里没有就是"还没算过"，不下结论。
+            _n_cover += 1
+            try:
+                _cv = cover_index.get(_rel, idx=_cover_idx)
+            except Exception:
+                _cv = None
+            if _cv:
+                _n_cover_hit += 1
+            item["cover"] = _cv
+            _od = item.pop("_out_dir", "")
+            if durs and _od and item.get("steps"):
+                try:
+                    from lanes import heartbeat as _hbk2
+                    _sp = _hbk2.read_step_spans(_od)
+                    for _s in item["steps"]:
+                        _d = _sp.get(_s.get("name") or "") or {}
+                        if _d.get("span") is not None:
+                            _s["beat_span"] = _d["span"]
+                            _s["beat_beats"] = _d.get("beats") or 0
+                            if _d.get("hole"):
+                                _s["beat_hole"] = _d["hole"]
+                except Exception:
+                    pass
         result.sort(key=lambda x: x["started_at"], reverse=True)
-        self._send_json(result)
+        # P78：`?fresh=1` 那 3.8 秒是两笔钱 —— "全量真算" 与 "写回 138KB 索引"。
+        # 以前只有一个 X-Jobs-Ms，想优化它只能靠猜是哪一半。现在分开报：
+        # X-List-Compute-Ms 是逐行取事实的时间，X-List-Write-Ms 是 prune+save 的时间。
+        _compute_ms = (time.time() - _t_compute) * 1000.0
+        _t_write = time.time()
+        _write_ok = None
+        # 索引有变化就写回一次（原子替换）。失败不影响本次响应。
+        if _dirty or _fresh_idx:
+            try:
+                if _fresh_idx and _idx is not None:
+                    # P79：剪枝必须用**全部任务**的目录集合。按过滤后的 result 剪，
+                    # 一切到「只看剧情短剧」，其它支路的索引条目就被整批清掉，
+                    # 下次切回全部要重算 300 多个目录（而且看起来像索引坏了）。
+                    _keep_rels = {(j.get("output_rel") or "") for j in jobs.values()}
+                    list_view.prune(_idx, _keep_rels)
+                    # P170：两个新索引跟着同一份集合剪（任务/目录删了，账也要走）。
+                    try:
+                        cover_index.prune(_keep_rels)
+                        alive_index.prune(set(jobs.keys()))
+                    except Exception:
+                        pass
+                _write_ok = list_view.save(JOBS_DIR, _idx)
+            except Exception:
+                _write_ok = False
+        _write_ms = (time.time() - _t_write) * 1000.0
+        # P80：把这次取数的口径记进滚动账 `.jobs/list_scope.jsonl`。记的是
+        # **全表**的支路分布（by_lane）与本次返回行数，这样"列表怎么突然少了"
+        # 能立刻分出两种原因：scope 换了（账里的 scope 变了、by_lane 没变），
+        # 还是数据变了（by_lane 跟着变）。
+        lane_scope.journal(JOBS_DIR, "jobs.list", _lane_scope, len(result),
+                           ms=(time.time() - _t_jobs) * 1000.0,
+                           extra={"all": len(_jobs_by_id),
+                                  "ua": _ua_tag(self),
+                                  "by_lane": lane_scope.count_by_lane(_jobs_by_id)})
+        _log_lines, _log_cap = lane_scope.journal_state(JOBS_DIR)
+        self._send_json(result, headers={
+            "X-Jobs-Ms": "%.0f" % ((time.time() - _t_jobs) * 1000.0),
+            "X-List-Idx": "%d/%d" % (len(_dirty), len(result)),
+            "X-List-Build-Ms": "%.0f" % _build_ms,
+            "X-List-Compute-Ms": "%.0f" % _compute_ms,
+            "X-List-Write-Ms": "%.0f" % _write_ms,
+            "X-List-Write-OK": ("1" if _write_ok else "0") if _write_ok is not None else "-",
+            # P170：装饰字段的命中率 —— "问 N 次、真有几条"。命中率个位数时，
+            # 这一行就是"为什么以前每次列表都要一秒多"的直接答案。
+            "X-List-Decor": "alive %d/%d, cover %d/%d" % (
+                _n_alive_hit, _n_alive, _n_cover_hit, _n_cover),
+            "X-Jobs-Lane": _lane_scope,
+            "X-Jobs-Scope-Log": "%d/%d" % (_log_lines, _log_cap)})
+        return
+
+    def _h_get_jobs_scope_log(self, ctx):
+        """GET /api/jobs/scope-log?n=20 —— 最近若干次取数的口径账（P80）。
+
+        为什么要有这个读口：账写在 `.jobs/list_scope.jsonl` 里，界面上只显示
+        「最近一次 + 账行数」；要看"是不是有人把 scope 改回全量了"，得能看到
+        连续几行。只读，不触发任何计算。
+        """
+        try:
+            n = int((ctx.qs.get("n", ["20"])[0] or "20"))
+        except Exception:
+            n = 20
+        n = max(1, min(n, 200))
+        lines, cap = lane_scope.journal_state(JOBS_DIR)
+        self._send_json({
+            "items": lane_scope.read_journal(JOBS_DIR, n),
+            "lines": lines,
+            "cap": cap,
+            "name": lane_scope.JOURNAL_NAME,
+            "endpoints": dict(lane_scope.ENDPOINTS),
+        })
         return
 
     def _h_get_jobs_archived(self, ctx):
@@ -568,7 +1248,16 @@ class Jobs_Mixin:
         if not full.is_file() or not _is_within(full, PROJECT_ROOT):
             self._send_json({"error": "越权访问"}, 403)
             return
-        mime = "text/html" if rel.endswith(".html") else "application/json" if rel.endswith(".json") else "video/mp4" if rel.endswith(".mp4") else "application/octet-stream"
+        # P123：试听音色要把 wav 直接喂给 <audio>。走 octet-stream 时 Chrome 能靠嗅探播，
+        # 但 Firefox / 移动端会直接拒——一条 MIME 判断换掉"试听按钮点了没反应"。
+        mime = ("text/html" if rel.endswith(".html")
+                else "application/json" if rel.endswith(".json")
+                else "video/mp4" if rel.endswith(".mp4")
+                else "image/png" if rel.endswith(".png")
+                else "image/jpeg" if rel.endswith(".jpg")
+                else "audio/wav" if rel.endswith(".wav")
+                else "audio/mpeg" if rel.endswith(".mp3")
+                else "application/octet-stream")
         self._send_file(full, mime)
         return
 
@@ -595,6 +1284,33 @@ class Jobs_Mixin:
                 else "image/svg+xml" if full.suffix == ".svg"
                 else "application/octet-stream")
         self._send_file(full, mime)
+        return
+
+    def _h_get_thumb(self, ctx):
+        # P174：封面缩图。路径 = /api/thumb/<相对项目根的路径>?w=320
+        # 列表里 113 张封面合计 7.86 MB（最大一张 1.33 MB），贴的是 100 像素的格子。
+        # 这里按档位缩一次落盘，之后直接发那份小的；缩不出来就 404，前端回落原图。
+        from urllib.parse import unquote
+        rel = unquote(ctx.path[len("/api/thumb/"):])
+        if not rel or rel.startswith("/") or ".." in rel:
+            self._send_json({"error": "非法路径"}, 400)
+            return
+        if Path(rel).suffix.lower() not in (".png", ".jpg", ".jpeg", ".webp", ".bmp"):
+            self._send_json({"error": "只缩图片"}, 400)
+            return
+        full = (Path(PROJECT_ROOT) / rel).resolve()
+        if not full.is_file() or not _is_within(full, PROJECT_ROOT):
+            self._send_json({"error": "越权访问"}, 403)
+            return
+        try:
+            w = int((ctx.qs.get("w") or ["320"])[0])
+        except (TypeError, ValueError):
+            w = 320
+        tp = thumbs.ensure(full, w)
+        if tp is None:
+            self._send_json({"error": "缩图不可用"}, 404)
+            return
+        self._send_file(tp, "image/webp", cache="private, max-age=86400, immutable")
         return
 
     def _h_get_tasks(self, ctx):
@@ -773,6 +1489,9 @@ class Jobs_Mixin:
                          "msg": "已确认 %d 段（原 %d 段），可以重跑 ⑨ 了" % (actual, prev)})
         return
 
+
+
+
     def _h_post_runs_gc(self, ctx):
         """── 清理旧 run：先 dry_run 预览，确认后才删 ────────────────────
         POST /api/runs/gc {dry_run:true, keep:5, older_than_days:30, include_referenced:false}
@@ -810,8 +1529,14 @@ class Jobs_Mixin:
             self._send_json({"error": "扫描 output 失败: %s" % e}, 500)
             return
         live = set()
+        _lane_by_name = {}
         with jobs_lock:
             for _j in jobs.values():
+                _rel = str(_j.get("output_rel") or "").replace("\\", "/").rstrip("/")
+                if _rel:
+                    # P80：支路名归一交给 lane_scope（入口 runs.gc 只做标注，不清筛）。
+                    _lane_by_name.setdefault(_rel.rsplit("/", 1)[-1],
+                                             lane_scope.lane_of(_j))
                 if _j.get("status") == "running" and _j.get("output_dir"):
                     try:
                         live.add(str(Path(_j["output_dir"]).resolve()).lower())
@@ -829,6 +1554,10 @@ class Jobs_Mixin:
             rows.append({"name": x["name"], "size": int(x["size"]),
                          "size_h": _gc.human_size(x["size"]),
                          "age_days": round(float(x["age_days"]), 1),
+                         # P79：清理列表原本只有名字和体积，看不出这条是哪个支路的
+                         # 产出。清盘是全局动作（不按支路过滤，磁盘就一块），
+                         # 但得让用户看清自己在删谁的东西。
+                         "lane": _lane_by_name.get(x["name"], ""),
                          "refs": len(x.get("refs") or [])})
         total = sum(r["size"] for r in rows)
         if dry:
@@ -1616,7 +2345,9 @@ class Jobs_Mixin:
         cfg = load_config()
         for k in _PIPELINE_CFG_KEYS:
             if k in data:
-                cfg[k] = data[k]
+                _v = _normalize_lane_enum(k, data[k])
+                if _v is not None:
+                    cfg[k] = _v
         # 续跑/阶段运行才按目录里的 board.json 报实测段数。其它情况一律估算：
         # /api/run 遇到「目录属于别的任务且不是有意复用」会给目录加 -<jid> 后缀另起，
         # 这时沿用旧目录的 111 段去报清单，用户确认的就是一个不会发生的数字。
@@ -1644,6 +2375,9 @@ class Jobs_Mixin:
 
     def _h_post_run(self, ctx):
         data = ctx.data
+        # P44：提交期分段计时，只打时间戳（毫秒真值），收尾时折成有名字的几段写日志。
+        _sm = {"t_req": time.time()}
+        _sc = {"t_req": time.thread_time()}
         novel_text = data.get("novel_text", "")
         outline_data = data.get("outline_data")
         # 六步向导：stage_plan 指定「只跑这些阶段」（到既有 output_dir 续跑），
@@ -1655,12 +2389,100 @@ class Jobs_Mixin:
         mode = data.get("mode") or "auto"
         if mode not in ("auto", "step"):
             mode = "auto"
+        # ── 支路（lane）：缺省 drama，旧入口/旧前端不带这个键时行为 100% 不变 ──
+        try:
+            from lanes import registry as _lane_reg
+        except Exception as _le:
+            self._send_json({"error": "支路注册表加载失败：%s" % _le}, 500)
+            return
+        lane = lane_scope.lane_of({"lane": data.get("lane")})
+        if not _lane_reg.exists(lane):
+            self._send_json({"error": "未知支路：%s（可选：%s）"
+                             % (lane, "、".join(_lane_reg.names()))}, 400)
+            return
+        if not _lane_reg.enabled(lane):
+            self._send_json({"error": "支路「%s」尚未启用" % _lane_reg.label(lane)}, 400)
+            return
+        # 提交前检查（P27）：口播默认引擎是 edge-tts，缺包时 voice_track 会**静音降级**
+        # 却照样出片（字幕在、没声音，T6 只记 warn）。这种"看起来成功"的失败必须在
+        # 提交这一刻挡住，并说清怎么修。
+        #
+        # P48：「支路校验」和「语音探测」分开计时。以前 t_lane 打在语音检查之后，
+        # 于是 registry 那两行检查和 edge-tts 的首次探测（冷的时候 1.5s，被别的任务
+        # 抢 CPU 时到过 31s）被焊成一段「校验支路」，看表的人只能靠猜。
+        _sm["t_lane"] = time.time()
+        _sc["t_lane"] = time.thread_time()
+        # 非 talk 支路没有语音探测这一步：把 t_voice 钉在 t_lane 上，
+        # 这样「语音探测」这一行如实显示 0ms，后面的「目录与占用」也还有起点可用。
+        _sm["t_voice"] = _sm["t_lane"]
+        _sc["t_voice"] = _sc["t_lane"]
+        if lane == "talk":
+            _sm["t_talk"] = time.time()
+            _sc["t_talk"] = time.thread_time()
+            try:
+                from lanes.talk import voice_status as _voice_status
+            except Exception:
+                _voice_status = None
+            if _voice_status is not None:
+                _eng = data.get("talk_engine") or ""
+                if not str(_eng).strip():
+                    try:
+                        _eng = (load_config() or {}).get("talk_engine") or "edge-tts"
+                    except Exception:
+                        _eng = "edge-tts"
+                _voi = data.get("talk_voice") or ""
+                if not str(_voi).strip():
+                    try:
+                        _voi = (load_config() or {}).get("talk_voice") or ""
+                    except Exception:
+                        _voi = ""
+                _vok, _vmsg = _voice_status(_eng, _voi)
+                _sm["t_voice"] = time.time()
+                _sc["t_voice"] = time.thread_time()
+                if not _vok:
+                    self._send_json({"error": "语音引擎不可用：%s" % _vmsg,
+                                     "engine": str(_eng)}, 400)
+                    return
+        elif lane == "codev":
+            # P120：代码视频的旁白音色同一个坑。以前这里不校验，填错了照样提交，
+            # 跑到 C6 每句 Invalid voice → 整条轨降级成只有配乐，而人只看到
+            # 「有声音」（配乐）。既然形状能离线判断，就在提交时拦下来。
+            _cv_on = data.get("codev_voice")
+            _cv_on = True if _cv_on is None else str(_cv_on).strip().lower() not in (
+                "0", "false", "no", "off", "")
+            _cv_name = str(data.get("codev_voice_name") or "").strip()
+            if not _cv_name:
+                try:
+                    _cv_name = str((load_config() or {}).get("codev_voice_name") or "").strip()
+                except Exception:
+                    _cv_name = ""
+            if _cv_on and _cv_name:
+                try:
+                    import voice_track as _vt
+                    _vok, _vid = _vt.voice_ok(_cv_name)
+                    _why = "" if _vok else _vt.voice_why(_cv_name)
+                except Exception as _e:
+                    _vok, _vid, _why = True, _cv_name, ""   # 导不进就不拦提交
+                if not _vok:
+                    self._send_json({"error": "旁白音色不可用：%s" % (_why or (
+                        "音色 %r 不是 edge-tts 的 voice id（形如 zh-CN-YunxiNeural，"
+                        "或带地域的 zh-CN-liaoning-XiaobeiNeural）" % _cv_name)),
+                        "voice": _cv_name}, 400)
+                    return
+        if lane != "drama" and stage_plan:
+            self._send_json({"error": "支路「%s」不支持六步向导/阶段运行"
+                             % _lane_reg.label(lane)}, 400)
+            return
         # 「按新参数重生成大纲」只对 project 节点有意义；运行期私有键用 cfg 副本注入，
         # 不落 job.config（避免被 /api/job 序列化、或写进产物目录的配置快照）。
         regen_outline = bool(data.get("regen_outline")) and bool(stage_plan) and "project" in stage_plan
 
         # 必须有小说文本或大纲文件（阶段运行除外：产物已在目录里）
-        if not novel_text.strip() and not outline_data and not stage_plan:
+        # P89：codev 不吃小说——它的入参就是剪辑表本身（`codev_edit`），
+        # 所以这条门禁对它要放行，否则"表填好了、提交被拒：请提供小说文本"。
+        _codev_in = str(data.get("codev_edit") or "").strip()
+        if (not novel_text.strip() and not outline_data and not stage_plan
+                and not (lane == "codev" and _codev_in)):
             self._send_json({"error": "请提供小说文本或上传 outline.json"}, 400)
             return
 
@@ -1696,6 +2518,8 @@ class Jobs_Mixin:
             output_rel = str(Path(output_dir).relative_to(PROJECT_ROOT))
         except ValueError:
             output_rel = output_dir
+        _sm["t_dir"] = time.time()
+        _sc["t_dir"] = time.thread_time()
 
         cfg = load_config()
         # 合并请求参数前先留一份全局默认：后面用来判断「前端带来的值是不是
@@ -1707,7 +2531,26 @@ class Jobs_Mixin:
         # 表现就是「选了竖屏没用」。统一取 server 的那份，以后加键只改一处。
         for k in _PIPELINE_CFG_KEYS:
             if k in data:
-                cfg[k] = data[k]
+                _v = _normalize_lane_enum(k, data[k])
+                if _v is not None:
+                    cfg[k] = _v
+        # 支路默认参数：只补缺省，不覆盖表单显式值
+        for _k, _v in _lane_reg.default_cfg(lane).items():
+            cfg.setdefault(_k, _v)
+        # 镜头配方（P32）：talk_recipe 在这里展开成 talk_motion / talk_zoom / talk_dir，
+        # 三个显式值落进 job.config——详情页/续跑/动效指纹都读得到"实际用的什么镜头"。
+        # 未知 id 一律 400：静默回落成默认 3% 推拉，用户会以为"选了没生效"，
+        # 这正是 aspect_ratio 当年那个坑的同一类。
+        _recipe_warns = []
+        if lane == "talk":
+            try:
+                from lanes import recipes as _recipes
+                cfg, _rc_note, _recipe_warns = _recipes.expand(cfg)
+                if _rc_note:
+                    cfg["_recipe_note"] = _rc_note     # 运行时私有键，落库前会被白名单剥掉
+            except Exception as _rce:
+                self._send_json({"error": str(_rce)}, 400)
+                return
         # ── ⑨ 投产闸门：参数一变，旧确认作废（借 drama-skills + printfilm 的报价校验）──
         # 带了 plan_hash 就现场重算比对：改过集数/时长/画幅/模型/段数中任一项 → 409，
         # 前端拿到新 plan 重开清单。配置 require_plan_confirm=true 时不许裸提交。
@@ -1758,6 +2601,12 @@ class Jobs_Mixin:
             resume = bool(data.get("resume"))
         # 步进模式的「尾部跳过抑制」标志在 run_job() 里用 cfg 副本注入，
         # 不写进 job.config（否则会被 /api/job 序列化、也可能落进 run 目录的 config.json）。
+        # P43：任务创建/落库/起线程各打一个 epoch。started_at 只到秒，
+        # 拿它当起点会把「取任务前」量到 1s 误差，这里改用毫秒真值。
+        _sm["t_cfg"] = time.time()
+        _sc["t_cfg"] = time.thread_time()
+        _tm = {"t_create": time.time()}
+        _tc = {"t_create": time.thread_time()}
         job = {
             "id": jid,
             "status": "running",
@@ -1776,9 +2625,76 @@ class Jobs_Mixin:
             "fallback_restarts": 0,      # 兜底自动续跑次数（防死循环）
             "stage_plan": list(stage_plan or []),
             "mode": mode,
+            "lane": lane,
+            # 排队时还没跑到"写 input.txt"那一步，卡片就没标题可看。提交时先记一行稿头，
+            # 列表接口在 input.txt 缺失时用它兜底（跑起来后以 input.txt 为准）。
+            "script_head": (" ".join((novel_text or "").split())[:46] if lane == "talk"
+                            else (_codev_head(cfg) if lane == "codev" else "")),
         }
+        # 配方的代价（比如 5% 幅度会裁掉贴边文字）必须在任务卡上就看得见，
+        # 不能等出片后才发现字被切了。这里只记一条，不阻断。
+        # 另存一份 `_pre_warnings`：任务收尾时 `job["warnings"]` 会被 result 整体覆盖，
+        # 只写进 warnings 的话跑完就没了（实测 run B 只剩 2 条告警）。
+        _pre_w = ["镜头配方: %s" % _w for _w in _recipe_warns]
+        job["_pre_warnings"] = list(_pre_w)
+        job["warnings"].extend(_pre_w)
+        # P38：轻剪辑是唯一"先体检、可能被硬拦、还能选择仍然提交"的支路。
+        # 体检那一刻说的话必须留下原件 —— 跑完才有东西可对账，否则详情页只能复述
+        # 产物，永远无法回答"它当时说要覆盖成片，到底覆盖了没有"。
+        # 快照只存判断与数字，不存文件内容；取不到就记 error，绝不因此挡住提交。
+        if lane == "cut":
+            try:
+                from handlers_lanes import _precheck as _precheck_cut
+                _pk = _precheck_cut("cut", output_dir, {
+                    "cut_src": cfg.get("cut_src") or "",
+                    "cut_edits": cfg.get("cut_edits") or "",
+                })
+                _plan = _pk.get("plan") or {}
+                _fpath = Path(output_dir) / "final" / "E01.mp4"
+                _prev_final = None
+                if _fpath.is_file():
+                    _st = _fpath.stat()
+                    _prev_final = {"bytes": _st.st_size,
+                                   "mtime": round(_st.st_mtime, 3)}
+                job["precheck"] = {
+                    "at": time.strftime("%Y-%m-%d %H:%M:%S"),
+                    "verdict": _pk.get("verdict"),
+                    "title": _pk.get("title"),
+                    "hint": _pk.get("hint"),
+                    "alerts": [{"level": a.get("level"), "text": a.get("text"),
+                                "gate": bool(a.get("gate"))}
+                               for a in (_pk.get("alerts") or [])],
+                    "facts": [{"label": f.get("label"), "brief": f.get("brief")}
+                              for f in (_pk.get("facts") or [])],
+                    "predict": {"text": (_pk.get("predict") or {}).get("text"),
+                                "est_text": (_pk.get("predict") or {}).get("est_text"),
+                                "est_sec": (_pk.get("predict") or {}).get("est_sec")},
+                    "plan": {k: _plan.get(k) for k in
+                             ("src", "src_name", "src_dur", "src_audio",
+                              "seg", "want_sec", "edits", "err")},
+                    "prev_final": _prev_final,
+                }
+            except Exception as _pce:
+                job["precheck"] = {"error": str(_pce)[:200],
+                                   "at": time.strftime("%Y-%m-%d %H:%M:%S")}
+            # 任务表只存固定那几列（jobdb 里没有 precheck 列），重启后内存里就没有了。
+            # 所以同时落一份到产出目录：详情页优先读内存，读不到读这个文件（P38）。
+            try:
+                os.makedirs(output_dir, exist_ok=True)
+                with open(os.path.join(output_dir, "precheck.json"), "w",
+                          encoding="utf-8") as _pf:
+                    json.dump(job["precheck"], _pf, ensure_ascii=False, indent=1)
+            except Exception as _pfe:
+                print("   ⚠ 体检快照落盘失败（不影响提交）：%s" % str(_pfe)[:120])
         conflict_msg = ""
         conflict_status = 409
+        _sm["t_precheck"] = time.time()
+        _sc["t_precheck"] = time.thread_time()
+        queue_me = False       # 支路名额已满：收下任务，但状态先挂 queued
+        queue_note = ""
+        _cap = 0               # 生效的并发上限（0 = 不设限），run_job 里排队时要用
+        _sm["t_lock"] = time.time()
+        _sc["t_lock"] = time.thread_time()
         with jobs_lock:
             # ★ 目录独占：不同 jid 一律拒绝，包括「显式传入一个正在跑的
             #   output_dir」「六步向导在主任务没结束时又发起单步重跑」。
@@ -1788,21 +2704,37 @@ class Jobs_Mixin:
                 conflict_msg = ("产出目录正被任务 %s 占用，请等它结束或改用新目录"
                                 % _conf)
             else:
-                # 全局并发闸门：默认 1，避免两个 run 同时抢网关/CPU；0=关闭。
+                # 并发闸门。drama 仍按全局上限直接 429（旧行为，一条片就吃满网关/CPU）；
+                # 支路（talk / reverse）是"批量出片"场景，被 429 顶回去等于没有批量，
+                # 所以改成**排队**：先收下、状态 queued、等有名额了自己起来。
                 try:
                     _max_jobs = int(cfg.get("max_concurrent_jobs") or 0)
                 except (TypeError, ValueError):
                     _max_jobs = 0
-                if _max_jobs > 0:
+                _lane_caps = cfg.get("max_concurrent_lanes") or {}
+                if isinstance(_lane_caps, dict) and lane in _lane_caps:
+                    try:
+                        _cap = int(_lane_caps.get(lane) or 0)
+                    except (TypeError, ValueError):
+                        _cap = _max_jobs
+                if _cap > 0:
+                    # 按"同支路在跑"计数：drama 1 条占满不该挡住 talk 的第 2 条。
                     _running = sum(
                         1 for _j in jobs.values()
                         if _j.get("status") == "running"
+                        and (_j.get("lane") or "drama") == lane
                         and (_j.get("_thread") is None or _job_worker_alive(_j)))
-                    if _running >= _max_jobs:
-                        conflict_msg = ("当前已有 %d 个任务在跑（上限 %d），请等它结束再开新任务；"
-                                        "可在配置页把 max_concurrent_jobs 设为 0 关闭闸门"
-                                        % (_running, _max_jobs))
-                        conflict_status = 429
+                    if _running >= _cap:
+                        if lane == "drama":
+                            conflict_msg = (
+                                "当前已有 %d 个任务在跑（上限 %d），请等它结束再开新任务；"
+                                "可在配置页把 max_concurrent_jobs 设为 0 关闭闸门"
+                                % (_running, _cap))
+                            conflict_status = 429
+                        else:
+                            queue_me = True
+                            queue_note = ("%s 已有 %d 个任务在跑（上限 %d），本任务排队等待"
+                                          % (lane, _running, _cap))
                 if not conflict_msg:
                     _ok, _msg = acquire_run(output_dir, jid,
                                             "全链路" if not stage_plan else "六步向导单步")
@@ -1826,17 +2758,100 @@ class Jobs_Mixin:
                             _run_seed = (_rp.snapshot(output_dir) or {}).get("cfg") or {}
                         except Exception:
                             _run_seed = {}
-                        _inherit_run_params(cfg, data, parent_id, _glob_cfg,
-                                            fallback_cfg=_run_seed)
+                        # 只有 drama 才继承父任务的「集数/单集时长/画幅」——口播支路
+                        # 吃这套参数会把 120 秒单集时长当成硬约束（2026-11 踩过的坑）。
+                        if lane == "drama":
+                            _inherit_run_params(cfg, data, parent_id, _glob_cfg,
+                                                fallback_cfg=_run_seed)
+                        if queue_me:
+                            job["status"] = "queued"
+                            job["queue_note"] = queue_note
+                            job["queued_at"] = time.strftime("%Y-%m-%d %H:%M:%S")
+                            # 提交顺序即出片顺序：序号在锁内、入 jobs 之前定下
+                            job["queue_seq"] = _next_queue_seq(jobs)
+                        _tm["t_presave"] = time.time()   # P43：参数/冲突检查走完，准备落库
+                        _tc["t_presave"] = time.thread_time()
                         jobs[jid] = job
                         _save_job(jid, job)
+                        _tm["t_saved"] = time.time()   # P43：落库入列的毫秒真值
+                        _tc["t_saved"] = time.thread_time()
         if conflict_msg:
             self._send_json({"error": conflict_msg, "conflict": True}, conflict_status)
             return
 
         # 异步执行
+        def _wait_for_slot():
+            """排队等名额：同支路在跑数 < 上限，且排在前面的人都已让开，才放行。
+
+            排队期间状态一直是 queued（不是 running）：看门狗只巡检 running，
+            不会把"排队中"误判成卡死；这里仍定期刷 last_update 并检查取消，
+            用户点停止能立刻退出，不会等到自己排到才响应。
+
+            FIFO 靠 queue_seq：名额空出来时，只有**队首**能进（_ahead == 0），
+            否则继续等。取消/超时失败的任务状态已不是 queued，会自动让位，
+            不会把后面的人堵死。
+            """
+            while True:
+                with jobs_lock:
+                    if jid not in jobs:
+                        return False
+                    if job.get("_cancel"):
+                        return False
+                    _alive = sum(
+                        1 for _j in jobs.values()
+                        if _j is not job and _j.get("status") == "running"
+                        and (_j.get("lane") or "drama") == lane
+                        and (_j.get("_thread") is None or _job_worker_alive(_j)))
+                    _ahead = _queue_ahead(jobs, jid, lane)
+                if _alive < _cap and _ahead == 0:
+                    return True
+                with jobs_lock:
+                    if jid in jobs:
+                        job["last_update"] = time.time()
+                        job["queue_ahead"] = _ahead
+                        job["queue_pos"] = _ahead + max(0, _alive - _cap) + 1
+                        _save_job(jid, job)
+                time.sleep(1.0)
+
         def run_job():
+            _tmark("run_job 进入", jid)
+            # P42：把「任务开始 → 进入 run_lane」摊开。三个时间戳只在本函数里传，
+            # 不进 job 记录，也不落盘（避免给 jobs.db 加字段）。
+            _pre_marks = {"t_entry": time.time(), "t_create": _tm.get("t_create"),
+                          "t_presave": _tm.get("t_presave"),
+                          "t_saved": _tm.get("t_saved"), "t_thread": _tm.get("t_thread")}
+            if queue_me:
+                if not _wait_for_slot():
+                    with jobs_lock:
+                        if jid in jobs and job.get("status") == "queued":
+                            job["status"] = "cancelled"
+                            job["errors"] = ["排队时被取消"]
+                            job["finished_at"] = time.strftime("%Y-%m-%d %H:%M:%S")
+                            _save_job(jid, job)
+                    _clear_active_procs(jid)
+                    release_run(output_dir, jid)
+                    return
+                with jobs_lock:
+                    _gone = jid not in jobs
+                    _cancelled = bool(job.get("_cancel"))
+                    if not _gone and not _cancelled:
+                        job["status"] = "running"
+                        job.pop("queue_note", None)
+                        job.pop("queue_pos", None)
+                        job["last_update"] = time.time()
+                        _save_job(jid, job)
+                if _gone or _cancelled:
+                    with jobs_lock:
+                        if not _gone and job.get("status") == "queued":
+                            job["status"] = "cancelled"
+                            job["errors"] = ["排队时被取消"]
+                            job["finished_at"] = time.strftime("%Y-%m-%d %H:%M:%S")
+                            _save_job(jid, job)
+                    _clear_active_procs(jid)
+                    release_run(output_dir, jid)
+                    return
             # 运行期参数用副本：_step_mode 只给 Runner 看，不进 job.config / 产物目录。
+            _pre_marks["t_slot"] = time.time()
             _run_cfg = dict(cfg)
             if mode == "step":
                 _run_cfg["_step_mode"] = True
@@ -1851,7 +2866,17 @@ class Jobs_Mixin:
                     job["last_update"] = time.time()
                     _save_job(jid, job)
             try:
-                result = run_pipeline(novel_text, output_dir, _run_cfg, outline_data, progress_callback=cb, resume=resume, job_id=jid)
+                _tmark("run_lane 调用", jid)
+                # P47：锚点从「组装任务」提前到「请求进门」。
+                # 以前 job_start=t_create，于是 pre_entry 只量到 t_create 之后那几十毫秒；
+                # talk 的校验支路（语音引擎首次探测）动辄几秒到几十秒，全都落在锚点之前，
+                # 结果同一行里写着「提交期 66ms → 校验 31.4s」，自相矛盾。
+                # 改用 t_req 后，pre_entry 正好是「从收请求到进入 run_lane」，
+                # 与提交期十段同一段区间，两份证据能对上账。
+                _boot_start = _sm.get("t_req") or _tm.get("t_create") or _ts_job(job.get("started_at"))
+                _pre_marks["t_call"] = time.time()
+                result = run_lane(lane, novel_text, output_dir, _run_cfg, outline_data, progress_callback=cb, resume=resume, job_id=jid, job_start=_boot_start, boot_marks=_pre_marks)
+                _tmark("run_lane 返回", jid)
                 with jobs_lock:
                     if jid not in jobs:
                         return
@@ -1872,6 +2897,11 @@ class Jobs_Mixin:
                         return
                     job["steps"] = result.get("steps", [])
                     job["warnings"] = result.get("warnings", [])
+                    # 提交期就确定的告警（配方的代价等）在收尾时并回来：
+                    # result 里没有它们，直接覆盖会让"5% 会裁边"这条跑完就消失。
+                    for _pw in (job.pop("_pre_warnings", None) or []):
+                        if _pw not in job["warnings"]:
+                            job["warnings"].insert(0, _pw)
                     # 只有 errors（致命）非空才算失败；warnings 只做提醒。
                     # 以前任何一处非致命失败（单个角色卡出图失败、某集视频段超时）都会
                     # 把整个任务判失败，用户看到「失败」但 90% 产物其实是好的。
@@ -1947,10 +2977,38 @@ class Jobs_Mixin:
             release_run(output_dir, jid)
             self._send_json({"error": "任务记录已被删除"}, 409)
             return
+        # P43：先打点再 start——worker 线程可能立刻跑起来读 _tm，
+        # 放在 start 之后就成了竞态（读到 None，退回两段式）。
+        _tm["t_thread"] = time.time()
+        _sc["t_thread"] = time.thread_time()
         _th.start()
         # 注意：这里绝不能再来一次 Thread(...).start()——之前多了一行，
         # 每个任务会被跑两遍（双倍 LLM 调用、两路同时写同一 output 目录、进度互相覆盖）。
-        self._send_json({"id": jid, "status": "running"})
+        try:
+            import submit_timing as _stm
+            _sm.update(_tm)
+            _sc.update(_tc)
+            _end = time.time()
+            _end_cpu = time.thread_time()
+            _ms = _stm.breakdown(_sm, end=_end, lane=lane)
+            # P45：明细随任务落盘（产出目录 .submit.json），不看开关——用户点开
+            # 这条任务的时间账时，本来就该看得到「体检 0.9s / 落库 1ms」。
+            # P49：连预热状态一起落（这条任务是冷跑的，还是启动时已预热过）。
+            _wsnap = {}
+            try:
+                from lanes import boot as _bootmod
+                _wsnap = _bootmod.warm_snapshot()
+            except Exception:
+                _wsnap = {}
+            _stm.record(output_dir, jid, _sm, _sc, end=_end, end_cpu=_end_cpu, lane=lane,
+                        warm=_wsnap)
+            _stm.mark(jid, _ms,
+                      total=_stm.total_ms(_sm, end=_end), lane=lane,
+                      cpu_ms=_stm.breakdown_cpu(_sc, end=_end_cpu, lane=lane))
+        except Exception:
+            pass
+        self._send_json({"id": jid, "status": "queued" if queue_me else "running",
+                         **({"queue_note": queue_note} if queue_me else {})})
         return
 
     def _h_get_doc(self, ctx):

@@ -1,0 +1,143 @@
+{
+  "panel": {
+    "visible": true,
+    "sum": "2 条 · 全部完成 · 09:36 开批",
+    "msg": "本批跑完：2 条全部出片",
+    "chips": [
+      "口播 2 条 · 09:36 · 全完成"
+    ],
+    "retryShown": false,
+    "retryDisabled": true,
+    "retryText": "↻ 续跑未完成",
+    "retryTitle": "没有没出片的条目",
+    "rows": [
+      {
+        "n": "1",
+        "chip": "完成",
+        "head": "二〇一六年冬天，城西那间录音棚里只留了一台老式卡…",
+        "id": "50d578b2",
+        "tail": "耗时 43s"
+      },
+      {
+        "n": "2",
+        "chip": "完成",
+        "head": "案子是三月里递上来的。 报警人说，他妹妹失踪了整…",
+        "id": "83a96342",
+        "tail": "耗时 24s"
+      }
+    ]
+  },
+  "victim": "83a96342",
+  "victimSteps": [
+    [
+      "T1 口播稿",
+      "skip",
+      "narration.json 比 input.txt 新，沿用不重写"
+    ],
+    [
+      "T2 语音轨",
+      "skip",
+      "voice.json 比 narration.json 新，沿用不重合成"
+    ],
+    [
+      "T3 图形编排",
+      "skip",
+      "shot_plan.json 比 voice.json 新，沿用不重排"
+    ],
+    [
+      "T4 图板渲染",
+      "skip",
+      "frames.json 比 shot_plan.json 新，沿用不重渲"
+    ],
+    [
+      "T5 动效 01/04",
+      "ok",
+      ""
+    ],
+    [
+      "T5 动效 02/04",
+      "ok",
+      ""
+    ],
+    [
+      "T5 动效 03/04",
+      "ok",
+      ""
+    ],
+    [
+      "T5 动效 04/04",
+      "ok",
+      ""
+    ],
+    [
+      "T5 合成",
+      "ok",
+      "final/E01.mp4 (1.6 MB, 13.3s / 13.3s / 399 帧, 真音轨 full.m4a, 字幕 4 条)"
+    ],
+    [
+      "T6 自检",
+      "ok",
+      "{\"sentences\": 4, \"shots\": 4, \"total_sec\": 13.308, \"engine\": \"edge-tts\", \"mp4_bytes\": 16685"
+    ],
+    [
+      "交付自检(口播)",
+      "ok",
+      "口播产物齐全"
+    ]
+  ],
+  "skipped": [
+    "T1 口播稿",
+    "T2 语音轨",
+    "T3 图形编排",
+    "T4 图板渲染"
+  ],
+  "rev": {
+    "visible": true,
+    "sum": "1 条 · 失败 1 · 09:37 开批 · 共 2 批",
+    "msg": "本批跑完：0 条出片 / 1 条失败，原因见行尾",
+    "chips": [
+      "拆片 1 条 · 09:37 · 有失败",
+      "口播 2 条 · 09:36 · 全完成"
+    ],
+    "retryShown": true,
+    "retryDisabled": false,
+    "retryText": "↻ 续跑未完成",
+    "retryTitle": "对没出片的 1 条复用原产出目录续跑：已完成的步骤跳过，只从挂掉/停掉那步往下跑",
+    "rows": [
+      {
+        "n": "1",
+        "chip": "失败",
+        "head": "E99.mp4",
+        "id": "b8f0d8fc",
+        "tail": "R1 抽样分析: 参考片不存在：<项目根>\\output\\_tes…"
+      }
+    ]
+  },
+  "rev2": {
+    "visible": true,
+    "sum": "1 条 · 失败 1 · 09:37 开批 · 共 2 批",
+    "msg": "续跑后仍然没出片：1 条，原因见行尾",
+    "chips": [
+      "拆片 1 条 · 09:37 · 有失败",
+      "口播 2 条 · 09:36 · 全完成"
+    ],
+    "retryShown": true,
+    "retryDisabled": false,
+    "retryText": "↻ 续跑未完成",
+    "retryTitle": "对没出片的 1 条复用原产出目录续跑：已完成的步骤跳过，只从挂掉/停掉那步往下跑",
+    "rows": [
+      {
+        "n": "1",
+        "chip": "失败",
+        "head": "E99.mp4",
+        "id": "b8f0d8fc",
+        "tail": "R1 抽样分析: 参考片不存在：<项目根>\\output\\_tes…"
+      }
+    ]
+  },
+  "revErrors": [
+    "R1 抽样分析: 参考片不存在：<项目根>\\output\\_tests\\p9-not-exist\\E99.mp4",
+    "R2 节奏画像: 缺 probe.json"
+  ],
+  "errors": []
+}

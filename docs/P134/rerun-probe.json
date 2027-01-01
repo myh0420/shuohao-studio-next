@@ -1,0 +1,121 @@
+{
+ "at": "2026-12-28 13:23:47",
+ "job": "e0321ab2",
+ "rerun": {
+  "n": 3,
+  "lane": "codev",
+  "by": "api",
+  "material": {
+   "what": "剪辑表",
+   "from": "config:codev_edit",
+   "bytes": 414
+  },
+  "at": "2026-12-28 13:21:05"
+ },
+ "prev": {
+  "stashed": true,
+  "keep_mode": "1h",
+  "keep_sec": 3600.0,
+  "ssim": 1.0,
+  "worst": {
+   "i": 1,
+   "ssim": 1.0,
+   "t0": 0.0
+  },
+  "by_shot": [
+   {
+    "i": 1,
+    "t0": 0.0,
+    "dur": 5.0,
+    "ssim": 1.0
+   },
+   {
+    "i": 2,
+    "t0": 5.0,
+    "dur": 5.0,
+    "ssim": 1.0
+   },
+   {
+    "i": 3,
+    "t0": 10.0,
+    "dur": 5.0,
+    "ssim": 1.0
+   }
+  ],
+  "dir": {
+   "n": 1,
+   "bytes": 1966977,
+   "files": [
+    {
+     "name": "E01.mp4",
+     "bytes": 1966977,
+     "at": "2026-12-28 10:47:24"
+    }
+   ],
+   "cap": 3
+  },
+  "trimmed": []
+ },
+ "mix": {
+  "ok": true,
+  "msg": ""
+ },
+ "voice": {
+  "has": true,
+  "why": null,
+  "n": 3
+ },
+ "cost_keys": [
+  "1080|na",
+  "1080|na|full",
+  "1080|na|try"
+ ],
+ "cost_rows": {
+  "1080|na": 10,
+  "1080|na|full": 10,
+  "1080|na|try": 3
+ },
+ "list_row": {
+  "id": "e0321ab2",
+  "status": "done",
+  "prev_ssim": 1.0,
+  "prev_keep": "1h",
+  "prev_bytes": 1966977,
+  "prev_files": 1,
+  "prev_cap": 3,
+  "voiceless": null,
+  "preview_sec": null
+ },
+ "probe_rows": [
+  {
+   "id": "4d395f7c",
+   "preview_sec": 1.0,
+   "preview_of": 15.0
+  },
+  {
+   "id": "dc54d7af",
+   "preview_sec": 1.0,
+   "preview_of": 15.0
+  },
+  {
+   "id": "13f7645f",
+   "preview_sec": 1.0,
+   "preview_of": 15.0
+  },
+  {
+   "id": "7a58bbcc",
+   "preview_sec": 1.0,
+   "preview_of": 15.0
+  },
+  {
+   "id": "7ed0dbcd",
+   "preview_sec": 2.0,
+   "preview_of": 15.0
+  },
+  {
+   "id": "b1616fca",
+   "preview_sec": 3.0,
+   "preview_of": 15.0
+  }
+ ]
+}

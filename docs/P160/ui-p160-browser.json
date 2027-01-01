@@ -1,0 +1,55 @@
+{
+ "shots": [
+  "ui-p160-codev-row.png",
+  "ui-p160-media-block.png",
+  "ui-p160-codev-theme.png",
+  "ui-p160-recheck.png",
+  "ui-p160-talk-row.png",
+  "ui-p160-talk-block.png"
+ ],
+ "say": {
+  "codevRow": {
+   "found": true,
+   "jid": "b8846b83",
+   "bad": true,
+   "pill": "体检没过",
+   "pillTitle": "有 16.5 秒彻底没声（占全片 100%）：第 0.0s 起 16.5s　· 体检于 2026-12-31 09:09:54　· 门限在 config/media_check.json；改完点详情里的「重新体检」即时复量（不重跑管线）",
+   "bits": "16.5s 3 镜 signal 495/495 真渲 全覆盖 495 末次真算 12-28 16:16 表 12-28 16:23 · 片 12-28 16:23 接触表 3x1 ⟲ SSIM 1.0000 条没在动 台阶 3.62 px/帧 · 冻 0.0% · 填 97.4% 体检没过",
+   "rows": 65,
+   "rowsWithPill": 6,
+   "rowsBad": 2
+  },
+  "codevBlock": {
+   "block": "体检账结论已落 final_checks.json；门限在 config/media_check.json，改完点右边按新门限量一遍（不重渲、不改报告） 重新体检",
+   "hasBtn": true,
+   "jid": "b8846b83",
+   "theme": "主题signal（换主题在剪辑表上方那个下拉里，换完要重新渲一遍才生效）"
+  },
+  "recheck": {
+   "text": "没过 · 09:11:02 · 有 16.5 秒彻底没声（占全片 100%）：第 0.0s 起 16.5s",
+   "btn": "再量一次",
+   "btnEnabled": true,
+   "ms": 8472
+  },
+  "talkRow": {
+   "found": true,
+   "jid": "2cd6c974",
+   "bad": true,
+   "pill": "体检没过",
+   "pillTitle": "画面全黑了一段：第 59.2s 起 1.3s、第 61.8s 起 1.3s、第 66.1s 起 0.9s　· 体检于 2026-12-31 09:00:21　· 门限在 config/media_check.json；改完点详情里的「重新体检」即时复量（不重跑管线）",
+   "bits": "2:07.6 29 句 19 板 edge-tts +8% 校验通过 插画 12 镜 · 压暗 0.85 其中 8 镜降级纯色底 体检没过",
+   "rows": 226,
+   "rowsWithPill": 6,
+   "rowsBad": 3
+  },
+  "talkBlock": {
+   "block": "体检账结论已落 final_checks.json；门限在 config/media_check.json，改完点右边按新门限量一遍（不重渲、不改报告） 重新体检",
+   "hasBtn": true,
+   "qcRows": [
+    "体检账结论已落 final_checks.json；门限在 config/media_check.json，改完点右边按新门限量一遍（不重渲、不改报告） 重新体检",
+    "步骤时间戳只到秒：每条 ±1s，总和与墙钟差 1–2s 属取整，不当开销看"
+   ]
+  }
+ },
+ "consoleErrors": []
+}

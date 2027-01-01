@@ -1,0 +1,67 @@
+{
+ "batch": "P137",
+ "title": "成本账不再混进没工作号的账；旁白掉线能只重合成音轨",
+ "when": "2026-12-28",
+ "selftest": {
+  "p137": {"ok": 98, "fail": 0},
+  "p133": {"ok": 97, "fail": 0},
+  "p136": {"ok": 69, "fail": 0}
+ },
+ "regression": {"total": 174, "pass": 174, "fail": 0, "sec": 1112.3, "log": "docs\\P137\\regression.log"},
+ "report": {"han": 3636, "mask_hits": 0},
+ "shots": [
+  "ui-p137-costhint.png",
+  "ui-p137-badlist.png",
+  "ui-p137-baddry.png",
+  "ui-p137-pinbanner.png",
+  "ui-p137-rerun.png",
+  "ui-p137-voicebtns.png",
+  "ui-p137-voicerun.png"
+ ],
+ "charts": ["p137-cost.png", "p137-voice.png"],
+ "root_cause": {
+  "ledger": "logs/codev-cost.json",
+  "rows_all": 22,
+  "rows_bad": 18,
+  "rows_good": 4,
+  "bad_jobs": [],
+  "median_all": {"sec": 15.0, "mb": 0.002},
+  "median_good": {"sec": 15.75, "mb": 4.212},
+  "finding": "18 条坏条目的 job 全为空，是离线跑 / 试片 / 单测写进真账的账；成片只有 2 KB 空壳",
+  "fix": "cost_append 收到空工作号改写 logs/codev-cost-test.json，返回 anon=True；C6 往 warnings 补一句；cost_bad_rows 先判没记工作号"
+ },
+ "ui_readouts": {
+  "cost_hint": "1080 档这一档一般 25 秒 / 不到 0.01 MB（近 5 条中位数）\\n最近一次 25 秒 / 不到 0.01 MB · 12-28 18:44",
+  "bad_btn": "体检：18 条可疑（没记工作号 / 秒数与体积对不上）",
+  "bad_first": "1080|na|full · 12-28 17:03 · 25.2 秒 / 0.002 MB 没记工作号（离线 / 试片 / 测试跑混进来的账）",
+  "bad_dry": "将要剔 1 条，剔完各桶剩：1080|na|full 9 / 1080|na|try 10 / 4K|off|full 2 · 再点一下「确认剔掉」才动盘",
+  "real_drop": {"http": 200, "before_bad": 18, "mid_bad": 17, "undo": true, "after_bad": 18,
+                "backup": "codev-cost.bak-20261228-194441.json"},
+  "rerun": "续跑试过 6 次：放行 5 次（16:07 起 · 最近 16:23） · 这次能起是因为：已起跑 · 挡下 1 次：还在跑 1",
+  "voice_try1": "没成：重合成失败：Cannot connect to host speech.platform.bing.com:443",
+  "voice_try2": "旁白重合成好了：3 句 / 人声 8.86s · zh-CN-YunxiNeural · 用时 19s · 成片 1.88 MB（上一版留在 final/prev/E01.mp4）",
+  "console_errors": []
+ },
+ "defects_fixed": [
+  "handlers_lanes.py 缺 import shutil（剔账 NameError）",
+  "remix handler 里 p 被删、下游仍在用（真机回执 name 'p' is not defined）",
+  "成片体积门槛 10240 → 1024（小试片被判没有成片）",
+  "截图辅助在长页面上裁出高度 0（先 scrollIntoView 再量框）",
+  "cvRemixVoice 借了别处的局部量 nf()（成功路径报成异常：nf is not defined）",
+  "连点两次会堆出两条回执（写前先清掉别处的同类条）",
+  "成功回执被紧接着的 openDetail 重画抹掉（同一句话再往页面顶说一遍）"
+ ],
+ "regressions_fixed_in_tests": [
+  "P133 假元素缺 style（cvCostHint 加了 pre-line 就崩）",
+  "P133 断言「上次出片」→ 口径改成「这一档一般」",
+  "P136「这条老账没记体积」拆成汇总/单条两句，两批断言都不用改"
+ ],
+ "files_touched": [
+  "webapp/lanes/codev.py",
+  "webapp/handlers_lanes.py",
+  "webapp/server.py",
+  "webapp/static/lanes.js",
+  "tests/lanes/selftest_p137_batch.py",
+  "tests/lanes/selftest_p133_batch.py"
+ ]
+}

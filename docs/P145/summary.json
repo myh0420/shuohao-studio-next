@@ -1,0 +1,62 @@
+{
+ "batch": "P145",
+ "title": "把已经算对的话，说到人接得上下一步",
+ "at": "2026-12-29",
+ "items": [
+  {"no": 1, "name": "单测替身按依赖自动抽（别漏同级依赖）",
+   "where": "tests/lanes/_js.py（module_indent / module_defs / deps_of / missing_deps / pull / BUILTIN_JS / HARNESS_STUBS）",
+   "proof": "pull(jobMatchQ) 在 node 里真跑；P144 那份手写清单换成 pull 后 70/0"},
+  {"no": 2, "name": "摊开层说清「六次之外还有几次」",
+   "where": "webapp/handlers_lanes.py（roweight_record 加 n_all / first_at；roweight_doc 回 all_n）、webapp/static/lanes.js（roweightRestTxt 改读 all_n；roweightLoad 存 all_n）",
+   "proof": "真机 roweight 真账喂 all_n=12 / first_at=12-27 11:20 后，摊开层末尾：一共量过 12 次，账里只留最近 6 次；再往前 6 次没列，最早一次是 12-27 11:20",
+   "shot": "ui-p145-rest.png"},
+  {"no": 3, "name": "告警条就地点开这 N 期并标出这一期",
+   "where": "webapp/static/lanes.js（ltFoldHtml 第二参数标行、ltInlineOn/ltInlineToggle、listTimeBar 挂 data-ltinline；.html 加 #listTimeInline 与样式）",
+   "proof": "真机 19 期账取最近 7 期，黄底标出「← 这一期」，末列写启动/定时",
+   "shot": "ui-p145-lt-bar.png / ui-p145-lt-inline.png"},
+  {"no": 4, "name": "成本格说清还差几片、还要多久",
+   "where": "webapp/static/lanes.js（CV_COST_ENOUGH=3、cvCostGap、cvCostKindBar 接在样本提示之后）",
+   "proof": "真机 4K/降噪关 那一桶（整片 2 条）：凑到 3 条还差 1 片，按这一档一片约 17 秒算，大约还要 17 秒",
+   "shot": "ui-p145-cost-gap.png"},
+  {"no": 5, "name": "第四种前缀 状态:（等值比较）+ 四颗钉子",
+   "where": "webapp/static/lanes.js（Q_PREFIXES 加 st、Q_PREFIX_HINTS、qPrefixHay 的 st 分支、jobMatchQ 的 st 等值、qPrefixPick）、webapp/static/lanes.html（#jobQPre + .q-pre-box）",
+   "proof": "真机：状态:失败 1 条 / 状态:成功 40 条 / 全部 65 条；四颗钉子 原因: 目录: 标题: 状态:；点第一颗后框里是「原因:」且光标在 3",
+   "shot": "ui-p145-qpre.png / ui-p145-st-filter.png"},
+  {"no": 6, "name": "点「重对一次」后的回话自己走开",
+   "where": "webapp/static/lanes.js（jobNoteAuto + cvWideAgain 成功路径 3000ms）",
+   "proof": "真机点了就出「已重对：这一档扫了 190 个目录 / 5ms，读数与时刻都换成刚才这一趟了」，3.2 秒后清空（dataset.auto=1、class=hint ok）",
+   "shot": "ui-p145-wide-stale.png / ui-p145-again-note.png"}
+ ],
+ "tests": {
+  "selftest_p145": {"ok": 76, "fail": 0, "log": "docs/P145/selftest.log"},
+  "selftest_p144": {"ok": 70, "fail": 0, "log": "docs/P145/selftest-p144.log", "note": "第一轮回归里挂过 1 条（替身手写清单漏抽新函数），换 pull 后全绿"},
+  "selftest_p143": {"ok": 113, "fail": 0, "log": "docs/P145/selftest-p143.log"}
+ },
+ "regression": [
+  {"round": 1, "pass": 181, "fail": 1, "total": 182, "log": "docs/P145/regression-round1.log",
+   "failed": ["selftest_p144_batch（roweightRestTxt is not defined）"]},
+  {"round": 2, "pass": 182, "fail": 0, "total": 182, "sec": 1219.9, "log": "docs/P145/regression-round2.log"},
+  {"round": 3, "pass": 182, "fail": 0, "total": 182, "sec": 1206.3, "log": "docs/P145/regression-round3.log"}
+ ],
+ "shots": [
+  "ui-p145-rest.png",
+  "ui-p145-lt-bar.png",
+  "ui-p145-lt-inline.png",
+  "ui-p145-cost-gap.png",
+  "ui-p145-qpre.png",
+  "ui-p145-st-filter.png",
+  "ui-p145-wide-stale.png",
+  "ui-p145-again-note.png"
+ ],
+ "charts": ["p145-count.png", "p145-six.png"],
+ "readouts": {
+  "roweight_real": {"mode": 147, "second": 118, "rows": 24, "samples": 6, "first_at": "2026-12-29 16:09:05", "brief": 6},
+  "roweight_fed": {"all_n": 12, "first_at": "2026-12-27 11:20:48", "shown_rows": 6},
+  "list_time": {"history": 7, "injected_alarm": "reverse 304.93ms/条 vs 平常 5.15（4.4 倍）"},
+  "codev_cost": {"bucket": "4K|off|full", "full": 2, "try": 0, "gap_txt": "凑到 3 条还差 1 片，按这一档一片约 17 秒算，大约还要 17 秒"},
+  "q_status": {"all": 65, "failed": 1, "done": 40, "pins": ["原因:", "目录:", "标题:", "状态:"]},
+  "again_note": {"text": "已重对：这一档扫了 190 个目录 / 5ms，读数与时刻都换成刚才这一趟了", "auto_ms": 3000, "cleared_after_3.2s": true}
+ },
+ "service": {"port": 8799, "pid": 14104, "ready": "up after 2.0s", "got_lanes": 200},
+ "doc": {"md": "docs/P145-把已经算对的话说到下一步.md", "hanzi": 2274, "privacy_hits": 0}
+}

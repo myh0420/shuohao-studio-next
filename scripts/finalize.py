@@ -46,8 +46,11 @@ ARGS = None
 
 # ── 本地口型（MuseTalk）────────────────────────────────────────────
 # 默认关闭；--lipsync musetalk 才启用。路径可用环境变量覆盖，不写死到业务代码里。
-_MUSETALK_ROOT = os.environ.get("MUSETALK_ROOT", r"E:\mayuh\AI\MuseTalk")
-_MUSETALK_PYTHON = os.environ.get("MUSETALK_PYTHON", r"E:\mayuh\AI\lipsync-env\python.exe")
+# 默认值按「同级目录布局」推导：本文件在 <项目根>\scripts\，上一级是放兄弟工具的目录。
+_AI_ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+_MUSETALK_ROOT = os.environ.get("MUSETALK_ROOT", os.path.join(_AI_ROOT, "MuseTalk"))
+_MUSETALK_PYTHON = os.environ.get(
+    "MUSETALK_PYTHON", os.path.join(_AI_ROOT, "lipsync-env", "python.exe"))
 
 # ── AIGC 隐式标识（P0-4）───────────────────────────────────────────
 # 依据《人工智能生成合成内容标识办法》第五条 + GB 45438-2025 附录 E：
@@ -101,7 +104,7 @@ def log(msg):
 
 
 def _tmp_root():
-    """临时目录重定向到仓库内 .tmp（E 盘），避免写 C 盘 AppData/Local/Temp。"""
+    """临时目录重定向到仓库内 .tmp，避免写系统临时目录。"""
     here = os.path.dirname(os.path.abspath(__file__))
     root = os.path.dirname(here)  # scripts/ -> 仓库根
     d = os.path.join(root, ".tmp")
@@ -897,10 +900,18 @@ def mix_audio(clips, out_wav, target_dur):
 
 
 def _wrap_ass_text(text, max_chars=18, max_lines=3):
-    """按标点/长度给字幕换行，避免 35 字长句在 36px 字号下横向溢出。"""
+    """按标点/长度给字幕换行，避免 35 字长句在 36px 字号下横向溢出。
+
+    两个刻意的细节：
+      * 硬切（找不到合适标点）时把紧随其后的标点一起带走，否则下一行会以「，」
+        「、」开头——中文排版里叫行首标点，肉眼很扎眼（drama 回归时实测到）。
+      * 超过 max_lines 的剩余并到末行，宁可末行略长也不丢字。
+    """
     t = str(text or "").strip()
     if len(t) <= max_chars:
         return t
+    # 不允许出现在行首的字符：标点、收尾引号/括号
+    _NO_LINE_START = "，,、；;：:。！？!?…—）》」』】”’,.;:!?)"
     lines, rest = [], t
     while rest and len(lines) < max_lines:
         if len(rest) <= max_chars:
@@ -910,10 +921,11 @@ def _wrap_ass_text(text, max_chars=18, max_lines=3):
         cut = max(rest.rfind(p, 0, max_chars) for p in "，,、；;：:。！？!?")
         if cut < 6:
             cut = max_chars - 1
+            while cut + 1 < len(rest) and rest[cut + 1] in _NO_LINE_START:
+                cut += 1
         lines.append(rest[:cut + 1])
         rest = rest[cut + 1:]
     if rest:
-        # 超过三行的剩余部分并到末行，宁可末行略长也不丢字
         lines[-1] += rest
     return "\n".join(lines)
 
@@ -938,12 +950,17 @@ def ass_font_name():
     return _ASS_FONT_BY_PLATFORM.get(sys.platform, "sans-serif")
 
 
-def build_ass(cues, duration, video_w=0, video_h=0):
+def build_ass(cues, duration, video_w=0, video_h=0,
+              fontsize=None, margin_v=None, max_chars=None):
     """字幕轨道。PlayRes 跟实际画面走，竖屏别再用 1280×720 的画布。
 
     libass 会按 PlayRes 缩放字号到实际分辨率，但**换行宽度按字符数**算：
     1280 宽的画布 18 字/行，在 720 宽的竖屏里会横向溢出（一屏只能放下约 10 字）。
-    所以竖屏把 max_chars 收到 10、字号按宽度等比放大后再回落一点，避免贴边。
+    所以默认字号 / 每行字数 / 离底边距都按画布短边与画幅比例算（见下方三行），
+    横屏 1920×1080 → 44px / 20 字 / 58px，竖屏 1080×1920 → 54px / 12 字 / 200px。
+
+    三个可选参数（fontsize / margin_v / max_chars）留给调用方按实际成片分辨率
+    精调——传了就用，没传就按上面的比例规则推。
     """
     if not cues or duration <= 0:
         return None
@@ -957,17 +974,37 @@ def build_ass(cues, duration, video_w=0, video_h=0):
     if w <= 0 or h <= 0:
         w, h = 1280, 720
     vertical = h > w
-    max_chars = 10 if vertical else 18
-    # 竖屏字号：以画面宽度 1/12 为基准（720 宽 → 60px），横屏沿用 36px 不动。
-    fontsize = int(round(w / 12.0)) if vertical else 36
-    margin_v = 90 if vertical else 40
-    events = ["[Script Info]", "ScriptType: v4.00",
+    if max_chars is None:
+        # 每行字数按画布宽度给：1080 宽竖屏 12 字、1280 宽横屏 16 字、1920 宽横屏 20 字
+        max_chars = (12 if w >= 900 else 10) if vertical else (20 if w >= 1600 else 16)
+    if fontsize is None:
+        # 字号按「画面短边」的固定比例算，横竖屏各一套（实测标定值见 talk.py：
+        # 1920×1080 → 44px、1080×1920 → 54px），保证同一产品两种画幅看起来一样大。
+        fontsize = int(round(h * 0.041)) if not vertical else int(round(w * 0.050))
+    if margin_v is None:
+        # 离底边距同样按比例：横屏 1080 → 58px，竖屏 1920 → 200px（竖屏要给平台 UI 留位）
+        margin_v = int(round(h * 0.054)) if not vertical else int(round(h * 0.104))
+    # ── 为什么用「标准」样式块，而不是自造 9 个字段 ──────────────────────────
+    # 原来是 "Format: Name, Fontname, Fontsize, PrimaryColour, Outline, Shadow, Bold,
+    # Alignment, MarginV" 这种自造字段表。libass 虽然吃得下（只在日志里 warn
+    # "custom format line(s)"），但字段错位会让字号被当成别的量纲解释：
+    # 实测 PlayRes 1920×1080 + Fontsize 44，屏幕上量到的字高只有 14px（约 1/3）。
+    # 换成 V4+ 标准 23 字段 + BorderStyle=1(描边) 后，Fontsize 就是真像素高。
+    margin_h = max(40, int(w * 0.04))
+    events = ["[Script Info]", "ScriptType: v4.00+",
               "PlayResX: %d" % w, "PlayResY: %d" % h,
+              "WrapStyle: 0", "ScaledBorderAndShadow: yes",
               "", "[V4+ Styles]",
-              "Format: Name, Fontname, Fontsize, PrimaryColour, Outline, Shadow, Bold, Alignment, MarginV",
-              "Style: Default,%s,%d,&H00FFFFFF,&H00000000,&H00000000,0,2,%d"
-              % (ass_font_name(), fontsize, margin_v),
-              "", "[Events]", "Format: Start, End, Text"]
+              "Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, "
+              "OutlineColour, BackColour, Bold, Italic, Underline, StrikeOut, "
+              "ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, "
+              "Alignment, MarginL, MarginR, MarginV, Encoding",
+              "Style: Default,%s,%d,&H00FFFFFF,&H000000FF,&H00000000,&H64000000,"
+              "0,0,0,0,100,100,0,0,1,%.1f,1,2,%d,%d,%d,1"
+              % (ass_font_name(), fontsize, max(1.6, fontsize * 0.06),
+                 margin_h, margin_h, margin_v),
+              "", "[Events]",
+              "Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text"]
     for i, c in enumerate(cues):
         # 有分镜时间轴就用对应镜头起点；没有就退回均分。
         # 字幕只写台词，不把 C01 这种内部角色 id 当前缀。
@@ -975,8 +1012,9 @@ def build_ass(cues, duration, video_w=0, video_h=0):
         end = float(c.get("end", (i + 1) * slot if i < n - 1 else duration))
         start = max(0.0, min(float(duration), start))
         end = max(start + 0.2, min(float(duration), end))
-        events.append("Dialogue: %s,%s,%s" % (ass_time(start), ass_time(end),
-                                               esc_ass(_wrap_ass_text(c["text"], max_chars))))
+        events.append("Dialogue: 0,%s,%s,Default,,0,0,0,,%s"
+                      % (ass_time(start), ass_time(end),
+                         esc_ass(_wrap_ass_text(c["text"], max_chars))))
     return "\n".join(events) + "\n"
 
 

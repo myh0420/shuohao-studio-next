@@ -1,0 +1,20 @@
+{
+ "ssim": 1.0,
+ "dir": {
+  "n": 1,
+  "bytes": 1966977,
+  "files": [
+   {
+    "name": "E01.mp4",
+    "bytes": 1966977,
+    "at": "2026-12-28 10:47:24"
+   }
+  ],
+  "cap": 3,
+  "pin": null
+ },
+ "pin": null,
+ "by_shot_ms": null,
+ "by_shot_n": null,
+ "by_shot_all": null
+}

@@ -1,0 +1,60 @@
+{
+ "when": "2026-12-27 11:57:42",
+ "runs": [
+  {
+   "scale": 1,
+   "job": "b62397c4",
+   "status": "done",
+   "sec": 106.6,
+   "marks": [
+    {
+     "at": 0.0,
+     "step": "",
+     "status": "running"
+    },
+    {
+     "at": 87.9,
+     "step": "C6 合成质检",
+     "status": "running"
+    },
+    {
+     "at": 106.6,
+     "step": "交付自检(代码视频)",
+     "status": "done"
+    }
+   ],
+   "bytes": 3513066,
+   "w": 1080,
+   "h": 1920,
+   "err": ""
+  },
+  {
+   "scale": 2,
+   "job": "2ad19eaf",
+   "status": "done",
+   "sec": 270.1,
+   "marks": [
+    {
+     "at": 0.0,
+     "step": "",
+     "status": "running"
+    },
+    {
+     "at": 209.1,
+     "step": "C6 合成质检",
+     "status": "running"
+    },
+    {
+     "at": 270.1,
+     "step": "交付自检(代码视频)",
+     "status": "done"
+    }
+   ],
+   "bytes": 11117872,
+   "w": 2160,
+   "h": 3840,
+   "err": ""
+  }
+ ],
+ "ratio": 2.53
+}

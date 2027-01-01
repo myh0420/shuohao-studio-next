@@ -1,0 +1,85 @@
+{
+  "batch": "P122",
+  "theme": "各支路任务列表的查找与删除",
+  "selftest": {
+    "pass": 131,
+    "fail": 0,
+    "total": 131
+  },
+  "regress": {
+    "total": 159,
+    "pass": 159,
+    "fail": 0,
+    "seconds": 781.9,
+    "note": "首趟红 1 条：p80 前端口径守卫只认字面 { ids }，批删传的是变量；白名单补这一种写法后全绿",
+    "guard_rerun": {
+      "file": "selftest_p80_batch.py",
+      "pass": 88,
+      "fail": 0,
+      "log": "selftest-p80.log"
+    }
+  },
+  "real_machine": {
+    "probe": "6e6bb73b",
+    "probe_note": "本次自己提交的非法剪辑表任务，C1 直接拒；只删它，不碰既有记录",
+    "codev_before_rows": 33,
+    "search_one_hint": "筛出 1 / 共 33 · 近期中位耗时 269s",
+    "search_one_rows": 1,
+    "after_del_note": "删了 1 条",
+    "after_del_hint": "筛出 0 / 共 32 · 近期中位耗时 269s",
+    "after_clear_hint": "32 条 · 近期中位耗时 269s",
+    "after_del_search_hint": "筛出 0 / 共 32 · 近期中位耗时 269s",
+    "after_del_search_rows": 0,
+    "arm": {
+      "text": "确认删",
+      "arm": true,
+      "title": "再点一次就删掉（3 秒内有效）"
+    },
+    "arm_after_3s": {
+      "text": "✕",
+      "arm": false
+    },
+    "pick_two": {
+      "sel": "选中 2 条",
+      "btn": "删除选中 2 条"
+    },
+    "preview_note": "要删 2 条。再点一次这颗键就删，3 秒内有效；删的是任务库里的记录，盘上的产物不动。",
+    "pick_undo": {
+      "sel": "",
+      "btn": "删除选中",
+      "off": true
+    },
+    "probe_gone": true,
+    "cut_empty_hint": "筛出 0 / 共 61 · 近期中位耗时 6s",
+    "cut_empty_text": "这一支路没有匹配「这个词肯定搜不到P122」的任务。换个词，或点工具条上的「清空」。",
+    "cut_status_hint": "筛出 58 / 共 61 · 近期中位耗时 6s",
+    "cut_status_rows": 58,
+    "esc": {
+      "q": "",
+      "hint": "61 条 · 近期中位耗时 6s"
+    }
+  },
+  "shots": [
+    "ui-codev-p122-del-arm.png",
+    "ui-codev-p122-del-preview.png",
+    "ui-codev-p122-deleted.png",
+    "ui-codev-p122-gone.png",
+    "ui-codev-p122-search.png",
+    "ui-codev-p122-toolbar.png",
+    "ui-codev-p122-reopen.png",
+    "ui-cut-p122-empty.png",
+    "ui-cut-p122-status.png"
+  ],
+  "charts": [
+    "p122-search-rules.png",
+    "p122-shared-one.png",
+    "p122-two-step.png"
+  ],
+  "files_changed": [
+    "webapp/static/lanes.html",
+    "webapp/static/lanes.js",
+    "tests/lanes/selftest_p122_batch.py",
+    "tests/lanes/selftest_p80_batch.py",
+    "docs/P122-列表能找能删-单删两段式-勾选批删与四种搜索词.md"
+  ]
+}

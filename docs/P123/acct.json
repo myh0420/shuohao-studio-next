@@ -1,0 +1,169 @@
+{
+ "at": "P123",
+ "scope": "一句大白话起草 / 三声音效 / 4K 开关 / 音色试听 / 导分轨",
+ "selftest": {
+  "file": "tests/lanes/selftest_p123_batch.py",
+  "items": 192,
+  "pass": 192,
+  "fail": 0
+ },
+ "regression": {
+  "cmd": "tests/run_all.py --only lanes,webapp -q",
+  "baseline_prev": 159,
+  "items": 160,
+  "pass": 160,
+  "fail": 0,
+  "sec": 605.5,
+  "note": "第一遍 159/160：p90 的「C6 用配乐当音轨」因音效默认开而变 bed.wav，已在该用例显式关音效（其原意就是只有配乐那条路）",
+  "tail": null,
+  "log_bytes": 452
+ },
+ "ui": {
+  "form_ids": {
+   "codevTopic": true,
+   "codevSecs": true,
+   "codevShots": true,
+   "codevDraftBtn": true,
+   "codevSfx": true,
+   "codevScale": true,
+   "codevVoiceName": true,
+   "codevVoiceTryBtn": true
+  },
+  "voice_try": {
+   "msg": "试音好了（zh-CN-YunxiNeural）。好听就照这个提交，不好听换一个再听",
+   "url": "/api/output/output/_voice_try/yunxi_60fb6625e6.mp3",
+   "first_ms": 4023,
+   "reuse_ms": [
+    255,
+    82
+   ],
+   "sec": 4.08,
+   "bytes": 24480
+  },
+  "draft": {
+   "ms_first": 37235,
+   "ms_ui": 17300,
+   "shots": 7,
+   "target_sec": 25.0,
+   "raw_chars": [
+    838,
+    1248
+   ],
+   "notes": [
+    "总时长 26.0s 与目标 25.0s 不一致，已按比例缩放",
+    "总时长 26.5s 与目标 25.0s 不一致，已按比例缩放"
+   ],
+   "filled_len": 1248
+  },
+  "detail_export": {
+   "btn": "⬇ 导分轨（给剪映）",
+   "msg": "已导出 3 个文件到 export/（配乐 / 成片）· 不是剪映工程，怎么摆在 导入说明.md 里"
+  }
+ },
+ "api": {
+  "draft": {
+   "route": "POST /api/lanes/codev/draft",
+   "code": 200,
+   "tries": 1,
+   "ms": 37235
+  },
+  "voice_try": {
+   "route": "POST /api/lanes/codev/voice-try",
+   "code": 200,
+   "mime": "audio/mpeg",
+   "bytes": 24480,
+   "sec": 4.08
+  },
+  "export": {
+   "route": "POST /api/job/<id>/codev/export",
+   "code": 200,
+   "files": [
+    "timeline.csv",
+    "timeline.json",
+    "导入说明.md"
+   ],
+   "tracks": [
+    "成片",
+    "配乐"
+   ],
+   "shots": 3
+  }
+ },
+ "samples": {
+  "1080_sfx": {
+   "dir": "output/_tests/p123/e2e_sfx",
+   "size": [
+    1080,
+    1920
+   ],
+   "scale": 1,
+   "total_sec": 3.0,
+   "frames": 90,
+   "mp4_bytes": 488126,
+   "ok": true,
+   "audio_line": "人声 1 句 / 2.92s（超长截断 0 处） + 配乐 1 卡点 · RMS -18.0 dBFS ＋ 音效 2 个（in×1 / out×1）",
+   "sfx": {
+    "n": 2,
+    "by_kind": {
+     "in": 1,
+     "out": 1
+    },
+    "peak": 0.3551,
+    "sec": 3.0,
+    "bytes": 529244,
+    "wav": "bed.wav",
+    "seed": 11,
+    "gain": 1.0,
+    "peak_in": 0.3399,
+    "clipped": false,
+    "sfx_gain": 1.0
+   },
+   "took_sec": 52.3
+  },
+  "4k": {
+   "dir": "output/_tests/p123/e2e_4k",
+   "size": [
+    2160,
+    3840
+   ],
+   "scale": 2,
+   "total_sec": 2.0,
+   "frames": 60,
+   "mp4_bytes": 1068474,
+   "ok": true,
+   "audio_line": "人声 1 句 / 1.92s（超长截断 0 处） + 配乐 1 卡点 · RMS -18.0 dBFS ＋ 音效 2 个（in×1 / out×1）",
+   "took_sec": 52.4
+  }
+ },
+ "audio_proof": [
+  {
+   "case": "1080p",
+   "sec": 3.0,
+   "sr": 44100,
+   "samples": 132300,
+   "music_rms_db": -18.03,
+   "bed_rms_db": -17.82,
+   "diff_peak": 0.34166,
+   "diff_rms_db": -28.22,
+   "diff_rms_in_db": -24.52,
+   "diff_rms_mid_db": -90.58,
+   "diff_rms_out_db": -22.86,
+   "first_hit_sec": 0.045
+  },
+  {
+   "case": "4K",
+   "sec": 2.0,
+   "sr": 44100,
+   "samples": 88200,
+   "music_rms_db": -18.03,
+   "bed_rms_db": -17.71,
+   "diff_peak": 0.34166,
+   "diff_rms_db": -26.46,
+   "diff_rms_in_db": -24.52,
+   "diff_rms_mid_db": -90.58,
+   "diff_rms_out_db": -22.86,
+   "first_hit_sec": 0.045
+  }
+ ],
+ "audio_proof_note": "残差 = bed.wav − music.wav，逐样本相减。中间段 −90.6 dB 等于逐样本相等，进场 −24.5 / 收尾 −22.9 说明音效只在事件时刻。表内事件 {\"n\": 2, \"by_kind\": {\"in\": 1, \"out\": 1}, \"peak\": 0.3551, \"sec\": 3.0}"
+}

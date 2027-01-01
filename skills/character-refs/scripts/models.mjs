@@ -24,8 +24,8 @@ export const SKILL_DIR = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 /** 配置放在 skill 安装目录（install.sh 是软链，重装不会冲掉）；文件名带 .local，不进版本控制。 */
 export const CONFIG_PATH = process.env.CHARACTER_REFS_CONFIG || join(SKILL_DIR, 'config.local.json');   // 环境变量只给自测用
 
-/** 临时目录：Node 的 os.tmpdir() 在 Windows 上落在 C:\Users\...\AppData\Local\Temp，
- * 违反「C 盘零占用」约定。统一重定向到仓库内 .tmp（E 盘）；可用环境变量 SHUOHAO_TMP_DIR 覆盖。
+/** 临时目录：Node 的 os.tmpdir() 在 Windows 上落在用户级 Temp 目录，
+ * 违反「系统盘零占用」约定。统一重定向到仓库内 .tmp；可用环境变量 SHUOHAO_TMP_DIR 覆盖。
  * 出图适配器（custom/codex）与自检都会经过这里，确保任何中间产物都不落 C 盘。 */
 export function tmpRoot() {
   const root = process.env.SHUOHAO_TMP_DIR || join(SKILL_DIR, '..', '..', '.tmp');

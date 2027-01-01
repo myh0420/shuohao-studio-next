@@ -38,6 +38,32 @@ from grade_concat import _find_ffmpeg, _find_ffprobe, _grade_single_clip
 
 VIDEO_FAIL_STREAK = 5
 
+# P75 复查段的结局要能被"不在这个函数里的人"看到（健康表、列表小标），
+# 所以落成一个几百字节的 sidecar，而不是只活在局部变量里。
+PROBE_STATE_NAME = "video_probe.json"
+
+
+def _write_video_probe(run_dir, seg, ok, why=""):
+    """把复查段的结果写进 <run>/video_probe.json（原子替换，失败静默）。
+
+    ok=True  → 闸开时放出去的那一段真出片了，闸当场解开；
+    ok=False → 放出去的那一段还是失败，"这次不是误拦"。
+    只记最后一条：复查段被重排后重试成功，后写的成功覆盖前面的失败，正是想要的。
+    """
+    try:
+        p = Path(run_dir) / PROBE_STATE_NAME
+        tmp = p.with_name(PROBE_STATE_NAME + ".tmp")
+        tmp.write_text(json.dumps({
+            "seg": str(seg or "")[:24],
+            "ok": bool(ok),
+            "why": str(why or "")[:200],
+            "at": time.strftime("%Y-%m-%d %H:%M:%S"),
+        }, ensure_ascii=False, indent=1), encoding="utf-8")
+        tmp.replace(p)          # 原子替换：读的人要么读到旧的，要么读到新的
+        return True
+    except Exception:
+        return False
+
 
 # ⑨ 多图参考的图序说明（仅在「关键帧排第一」时加到 prompt 首行）。
 # 各家视频模型对无标注的多图输入理解不一，明确写出顺序比让模型自己猜稳。
@@ -948,6 +974,40 @@ def generate_videos_for_board(board_file, frames_dir, script_file, cast_dir, cfg
         _give_up = False        # 到上限后：不再重排失败段，但剩余未试过的段照常跑
         _limit_notified = False  # 上限告警只写一次，避免后续失败刷屏
         _failed_segs = []       # 最终放弃的段（写进收尾告警）
+        # P73：派发前读子进程流水账。上一段撞开闸之后，后面几段没必要再各起一个
+        # 进程去撞同一个必败原因 —— 那已经不是"看得见"，而是"拦得住"。
+        # 默认开；video_circuit_skip=off 可退回"每段都去试"的老行为。
+        _gate_on = str(cfg.get("video_circuit_skip", "on")).strip().lower() \
+            not in ("0", "off", "false", "no")
+        try:
+            _gate_window = float(cfg.get("video_circuit_skip_window") or 900)
+        except Exception:
+            _gate_window = 900.0
+        _gate_journal = Path(frames_dir).parent / ".circuit.jsonl"
+        # P74：跨 run 记忆。本 run 的流水账只能管到这一步跑完；隔天重跑同一份稿子，
+        # 还会再白撞三次同一个必败上游。记忆文件是"上一次 run 刚撞开"的短名单，
+        # 默认 6 小时，video_circuit_memory_hours=0 可关掉。
+        try:
+            _gate_mem_h = float(cfg.get("video_circuit_memory_hours", 6) or 6)
+        except Exception:
+            _gate_mem_h = 6.0
+        _gate_mem_ttl = max(0.0, _gate_mem_h) * 3600.0
+        _gate_skipped = []      # 被闸跳过的段（收尾统一告警，绝不静默丢段）
+        _gate_reason = ""
+        _gate_fp = ""           # 命中的指纹（收尾写进跨 run 记忆）
+        _gate_host = ""         # 命中指纹的主机（复查与成功记账用）
+        # P75：闸开了不等于"后面全都不许试"。第一段被拦时**放一段真的去跑**，
+        # 它才是探针：跑通了说明上游已恢复，写一条成功记录把闸当场解开，
+        # 后面的段落照常跑；跑不通就保持开闸，剩下的照样跳过。
+        # 代价固定为"最多白跑一段"，收益是"上游恢复后不必人工重跑整步"。
+        _gate_probe_on = str(cfg.get("video_circuit_probe", "on")).strip().lower() \
+            not in ("0", "off", "false", "no")
+        _gate_probe_used = False
+        _gate_probe_seg = ""
+        # P78：复查段的结局只写一次。此前只有「撞到重试上限」才写 sidecar，
+        # 而默认路径下复查段失败一次后，下一轮就被仍然开着的闸拦下（跳过），
+        # 永远到不了上限 → 「复查未过」这条小标实际上不可达。现在补在跳过那一刻记。
+        _gate_probe_wrote = False
         # 上一次进程崩了/被取消，上游却可能还在出片：先找回这些任务去收口，不要当新任务重提。
         _rec_segs = []
         _recovered = _recover_pending_async(frames_dir.parent)
@@ -969,6 +1029,44 @@ def generate_videos_for_board(board_file, frames_dir, script_file, cast_dir, cfg
                 continue
             # 每段的显式检查点：即使某一步的异常被吞掉，也不会继续往下一段烧钱
             _check_cancelled(job_id or _current_job_id(), f"⑨视频-{seg_id}")
+            # P73 派发前闸门：跳过不是丢弃 —— 段名照写进步骤、状态 skip、
+            # 收尾再汇总一条 warn，让人一眼前知道"这些段没试，原因是上游开着闸"。
+            if _gate_on:
+                try:
+                    from circuit_journal import gate_decision as _gate_dec
+                    _gd = _gate_dec("⑨视频", path=_gate_journal, window=_gate_window,
+                                    memory_ttl=_gate_mem_ttl)
+                except Exception:
+                    _gd = {"skip": False, "reason": ""}
+                if _gd.get("skip"):
+                    _gate_reason = _gd.get("reason") or _gate_reason
+                    _gate_fp = _gd.get("fp") or _gate_fp
+                    _gate_host = _gd.get("host") or _gate_host
+                    # P75 复查：第一次被拦时放这一段真跑，成功即解闸（见上面 _gate_probe_on）
+                    if _gate_probe_on and not _gate_probe_used:
+                        _gate_probe_used = True
+                        _gate_probe_seg = seg_id
+                        steps.append({"name": f"⑨视频·开闸复查-{seg_id}", "status": "running",
+                                      "started_at": time.strftime("%Y-%m-%d %H:%M:%S"),
+                                      "stdout": "闸开着，但放这一段真跑去验一次上游：%s" % _gate_reason})
+                        _notify()
+                    else:
+                        # P78：这一段就是刚验失败的复查段 —— 闸还开着，它不会再跑了，
+                        # 就在这里把「复查未过」记下来，否则列表/报告上永远是"开闸中"，
+                        # 没人知道到底验过没有。
+                        if _gate_probe_seg == seg_id and not _gate_probe_wrote:
+                            _write_video_probe(
+                                frames_dir.parent, seg_id, False,
+                                "复查段已试过仍失败，闸未解除：%s" % (
+                                    _gate_reason or "同因开闸")[:120])
+                            _gate_probe_wrote = True
+                        _gate_skipped.append(seg_id)
+                        steps.append({"name": f"⑨视频-{seg_id}", "status": "skip",
+                                      "started_at": time.strftime("%Y-%m-%d %H:%M:%S"),
+                                      "finished_at": time.strftime("%Y-%m-%d %H:%M:%S"),
+                                      "stdout": "上游同因开闸，本次不再起子进程：%s" % _gate_reason})
+                        _notify()
+                        continue
             seedance_md = frames_dir / seg_id / "seedance.md"
             prompt_json = frames_dir / seg_id / ("%s-prompt.json" % _prompt_kind)
             prompt_text = ""
@@ -1229,6 +1327,36 @@ def generate_videos_for_board(board_file, frames_dir, script_file, cast_dir, cfg
                 # 必须在 ⑨质感 step 插入之前读 steps[-1]，否则读到的是质感步骤。
                 _vstat = steps[-1].get("status")
                 _queued = bool(steps[-1].get("queued"))
+                # P75：这一段真出片了 → 给闸门写一条成功记录（"开闸之后又成功了"），
+                # 并把跨 run 记忆改成"成功"。闸是单向阀的话，上游恢复了也要等满窗口，
+                # 这里补上解除的那一半。
+                if _vstat == "ok":
+                    try:
+                        from circuit_journal import note_ok as _note_ok
+                        _note_ok("⑨视频", fp=_gate_fp, host=_gate_host,
+                                 path=_gate_journal)
+                    except Exception:
+                        pass
+                    if _gate_fp and _gate_mem_ttl > 0:
+                        try:
+                            from circuit_journal import remember as _remember_ok
+                            _remember_ok("⑨视频", _gate_fp, host=_gate_host,
+                                         ok=True)
+                        except Exception:
+                            pass
+                    if _gate_probe_seg == seg_id:
+                        _write_video_probe(frames_dir.parent, seg_id, True)
+                        steps.append({
+                            "name": "⑨视频·开闸解除",
+                            "status": "ok",
+                            "stdout": ("复查段 %s 出片成功，上游已恢复：闸当场解开，"
+                                       "后面未跑的段照常提交（此前被拦下的段 %d 个）"
+                                       % (seg_id, len(_gate_skipped))),
+                        })
+                        _notify()
+                        _gate_reason = ""
+                        _gate_fp = ""
+                        _gate_probe_seg = ""
                 _consec_fail, _requeue, _cool = _video_retry_on_result(
                     _consec_fail, VIDEO_FAIL_STREAK, _vstat == "ok")
                 # 先判上限再决定要不要重排：到上限的那一段本身也要记为放弃，
@@ -1240,6 +1368,12 @@ def generate_videos_for_board(board_file, frames_dir, script_file, cast_dir, cfg
                     _queue.append(seg)      # 失败段留到下一轮，不跳过、不丢段
                 elif _requeue:
                     _failed_segs.append(seg_id)
+                    # 复查段放弃了 → 记下"这次不是误拦"，让列表小标能说清是白跑还是救回来了
+                    if _gate_probe_seg == seg_id and not _gate_probe_wrote:
+                        _write_video_probe(
+                            frames_dir.parent, seg_id, False,
+                            (steps[-1].get("stderr") or steps[-1].get("stdout") or "")[:160])
+                        _gate_probe_wrote = True
                 if _cool:
                     _verr = (steps[-1].get("stderr") or steps[-1].get("stdout") or "")[:220]
                     if _hit_limit:
@@ -1293,6 +1427,30 @@ def generate_videos_for_board(board_file, frames_dir, script_file, cast_dir, cfg
                 steps.append({"name": "⑨视频·空提示词", "status": "warn",
                               "stderr": "%s 的提示词为空，已跳过（未提交视频生成）" % seg_id})
                 _notify()
+        if _gate_skipped:
+            # P74：把这次命中的指纹写进跨 run 记忆。跳过只解决了"本 run 后面几段"，
+            # 记忆解决的是"过一会儿/明天再跑一次又白撞三次"。
+            if _gate_fp and _gate_mem_ttl > 0:
+                try:
+                    from circuit_journal import remember as _remember
+                    _remember("⑨视频", _gate_fp, host=_gate_host)
+                except Exception:
+                    pass
+            _probe_note = ""
+            if _gate_probe_used:
+                _probe_note = ("已放 %s 先去验一次，仍失败 —— 这次不是误拦；"
+                               % (_gate_probe_seg or "第一段"))
+            steps.append({
+                "name": "⑨视频·上游开闸跳过",
+                "status": "warn",
+                "stderr": ("%d 段没有尝试生成（不是失败，是被同因熔断拦下）：%s。%s原因：%s。"
+                           "上游恢复后重跑本步即可补；不想跳过就把 video_circuit_skip 设 off"
+                           "（跨 run 记忆用 video_circuit_memory_hours 调，设 0 关记忆；"
+                           "复查段用 video_circuit_probe 关）。"
+                           % (len(_gate_skipped), "、".join(_gate_skipped[:20]),
+                              _probe_note, _gate_reason or "同因开闸")),
+            })
+            _notify()
         if _failed_segs:
             steps.append({
                 "name": "⑨视频·未完成段",

@@ -1,0 +1,270 @@
+{
+ "contrast": {
+  "card_bg": "#12161b",
+  "page_bg": "#0b0d10",
+  "before": {
+   "fg3": "#6b7683",
+   "ratio_on_card": 3.93,
+   "ratio_on_page": 4.21,
+   "verdict_12px": [
+    false,
+    "3.93:1（要 4.5，差 0.57）"
+   ]
+  },
+  "after": {
+   "fg": {
+    "hex": "#e8eaed",
+    "ratio_on_card": 15.068,
+    "ratio_on_page": 16.143,
+    "verdict_12px": [
+     true,
+     "15.07:1（要 4.5，够）"
+    ]
+   },
+   "fg2": {
+    "hex": "#b6c0cc",
+    "ratio_on_card": 9.86,
+    "ratio_on_page": 10.563,
+    "verdict_12px": [
+     true,
+     "9.86:1（要 4.5，够）"
+    ]
+   },
+   "fg3": {
+    "hex": "#98a3b0",
+    "ratio_on_card": 7.092,
+    "ratio_on_page": 7.598,
+    "verdict_12px": [
+     true,
+     "7.09:1（要 4.5，够）"
+    ]
+   },
+   "fg4": {
+    "hex": "#6b7683",
+    "ratio_on_card": 3.93,
+    "ratio_on_page": 4.21,
+    "verdict_12px": [
+     false,
+     "3.93:1（要 4.5，差 0.57）"
+    ]
+   }
+  },
+  "thresholds": {
+   "aa_small": 4.5,
+   "aa_large": 3.0,
+   "comfort_small": 6.0
+  },
+  "suggest_for_card": {
+   "12px": "#959595",
+   "18px": "#7f7f7f"
+  },
+  "source_scan": {
+   "font_115_left": 0,
+   "font_12_hint": true
+  }
+ },
+ "bed_auto": {
+  "cases": [
+   {
+    "label": "data",
+    "types": [
+     "bars",
+     "kpi",
+     "table"
+    ],
+    "bed": "pulse",
+    "why": "3 镜里 3 镜是数据块（bars 1 · kpi 1 · table 1）——占有效票的 100%，过半 → pulse",
+    "votes": {
+     "n": 3,
+     "by_type": {
+      "bars": 1,
+      "kpi": 1,
+      "table": 1
+     },
+     "score": {
+      "pulse": 3,
+      "piano": 0,
+      "pad": 0
+     }
+    }
+   },
+   {
+    "label": "text",
+    "types": [
+     "quote",
+     "line",
+     "list"
+    ],
+    "bed": "piano",
+    "why": "3 镜里 3 镜是文字块（line 1 · list 1 · quote 1）——占有效票的 100%，过半 → piano",
+    "votes": {
+     "n": 3,
+     "by_type": {
+      "quote": 1,
+      "line": 1,
+      "list": 1
+     },
+     "score": {
+      "pulse": 0,
+      "piano": 3,
+      "pad": 0
+     }
+    }
+   },
+   {
+    "label": "mixed3",
+    "types": [
+     "title",
+     "bars",
+     "quote"
+    ],
+    "bed": "pad",
+    "why": "3 镜里数据块 1、文字块 1、标题过场 1，谁都没过半 → pad（长和弦最不抢）",
+    "votes": {
+     "n": 3,
+     "by_type": {
+      "title": 1,
+      "bars": 1,
+      "quote": 1
+     },
+     "score": {
+      "pulse": 1,
+      "piano": 1,
+      "pad": 1
+     }
+    }
+   },
+   {
+    "label": "half",
+    "types": [
+     "bars",
+     "kpi",
+     "quote",
+     "line"
+    ],
+    "bed": "pad",
+    "why": "4 镜里数据块 2、文字块 2、标题过场 0，谁都没过半 → pad（长和弦最不抢）",
+    "votes": {
+     "n": 4,
+     "by_type": {
+      "bars": 1,
+      "kpi": 1,
+      "quote": 1,
+      "line": 1
+     },
+     "score": {
+      "pulse": 2,
+      "piano": 2,
+      "pad": 0
+     }
+    }
+   },
+   {
+    "label": "odd",
+    "types": [
+     "bars",
+     "bars",
+     "bogus"
+    ],
+    "bed": "pulse",
+    "why": "3 镜里 2 镜是数据块（bars 2）——占有效票的 100%，过半 → pulse",
+    "votes": {
+     "n": 3,
+     "by_type": {
+      "bars": 2,
+      "bogus": 1
+     },
+     "score": {
+      "pulse": 2,
+      "piano": 0,
+      "pad": 0
+     }
+    }
+   },
+   {
+    "label": "empty",
+    "types": [],
+    "bed": "pad",
+    "why": "镜表是空的，按老规矩用 pad",
+    "votes": {
+     "n": 0,
+     "by_type": {},
+     "score": {
+      "pulse": 0,
+      "piano": 0,
+      "pad": 0
+     }
+    }
+   }
+  ],
+  "note": "过半判据 = 2 * 命中数 > 有效块数；陌生 type 不投票但进 by_type"
+ },
+ "split_long": {
+  "text": "这一镜的标题写得非常长，长到一句话念不完，得在逗号那里喘口气才行，不然一口气念完会憋得慌，而且语速只能压到很快才放得下",
+  "chars": 59,
+  "split_at": 40,
+  "max_chars": 80,
+  "max_segs": 3,
+  "segs": [
+   "这一镜的标题写得非常长，长到一句话念不完，得在逗号那里喘口气才行，",
+   "不然一口气念完会憋得慌，而且语速只能压到很快才放得下"
+  ],
+  "seg_chars": [
+   33,
+   26
+  ],
+  "windows": [
+   {
+    "seg": 1,
+    "t0": 0.0,
+    "dur": 3.356,
+    "chars": 33,
+    "tail": "，"
+   },
+   {
+    "seg": 2,
+    "t0": 3.356,
+    "dur": 2.644,
+    "chars": 26,
+    "tail": "下"
+   }
+  ],
+  "trimmed": null,
+  "chars_sum_ok": true,
+  "dur_sum": 6.0,
+  "hard_100_no_punct": {
+   "seg_chars": [
+    40,
+    40,
+    20
+   ],
+   "trimmed": null
+  }
+ },
+ "voice_tpl": {
+  "dir": "<项目根>\\templates\\voice_text",
+  "templates": [],
+  "id_samples": {
+   "MuYu S1": "vt-muyu-s1",
+   "木鱼第一季念法": "vt-873cd28b",
+   "a": "vt-86f7e437",
+   "": "vt-da39a3ee"
+  },
+  "merge_samples": {
+   "fill": {
+    "mode": "fill",
+    "filled": 1,
+    "overwritten": 0,
+    "keep": 1,
+    "n": 3
+   },
+   "replace": {
+    "mode": "replace",
+    "filled": 0,
+    "overwritten": 1,
+    "keep": 1,
+    "n": 2
+   }
+  }
+ }
+}

@@ -1,0 +1,1273 @@
+{
+ "job": {
+  "id": "13527233",
+  "lane": "codev",
+  "status": "done",
+  "output": "output\\_tests\\p96\\gate3_9x16",
+  "started_at": "2026-12-26 08:24:41",
+  "finished_at": "2026-12-26 08:26:28",
+  "error": "",
+  "shots": 3,
+  "total_sec": 15.5,
+  "fps": 30,
+  "size": [
+   1080,
+   1920
+  ],
+  "style": "signal",
+  "ar": "9:16",
+  "preview_sec": null,
+  "preview_of": null,
+  "final_name": "E01.mp4"
+ },
+ "edit": {
+  "title": "P102 迁移",
+  "shots": [
+   {
+    "i": 1,
+    "type": "title",
+    "dur": 6.0,
+    "t0": 0.0,
+    "t1": 6.0,
+    "title": "表写坏了也能跑",
+    "kicker": "P102 · 迁移",
+    "sub": "P104：再整段重造一次",
+    "label": null,
+    "num": null,
+    "unit": null,
+    "cap": null,
+    "text": null,
+    "by": null
+   },
+   {
+    "i": 2,
+    "type": "bars",
+    "dur": 6.0,
+    "t0": 6.0,
+    "t1": 12.0,
+    "title": "第二句",
+    "kicker": null,
+    "sub": null,
+    "label": null,
+    "num": null,
+    "unit": null,
+    "cap": null,
+    "text": null,
+    "by": null,
+    "items": [
+     {
+      "k": "采样",
+      "v": 0.53
+     },
+     {
+      "k": "续期",
+      "v": 0.61
+     },
+     {
+      "k": "并排",
+      "v": 0.58
+     }
+    ]
+   },
+   {
+    "i": 3,
+    "type": "quote",
+    "dur": 3.5,
+    "t0": 12.0,
+    "t1": 15.5,
+    "title": null,
+    "kicker": null,
+    "sub": null,
+    "label": null,
+    "num": null,
+    "unit": null,
+    "cap": null,
+    "text": "负镜长会交回该类型的默认镜长。（P102）",
+    "by": "P102 · 账"
+   }
+  ],
+  "total_sec": 15.5,
+  "ar": "9:16",
+  "style": "signal",
+  "fps": 30,
+  "preview_sec": null,
+  "preview_of": null,
+  "estimate": {
+   "frames": 465,
+   "est_sec": 172,
+   "per_frame_ms": 344,
+   "est_text": "约 465 帧，渲 + 合成预计 172 秒（1080x1920 / 30 fps / 15.5s，按实测 0.34 秒/帧）"
+  }
+ },
+ "frames": {
+  "frames": 465,
+  "expect": 465,
+  "rendered": 465,
+  "copied": 0,
+  "reuse_pct": 0.0,
+  "sec_forces": 0,
+  "hud_bar": true,
+  "ext": "jpg",
+  "geom": {
+   "w": 1080,
+   "h": 1920,
+   "kind": "portrait",
+   "margin": 92,
+   "safe_top": 92,
+   "safe_bottom": 216,
+   "pad_top": 192,
+   "pad_bottom": 216,
+   "hud_y": 1716,
+   "hud_h": 10,
+   "content_bottom": 1704,
+   "overlap_n": 0,
+   "overlap_worst": 0,
+   "overlap_first_t": null,
+   "note": "竖屏：底边 短边20%（1080→216），给进度条与字幕让位"
+  }
+ },
+ "report": {
+  "at": "2026-12-26 14:08:05",
+  "ok": true,
+  "problems": [],
+  "warnings": [],
+  "info": {
+   "lane": "codev",
+   "shots": 3,
+   "total_sec": 15.5,
+   "fps": 30,
+   "size": [
+    1080,
+    1920
+   ],
+   "frames": 465,
+   "rendered": 465,
+   "copied": 0,
+   "style": "signal",
+   "preview_sec": null,
+   "preview_of": null,
+   "final": "E01.mp4",
+   "audio": "music（3 次卡点 · RMS -18.0 dBFS · 强度 0.9 · 近似 −16 LUFS 未做门限）",
+   "music": {
+    "hits": 3,
+    "sec": 15.5,
+    "rms_db": -18.0,
+    "peak_db": -4.6,
+    "bytes": 2734244,
+    "gen_ms": 312,
+    "root_hz": 110.0,
+    "seed": 99999,
+    "intensity": 0.9,
+    "hit_gain": 1.43,
+    "duck_db": -10.03
+   },
+   "contact": {
+    "shots": 3,
+    "cols": 3,
+    "rows": 1,
+    "min_dist": 15,
+    "dupes": 0
+   }
+  },
+  "metrics": {
+   "mp4_sec": 15.5,
+   "mp4_bytes": 2197895,
+   "final": "E01.mp4",
+   "hud": {
+    "verdict": "ok",
+    "samples": 465,
+    "fps": 30.0,
+    "stride": 1,
+    "step_px": 1.93,
+    "width_first": 0.1,
+    "width_max": 893.8,
+    "width_last": 893.8,
+    "bar_full_px": 896,
+    "fill_pct": 99.8,
+    "rate_ratio": 1.0,
+    "max_jump_px": 2.8426966292134814,
+    "max_jump_steps": 1.48,
+    "frozen": 0,
+    "frozen_pct": 0.0,
+    "frozen_cmp": 463,
+    "freeze_window": 2,
+    "frozen_max_pct": 10.0,
+    "frozen_thr_px": 1.93,
+    "quant_px": 0.2,
+    "back_steps": 0,
+    "params_line": "台阶 1.93px · 窗口 2 帧 · 上限 10%",
+    "probe_widths": "span_sub",
+    "bar_off": 203,
+    "bar_h": 4,
+    "bar_left": 92,
+    "bg": 31.0,
+    "hi": 120.0,
+    "thr": 75.5,
+    "contrast": 89.0,
+    "error": null,
+    "sub_note": null,
+    "problems": [],
+    "warnings": []
+   },
+   "loud_fix": {
+    "gain_db": 0.67,
+    "before_lufs": -15.67
+   },
+   "loud": {
+    "lufs": -15.03,
+    "tp": -2.53,
+    "lra": 2.0,
+    "target": -15.0,
+    "range": [
+     -16.0,
+     -12.0
+    ],
+    "verdict": "ok",
+    "hint": "",
+    "gain_db": 0.67,
+    "before": {
+     "lufs": -15.67,
+     "tp": -3.27
+    }
+   }
+  }
+ },
+ "final": {
+  "mp4_url": "/api/output/output/_tests/p96/gate3_9x16/final/E01.mp4",
+  "mp4_bytes": 2197772,
+  "name": "E01.mp4"
+ },
+ "dirs": {
+  "scene_html": "/api/output/output/_tests/p96/gate3_9x16/scene.html"
+ },
+ "contact": {
+  "jpg_url": "/api/output/output/_tests/p96/gate3_9x16/contact.jpg",
+  "shots": 3,
+  "cols": 3,
+  "rows": 1,
+  "min_dist": 15,
+  "dupes": [],
+  "missing": [],
+  "at": "2026-12-26 08:26:20"
+ },
+ "contact_sample": {
+  "jpg_url": "/api/output/output/_tests/p96/gate3_9x16/contact.sample.jpg",
+  "shots": 3,
+  "cols": 3,
+  "rows": 1,
+  "min_dist": 15,
+  "dupes": [],
+  "missing": [],
+  "at": "2026-12-26 08:25:09",
+  "sample_ms": 8142,
+  "sample_total_ms": 22111,
+  "patches": [
+   {
+    "at": "2026-12-26 08:25:10",
+    "shot": 2,
+    "fields": [
+     "items"
+    ],
+    "resampled": [
+     2,
+     3
+    ],
+    "ms": 8142,
+    "total_sec": 15.5,
+    "by": "script:p108_flow",
+    "cmp": "patch_compare_2_1.jpg",
+    "cmp_panels": 3,
+    "dupes": [],
+    "impact": {
+     "shot": 2,
+     "total": 3,
+     "downstream": 1,
+     "resampled": 2,
+     "sec_after": 9.5
+    },
+    "cost_pct": 12.9
+   }
+  ],
+  "cost": {
+   "sample_ms": 22111,
+   "est_full_sec": 172,
+   "frames": 465,
+   "pct": 12.9
+  },
+  "compare_url": "/api/output/output/_tests/p96/gate3_9x16/patch_compare_2_1.jpg",
+  "last_patch": {
+   "at": "2026-12-26 08:25:10",
+   "shot": 2,
+   "fields": [
+    "items"
+   ],
+   "resampled": [
+    2,
+    3
+   ],
+   "ms": 8142,
+   "total_sec": 15.5,
+   "by": "script:p108_flow",
+   "cmp": "patch_compare_2_1.jpg",
+   "cmp_panels": 3,
+   "dupes": [],
+   "impact": {
+    "shot": 2,
+    "total": 3,
+    "downstream": 1,
+    "resampled": 2,
+    "sec_after": 9.5
+   },
+   "cost_pct": 12.9
+  },
+  "frames_got": 2,
+  "frames_idx": [
+   226,
+   406
+  ],
+  "launch_ms": 2815
+ },
+ "audio": {
+  "wav_url": "/api/output/output/_tests/p96/gate3_9x16/audio/music.wav",
+  "hits": 3,
+  "sec": 15.5,
+  "rms_db": -18.0,
+  "peak_db": -4.6,
+  "root_hz": 110.0,
+  "seed": 99999,
+  "gen_ms": 312,
+  "bytes": 2734244,
+  "intensity": 0.9,
+  "hit_gain": 1.43,
+  "duck_db": -10.03,
+  "meter": "rms（近似 −16 LUFS，未做 BS.1770 门限）"
+ },
+ "gate": {
+  "required": true,
+  "state": "",
+  "confirmed": true,
+  "waiting": false,
+  "wait_sec": 600,
+  "contact_ready": true,
+  "sheet": "sample",
+  "sample_ready": true,
+  "rendered_frames": 465,
+  "can_patch": false,
+  "rev": 0,
+  "rev_note": "",
+  "renewals": 1,
+  "compare_url": "/api/output/output/_tests/p96/gate3_9x16/patch_compare_2_1.jpg",
+  "compare_panels": 3,
+  "patch_impact": [
+   {
+    "shot": 1,
+    "total": 3,
+    "downstream": 2,
+    "resampled": 3,
+    "sec_after": 15.5
+   },
+   {
+    "shot": 2,
+    "total": 3,
+    "downstream": 1,
+    "resampled": 2,
+    "sec_after": 9.5
+   },
+   {
+    "shot": 3,
+    "total": 3,
+    "downstream": 0,
+    "resampled": 1,
+    "sec_after": 3.5
+   }
+  ],
+  "ledger": {
+   "opened_at": "2026-12-26 08:24:56",
+   "closed_at": "2026-12-26 08:25:36",
+   "exit": "confirm",
+   "waited": 25.7,
+   "wait_sec": null,
+   "patches": 1,
+   "patch_shots": [
+    2
+   ],
+   "sample_total_ms": 8142,
+   "edit_ms": 8142,
+   "edit_span_ms": 8142,
+   "renewals": 1,
+   "renew_denied": 0,
+   "since_at": "2026-12-26 08:25:10",
+   "waited_before": 1008.4,
+   "waited_total": 1047.5,
+   "events": [
+    {
+     "at": "2026-12-26 08:24:41",
+     "ev": "reopen",
+     "shot": null,
+     "fields": null,
+     "waited": null,
+     "ms": null,
+     "renewals": null,
+     "cmp": null,
+     "cost_pct": null,
+     "by": "detail-button",
+     "start_frames": null,
+     "saved_pct": null,
+     "from_shot": null,
+     "total_frames": null,
+     "digest": null,
+     "why": null,
+     "note": null,
+     "n": null,
+     "notes": null,
+     "checked": null,
+     "unclear": null,
+     "checked_count": null,
+     "unclear_count": null,
+     "stale_at": null,
+     "item_idx": null,
+     "item_delta": null
+    },
+    {
+     "at": "2026-12-26 08:24:56",
+     "ev": "open",
+     "shot": null,
+     "fields": null,
+     "waited": null,
+     "ms": null,
+     "renewals": null,
+     "cmp": null,
+     "cost_pct": null,
+     "by": null,
+     "start_frames": null,
+     "saved_pct": null,
+     "from_shot": null,
+     "total_frames": null,
+     "digest": null,
+     "why": null,
+     "note": null,
+     "n": null,
+     "notes": null,
+     "checked": null,
+     "unclear": null,
+     "checked_count": null,
+     "unclear_count": null,
+     "stale_at": null,
+     "item_idx": null,
+     "item_delta": null
+    },
+    {
+     "at": "2026-12-26 08:25:10",
+     "ev": "patch",
+     "shot": 2,
+     "fields": [
+      "items"
+     ],
+     "waited": null,
+     "ms": 8142,
+     "renewals": null,
+     "cmp": "patch_compare_2_1.jpg",
+     "cost_pct": 12.9,
+     "by": "script:p108_flow",
+     "start_frames": null,
+     "saved_pct": null,
+     "from_shot": null,
+     "total_frames": null,
+     "digest": "第2镜 柱=采样=0.53/续期=0.61/并排=0.58",
+     "why": null,
+     "note": null,
+     "n": null,
+     "notes": null,
+     "checked": null,
+     "unclear": null,
+     "checked_count": null,
+     "unclear_count": null,
+     "stale_at": null,
+     "item_idx": [
+      1
+     ],
+     "item_delta": [
+      {
+       "i": 1,
+       "k": "采样",
+       "from": 0.51,
+       "to": 0.53
+      }
+     ]
+    },
+    {
+     "at": "2026-12-26 08:25:10",
+     "ev": "renew",
+     "shot": null,
+     "fields": null,
+     "waited": null,
+     "ms": null,
+     "renewals": 1,
+     "cmp": null,
+     "cost_pct": null,
+     "by": null,
+     "start_frames": null,
+     "saved_pct": null,
+     "from_shot": null,
+     "total_frames": null,
+     "digest": null,
+     "why": null,
+     "note": null,
+     "n": null,
+     "notes": null,
+     "checked": null,
+     "unclear": null,
+     "checked_count": null,
+     "unclear_count": null,
+     "stale_at": null,
+     "item_idx": null,
+     "item_delta": null
+    },
+    {
+     "at": "2026-12-26 08:25:36",
+     "ev": "confirm",
+     "shot": null,
+     "fields": null,
+     "waited": 25.7,
+     "ms": null,
+     "renewals": 1,
+     "cmp": null,
+     "cost_pct": null,
+     "by": "ui",
+     "start_frames": null,
+     "saved_pct": null,
+     "from_shot": null,
+     "total_frames": null,
+     "digest": null,
+     "why": null,
+     "note": null,
+     "n": null,
+     "notes": null,
+     "checked": null,
+     "unclear": null,
+     "checked_count": null,
+     "unclear_count": null,
+     "stale_at": null,
+     "item_idx": null,
+     "item_delta": null
+    },
+    {
+     "at": "2026-12-26 08:26:20",
+     "ev": "render",
+     "shot": null,
+     "fields": null,
+     "waited": null,
+     "ms": 43488,
+     "renewals": null,
+     "cmp": null,
+     "cost_pct": null,
+     "by": null,
+     "start_frames": 180,
+     "saved_pct": 38.7,
+     "from_shot": 2,
+     "total_frames": 465,
+     "digest": null,
+     "why": "hash",
+     "note": "前缀比过 4 个点",
+     "n": null,
+     "notes": null,
+     "checked": [
+      {
+       "idx": 30,
+       "grad": 6.1,
+       "ok": true
+      },
+      {
+       "idx": 90,
+       "grad": 6.1,
+       "ok": true
+      },
+      {
+       "idx": 120,
+       "grad": 6.1,
+       "ok": true
+      },
+      {
+       "idx": 179,
+       "grad": 6.12,
+       "ok": true
+      }
+     ],
+     "unclear": null,
+     "checked_count": 4,
+     "unclear_count": null,
+     "stale_at": null,
+     "item_idx": null,
+     "item_delta": null
+    }
+   ],
+   "wait_split": {
+    "sample": 14.0,
+    "edit": 0.0,
+    "confirm": 26.0,
+    "other": 0.0
+   },
+   "round_wall": 40.0,
+   "event_count": 6,
+   "one_line": "开 08:24:56 · 改 1 处（第 2 镜） · 续期 1 次 · 确认放行 · 一共 1047.5s（含前几轮 1008.4s） · 续渲自第 180 帧（省 38.7%） · 改表 8.1s"
+  },
+  "stale": false,
+  "stale_note": "",
+  "can_reopen": true,
+  "reopen_count": 48,
+  "round": 48,
+  "prev_gate": "gate.prev47.json",
+  "versions_shot": 2,
+  "versions": [
+   {
+    "ver": 0,
+    "file": "00002_p00180_v00.jpg",
+    "url": "/api/output/output/_tests/p96/gate3_9x16/frames/sample_prev/00002_p00180_v00.jpg"
+   },
+   {
+    "ver": 0,
+    "file": "00002_p00206_v00.jpg",
+    "url": "/api/output/output/_tests/p96/gate3_9x16/frames/sample_prev/00002_p00206_v00.jpg"
+   },
+   {
+    "ver": 0,
+    "file": "00002_p00210_v00.jpg",
+    "url": "/api/output/output/_tests/p96/gate3_9x16/frames/sample_prev/00002_p00210_v00.jpg"
+   },
+   {
+    "ver": 0,
+    "file": "00002_p00232_v00.jpg",
+    "url": "/api/output/output/_tests/p96/gate3_9x16/frames/sample_prev/00002_p00232_v00.jpg"
+   },
+   {
+    "ver": 0,
+    "file": "00002_p00240_v00.jpg",
+    "url": "/api/output/output/_tests/p96/gate3_9x16/frames/sample_prev/00002_p00240_v00.jpg"
+   },
+   {
+    "ver": 0,
+    "file": "00002_p00258_v00.jpg",
+    "url": "/api/output/output/_tests/p96/gate3_9x16/frames/sample_prev/00002_p00258_v00.jpg"
+   },
+   {
+    "ver": 0,
+    "file": "00002_p00270_v00.jpg",
+    "url": "/api/output/output/_tests/p96/gate3_9x16/frames/sample_prev/00002_p00270_v00.jpg"
+   },
+   {
+    "ver": 0,
+    "file": "00002_p00284_v00.jpg",
+    "url": "/api/output/output/_tests/p96/gate3_9x16/frames/sample_prev/00002_p00284_v00.jpg"
+   },
+   {
+    "ver": 0,
+    "file": "00002_p00300_v00.jpg",
+    "url": "/api/output/output/_tests/p96/gate3_9x16/frames/sample_prev/00002_p00300_v00.jpg"
+   },
+   {
+    "ver": 0,
+    "file": "00002_p00310_v00.jpg",
+    "url": "/api/output/output/_tests/p96/gate3_9x16/frames/sample_prev/00002_p00310_v00.jpg"
+   },
+   {
+    "ver": 0,
+    "file": "00002_p00330_v00.jpg",
+    "url": "/api/output/output/_tests/p96/gate3_9x16/frames/sample_prev/00002_p00330_v00.jpg"
+   },
+   {
+    "ver": 0,
+    "file": "00002_p00336_v00.jpg",
+    "url": "/api/output/output/_tests/p96/gate3_9x16/frames/sample_prev/00002_p00336_v00.jpg"
+   },
+   {
+    "ver": 0,
+    "file": "00002_p00359_v00.jpg",
+    "url": "/api/output/output/_tests/p96/gate3_9x16/frames/sample_prev/00002_p00359_v00.jpg"
+   },
+   {
+    "ver": 1,
+    "file": "00002_p00196_v01.jpg",
+    "url": "/api/output/output/_tests/p96/gate3_9x16/frames/sample_prev/00002_p00196_v01.jpg"
+   },
+   {
+    "ver": 1,
+    "file": "00002_p00226_v01.jpg",
+    "url": "/api/output/output/_tests/p96/gate3_9x16/frames/sample_prev/00002_p00226_v01.jpg"
+   },
+   {
+    "ver": 2,
+    "file": "00002_p00196_v02.jpg",
+    "url": "/api/output/output/_tests/p96/gate3_9x16/frames/sample_prev/00002_p00196_v02.jpg"
+   },
+   {
+    "ver": 2,
+    "file": "00002_p00226_v02.jpg",
+    "url": "/api/output/output/_tests/p96/gate3_9x16/frames/sample_prev/00002_p00226_v02.jpg"
+   }
+  ],
+  "sample_round": 48,
+  "sample_prev_url": "/api/output/output/_tests/p96/gate3_9x16/contact.sample.r47.jpg",
+  "sample_url": "/api/output/output/_tests/p96/gate3_9x16/contact.sample.jpg",
+  "timeline_url": "/api/output/output/_tests/p96/gate3_9x16/gate_timeline.png",
+  "render_start": 180,
+  "render_from_shot": 2,
+  "render_why": "hash",
+  "render_note": "前缀比过 4 个点",
+  "render_saved_pct": 38.7,
+  "render_prev_start": null,
+  "render_cum": {
+   "rounds": 40,
+   "rendered": 10350,
+   "copied": 7950,
+   "frames": 18300,
+   "pct": 56.6,
+   "rendered_span": 465,
+   "copied_span": 180,
+   "span": 465,
+   "rounds_total": 48,
+   "no_render": [
+    1,
+    2,
+    3,
+    4,
+    5,
+    6,
+    14,
+    28
+   ],
+   "no_render_n": 8,
+   "cover_when": {
+    "frames": 465,
+    "done": 465,
+    "never": 0,
+    "oldest": "2026-12-25 17:42:51",
+    "oldest_n": 180,
+    "newest": "2026-12-26 08:26:20",
+    "newest_n": 285
+   },
+   "gap_detail": [
+    {
+     "round": 1,
+     "patch": 3,
+     "renew": 2,
+     "confirm": 1,
+     "open": 3,
+     "other": 0,
+     "render": 0,
+     "first": "2026-12-25 10:18:41",
+     "last": "2026-12-25 11:30:35",
+     "kind": "confirm_no_render",
+     "guess": "确认了却没开始渲（服务重启、任务被掐，或那一轮在旧服务里做的）",
+     "exit": "confirm",
+     "exit_verdict": "ok",
+     "exit_check": "门确实是被确认放行的，和推断一致（确认之后到开始渲之间没人记账）",
+     "text": "改表 3 次、续期 2 次、确认过、开过门"
+    },
+    {
+     "round": 2,
+     "patch": 0,
+     "renew": 0,
+     "confirm": 0,
+     "open": 1,
+     "other": 0,
+     "render": 0,
+     "first": "2026-12-25 11:33:25",
+     "last": "2026-12-25 11:33:25",
+     "kind": "open_only",
+     "guess": "门开着，既没改也没确认，超时自退",
+     "exit": "",
+     "exit_verdict": "none",
+     "exit_check": "归档账没写出口，这一条对不上",
+     "text": "开过门，没确认"
+    },
+    {
+     "round": 3,
+     "patch": 0,
+     "renew": 0,
+     "confirm": 0,
+     "open": 1,
+     "other": 0,
+     "render": 0,
+     "first": "2026-12-25 11:34:52",
+     "last": "2026-12-25 11:34:52",
+     "kind": "open_only",
+     "guess": "门开着，既没改也没确认，超时自退",
+     "exit": "",
+     "exit_verdict": "none",
+     "exit_check": "归档账没写出口，这一条对不上",
+     "text": "开过门，没确认"
+    },
+    {
+     "round": 4,
+     "patch": 0,
+     "renew": 0,
+     "confirm": 0,
+     "open": 2,
+     "other": 0,
+     "render": 0,
+     "first": "2026-12-25 11:36:30",
+     "last": "2026-12-25 11:36:42",
+     "kind": "open_only",
+     "guess": "门开着，既没改也没确认，超时自退",
+     "exit": "",
+     "exit_verdict": "none",
+     "exit_check": "归档账没写出口，这一条对不上",
+     "text": "开过门，没确认"
+    },
+    {
+     "round": 5,
+     "patch": 0,
+     "renew": 0,
+     "confirm": 1,
+     "open": 2,
+     "other": 0,
+     "render": 0,
+     "first": "2026-12-25 11:37:47",
+     "last": "2026-12-25 11:37:57",
+     "kind": "confirm_no_render",
+     "guess": "确认了却没开始渲（服务重启、任务被掐，或那一轮在旧服务里做的）",
+     "exit": "confirm",
+     "exit_verdict": "ok",
+     "exit_check": "门确实是被确认放行的，和推断一致（确认之后到开始渲之间没人记账）",
+     "text": "确认过、开过门"
+    },
+    {
+     "round": 6,
+     "patch": 1,
+     "renew": 0,
+     "confirm": 1,
+     "open": 2,
+     "other": 0,
+     "render": 0,
+     "first": "2026-12-25 11:40:50",
+     "last": "2026-12-25 11:41:10",
+     "kind": "confirm_no_render",
+     "guess": "确认了却没开始渲（服务重启、任务被掐，或那一轮在旧服务里做的）",
+     "exit": "confirm",
+     "exit_verdict": "ok",
+     "exit_check": "门确实是被确认放行的，和推断一致（确认之后到开始渲之间没人记账）",
+     "text": "改表 1 次、确认过、开过门"
+    },
+    {
+     "round": 14,
+     "patch": 0,
+     "renew": 0,
+     "confirm": 1,
+     "open": 2,
+     "other": 0,
+     "render": 0,
+     "first": "2026-12-25 13:46:44",
+     "last": "2026-12-25 13:47:07",
+     "kind": "confirm_no_render",
+     "guess": "确认了却没开始渲（服务重启、任务被掐，或那一轮在旧服务里做的）",
+     "exit": "confirm",
+     "exit_verdict": "ok",
+     "exit_check": "门确实是被确认放行的，和推断一致（确认之后到开始渲之间没人记账）",
+     "text": "确认过、开过门"
+    },
+    {
+     "round": 28,
+     "patch": 0,
+     "renew": 0,
+     "confirm": 1,
+     "open": 2,
+     "other": 1,
+     "render": 0,
+     "first": "2026-12-25 15:39:18",
+     "last": "2026-12-25 15:39:42",
+     "kind": "confirm_no_render",
+     "guess": "确认了却没开始渲（服务重启、任务被掐，或那一轮在旧服务里做的）",
+     "exit": "confirm",
+     "exit_verdict": "ok",
+     "exit_check": "门确实是被确认放行的，和推断一致（确认之后到开始渲之间没人记账）",
+     "text": "确认过、开过门"
+    }
+   ]
+  },
+  "scene_sig": "3319169b6c",
+  "scene_sig_now": "0261e940d1",
+  "scene_sig_same": false,
+  "migrations": [
+   {
+    "at": "2026-12-25 14:40:07",
+    "round": 23,
+    "n": 1,
+    "notes": [
+     "第 2 镜 items「并排」v=3→1.0"
+    ]
+   },
+   {
+    "at": "2026-12-25 15:23:04",
+    "round": 27,
+    "n": 2,
+    "notes": [
+     "第 1 镜 text=123→'123'（这一栏要文字）",
+     "第 3 镜 dur=-3→0.5（镜长必须是正数）"
+    ]
+   },
+   {
+    "at": "2026-12-25 15:39:19",
+    "round": 28,
+    "n": 2,
+    "notes": [
+     "第 1 镜 text=123→'123'（这一栏要文字）",
+     "第 3 镜 dur=-3→改用该类型默认镜长（镜长要 ≥1.0s）"
+    ]
+   }
+  ],
+  "render_checked": [
+   {
+    "idx": 30,
+    "grad": 6.1,
+    "ok": true,
+    "t": 1.0,
+    "shot": 1
+   },
+   {
+    "idx": 90,
+    "grad": 6.1,
+    "ok": true,
+    "t": 3.0,
+    "shot": 1
+   },
+   {
+    "idx": 120,
+    "grad": 6.1,
+    "ok": true,
+    "t": 4.0,
+    "shot": 1
+   },
+   {
+    "idx": 179,
+    "grad": 6.12,
+    "ok": true,
+    "t": 5.97,
+    "shot": 1
+   }
+  ],
+  "render_unclear": [],
+  "render_checked_n": 4,
+  "render_unclear_n": 0,
+  "probe_plan": [
+   {
+    "shot": 1,
+    "type": "title",
+    "f0": 0,
+    "f1": 180,
+    "span": 180,
+    "want": 6,
+    "capped": false,
+    "step": 30,
+    "count": 7
+   },
+   {
+    "shot": 2,
+    "type": "bars",
+    "f0": 180,
+    "f1": 360,
+    "span": 180,
+    "want": 6,
+    "capped": false,
+    "step": 30,
+    "count": 7
+   },
+   {
+    "shot": 3,
+    "type": "quote",
+    "f0": 360,
+    "f1": 465,
+    "span": 105,
+    "want": 4,
+    "capped": false,
+    "step": 26,
+    "count": 5
+   }
+  ],
+  "probe_cap": {
+   "max": 40,
+   "total": 19,
+   "want_total": 16,
+   "shots": 3,
+   "capped": false,
+   "over": false,
+   "floor_to": 2,
+   "floor": false
+  },
+  "probe_picks": {
+   "n": 22,
+   "cap": 40,
+   "at": "2026-12-26 12:23:18",
+   "first": [
+    0,
+    22,
+    30,
+    60,
+    90
+   ],
+   "src": "picks"
+  },
+  "frames_url": "/api/output/output/_tests/p96/gate3_9x16/frames/",
+  "frame_ext": "jpg",
+  "md_card": [
+   "P102 迁移 · 9:16 · 3 镜 465 帧 30fps",
+   "成片 E01.mp4（2.10 MB / 15.50s）",
+   "这一轮：续渲自第 180 帧（省 38.7%）",
+   "门开过 48 轮 · 画帧内核 331916 · 判不了 0 个（历史 1）"
+  ],
+  "md_url": "/api/output/output/_tests/p96/gate3_9x16/CODEV.md",
+  "cover_compare": [
+   {
+    "idx": 90,
+    "url": "/api/output/output/_tests/p96/gate3_9x16/cover_compare_00090.png",
+    "old": 0.0,
+    "now": 6.12,
+    "src": "第一次渲出来的样子（v00）",
+    "first": true
+   }
+  ],
+  "archive_audit": {
+   "total": 1,
+   "has_old": 1,
+   "no_old": 0,
+   "first_n": 1,
+   "vers": [
+    0
+   ],
+   "rows": [
+    {
+     "idx": 90,
+     "n": 1,
+     "vers": [
+      0
+     ],
+     "has_old": true
+    }
+   ],
+   "text": "历史 1 个判不了的点，每一个都留有旧快照（版本 v00），能逐帧对照。"
+  },
+  "cover_by_shot": {
+   "rows": [
+    {
+     "shot": 1,
+     "frames": 180,
+     "covered": 180,
+     "never": 0,
+     "last_at": "2026-12-25 17:42:51",
+     "oldest_at": "2026-12-25 17:42:51",
+     "patched_at": "2026-12-25 17:41:42",
+     "patched_n": 4,
+     "stale": false
+    },
+    {
+     "shot": 2,
+     "frames": 180,
+     "covered": 180,
+     "never": 0,
+     "last_at": "2026-12-26 08:26:20",
+     "oldest_at": "2026-12-26 08:26:20",
+     "patched_at": "2026-12-26 08:25:10",
+     "patched_n": 28,
+     "stale": false
+    },
+    {
+     "shot": 3,
+     "frames": 105,
+     "covered": 105,
+     "never": 0,
+     "last_at": "2026-12-26 08:26:20",
+     "oldest_at": "2026-12-26 08:26:20",
+     "patched_at": "2026-12-25 11:41:09",
+     "patched_n": 4,
+     "stale": false
+    }
+   ],
+   "worst": {
+    "shot": 1,
+    "at": "2026-12-25 17:42:51"
+   },
+   "covered_shots": 3,
+   "stale": [],
+   "text": "第 1 镜最旧（最后一次真算在 12-25 17:42）；最近的一镜算到 12-26 08:26。"
+  },
+  "archive_sheet": {
+   "url": "/api/output/output/_tests/p96/gate3_9x16/archive_sheet.png",
+   "w": 558,
+   "h": 190,
+   "drawn": 1,
+   "total": 1,
+   "cap": 6,
+   "truncated": false,
+   "rows": [
+    {
+     "idx": 90,
+     "has_old": true,
+     "ver": 0
+    }
+   ]
+  },
+  "frames_alive": {
+   "at": "2026-12-26 14:10:37",
+   "ok": true,
+   "dead": [],
+   "picks": [
+    30,
+    90,
+    120,
+    179
+   ],
+   "hits": 4,
+   "by": "auto",
+   "ms": [
+    {
+     "idx": 30,
+     "ms": 22.3
+    },
+    {
+     "idx": 90,
+     "ms": 21.7
+    },
+    {
+     "idx": 120,
+     "ms": 13.8
+    },
+    {
+     "idx": 179,
+     "ms": 12.7
+    }
+   ],
+   "hist": [
+    {
+     "at": "2026-12-26 13:14:48",
+     "by": "auto",
+     "ok": true,
+     "n": 4,
+     "hits": 4,
+     "total_ms": 300.4,
+     "worst_ms": 226.9,
+     "worst_idx": 30
+    },
+    {
+     "at": "2026-12-26 13:15:34",
+     "by": "auto",
+     "ok": true,
+     "n": 4,
+     "hits": 4,
+     "total_ms": 190.9,
+     "worst_ms": 147.2,
+     "worst_idx": 30
+    },
+    {
+     "at": "2026-12-26 13:15:43",
+     "by": "auto",
+     "ok": true,
+     "n": 4,
+     "hits": 4,
+     "total_ms": 174.8,
+     "worst_ms": 133.6,
+     "worst_idx": 30
+    },
+    {
+     "at": "2026-12-26 13:17:48",
+     "by": "auto",
+     "ok": true,
+     "n": 4,
+     "hits": 4,
+     "total_ms": 212.9,
+     "worst_ms": 164.3,
+     "worst_idx": 30
+    },
+    {
+     "at": "2026-12-26 13:18:11",
+     "by": "auto",
+     "ok": true,
+     "n": 4,
+     "hits": 4,
+     "total_ms": 184.8,
+     "worst_ms": 146.2,
+     "worst_idx": 30
+    },
+    {
+     "at": "2026-12-26 13:18:20",
+     "by": "auto",
+     "ok": true,
+     "n": 4,
+     "hits": 4,
+     "total_ms": 176.2,
+     "worst_ms": 137.8,
+     "worst_idx": 30
+    },
+    {
+     "at": "2026-12-26 13:36:17",
+     "by": "auto",
+     "ok": true,
+     "n": 4,
+     "hits": 4,
+     "total_ms": 342.8,
+     "worst_ms": 254.2,
+     "worst_idx": 30
+    },
+    {
+     "at": "2026-12-26 13:36:41",
+     "by": "auto",
+     "ok": true,
+     "n": 4,
+     "hits": 4,
+     "total_ms": 255.4,
+     "worst_ms": 200.0,
+     "worst_idx": 30
+    },
+    {
+     "at": "2026-12-26 13:36:51",
+     "by": "auto",
+     "ok": true,
+     "n": 4,
+     "hits": 4,
+     "total_ms": 265.4,
+     "worst_ms": 205.1,
+     "worst_idx": 30
+    },
+    {
+     "at": "2026-12-26 14:10:10",
+     "by": "auto",
+     "ok": true,
+     "n": 4,
+     "hits": 4,
+     "total_ms": 374.0,
+     "worst_ms": 229.5,
+     "worst_idx": 30
+    },
+    {
+     "at": "2026-12-26 14:10:21",
+     "by": "auto",
+     "ok": true,
+     "n": 4,
+     "hits": 4,
+     "total_ms": 226.7,
+     "worst_ms": 166.4,
+     "worst_idx": 30
+    },
+    {
+     "at": "2026-12-26 14:10:37",
+     "by": "auto",
+     "ok": true,
+     "n": 4,
+     "hits": 4,
+     "total_ms": 70.5,
+     "worst_ms": 22.3,
+     "worst_idx": 30
+    }
+   ]
+  },
+  "item_tracks": {
+   "2": [
+    {
+     "i": 1,
+     "k": "采样",
+     "text": "0.44→0.47→0.49→0.51→0.53",
+     "n": 4,
+     "span": "6 小时 7 分"
+    }
+   ]
+  }
+ }
+}

@@ -1,0 +1,441 @@
+{
+ "batch": "P125",
+ "when": "2026-12-27 12:09:14",
+ "title": "改稿只认点名的镜 · 连念 · 卡点秒数 · 拉框 · 音效上列表 · 4K 的代价",
+ "list_row": {
+  "id": "2ad19eaf",
+  "name": null,
+  "music": "8 卡点",
+  "sfx": "15 个 · 中性套",
+  "loud": "-15.16 LUFS",
+  "shots": 8
+ },
+ "zoom": {
+  "ok": true,
+  "frame_url": "/api/output/output/_tests/p125/speed4k/_zoom/frame_2.40.png",
+  "url": "/api/output/output/_tests/p125/speed4k/zoom/2ad19eaf_t2.40_a3a85a2b.png",
+  "w": null,
+  "h": null,
+  "src_w": null,
+  "src_h": null,
+  "t": 2.4,
+  "box": [
+   0.25,
+   0.3,
+   0.5,
+   0.4
+  ],
+  "error": null,
+  "note": "这块 1080×1536 是从 2160×3840 成片里原样裁的，没有插值放大。同一块在 4K 片里应当有 4 倍像素——看着更细就对了。",
+  "frame_bytes": 1650809
+ },
+ "chain": [
+  {
+   "shots": [
+    1,
+    2
+   ],
+   "http": 200,
+   "ms": 6387,
+   "sec": 12.008,
+   "gap_ms": 80,
+   "cached": false,
+   "segments": [
+    {
+     "shot": 1,
+     "sec": 4.34,
+     "dur": 3.0,
+     "over": 1.34,
+     "text": "4K 多等多久，同一条表，两档画质"
+    },
+    {
+     "shot": 2,
+     "sec": 7.58,
+     "dur": 3.0,
+     "over": 4.58,
+     "text": "倍像素，2160×3840 对 1080×192"
+    }
+   ],
+   "note": "连念 2 镜，中间各留 80 毫秒（和成片一个值）。其中第 1、2 镜念超了镜长——真渲时会加语速，加到底还超就按镜长截。",
+   "error": null,
+   "url": "/api/output/output/_voice_try/chain_fa91625060.wav"
+  },
+  {
+   "shots": [
+    1,
+    2,
+    3
+   ],
+   "http": 200,
+   "ms": 2724,
+   "sec": 16.936,
+   "gap_ms": 80,
+   "cached": false,
+   "segments": [
+    {
+     "shot": 1,
+     "sec": 4.34,
+     "dur": 3.0,
+     "over": 1.34,
+     "text": "4K 多等多久，同一条表，两档画质"
+    },
+    {
+     "shot": 2,
+     "sec": 7.58,
+     "dur": 3.0,
+     "over": 4.58,
+     "text": "倍像素，2160×3840 对 1080×192"
+    },
+    {
+     "shot": 3,
+     "sec": 4.85,
+     "dur": 3.0,
+     "over": 1.85,
+     "text": "多花的时间花在哪，画框，编码，合成"
+    }
+   ],
+   "note": "连念 3 镜，中间各留 80 毫秒（和成片一个值）。其中第 1、2、3 镜念超了镜长——真渲时会加语速，加到底还超就按镜长截。",
+   "error": null,
+   "url": "/api/output/output/_voice_try/chain_b594657e67.wav"
+  },
+  {
+   "shots": [
+    1,
+    2,
+    3,
+    4
+   ],
+   "http": 400,
+   "ms": 18,
+   "sec": null,
+   "gap_ms": null,
+   "cached": null,
+   "segments": null,
+   "note": null,
+   "error": "一次最多连念 3 镜（给了 4 个）",
+   "url": null
+  }
+ ],
+ "chain_no_edit": {
+  "http": 400,
+  "error": "连念要带上剪辑表（edit），不然不知道念哪几句"
+ },
+ "music": {
+  "sec": 25.0,
+  "hits": 8,
+  "hit_at": [
+   0.0,
+   3.0,
+   6.0,
+   9.0,
+   12.0,
+   15.0,
+   18.0,
+   21.0
+  ],
+  "ticks": 50,
+  "bed": "pad",
+  "style": "signal"
+ },
+ "export": {
+  "http": 200,
+  "files": [
+   "timeline.csv",
+   "timeline.json",
+   "timeline.png",
+   "导入说明.md"
+  ],
+  "error": null,
+  "note": "导出的是分轨 + 时间点清单，不是剪映工程文件。剪映的工程格式没有公开规范，凭记忆拼出来的工程多半打不开——所以这里只给照着摆就能用的东西。。timeline.png 是按秒画的时间条，四行分别是镜带 / 旁白 / 音效 / 卡点"
+ },
+ "import_md": {
+  "bytes": 1792,
+  "hit_section": "\n\n0.00、3.00、6.00、9.00、12.00、15.00、18.00、21.00 秒（每镜起点一次；时间条图里「卡点」那一行的竖线就是这些位置）\n\n## 一次导不进来的话\n\n剪映对 wav 采样率挑剔，本项目出的都是 44.1k 立体声 16bit，正常能读。\n若提示不支持，先在剪映里新建空白工程再拖，别在「开始创作」首页直接拖。\n"
+ },
+ "tweak": {
+  "ms": 28711,
+  "ok": true,
+  "touched": [
+   2
+  ],
+  "filled": [],
+  "tweak_by": "model",
+  "total_before": 25.0,
+  "total_after": 25.0,
+  "notes": [],
+  "model": "free-llm-gateway",
+  "shots": [
+   {
+    "n": 1,
+    "type": "title",
+    "num": [
+     null,
+     null
+    ],
+    "dur": [
+     3.0,
+     3.0
+    ],
+    "content_same": true
+   },
+   {
+    "n": 2,
+    "type": "kpi",
+    "num": [
+     4.0,
+     10.0
+    ],
+    "dur": [
+     3.0,
+     3.0
+    ],
+    "content_same": false
+   },
+   {
+    "n": 3,
+    "type": "bars",
+    "num": [
+     null,
+     null
+    ],
+    "dur": [
+     3.0,
+     3.0
+    ],
+    "content_same": true
+   },
+   {
+    "n": 4,
+    "type": "line",
+    "num": [
+     null,
+     null
+    ],
+    "dur": [
+     3.0,
+     3.0
+    ],
+    "content_same": true
+   },
+   {
+    "n": 5,
+    "type": "steps",
+    "num": [
+     null,
+     null
+    ],
+    "dur": [
+     3.0,
+     3.0
+    ],
+    "content_same": true
+   },
+   {
+    "n": 6,
+    "type": "quote",
+    "num": [
+     null,
+     null
+    ],
+    "dur": [
+     3.0,
+     3.0
+    ],
+    "content_same": true
+   },
+   {
+    "n": 7,
+    "type": "bars",
+    "num": [
+     null,
+     null
+    ],
+    "dur": [
+     3.0,
+     3.0
+    ],
+    "content_same": true
+   },
+   {
+    "n": 8,
+    "type": "title",
+    "num": [
+     null,
+     null
+    ],
+    "dur": [
+     4.0,
+     4.0
+    ],
+    "content_same": true
+   }
+  ]
+ },
+ "tweak2": {
+  "ms": 14621,
+  "ok": true,
+  "touched": [
+   1,
+   2,
+   3,
+   4,
+   5,
+   6,
+   7,
+   8
+  ],
+  "filled": [],
+  "tweak_by": "model",
+  "total_after": 21.0,
+  "notes": [],
+  "model": "free-llm-gateway",
+  "shots": [
+   {
+    "n": 1,
+    "same": false,
+    "dur": [
+     3.0,
+     2.5
+    ]
+   },
+   {
+    "n": 2,
+    "same": false,
+    "dur": [
+     3.0,
+     2.5
+    ]
+   },
+   {
+    "n": 3,
+    "same": false,
+    "dur": [
+     3.0,
+     2.5
+    ]
+   },
+   {
+    "n": 4,
+    "same": false,
+    "dur": [
+     3.0,
+     2.5
+    ]
+   },
+   {
+    "n": 5,
+    "same": false,
+    "dur": [
+     3.0,
+     2.5
+    ]
+   },
+   {
+    "n": 6,
+    "same": false,
+    "dur": [
+     3.0,
+     2.5
+    ]
+   },
+   {
+    "n": 7,
+    "same": false,
+    "dur": [
+     3.0,
+     2.5
+    ]
+   },
+   {
+    "n": 8,
+    "same": false,
+    "dur": [
+     4.0,
+     3.5
+    ]
+   }
+  ]
+ },
+ "speed": {
+  "ratio": 2.53,
+  "when": "2026-12-27 11:57:42",
+  "runs": [
+   {
+    "scale": 1,
+    "job": "b62397c4",
+    "status": "done",
+    "sec": 106.6,
+    "bytes": 3513066,
+    "w": 1080,
+    "h": 1920
+   },
+   {
+    "scale": 2,
+    "job": "2ad19eaf",
+    "status": "done",
+    "sec": 270.1,
+    "bytes": 11117872,
+    "w": 2160,
+    "h": 3840
+   }
+  ],
+  "delta_sec": 163.5,
+  "render_1080_s": 106.6,
+  "render_4k_s": 270.1
+ },
+ "ui": {
+  "shots": [],
+  "say": {
+   "row": "📚 代码视频任务 37 条 · 近期中位耗时 107s🔄 刷新 清空 全选筛出的 删除选中 完成 2ad19eaf 2026-12-27 11:53 4K 代价实测 25.0s8 镜signal9:16750/750 真渲全覆盖 750末次真算 12-27 11:56♪ 8 卡点音效 15 个 · 中性套接触表 6x2条在动 台阶 2.39 px/帧 · 冻 0.0% · 填 99.9%音量 -15.16 LUFS（区间内 · 峰 -2.6 dBTP） ✕ 完成 b62397c4 2026-12-27 11:51 4K 代价实测 25.0s8 镜signal9:16750/750 真渲♪ 8 卡点音效 15 个 · 中性套接触表 6x2条在动 台阶 1.19 px/帧 · 冻 0.3% · 填 99.9%音量 -15.16 LUFS（区间内 · 峰 -2.6 dBTP） ✕ 完成 11cd5a64 2026-12-27 11:16 P124 音效三套取证 15.0s5 镜signal9:16450/450 真渲♪ 5 卡点音效 10 个 · 数据套接触表 5x1条在动 台阶 1.99 px/帧 · 冻 0.0% · 填 99.8%音量 -15.03 LUFS（区间内 · 峰 -2.74 dBTP） ✕ 完成 7ed0dbcd 2026-12-27 10:21 音效与4K取证 2",
+   "zoomLbl": "框 42% / 17% / 40% / 26% · 第 13.75 秒",
+   "zoomMsg": "裁好了：864×998 原像素，来自 2160×3840（E01.mp4）",
+   "chain": "zh-CN-YunxiNeural · 12.008s · 连念 2 镜 · 中间各 80ms · 复用上次那条 · 250ms第 1 镜 4.34s / 镜长 3s（超 1.34s） 第 2 镜 7.58s / 镜长 3s（超 4.58s）"
+  }
+ },
+ "artifacts": {
+  "api.json": 3854,
+  "speed.json": 963,
+  "speed.png": 68837,
+  "tweak-filter.png": 101913,
+  "tweak.json": 1556,
+  "tweak2.json": 927,
+  "ui-p125-chain.png": 33119,
+  "ui-p125-framebox.png": 79323,
+  "ui-p125-list-sfx.png": 32893,
+  "ui-p125-list.png": 334512,
+  "ui-p125-zoom.png": 296086,
+  "ui-p125-zoombox.png": 305724,
+  "ui.json": 1303,
+  "sample:speed1080/final/E01.mp4": 3513066,
+  "sample:speed4k/final/E01.mp4": 11117872,
+  "export:timeline.csv": 367,
+  "export:timeline.json": 1547,
+  "export:timeline.png": 36060,
+  "export:导入说明.md": 1827,
+  "audio:music.json": 857,
+  "audio:sfx.json": 1268,
+  "acct.json": 8918,
+  "regression.txt": 452,
+  "selftest.json": 376
+ },
+ "regression": {
+  "cmd": "tests/run_all.py --only lanes,webapp -q",
+  "pass": 162,
+  "fail": 0,
+  "sec": 709.1,
+  "baseline_p124": {
+   "pass": 161,
+   "sec": 631.2
+  },
+  "log": "docs/P125/regression.txt"
+ },
+ "selftest": {
+  "file": "tests/lanes/selftest_p125_batch.py",
+  "pass": 112,
+  "fail": 0
+ },
+ "doc": {
+  "path": "docs/P125-改稿只认点名的镜.md",
+  "bytes": 16130
+ }
+}

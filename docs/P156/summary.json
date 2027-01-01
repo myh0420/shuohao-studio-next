@@ -1,0 +1,132 @@
+{
+  "batch": "P156",
+  "title": "变慢的排最前、手上报剩几条、拦的时候点名、成本格落款、最近一次、最久一趟（+顺带 全选翻面）",
+  "at": "2026-12-30 19:30",
+  "items": [
+    {
+      "no": 1,
+      "what": "逐支路差里，变慢的排最前；汇总那行「全部」永远压最后，且不算进变慢条数",
+      "where": "webapp/static/lanes.js：ltLanesDiffHtml（每行带 d/ad 与 k，新增 rank 表与 line.sort，汇总行单标 k:'sum'，nOther 改成 line.length - nSlow - sum 行数）、ltDiffOnlyToggle（keepRow 认 sum）",
+      "now": "行序 慢 → 一期没记读数 → 一样 → 快，组内按幅度降序；汇总恒最后；标题仍写「共 6 条、其中 2 条变慢」",
+      "rule": "只改显示顺序，不动 data-ltdiffrow 的取值集合；汇总行 sum 不参与 nSlow 计数",
+      "proof": "真机摊开 18:33:33 与 19:11:46 比：行序实读 [slow, slow, fast, fast, fast, sum]；剧情短剧 4ms→38ms（慢 34ms，9.7 倍）、轻剪辑 3ms→17ms（慢 13ms，4.9 倍）排最前；三条 fast 按幅度降序（44.07 秒 41.5 倍、9.51 秒 21.9 倍、6.71 秒 100.1 倍）；全部 168ms→131ms 压最后"
+    },
+    {
+      "no": 2,
+      "what": "那颗手报「还剩几条没收着」，翻回来也报，汇总行不跟着被收",
+      "where": "webapp/static/lanes.js：ltLanesDiffHtml（onlyHand 带「另 M 条先收着」）、ltDiffOnlyToggle（slowN 只数 slow、sumN 单数 sum、otherN 相减；两档文案；回话不再用 rows.length - hidden）",
+      "now": "手「只看变慢的（2 条，另 3 条先收着）」；点开「看全部（还有 3 条没收着）」；回话「只看变慢的：2 条，其余 3 条先收着。」；再点「都看回来了（6 条）」",
+      "rule": "切换只改 hidden，不重画、不动已选对比期；sum 行在只看变慢时仍然显示",
+      "proof": "真机实读两档手与回话；逐行可见性 [slow 显, slow 显, fast 隐, fast 隐, fast 隐, sum 显]；console_errors=0"
+    },
+    {
+      "no": 3,
+      "what": "拦下来的时候点名该点掉哪一期（次早那期），不再说「另一期」",
+      "where": "webapp/static/lanes.js：ltSlowPin（willKick 命中分支取 ltCmpAt[1] 点名，Y 为空时退回「先在对比里点掉一期，再钉」）",
+      "now": "回话「钉这一期会把「这一期」（12-30 19:11:46）挤出去，块尾那句就没参照了；先点掉对比里最早的「12-30 19:10:36」那一期（点那颗「已选」），再钉。」",
+      "rule": "拦的时候对比仍四期、块不重画、返回空；挤掉的不是这一期时照旧钉并把挤掉谁报出来",
+      "proof": "真机四期已满、这一期排首位时点钉：回话正是上面这句，picked 仍 4，块未重画；单测把「点名的是 09:07:18」也写进断言"
+    },
+    {
+      "no": 4,
+      "what": "成本格里落一句「固定的是哪一档」，改档了就两个档名同时说",
+      "where": "webapp/static/lanes.js：cvPinNameOf（新，按存的那份 scale/dn 算档名）、cvPinNoteHtml（新）、cvCostKindBar（挂到统计句行尾）",
+      "now": "统计句尾巴多一句灰字「· 这一格已固定为「4K / 不降噪」（改档自动跟）」；与当前档不一致时「· 固定的是「Y」，现在按「X」记」；没固定过一字不加",
+      "rule": "档名口径与成本格既有写法一致（4K / 1080 不分降噪两档 naming 分开）；只在统计句末尾追加，不改原有分段",
+      "proof": "真机实读「…账动过的历史 · 这一格已固定为「4K / 不降噪」（改档自动跟）」；单测覆盖「一致 / 不一致 / 没固定」三种"
+    },
+    {
+      "no": 5,
+      "what": "「近 5 期」块顶上先说最近一期离平常多远",
+      "where": "webapp/static/lanes.js：ltLaneHistHtml（newNote 取 rows[0] 与 normMs 比，插在块标题与行列表之间）",
+      "now": "「最近一期（12-30 19:11:46 冷 1.09 秒）比平常快 247ms（1.2 倍）」；比例 <1.2 说「和这一路平常差不多」",
+      "rule": "只读已有读数，不新增请求；最近一期取 history 的第一个元素（旧→新追加顺序）",
+      "proof": "真机实读两档：「比平常快 247ms（1.2 倍）」「比平常快 8.75 秒（15.7 倍）」；单测验了「差得明显 / 差不多」两条分支与取最新一期"
+    },
+    {
+      "no": 6,
+      "what": "趟数那句补「最久一趟」",
+      "where": "webapp/static/lanes.js：LANE_LONG_KEY（新）、ltLaneLongRead（新）、ltLaneLongAdd（新，取最大值、超 12 小时不记）、ltTodayTxt（尾巴补），switchLane（一次算 dwellMs 同时喂累计与最长）",
+      "now": "「今天来这一路第 3 趟，累计 5 分钟，最久一趟 4 分钟」；不到一分钟不说；超过 12 小时那段不记",
+      "rule": "同一趟只结算一次（dwellMs 复用，避免两次取时间戳造成偏差）；按日历日 + 支路存最大值",
+      "proof": "真机实读整句；单测 40 秒→3 分钟覆盖、更短不覆盖、13 小时不记、跨日复位"
+    },
+    {
+      "no": 7,
+      "what": "顺带（用户点名）：全选按钮勾满就翻成「取消全选 N 条」",
+      "where": "webapp/static/lanes.js：syncPickUI（按筛出的行是否全被勾上决定翻面与金色态、零行 disabled）、webapp/static/lanes.html：.ghost.on 金色态",
+      "now": "勾前「全选筛出的 226 条」→ 勾满「取消全选 226 条」（金框）→ 再点全撤；撤到不满立刻翻回；筛空时不可点",
+      "rule": "翻面只看「筛出的行是否全被勾上」，与总数无关；title 同步换",
+      "proof": "真机实读 t0「全选筛出的 226 条」、t1「取消全选 226 条」、on1=true；单测三段（3 条勾满翻面 / 撤到 1 条翻回 / 零行 disabled）"
+    }
+  ],
+  "fixed_bugs": [
+    {
+      "what": "整套样式变量里从来没有 --gold，而脚本里大量写 var(--gold)：那颗手、钉最慢那期、对比里的「已选」全落回默认字色，看着和普通链接一样",
+      "how": "查「只看变慢的」为什么没显出金色时顺着 var(--gold) 回查变量表，只有 --amber:#c9a227",
+      "fix": "变量表补 --gold:#c9a227 别名，一处补齐、各处生效，没有改任何调用点"
+    },
+    {
+      "what": "回话说「其余 hidden 条先收着」用的是 rows.length - hidden，把汇总行算进了「其余」，一条 2 慢 3 快的对比会说成「其余 4 条」",
+      "how": "改「只看变慢的」文案时对照逐行可见性发现条数对不上",
+      "fix": "改成 slowN 只数 slow、sumN 单数 sum、otherN 相减；回话与两档手文案共用同一份数"
+    }
+  ],
+  "tests": {
+    "file": "tests/lanes/selftest_p156_batch.py",
+    "sections": 7,
+    "asserts": 67,
+    "passed": 67,
+    "failed": 0,
+    "log": "selftest.log",
+    "preexisting": [
+      "tests/lanes/selftest_p155_batch.py：两处手上文案断言改成带「另 N 条先收着 / 还有 N 条没收着」；拦下那句断言改认「先点掉对比里最早的」并核对点名的是 09:07:18；[6] 段桩补 LANE_LONG_KEY + ltDwellTxt + ltLaneLongRead（ltTodayTxt 尾巴要读最久一趟）"
+    ]
+  },
+  "readouts": {
+    "diff_at": "2026-12-30 18:33:33",
+    "diff_rows_order": ["slow", "slow", "fast", "fast", "fast", "sum"],
+    "diff_slow": ["剧情短剧 4ms→38ms（慢 34ms，9.7 倍）", "轻剪辑 3ms→17ms（慢 13ms，4.9 倍）"],
+    "diff_fast": ["图形口播 45.16 秒→1.09 秒（快 44.07 秒，41.5 倍）", "拆片分析 9.96 秒→454ms（快 9.51 秒，21.9 倍）", "代码视频 6.78 秒→68ms（快 6.71 秒，100.1 倍）"],
+    "diff_sum": "全部 168ms→131ms（这一期快 37ms，1.3 倍）",
+    "diff_hand": "只看变慢的（2 条，另 3 条先收着）",
+    "diff_only_say": "只看变慢的：2 条，其余 3 条先收着。",
+    "diff_all_hand": "看全部（还有 3 条没收着）",
+    "diff_all_say": "都看回来了（6 条）",
+    "newest_note": "最近一期（12-30 19:11:46 冷 1.09 秒）比平常快 247ms（1.2 倍）",
+    "newest_note_2": "最近一期（12-30 18:46:11 冷 596ms）比平常快 8.75 秒（15.7 倍）",
+    "pin_refuse_note": "钉这一期会把「这一期」（12-30 19:11:46）挤出去，块尾那句就没参照了；先点掉对比里最早的「12-30 19:10:36」那一期（点那颗「已选」），再钉。",
+    "cost_pin_note": "· 这一格已固定为「4K / 不降噪」（改档自动跟）",
+    "today_say": "切到「图形口播」了 · 刚才在「代码视频」（在那儿待了 不到 1 分钟；19:12 切的） · 今天来这一路第 3 趟，累计 5 分钟，最久一趟 4 分钟",
+    "sel_all": { "before": "全选筛出的 226 条", "after": "取消全选 226 条", "on": true, "say": "勾上筛出的 226 条，再点「删除选中」" },
+    "console_errors": 0
+  },
+  "artifacts": [
+    "docs/P156-慢的排前面与按钮翻面.md",
+    "docs/P156/summary.json",
+    "docs/P156/ui-p156-diff-order.png",
+    "docs/P156/ui-p156-diff-only-note.png",
+    "docs/P156/ui-p156-newest-note.png",
+    "docs/P156/ui-p156-pin-name.png",
+    "docs/P156/ui-p156-select-all.png",
+    "docs/P156/ui-p156-cost-pin.png",
+    "docs/P156/ui-p156-today-long.png",
+    "docs/P156/ui-p156-browser.json",
+    "docs/P156/p156-six.png",
+    "docs/P156/p156-chain.png",
+    "docs/P156/selftest.log",
+    "docs/P156/regression-round1.log",
+    "docs/P156/regression-round2.log"
+  ],
+  "service": {
+    "port": 8799,
+    "pid": 26208,
+    "up_after_s": 2.0,
+    "codev_jobs": 0,
+    "note": "回归跑完后服务被重新拉起过一次，pid 由 24896 变为 26208，/lanes 返回 200"
+  },
+  "regression": {
+    "round1": { "total": 193, "passed": 193, "failed": 0, "failed_items": [], "log": "regression-round1.log", "note": "第一轮就全绿：上一批遗留的旧桩/旧文案断言已在本批开工前逐处回修（P155 那两处手上文案与拦下那句点名）" },
+    "round2": { "total": 193, "passed": 193, "failed": 0, "elapsed_s": 1713.1, "log": "regression-round2.log" }
+  }
+}

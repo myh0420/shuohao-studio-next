@@ -1,0 +1,59 @@
+{
+ "at": "2026-12-28 15:56:25",
+ "in": {
+  "frames": 45,
+  "frame_ms": 535,
+  "voice_ok": true,
+  "music_ok": true,
+  "voice_bytes": 529278,
+  "music_bytes": 529278
+ },
+ "cases": [
+  {
+   "name": "坏链（P132 那个病根形状）",
+   "fc": "[1:a]aresample=44100,aformat=sample_fmts=fltp:channel_layouts=stereo[vo];[vo],loudnorm=I=-15:TP=-1.5:LRA=11[aout]",
+   "validate": {
+    "ok": false,
+    "msg": "滤镜串里有空 filter（逗号左边没有滤镜）"
+   },
+   "encode": {
+    "rc": 3015096584,
+    "tail": "Error parsing global options: Filter not found",
+    "ms": 145,
+    "mp4_exists": false,
+    "mp4_bytes": 0
+   }
+  },
+  {
+   "name": "回落链（纯配乐，C6 回落后的形状）",
+   "encode": {
+    "rc": 0,
+    "ms": 384,
+    "tail": "",
+    "mp4_bytes": 52757
+   },
+   "streams": [
+    "video",
+    "audio"
+   ]
+  },
+  {
+   "name": "静音占位（无配乐也无人声）",
+   "encode": {
+    "rc": 0,
+    "ms": 534,
+    "mp4_bytes": 5245
+   },
+   "streams": [
+    "video",
+    "audio"
+   ]
+  }
+ ],
+ "verdict": {
+  "bad_blocked_static": true,
+  "bad_fails_really": true,
+  "fallback_makes_mp4": true,
+  "silence_makes_mp4": true
+ }
+}

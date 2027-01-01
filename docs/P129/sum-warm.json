@@ -1,0 +1,44 @@
+{
+ "at": "2026-12-27 22:07:42",
+ "delay_sec": 3.0,
+ "n": 120,
+ "got": 120,
+ "ms": 2372.3,
+ "all": 444,
+ "jobs": 120,
+ "skip": 324,
+ "cap": 120,
+ "floor": 20,
+ "per_lane": {
+  "codev": {
+   "picked": 26,
+   "all": 47,
+   "w": 2.0
+  },
+  "talk": {
+   "picked": 34,
+   "all": 226,
+   "w": 1.0
+  },
+  "drama": {
+   "picked": 10,
+   "all": 10,
+   "w": 1.0
+  },
+  "reverse": {
+   "picked": 26,
+   "all": 100,
+   "w": 1.0
+  },
+  "cut": {
+   "picked": 24,
+   "all": 61,
+   "w": 1.0
+  }
+ },
+ "weighted": true,
+ "weights": {
+  "codev": 2.0
+ },
+ "hot_pool": true
+}

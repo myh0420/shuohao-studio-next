@@ -1,0 +1,36 @@
+{
+ "4x3": {
+  "w": 1440,
+  "h": 1080,
+  "kind": "landscape",
+  "margin": 92,
+  "safe_top": 92,
+  "safe_bottom": 92,
+  "pad_top": 108,
+  "pad_bottom": 92,
+  "hud_y": 1023,
+  "hud_h": 6,
+  "content_bottom": 988,
+  "overlap_n": 0,
+  "overlap_worst": 0,
+  "overlap_first_t": null,
+  "note": "横屏：四边同宽，进度条贴底 3.5‰"
+ },
+ "wide235": {
+  "w": 1920,
+  "h": 816,
+  "kind": "landscape",
+  "margin": 69,
+  "safe_top": 69,
+  "safe_bottom": 69,
+  "pad_top": 82,
+  "pad_bottom": 69,
+  "hud_y": 773,
+  "hud_h": 4,
+  "content_bottom": 747,
+  "overlap_n": 0,
+  "overlap_worst": 0,
+  "overlap_first_t": null,
+  "note": "横屏：四边同宽，进度条贴底 3.5‰"
+ }
+}

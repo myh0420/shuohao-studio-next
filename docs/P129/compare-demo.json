@@ -1,0 +1,18 @@
+{
+ "doc": "docs\\P127\\long4k.json",
+ "when": "2026-12-27 19:24:21",
+ "rows": [
+  {
+   "scale": 2,
+   "hi": "auto",
+   "sec_old": 452.8,
+   "sec_new": 394.1,
+   "bytes_old": 85381591,
+   "bytes_new": 15438767,
+   "denoise_old": "（未记）",
+   "denoise_new": "light",
+   "sec_pct": -13.0,
+   "bytes_pct": -81.9
+  }
+ ]
+}

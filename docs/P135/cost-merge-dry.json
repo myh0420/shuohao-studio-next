@@ -1,0 +1,27 @@
+{
+ "ok": true,
+ "dry_run": true,
+ "plan": [
+  {
+   "from": "1080|na",
+   "n": 10,
+   "moved": {
+    "full": 8,
+    "try": 2
+   },
+   "to": [
+    "1080|na|full",
+    "1080|na|try"
+   ]
+  }
+ ],
+ "need_confirm": true,
+ "backup": "",
+ "audit": "",
+ "at": "2026-12-28 16:51:06",
+ "buckets_after": {
+  "1080|na|full": 10,
+  "1080|na|try": 9,
+  "4K|off|full": 2
+ }
+}

@@ -1,0 +1,17 @@
+P123 全量回归记录
+命令：python tests\run_all.py --only lanes,webapp -q
+基线（P122）：159 项 / 781.9 s
+本批：160 项（新增 tests\lanes\selftest_p123_batch.py 一条）
+
+第一遍（.tmp\p123_reg.log）
+汇总：159 通过，1 失败，0 已知失败（共 160）
+✗ [lanes] selftest_p90_batch (rc=1, 17.9s) —— 「C6 用配乐当音轨」
+  原因：本批把音效默认设为开，C6 会先叠出 bed.wav 再交给合成，旧用例构造的配置只关旁白、
+  没关音效，断言里的 music.wav 自然对不上。属"默认值变了、旧用例前提没跟着变"。
+  处理：在 P90 用例里显式 codev_sfx=0（它本来测的就是"只有配乐"那条路），单跑 84 项全过。
+
+第二遍（.tmp\p123_reg2.log）
+汇总：160 项通过，0 项已知失败，总耗时 605.5 s
+
+单测：tests\lanes\selftest_p123_batch.py → 192 项通过 / 0 失败
+报告自检：docs\P123-一句大白话起草与三声音效.md → 汉字 3768 / 脱敏命中 0

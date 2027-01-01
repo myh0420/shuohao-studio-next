@@ -1,0 +1,89 @@
+{
+ "when": "2026-12-27 22:06:34",
+ "frames_per_seg": 120,
+ "denoise": "hqdn3d=1.5:1.5:3:3",
+ "src_up": "按镜 4K 的放大段（第 0–119 帧）",
+ "src_hi": "整片 4K 的真渲段（第 600–719 帧）",
+ "rows": [
+  {
+   "seg": "up",
+   "tag": "crf20",
+   "mb": 1.66,
+   "sec": 6.4,
+   "ratio": 1.0,
+   "ssim": 0.986634
+  },
+  {
+   "seg": "up",
+   "tag": "crf20+dns",
+   "mb": 0.93,
+   "sec": 5.6,
+   "ratio": 0.556,
+   "ssim": 0.987224
+  },
+  {
+   "seg": "up",
+   "tag": "crf21+dns",
+   "mb": 0.7,
+   "sec": 5.5,
+   "ratio": 0.421,
+   "ssim": 0.986918
+  },
+  {
+   "seg": "up",
+   "tag": "crf22+dns",
+   "mb": 0.55,
+   "sec": 5.0,
+   "ratio": 0.331,
+   "ssim": 0.986652
+  },
+  {
+   "seg": "up",
+   "tag": "crf24+dns",
+   "mb": 0.4,
+   "sec": 5.6,
+   "ratio": 0.239,
+   "ssim": 0.985599
+  },
+  {
+   "seg": "hi",
+   "tag": "crf20",
+   "mb": 1.35,
+   "sec": 5.5,
+   "ratio": 1.0,
+   "ssim": 0.986802
+  },
+  {
+   "seg": "hi",
+   "tag": "crf20+dns",
+   "mb": 0.8,
+   "sec": 5.2,
+   "ratio": 0.589,
+   "ssim": 0.987259
+  },
+  {
+   "seg": "hi",
+   "tag": "crf21+dns",
+   "mb": 0.58,
+   "sec": 5.2,
+   "ratio": 0.431,
+   "ssim": 0.987053
+  },
+  {
+   "seg": "hi",
+   "tag": "crf22+dns",
+   "mb": 0.45,
+   "sec": 5.2,
+   "ratio": 0.332,
+   "ssim": 0.986852
+  },
+  {
+   "seg": "hi",
+   "tag": "crf24+dns",
+   "mb": 0.32,
+   "sec": 5.2,
+   "ratio": 0.235,
+   "ssim": 0.985814
+  }
+ ]
+}

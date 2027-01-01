@@ -1,0 +1,153 @@
+{
+ "jid": "e0321ab2",
+ "before": {
+  "status": "done",
+  "out_dir": "",
+  "rerun_count": null,
+  "has_edit_in_config": true,
+  "prev_keep": null
+ },
+ "post": {
+  "status": 200,
+  "ok": true,
+  "error": null
+ },
+ "again": {
+  "status": 409,
+  "body": "{\"error\": \"这条还在跑（running），等它收尾再续跑\"}"
+ },
+ "run": {
+  "status": "done",
+  "elapsed": 50.4,
+  "errors": []
+ },
+ "after": {
+  "status": "done",
+  "elapsed": 50.4,
+  "metrics": {
+   "mp4_sec": 15.0,
+   "mp4_bytes": 1966977,
+   "final": "E01.mp4",
+   "cost_key": "1080|na|full",
+   "prev": {
+    "stashed": true,
+    "why": "",
+    "bytes": 1966977,
+    "keep_sec": 3600.0,
+    "keep_mode": "1h",
+    "ssim": 1.0,
+    "ssim_why": "",
+    "by_shot": [
+     {
+      "i": 1,
+      "t0": 0.0,
+      "dur": 5.0,
+      "ssim": 1.0
+     },
+     {
+      "i": 2,
+      "t0": 5.0,
+      "dur": 5.0,
+      "ssim": 1.0
+     },
+     {
+      "i": 3,
+      "t0": 10.0,
+      "dur": 5.0,
+      "ssim": 1.0
+     }
+    ],
+    "worst": {
+     "i": 1,
+     "ssim": 1.0,
+     "t0": 0.0
+    },
+    "from_job": null,
+    "from_at": null,
+    "same_run": true,
+    "dir": {
+     "n": 1,
+     "bytes": 1966977,
+     "files": [
+      {
+       "name": "E01.mp4",
+       "bytes": 1966977,
+       "at": "2026-12-28 10:47:24"
+      }
+     ],
+     "cap": 3
+    },
+    "trimmed": []
+   },
+   "hud": {
+    "verdict": "ok",
+    "samples": 450,
+    "fps": 30.0,
+    "stride": 1,
+    "step_px": 1.99,
+    "width_first": 0.0,
+    "width_max": 891.8,
+    "width_last": 891.8,
+    "bar_full_px": 896,
+    "fill_pct": 99.5,
+    "rate_ratio": 0.997,
+    "max_jump_px": 3.68,
+    "max_jump_steps": 1.85,
+    "frozen": 0,
+    "frozen_pct": 0.0,
+    "frozen_cmp": 448,
+    "freeze_window": 2,
+    "frozen_max_pct": 10.0,
+    "frozen_thr_px": 1.99,
+    "quant_px": 0.2,
+    "back_steps": 0,
+    "params_line": "台阶 1.99px · 窗口 2 帧 · 上限 10%",
+    "probe_widths": "span_sub",
+    "bar_off": 194,
+    "bar_h": 4,
+    "bar_left": 92,
+    "bg": 31.0,
+    "hi": 122.0,
+    "thr": 76.5,
+    "contrast": 91.0,
+    "error": null,
+    "sub_note": null,
+    "problems": [],
+    "warnings": []
+   },
+   "loud": {
+    "lufs": -15.83,
+    "tp": -1.49,
+    "lra": 19.1,
+    "target": -15.0,
+    "range": [
+     -16.0,
+     -12.0
+    ],
+    "verdict": "ok",
+    "hint": ""
+   }
+  }
+ },
+ "prev": {
+  "keep_mode": "1h",
+  "ssim": 1.0,
+  "from_job": null,
+  "worst": {
+   "i": 1,
+   "ssim": 1.0,
+   "t0": 0.0
+  }
+ },
+ "files": {
+  "rerun.json": true
+ },
+ "prev_dir": [
+  "E01.mp4"
+ ],
+ "cost_keys": [
+  "1080|na",
+  "1080|na|full",
+  "1080|na|try"
+ ]
+}

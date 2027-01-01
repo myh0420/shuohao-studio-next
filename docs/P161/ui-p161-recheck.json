@@ -1,0 +1,14 @@
+{
+ "shots": [
+  "ui-p161-recheck.png"
+ ],
+ "consoleErrors": [],
+ "jid": "2cd6c974",
+ "lane": "talk",
+ "recheck_ms": 16236,
+ "mediaRec": "没过 · 10:36:48 · 画面全黑了一段：第 59.2s 起 1.3s、第 61.8s 起 1.3s、第 66.1s 起 0.9s",
+ "pill": {
+  "text": "体检没过",
+  "title": "画面全黑了一段：第 59.2s 起 1.3s、第 61.8s 起 1.3s、第 66.1s 起 0.9s　· 体检于 2026-12-31 09:00:21　· 门限在 config/media_check.json；改完点详情里的「重新体检」即时复量（不重跑管线）"
+ }
+}

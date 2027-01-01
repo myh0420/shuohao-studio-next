@@ -1,0 +1,521 @@
+{
+ "skins": [
+  {
+   "skin": "default",
+   "vars": 28,
+   "pairs": [
+    {
+     "pair": "fg on bg",
+     "label": "正文",
+     "ratio": 17.08,
+     "need": 4.5,
+     "ok": true
+    },
+    {
+     "pair": "fg on card",
+     "label": "正文/卡片",
+     "ratio": 16.11,
+     "need": 4.5,
+     "ok": true
+    },
+    {
+     "pair": "accent on bg",
+     "label": "强调色",
+     "ratio": 9.15,
+     "need": 3.0,
+     "ok": true
+    },
+    {
+     "pair": "on-accent on accent",
+     "label": "强调色上的字",
+     "ratio": 8.92,
+     "need": 4.5,
+     "ok": true
+    },
+    {
+     "pair": "text on surface",
+     "label": "主站正文",
+     "ratio": 16.11,
+     "need": 4.5,
+     "ok": true
+    },
+    {
+     "pair": "text2 on surface",
+     "label": "主站弱化",
+     "ratio": 6.37,
+     "need": 4.5,
+     "ok": true
+    },
+    {
+     "pair": "text2 on surface2",
+     "label": "主站说明小字",
+     "ratio": 6.02,
+     "need": 6.0,
+     "ok": true
+    },
+    {
+     "pair": "accent2 on surface",
+     "label": "主站强调",
+     "ratio": 12.38,
+     "need": 3.0,
+     "ok": true
+    }
+   ],
+   "min_ratio": 6.02,
+   "fails": 0
+  },
+  {
+   "skin": "console",
+   "vars": 28,
+   "pairs": [
+    {
+     "pair": "fg on bg",
+     "label": "正文",
+     "ratio": 15.96,
+     "need": 4.5,
+     "ok": true
+    },
+    {
+     "pair": "fg on card",
+     "label": "正文/卡片",
+     "ratio": 15.16,
+     "need": 4.5,
+     "ok": true
+    },
+    {
+     "pair": "accent on bg",
+     "label": "强调色",
+     "ratio": 11.28,
+     "need": 3.0,
+     "ok": true
+    },
+    {
+     "pair": "on-accent on accent",
+     "label": "强调色上的字",
+     "ratio": 10.7,
+     "need": 4.5,
+     "ok": true
+    },
+    {
+     "pair": "text on surface",
+     "label": "主站正文",
+     "ratio": 15.16,
+     "need": 4.5,
+     "ok": true
+    },
+    {
+     "pair": "text2 on surface",
+     "label": "主站弱化",
+     "ratio": 6.36,
+     "need": 4.5,
+     "ok": true
+    },
+    {
+     "pair": "text2 on surface2",
+     "label": "主站说明小字",
+     "ratio": 6.1,
+     "need": 6.0,
+     "ok": true
+    },
+    {
+     "pair": "accent2 on surface",
+     "label": "主站强调",
+     "ratio": 13.62,
+     "need": 3.0,
+     "ok": true
+    }
+   ],
+   "min_ratio": 6.1,
+   "fails": 0
+  },
+  {
+   "skin": "film",
+   "vars": 28,
+   "pairs": [
+    {
+     "pair": "fg on bg",
+     "label": "正文",
+     "ratio": 15.62,
+     "need": 4.5,
+     "ok": true
+    },
+    {
+     "pair": "fg on card",
+     "label": "正文/卡片",
+     "ratio": 14.68,
+     "need": 4.5,
+     "ok": true
+    },
+    {
+     "pair": "accent on bg",
+     "label": "强调色",
+     "ratio": 8.67,
+     "need": 3.0,
+     "ok": true
+    },
+    {
+     "pair": "on-accent on accent",
+     "label": "强调色上的字",
+     "ratio": 8.48,
+     "need": 4.5,
+     "ok": true
+    },
+    {
+     "pair": "text on surface",
+     "label": "主站正文",
+     "ratio": 14.68,
+     "need": 4.5,
+     "ok": true
+    },
+    {
+     "pair": "text2 on surface",
+     "label": "主站弱化",
+     "ratio": 6.42,
+     "need": 4.5,
+     "ok": true
+    },
+    {
+     "pair": "text2 on surface2",
+     "label": "主站说明小字",
+     "ratio": 6.07,
+     "need": 6.0,
+     "ok": true
+    },
+    {
+     "pair": "accent2 on surface",
+     "label": "主站强调",
+     "ratio": 10.31,
+     "need": 3.0,
+     "ok": true
+    }
+   ],
+   "min_ratio": 6.07,
+   "fails": 0
+  },
+  {
+   "skin": "neon",
+   "vars": 28,
+   "pairs": [
+    {
+     "pair": "fg on bg",
+     "label": "正文",
+     "ratio": 17.03,
+     "need": 4.5,
+     "ok": true
+    },
+    {
+     "pair": "fg on card",
+     "label": "正文/卡片",
+     "ratio": 16.42,
+     "need": 4.5,
+     "ok": true
+    },
+    {
+     "pair": "accent on bg",
+     "label": "强调色",
+     "ratio": 6.9,
+     "need": 3.0,
+     "ok": true
+    },
+    {
+     "pair": "on-accent on accent",
+     "label": "强调色上的字",
+     "ratio": 6.74,
+     "need": 4.5,
+     "ok": true
+    },
+    {
+     "pair": "text on surface",
+     "label": "主站正文",
+     "ratio": 16.42,
+     "need": 4.5,
+     "ok": true
+    },
+    {
+     "pair": "text2 on surface",
+     "label": "主站弱化",
+     "ratio": 6.23,
+     "need": 4.5,
+     "ok": true
+    },
+    {
+     "pair": "text2 on surface2",
+     "label": "主站说明小字",
+     "ratio": 6.02,
+     "need": 6.0,
+     "ok": true
+    },
+    {
+     "pair": "accent2 on surface",
+     "label": "主站强调",
+     "ratio": 9.59,
+     "need": 3.0,
+     "ok": true
+    }
+   ],
+   "min_ratio": 6.02,
+   "fails": 0
+  },
+  {
+   "skin": "paper",
+   "vars": 28,
+   "pairs": [
+    {
+     "pair": "fg on bg",
+     "label": "正文",
+     "ratio": 14.35,
+     "need": 4.5,
+     "ok": true
+    },
+    {
+     "pair": "fg on card",
+     "label": "正文/卡片",
+     "ratio": 16.22,
+     "need": 4.5,
+     "ok": true
+    },
+    {
+     "pair": "accent on bg",
+     "label": "强调色",
+     "ratio": 4.19,
+     "need": 3.0,
+     "ok": true
+    },
+    {
+     "pair": "on-accent on accent",
+     "label": "强调色上的字",
+     "ratio": 4.77,
+     "need": 4.5,
+     "ok": true
+    },
+    {
+     "pair": "text on surface",
+     "label": "主站正文",
+     "ratio": 16.22,
+     "need": 4.5,
+     "ok": true
+    },
+    {
+     "pair": "text2 on surface",
+     "label": "主站弱化",
+     "ratio": 6.6,
+     "need": 4.5,
+     "ok": true
+    },
+    {
+     "pair": "text2 on surface2",
+     "label": "主站说明小字",
+     "ratio": 6.05,
+     "need": 6.0,
+     "ok": true
+    },
+    {
+     "pair": "accent2 on surface",
+     "label": "主站强调",
+     "ratio": 4.73,
+     "need": 3.0,
+     "ok": true
+    }
+   ],
+   "min_ratio": 4.19,
+   "fails": 0
+  },
+  {
+   "skin": "amber",
+   "vars": 28,
+   "pairs": [
+    {
+     "pair": "fg on bg",
+     "label": "正文",
+     "ratio": 14.98,
+     "need": 4.5,
+     "ok": true
+    },
+    {
+     "pair": "fg on card",
+     "label": "正文/卡片",
+     "ratio": 14.24,
+     "need": 4.5,
+     "ok": true
+    },
+    {
+     "pair": "accent on bg",
+     "label": "强调色",
+     "ratio": 11.34,
+     "need": 3.0,
+     "ok": true
+    },
+    {
+     "pair": "on-accent on accent",
+     "label": "强调色上的字",
+     "ratio": 10.78,
+     "need": 4.5,
+     "ok": true
+    },
+    {
+     "pair": "text on surface",
+     "label": "主站正文",
+     "ratio": 14.24,
+     "need": 4.5,
+     "ok": true
+    },
+    {
+     "pair": "text2 on surface",
+     "label": "主站弱化",
+     "ratio": 6.19,
+     "need": 4.5,
+     "ok": true
+    },
+    {
+     "pair": "text2 on surface2",
+     "label": "主站说明小字",
+     "ratio": 6.03,
+     "need": 6.0,
+     "ok": true
+    },
+    {
+     "pair": "accent2 on surface",
+     "label": "主站强调",
+     "ratio": 10.78,
+     "need": 3.0,
+     "ok": true
+    }
+   ],
+   "min_ratio": 6.03,
+   "fails": 0
+  },
+  {
+   "skin": "comic",
+   "vars": 28,
+   "pairs": [
+    {
+     "pair": "fg on bg",
+     "label": "正文",
+     "ratio": 17.24,
+     "need": 4.5,
+     "ok": true
+    },
+    {
+     "pair": "fg on card",
+     "label": "正文/卡片",
+     "ratio": 15.41,
+     "need": 4.5,
+     "ok": true
+    },
+    {
+     "pair": "accent on bg",
+     "label": "强调色",
+     "ratio": 12.78,
+     "need": 3.0,
+     "ok": true
+    },
+    {
+     "pair": "on-accent on accent",
+     "label": "强调色上的字",
+     "ratio": 13.1,
+     "need": 4.5,
+     "ok": true
+    },
+    {
+     "pair": "text on surface",
+     "label": "主站正文",
+     "ratio": 15.41,
+     "need": 4.5,
+     "ok": true
+    },
+    {
+     "pair": "text2 on surface",
+     "label": "主站弱化",
+     "ratio": 7.08,
+     "need": 4.5,
+     "ok": true
+    },
+    {
+     "pair": "text2 on surface2",
+     "label": "主站说明小字",
+     "ratio": 6.39,
+     "need": 6.0,
+     "ok": true
+    },
+    {
+     "pair": "accent2 on surface",
+     "label": "主站强调",
+     "ratio": 11.42,
+     "need": 3.0,
+     "ok": true
+    }
+   ],
+   "min_ratio": 6.39,
+   "fails": 0
+  },
+  {
+   "skin": "ember",
+   "vars": 28,
+   "pairs": [
+    {
+     "pair": "fg on bg",
+     "label": "正文",
+     "ratio": 15.84,
+     "need": 4.5,
+     "ok": true
+    },
+    {
+     "pair": "fg on card",
+     "label": "正文/卡片",
+     "ratio": 15.04,
+     "need": 4.5,
+     "ok": true
+    },
+    {
+     "pair": "accent on bg",
+     "label": "强调色",
+     "ratio": 7.03,
+     "need": 3.0,
+     "ok": true
+    },
+    {
+     "pair": "on-accent on accent",
+     "label": "强调色上的字",
+     "ratio": 6.89,
+     "need": 4.5,
+     "ok": true
+    },
+    {
+     "pair": "text on surface",
+     "label": "主站正文",
+     "ratio": 15.04,
+     "need": 4.5,
+     "ok": true
+    },
+    {
+     "pair": "text2 on surface",
+     "label": "主站弱化",
+     "ratio": 6.32,
+     "need": 4.5,
+     "ok": true
+    },
+    {
+     "pair": "text2 on surface2",
+     "label": "主站说明小字",
+     "ratio": 6.02,
+     "need": 6.0,
+     "ok": true
+    },
+    {
+     "pair": "accent2 on surface",
+     "label": "主站强调",
+     "ratio": 9.22,
+     "need": 3.0,
+     "ok": true
+    }
+   ],
+   "min_ratio": 6.02,
+   "fails": 0
+  }
+ ],
+ "bad": [],
+ "warn": [],
+ "count": 8,
+ "bad_n": 0,
+ "warn_n": 0
+}

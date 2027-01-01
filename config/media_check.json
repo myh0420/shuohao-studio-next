@@ -1,0 +1,38 @@
+{
+  "note": "成片体检门限（P160 建立，P161 加分档）。真源是这份文件；顶层键对所有档生效且最优先，profiles.<档名> 只覆盖自己那几键。改完即时生效（按 mtime 缓存，各档各缓存）。坏键/坏文件逐键回落默认，坏在哪儿记进账里的 cfg_bad。",
+  "black_bad": 0.8,
+  "black_warn": 0.3,
+  "sil_long_bad": 3.0,
+  "sil_long_warn": 1.5,
+  "sil_ratio_bad": 0.6,
+  "sil_ratio_warn": 0.35,
+  "av_bad": 0.35,
+  "av_warn": 0.15,
+  "hum_zcr": 0.02,
+  "hum_rms_db": -38.0,
+  "shot_min": 1.6,
+  "profiles": {
+    "talk": {
+      "note": "口播片：讲解之间本来就有换气与停顿，静音段放宽一档；单镜要够长，字幕得读完。",
+      "sil_long_bad": 4.0,
+      "sil_long_warn": 2.0,
+      "sil_ratio_bad": 0.65,
+      "shot_min": 1.8
+    },
+    "codev": {
+      "note": "代码视频：画面本来就在动，黑屏更该算缺陷；单镜普遍短，下限放低。",
+      "black_bad": 0.6,
+      "black_warn": 0.25,
+      "sil_long_bad": 2.5,
+      "shot_min": 1.2
+    },
+    "short": {
+      "note": "短视频 / 试片：全片只有几十秒，3 秒静音就占一半；容差全部收紧。",
+      "sil_long_bad": 1.5,
+      "sil_long_warn": 0.8,
+      "sil_ratio_bad": 0.45,
+      "av_bad": 0.25,
+      "shot_min": 1.0
+    }
+  }
+}

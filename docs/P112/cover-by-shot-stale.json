@@ -1,0 +1,81 @@
+{
+  "before": {
+    "rows": [
+      {
+        "shot": 1,
+        "frames": 180,
+        "covered": 180,
+        "last_at": "2026-12-25 17:42:51",
+        "patched_at": "2026-12-25 17:41:42",
+        "patched_n": 4,
+        "stale": false
+      },
+      {
+        "shot": 2,
+        "frames": 180,
+        "covered": 180,
+        "last_at": "2026-12-26 08:26:20",
+        "patched_at": "2026-12-26 08:25:10",
+        "patched_n": 28,
+        "stale": false
+      },
+      {
+        "shot": 3,
+        "frames": 105,
+        "covered": 105,
+        "last_at": "2026-12-26 08:26:20",
+        "patched_at": "2026-12-25 11:41:09",
+        "patched_n": 4,
+        "stale": false
+      }
+    ],
+    "stale": [],
+    "text": "第 1 镜最旧（最后一次真算在 12-25 17:42）；最近的一镜算到 12-26 08:26。"
+  },
+  "sheet_rows": {
+    "set10": 10,
+    "clamp_high": 20,
+    "default": 6,
+    "clamp_low": 2
+  },
+  "after": {
+    "patch_at": "2026-12-26 12:00:00",
+    "rows": [
+      {
+        "shot": 1,
+        "frames": 180,
+        "covered": 180,
+        "last_at": "2026-12-25 17:42:51",
+        "patched_at": "2026-12-26 12:00:00",
+        "patched_n": 5,
+        "stale": true
+      },
+      {
+        "shot": 2,
+        "frames": 180,
+        "covered": 180,
+        "last_at": "2026-12-26 08:26:20",
+        "patched_at": "2026-12-26 08:25:10",
+        "patched_n": 28,
+        "stale": false
+      },
+      {
+        "shot": 3,
+        "frames": 105,
+        "covered": 105,
+        "last_at": "2026-12-26 08:26:20",
+        "patched_at": "2026-12-25 11:41:09",
+        "patched_n": 4,
+        "stale": false
+      }
+    ],
+    "stale": [
+      {
+        "shot": 1,
+        "patched_at": "2026-12-26 12:00:00",
+        "last_at": "2026-12-25 17:42:51"
+      }
+    ],
+    "text": "第 1 镜最旧（最后一次真算在 12-25 17:42）；最近的一镜算到 12-26 08:26；第 1 镜改过表但没重算（画面还是改之前的）。"
+  }
+}

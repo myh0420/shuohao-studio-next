@@ -214,6 +214,352 @@ def _job_cancelled(job_id):
         return False
 
 
+# ── 确认门（P92）────────────────────────────────────────────────────────
+# 和取消标记同一形状：一个内存布尔 + 一份磁盘凭据。
+# 为什么要有磁盘那份：任务在等确认时用户可能重启服务，"我点过了"这件事不能丢；
+# 内存里的 `_gate_ok` 落在 jobs 表里也行，但 jobs 表是镜像对账写回的，
+# 一份 40 字节的门票文件比"靠库回填"更直接。
+def _gate_ticket_path(job_id):
+    try:
+        from pathlib import Path
+        return Path(__file__).resolve().parent / ".jobs" / ("%s.gate" % job_id)
+    except Exception:
+        return None
+
+
+def gate_mark(job_id, why=""):
+    """给任务开一张确认门票（内存 + 磁盘都写）。返回 True/False。"""
+    if not job_id:
+        return False
+    try:
+        with jobs_lock:
+            j = jobs.get(job_id)
+            if j is None:
+                return False
+            j["_gate_ok"] = True
+            j["_gate_at"] = time.strftime("%Y-%m-%d %H:%M:%S")
+            j["_gate_state"] = "confirmed"
+    except Exception:
+        return False
+    p = _gate_ticket_path(job_id)
+    try:
+        if p is not None:
+            p.write_text("%s\t%s\n" % (time.strftime("%Y-%m-%d %H:%M:%S"), why or ""),
+                         encoding="utf-8")
+    except Exception:
+        pass
+    return True
+
+
+def _job_gate_ok(job_id):
+    """这个任务确认过没有：先看内存，再补看磁盘门票（重启后仍认账）。"""
+    if not job_id:
+        return False
+    try:
+        with jobs_lock:
+            j = jobs.get(job_id)
+            if j is not None and j.get("_gate_ok"):
+                return True
+    except Exception:
+        pass
+    p = _gate_ticket_path(job_id)
+    try:
+        return bool(p is not None and p.is_file())
+    except Exception:
+        return False
+
+
+def _alive_path(job_id):
+    """帧图探活结果落在哪（P106）：和门票同一层，一份小 JSON，重启后仍认。"""
+    try:
+        from pathlib import Path
+        return Path(__file__).resolve().parent / ".jobs" / ("%s.alive" % job_id)
+    except Exception:
+        return None
+
+
+def frames_alive_mark(job_id, ok, picks=None, hits=None, dead=None, by="", ms=None):
+    """记一次帧图探活结果（P106）。返回写进去的那份账。
+
+    为什么要落盘：P105 的结果只放在页面内存里，刷新一下就回到"什么都在"，
+    而详情页那句话是"看详情才知道打不开"——列表和详情很容易说两种话。
+    落一份 `{"ok":…,"at":…,"picks":[…],"hits":…,"dead":[…]}`，列表接口读它，
+    刷新、换浏览器、重启服务之后都还是同一句话。
+
+    `dead`（P106 第 44 轮真机补的）：逐个探点里打不开的那几个帧号。
+    只记"通/不通"是不够的——探 4 个点、2 个死了、2 个活着，按"过半算通"就成了
+    "4 个链接全好"，其中两个其实是死链。这不是"少提示"，是把坏链当成了证据。
+
+    `ms`（P110）：每个点各花了多少毫秒。只记通不通，慢盘和坏链看起来一样——
+    帧都在、只是每个点要等 800 毫秒，页面会写"都开得开"，可点开一张图要转半天。
+    """
+    def _ints(v):
+        out = []
+        for x in (v or []):
+            try:
+                out.append(int(x))
+            except (TypeError, ValueError):
+                continue
+        return out
+
+    doc = {"ok": bool(ok), "at": time.strftime("%Y-%m-%d %H:%M:%S"),
+           "picks": _ints(picks),
+           "hits": (int(hits) if hits is not None else None),
+           "dead": _ints(dead),
+           # P109：谁探的（`auto` 打开详情时自动探 / `ui` 人手点「再探一次」/ `api` 脚本）。
+           # 不记来源的话，页面只能写"上次探于…"——看不出这一趟是人真的验了，还是进来就自动跑了一遍。
+           "by": str(by or "")}
+    # P110：逐点耗时。只收正数，乱七八糟的值一律丢掉（不编一个数给页面）。
+    _ms = []
+    for one in (ms or []):
+        if not isinstance(one, dict):
+            continue
+        try:
+            _i = int(one.get("idx"))
+            _v = float(one.get("ms"))
+        except (TypeError, ValueError):
+            continue
+        if _v < 0:
+            continue
+        _ms.append({"idx": _i, "ms": round(_v, 1)})
+    if _ms:
+        doc["ms"] = _ms
+    p = _alive_path(job_id)
+    # P111：探活耗时留个历史。只记"当次最慢 198 毫秒"说明不了盘是不是最近才变慢——
+    # 同一批点连着量三次，从 12 → 90 → 380 是盘在恶化，从 400 → 9 是首点建连。
+    # 所以每次追加一条摘要，最多留 12 条（再多也没人看，还会把账撑大）。
+    try:
+        prev = _alive_doc(job_id) or {}
+        _hist = [x for x in (prev.get("hist") or []) if isinstance(x, dict)]
+    except Exception:
+        _hist = []
+    _tot = None
+    _worst = None
+    if _ms:
+        _tot = round(sum(float(x["ms"]) for x in _ms), 1)
+        _worst = max(_ms, key=lambda x: float(x["ms"]))
+    _hist.append({"at": doc["at"], "by": doc["by"], "ok": doc["ok"],
+                  "n": len(doc["picks"]), "hits": doc["hits"],
+                  "total_ms": _tot,
+                  "worst_ms": (round(float(_worst["ms"]), 1) if _worst else None),
+                  "worst_idx": (int(_worst["idx"]) if _worst else None)})
+    doc["hist"] = _hist[-12:]
+    if p is not None:
+        try:
+            p.parent.mkdir(parents=True, exist_ok=True)
+            import publish
+            publish.atomic_write_json(p, doc)
+        except Exception:
+            try:
+                p.write_text(__import__("json").dumps(doc, ensure_ascii=False), encoding="utf-8")
+            except Exception:
+                pass
+    # P170：写完这份账顺手登进 `.jobs/alive_index.json`。列表为一行要问"探过没有"，
+    # 而 491 条里只有 16 条真有这份文件 —— 让列表去 491 个名字里逐个找，就是
+    # 每次列表白付 5 秒。登记一次，以后列表只翻一本册子。
+    try:
+        import alive_index
+        alive_index.register(job_id, doc)
+    except Exception:
+        pass
+    return doc
+
+
+def _alive_doc(job_id):
+    p = _alive_path(job_id)
+    if p is None:
+        return None
+    try:
+        if not p.is_file():
+            return None
+        import json
+        d = json.loads(p.read_text(encoding="utf-8") or "{}")
+        if not isinstance(d, dict) or "ok" not in d:
+            return None
+        return d
+    except Exception:
+        return None
+
+
+def job_frames_dead(job_id):
+    """这个任务的帧图探活过没有、通不通（P106）。
+
+    返回 True（有帧打不开）/ False（全通）/ None（没探过——没探过就别挂标记，
+    挂上去等于替一条没查过的片子下结论）。
+    部分死也算 True：列表行宁可说得严重一点，也不能把死链说成好的。
+    """
+    d = _alive_doc(job_id)
+    if d is None:
+        return None
+    if d.get("dead"):
+        return True
+    return (not bool(d.get("ok")))
+
+
+def job_frames_alive(job_id):
+    """探活那份账的摘要（P108）：`{"at","ok","dead","picks","hits"}`，没探过就是 None。
+
+    为什么要单独给一份：`job_frames_dead` 只回答"通不通"，`job_frames_dead_n` 只回答
+    "死几个"。页面上那句「上次探于 …」要的是 `at`——不把它端出去，页面只能记本屏
+    内存里的时刻，刷新就没了，看着像"刚验过"。
+    """
+    d = _alive_doc(job_id)
+    if d is None:
+        return None
+    return {"at": str(d.get("at") or ""), "ok": bool(d.get("ok")),
+            "dead": d.get("dead") or [], "picks": d.get("picks") or [],
+            "hits": d.get("hits"), "by": str(d.get("by") or ""),
+            # P110：逐点耗时（老账没有这一项，就是空表——不编数）
+            "ms": d.get("ms") or [],
+            # P111：最近几次的耗时摘要（最多 12 条），页面拿来判"盘是不是最近才变慢"
+            "hist": [x for x in (d.get("hist") or []) if isinstance(x, dict)][-12:]}
+
+
+def job_frames_dead_n(job_id):
+    """这次探过的点里，有几个点打不开（P106）。没探过返回 None。"""
+    d = _alive_doc(job_id)
+    if d is None:
+        return None
+    dead = d.get("dead") or []
+    if dead:
+        return len(dead)
+    # 老账（P106 之前）只有 ok，没有 dead：不通就当整批不通，说成"全部"
+    if not d.get("ok"):
+        try:
+            return len(d.get("picks") or []) or None
+        except Exception:
+            return None
+    return 0
+
+
+def gate_reset(job_id, why=""):
+    """把门票收回、门状态清零——"重开门"之前必须先做这一步。
+
+    为什么不能只把状态写成 waiting：老门票还在盘上（`<jid>.gate`），
+    `_job_gate_ok()` 先看内存、再看磁盘文件，于是新门一开就被上一轮的门票放行，
+    人根本没机会看新表。这不是"多等一会儿"，是门形同虚设。
+    """
+    if not job_id:
+        return False
+    try:
+        with jobs_lock:
+            j = jobs.get(job_id)
+            if j is None:
+                return False
+            j["_gate_ok"] = False
+            j["_gate_state"] = ""
+            j["_gate_at"] = ""
+            j["_gate_rev"] = 0
+            j["_gate_rev_note"] = ""
+    except Exception:
+        return False
+    p = _gate_ticket_path(job_id)
+    try:
+        if p is not None and p.is_file():
+            # 不裸删（运行期 unlink 被安全守卫禁），改成归档一份：下次开门读不到它。
+            p.replace(p.parent / (p.name + ".prev"))
+    except Exception:
+        pass
+    return True
+
+
+def _job_gate_state(job_id):
+    if not job_id:
+        return ""
+    try:
+        with jobs_lock:
+            j = jobs.get(job_id)
+            if j is not None:
+                return str(j.get("_gate_state") or "")
+    except Exception:
+        pass
+    return ""
+
+
+def _set_gate_state(job_id, state):
+    if not job_id:
+        return
+    try:
+        with jobs_lock:
+            j = jobs.get(job_id)
+            if j is not None:
+                j["_gate_state"] = state
+    except Exception:
+        pass
+
+
+def set_gate_by(job_id, by):
+    """记下"这一次点头/改表是谁按的"（P98）。页面按就叫 ui，脚本按就写脚本名。"""
+    if not job_id:
+        return
+    try:
+        with jobs_lock:
+            j = jobs.get(job_id)
+            if j is not None:
+                j["_gate_by"] = str(by or "")[:24]
+    except Exception:
+        pass
+
+
+def _job_gate_by(job_id):
+    if not job_id:
+        return ""
+    try:
+        with jobs_lock:
+            j = jobs.get(job_id)
+            if j is not None:
+                return str(j.get("_gate_by") or "")
+    except Exception:
+        pass
+    return ""
+
+
+def _bump_gate_rev(job_id, note=""):
+    """表在门上被改了一次（P94）。
+
+    停在门上的那条线程只认这一个数：它变了说明"人动过表、我该刷新那句话，
+    但还没点头"。用计数器而不是布尔，是因为改几次都要能说清（"改过 2 处"）。
+    """
+    if not job_id:
+        return 0
+    try:
+        with jobs_lock:
+            j = jobs.get(job_id)
+            if j is None:
+                return 0
+            j["_gate_rev"] = int(j.get("_gate_rev") or 0) + 1
+            j["_gate_rev_note"] = str(note or "")
+            return j["_gate_rev"]
+    except Exception:
+        return 0
+
+
+def _job_gate_rev(job_id):
+    if not job_id:
+        return 0
+    try:
+        with jobs_lock:
+            j = jobs.get(job_id)
+            if j is not None:
+                return int(j.get("_gate_rev") or 0)
+    except Exception:
+        pass
+    return 0
+
+
+def _job_gate_rev_note(job_id):
+    if not job_id:
+        return ""
+    try:
+        with jobs_lock:
+            j = jobs.get(job_id)
+            if j is not None:
+                return str(j.get("_gate_rev_note") or "")
+    except Exception:
+        pass
+    return ""
+
+
 def _kill_proc_tree(proc):
     """强杀进程及其子孙。proc.kill() 只杀主进程，provider_gen 派生的 ffmpeg /
     网关请求子进程会变孤儿继续烧钱；Windows 用 taskkill /T /F 才干净。"""
@@ -374,7 +720,7 @@ def _publish_progress(job_id, label, done, total, started_at):
 
 
 def run_checked(job_id, args, timeout=300, env=None, cwd=None, progress_label=None,
-                progress_idle_timeout=None):
+                progress_idle_timeout=None, on_proc=None):
     """可被用户停止的子进程执行器，返回 subprocess.CompletedProcess。
 
     取消 → 抛 _PipelineCancelled；超时 → 抛 subprocess.TimeoutExpired（与旧
@@ -412,6 +758,14 @@ def run_checked(job_id, args, timeout=300, env=None, cwd=None, progress_label=No
         cwd=cwd, env=env, creationflags=flags,
     )
     _register_proc(job_id, proc)
+    # P61：把进程句柄交给调用方（判卡闸门要能只杀**这一步**的子进程树）。
+    # 为什么不复用 job["_proc"]：talk 里 13 镜片段是并发编码，一个 job 同时挂着
+    # 十几个 Popen，按 job 杀会把还在正常渲的兄弟镜一起杀掉。
+    if callable(on_proc):
+        try:
+            on_proc(proc)
+        except Exception:
+            pass
     out_buf, err_buf = [], []
     # 进度态：drain 子线程只写这个局部字典的 (done,total) 两个键，主线程轮询时
     # 读到再调 _publish_progress 回填 job。绝不在子线程碰 job 字典——cb() 在主线程

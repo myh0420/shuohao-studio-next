@@ -1,0 +1,281 @@
+{
+  "job": "005cf3fa",
+  "probe_cap": {
+    "max": 40,
+    "total": 24,
+    "want_total": 24,
+    "shots": 24,
+    "capped": false,
+    "over": false,
+    "floor_to": 1,
+    "floor": false
+  },
+  "probe_plan": [
+    {
+      "shot": 1,
+      "type": "title",
+      "f0": 0,
+      "f1": 75,
+      "span": 75,
+      "want": 1,
+      "capped": true,
+      "step": 75,
+      "count": 1
+    },
+    {
+      "shot": 2,
+      "type": "title",
+      "f0": 75,
+      "f1": 150,
+      "span": 75,
+      "want": 1,
+      "capped": true,
+      "step": 75,
+      "count": 1
+    },
+    {
+      "shot": 3,
+      "type": "title",
+      "f0": 150,
+      "f1": 225,
+      "span": 75,
+      "want": 1,
+      "capped": true,
+      "step": 75,
+      "count": 1
+    },
+    {
+      "shot": 4,
+      "type": "title",
+      "f0": 225,
+      "f1": 300,
+      "span": 75,
+      "want": 1,
+      "capped": true,
+      "step": 75,
+      "count": 1
+    },
+    {
+      "shot": 5,
+      "type": "title",
+      "f0": 300,
+      "f1": 375,
+      "span": 75,
+      "want": 1,
+      "capped": true,
+      "step": 75,
+      "count": 1
+    },
+    {
+      "shot": 6,
+      "type": "title",
+      "f0": 375,
+      "f1": 450,
+      "span": 75,
+      "want": 1,
+      "capped": true,
+      "step": 75,
+      "count": 1
+    },
+    {
+      "shot": 7,
+      "type": "title",
+      "f0": 450,
+      "f1": 525,
+      "span": 75,
+      "want": 1,
+      "capped": true,
+      "step": 75,
+      "count": 1
+    },
+    {
+      "shot": 8,
+      "type": "title",
+      "f0": 525,
+      "f1": 600,
+      "span": 75,
+      "want": 1,
+      "capped": true,
+      "step": 75,
+      "count": 1
+    },
+    {
+      "shot": 9,
+      "type": "title",
+      "f0": 600,
+      "f1": 675,
+      "span": 75,
+      "want": 1,
+      "capped": true,
+      "step": 75,
+      "count": 1
+    },
+    {
+      "shot": 10,
+      "type": "title",
+      "f0": 675,
+      "f1": 750,
+      "span": 75,
+      "want": 1,
+      "capped": true,
+      "step": 75,
+      "count": 1
+    },
+    {
+      "shot": 11,
+      "type": "title",
+      "f0": 750,
+      "f1": 825,
+      "span": 75,
+      "want": 1,
+      "capped": true,
+      "step": 75,
+      "count": 1
+    },
+    {
+      "shot": 12,
+      "type": "title",
+      "f0": 825,
+      "f1": 900,
+      "span": 75,
+      "want": 1,
+      "capped": true,
+      "step": 75,
+      "count": 1
+    },
+    {
+      "shot": 13,
+      "type": "title",
+      "f0": 900,
+      "f1": 975,
+      "span": 75,
+      "want": 1,
+      "capped": true,
+      "step": 75,
+      "count": 1
+    },
+    {
+      "shot": 14,
+      "type": "title",
+      "f0": 975,
+      "f1": 1050,
+      "span": 75,
+      "want": 1,
+      "capped": true,
+      "step": 75,
+      "count": 1
+    },
+    {
+      "shot": 15,
+      "type": "title",
+      "f0": 1050,
+      "f1": 1125,
+      "span": 75,
+      "want": 1,
+      "capped": true,
+      "step": 75,
+      "count": 1
+    },
+    {
+      "shot": 16,
+      "type": "title",
+      "f0": 1125,
+      "f1": 1200,
+      "span": 75,
+      "want": 1,
+      "capped": true,
+      "step": 75,
+      "count": 1
+    },
+    {
+      "shot": 17,
+      "type": "title",
+      "f0": 1200,
+      "f1": 1275,
+      "span": 75,
+      "want": 1,
+      "capped": true,
+      "step": 75,
+      "count": 1
+    },
+    {
+      "shot": 18,
+      "type": "title",
+      "f0": 1275,
+      "f1": 1350,
+      "span": 75,
+      "want": 1,
+      "capped": true,
+      "step": 75,
+      "count": 1
+    },
+    {
+      "shot": 19,
+      "type": "title",
+      "f0": 1350,
+      "f1": 1425,
+      "span": 75,
+      "want": 1,
+      "capped": true,
+      "step": 75,
+      "count": 1
+    },
+    {
+      "shot": 20,
+      "type": "title",
+      "f0": 1425,
+      "f1": 1500,
+      "span": 75,
+      "want": 1,
+      "capped": true,
+      "step": 75,
+      "count": 1
+    },
+    {
+      "shot": 21,
+      "type": "title",
+      "f0": 1500,
+      "f1": 1575,
+      "span": 75,
+      "want": 1,
+      "capped": true,
+      "step": 75,
+      "count": 1
+    },
+    {
+      "shot": 22,
+      "type": "title",
+      "f0": 1575,
+      "f1": 1650,
+      "span": 75,
+      "want": 1,
+      "capped": true,
+      "step": 75,
+      "count": 1
+    },
+    {
+      "shot": 23,
+      "type": "title",
+      "f0": 1650,
+      "f1": 1725,
+      "span": 75,
+      "want": 1,
+      "capped": true,
+      "step": 75,
+      "count": 1
+    },
+    {
+      "shot": 24,
+      "type": "title",
+      "f0": 1725,
+      "f1": 1800,
+      "span": 75,
+      "want": 1,
+      "capped": true,
+      "step": 75,
+      "count": 1
+    }
+  ],
+  "shots": 24,
+  "total_sec": 60.0
+}

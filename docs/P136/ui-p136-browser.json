@@ -1,0 +1,79 @@
+{
+ "shots": [
+  "ui-p136-voiceless.png",
+  "ui-p136-reruntry.png",
+  "ui-p136-reruntry-open.png",
+  "ui-p136-pinrow.png",
+  "ui-p136-budgetfield.png"
+ ],
+ "say": {
+  "voiceless": {
+   "n": 1,
+   "text": "纯配乐⚠",
+   "title": "这条本该有人声，旁白没合成出来：合成失败：Cannot connect to host speech.platform.bing.com:443 ssl:<ssl.SSLContext object at 0x000001FF7DFBEDF0> [指定的网络名不再可用。]。片子里只有配乐——先看音色/引擎，再出一遍",
+   "jid": "2090b9c9",
+   "rowText": "完成 2090b9c9 2026-12-28 18:00 旁白掉线那一条 15.0s 3 镜 signal 9:16 450/450 真渲 全覆盖 450 末次真算 12-28 17:53 ♪ 3 卡点 ♪ 个 · 文字套 表 12-28 18:00 · 片 12-28 18:00 接触表 3x1 ⟲ SSIM 1.0000 条在动 台阶 1.99 px/帧 · 冻 0.0% · 填 99.7% 音量 -15.02 LUFS（区间内 · 峰 -1.8 dBTP） 纯配乐⚠ ✕"
+  },
+  "rerunTry": {
+   "has": true,
+   "sum": " 续跑试过 6 次：起跑 5 次（最近 12-28 16:23 · 第 5 次） · 挡下 1 次：还在跑 1 展开逐条（最近 5 条） 12-28 16:23 · 放行 · HTTP 200 · 已起跑（第 5 次） （p135-ui） 12-28 16:18 · 放行 · HTTP 200 · 已起跑（第 4 次） （p135-ui） 12-28 16:15 · 挡下 · HTTP 409 · 还在跑（running），等它收尾再续",
+   "folded": true,
+   "rows": 5
+  },
+  "pin30": {
+   "status": 200,
+   "body": {
+    "ok": true,
+    "off": false,
+    "pin": {
+     "until": "2027-01-27",
+     "until_ts": 1801044092.5028155,
+     "at": "2026-12-28 18:01:32",
+     "names": [
+      "E01.mp4"
+     ],
+     "expired": false,
+     "days_left": 30
+    },
+    "dir": {
+     "n": 1,
+     "bytes": 1966977,
+     "files": [
+      {
+       "name": "E01.mp4",
+       "bytes": 1966977,
+       "at": "2026-12-28 10:47:24"
+      }
+     ],
+     "cap": 3,
+     "pin": {
+      "until": "2027-01-27",
+      "until_ts": 1801044092.5028155,
+      "at": "2026-12-28 18:01:32",
+      "names": [
+       "E01.mp4"
+      ],
+      "expired": false,
+      "days_left": 30
+     },
+     "pinned": [
+      "E01.mp4"
+     ]
+    }
+   }
+  },
+  "pinRow": {
+   "has": true,
+   "text": "",
+   "title": "",
+   "rowText": "完成 e0321ab2 2026-12-28 13:21 P132 上一版 15.0s 3 镜 signal 9:16 450/450 真渲 全覆盖 450 末次真算 12-28 09:34 表 12-28 13:21 · 片 12-28 13:21 ⟲ SSIM 1.0000 条在动 台阶 1.99 px/帧 · 冻 0.0% · 填 99.5% 音量 -15.83 LUFS（区间内 · 峰 -1.49 dBTP） ✕"
+  },
+  "budget": {
+   "has": true,
+   "ph": "5",
+   "title": "逐镜 SSIM 最多跑多少秒：超了就不再往下比。这个建议值按账上 1 条真跑算：每镜约 0.77 秒，3 镜全比约 2.3 秒，给 60% 余量 → 5 秒。留空或 0 = 不设上限",
+   "tip": "建议 5 秒（1 条真跑：每镜 0.77 秒 × 3 镜，点一下填进去）",
+   "tipShown": true
+  }
+ }
+}

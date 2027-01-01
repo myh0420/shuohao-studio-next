@@ -1,0 +1,115 @@
+{
+ "version": 1,
+ "ar": "16:9",
+ "style_set": "mystery-dossier",
+ "min_shot": 4.5,
+ "max_shot": 12.0,
+ "total_sec": 37.104,
+ "shots": [
+  {
+   "id": "s0001",
+   "from_sentence": 1,
+   "to_sentence": 1,
+   "prop": "hook",
+   "board": "hook-title",
+   "in": 0.0,
+   "out": 4.956,
+   "dur": 4.956,
+   "effects": [
+    "fade-in",
+    "cut"
+   ]
+  },
+  {
+   "id": "s0002",
+   "from_sentence": 2,
+   "to_sentence": 2,
+   "prop": "claim",
+   "board": "claim-board",
+   "in": 4.956,
+   "out": 10.488,
+   "dur": 5.532,
+   "effects": [
+    "cut"
+   ]
+  },
+  {
+   "id": "s0003",
+   "from_sentence": 3,
+   "to_sentence": 3,
+   "prop": "place",
+   "board": "place-map",
+   "in": 10.488,
+   "out": 14.268,
+   "dur": 3.78,
+   "effects": [
+    "push-in"
+   ]
+  },
+  {
+   "id": "s0004",
+   "from_sentence": 4,
+   "to_sentence": 4,
+   "prop": "person",
+   "board": "person-card",
+   "in": 14.268,
+   "out": 19.104,
+   "dur": 4.836,
+   "effects": [
+    "cut"
+   ]
+  },
+  {
+   "id": "s0005",
+   "from_sentence": 5,
+   "to_sentence": 5,
+   "prop": "number",
+   "board": "data-card",
+   "in": 19.104,
+   "out": 23.604,
+   "dur": 4.5,
+   "effects": [
+    "count-up"
+   ]
+  },
+  {
+   "id": "s0006",
+   "from_sentence": 6,
+   "to_sentence": 6,
+   "prop": "claim",
+   "board": "claim-board",
+   "in": 23.604,
+   "out": 28.488,
+   "dur": 4.884,
+   "effects": [
+    "cut"
+   ]
+  },
+  {
+   "id": "s0007",
+   "from_sentence": 7,
+   "to_sentence": 7,
+   "prop": "quote",
+   "board": "quote-card",
+   "in": 28.488,
+   "out": 32.124,
+   "dur": 3.636,
+   "effects": [
+    "cut"
+   ]
+  },
+  {
+   "id": "s0008",
+   "from_sentence": 8,
+   "to_sentence": 9,
+   "prop": "claim",
+   "board": "claim-board",
+   "in": 32.124,
+   "out": 37.104,
+   "dur": 4.98,
+   "effects": [
+    "cut"
+   ]
+  }
+ ]
+}

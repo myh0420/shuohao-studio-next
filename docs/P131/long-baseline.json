@@ -1,0 +1,18 @@
+{
+ "when": "2026-12-28 07:16:36",
+ "doc": "pair: denoise-off vs denoise-light",
+ "rows": [
+  {
+   "scale": 2,
+   "hi": null,
+   "ssim": 0.99467,
+   "ssim_why": "",
+   "denoise_old": "off",
+   "denoise_new": "hqdn3d=1.5:1.5:3:3",
+   "sec_pct": null,
+   "bytes_pct": -53.19,
+   "a": "denoise-off",
+   "b": "denoise-light"
+  }
+ ]
+}

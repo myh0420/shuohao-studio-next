@@ -1,0 +1,70 @@
+{
+ "no_weight": {
+  "weighted": false,
+  "picked": 120,
+  "skip": 324,
+  "per_lane": {
+   "talk": {
+    "picked": 36,
+    "all": 226
+   },
+   "reverse": {
+    "picked": 27,
+    "all": 100
+   },
+   "cut": {
+    "picked": 24,
+    "all": 61
+   },
+   "codev": {
+    "picked": 23,
+    "all": 47
+   },
+   "drama": {
+    "picked": 10,
+    "all": 10
+   }
+  },
+  "total_picked": 120
+ },
+ "weighted": {
+  "weighted": true,
+  "picked": 120,
+  "skip": 324,
+  "per_lane": {
+   "talk": {
+    "picked": 36,
+    "all": 226,
+    "w": 4.0
+   },
+   "reverse": {
+    "picked": 26,
+    "all": 100,
+    "w": 3.0
+   },
+   "cut": {
+    "picked": 23,
+    "all": 61,
+    "w": 3.0
+   },
+   "codev": {
+    "picked": 25,
+    "all": 47,
+    "w": 6.0
+   },
+   "drama": {
+    "picked": 10,
+    "all": 10,
+    "w": 3.0
+   }
+  },
+  "total_picked": 120
+ },
+ "weights": {
+  "codev": 6.0,
+  "talk": 4.0,
+  "reverse": 3.0,
+  "cut": 3.0,
+  "drama": 3.0
+ }
+}

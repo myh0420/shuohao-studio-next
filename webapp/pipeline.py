@@ -199,9 +199,41 @@ class Runner:
                     ctx.stage_skip(step.label, step.gate)
                 continue
             _usage_before = _usage_totals(Path(getattr(ctx, "output_path")) / ".usage.jsonl")
+            # P63：给这一步挂心跳壳。主链的长步骤几乎都是进程内的网络等待
+            # （LLM 填卡、图像/视频接口、报告渲染），没有子进程可探，也只有"还在不在"
+            # 这一个问题可问。壳只写台账、不判卡、不杀进程；cfg.beat_steps=0 可关。
+            _sh = None
+            _hbk = None
+            try:
+                from lanes import heartbeat as _hbk
+                _sh = _hbk.step_shell(ctx, since=len(getattr(ctx, "steps", []) or []),
+                                      name=(step.label or step.name))
+                _sh.start()
+            except Exception:
+                _sh = None
+            # P64：这一步的"开工/收工"两行由**主线程**自己写，不依赖心跳线程。
+            # 线程抢不到 GIL 时心跳会整段空白（P63 三跑都是），但主线程不需要抢——
+            # 它就在干活。所以哪怕中间一行心跳都没有，每大步至少还有这两行，
+            # "这一步花了多久"永远答得出来。
+            _t_in = time.time()
+            _stage = step.label or step.name
+            try:
+                if _hbk is not None:
+                    _hbk.mark_stage(getattr(ctx, "output_path", None), _stage,
+                                    "step_in", job=(getattr(ctx, "job_id", "") or ""))
+            except Exception:
+                pass
+            _verdict = ""
+            # P130：进这一步之前 ctx.errors 有多长。出来以后比一下——
+            # ctx.run() 失败时会先往 errors 里记一句再 return None（strict=False 才不记），
+            # 步骤自己不抛异常、顺手 return 了，于是这一步在页面上是绿的，任务却是红的。
+            # 绿步红任务、列表行还只有四个字「失败（原因未回传）」——都是这一处的账。
+            _errs = getattr(ctx, "errors", None)
+            _err_before = len(_errs) if isinstance(_errs, list) else None
             try:
                 result = step.run(ctx)
             except _jr._PipelineCancelled as e:
+                _verdict = "cancelled"
                 # 步骤内部（如 ⑪ 拼集合集时被杀掉的 ffmpeg）抛出的取消：这不是失败，
                 # 直接补一条 cancelled 汇总并结束本次运行。否则会被下面的兜底
                 # except Exception 记成「⑪合集 fail」，再靠下一轮边界检查才 break，
@@ -224,7 +256,7 @@ class Runner:
                     _notify()
                 break
             except Exception as e:
-                # 单步异常不该静默杀死整条流水线（2026-11-17 加）。
+                _verdict = "fail"
                 # 以前这里没有兜底：任一步抛异常 → 线程直接死 → 看门狗只报
                 # 「任务线程已退出但没有写入结果（可能被异常终止）」，
                 # 既没有 traceback、也没说是哪一步炸的，事后完全无从查起。
@@ -251,8 +283,54 @@ class Runner:
                 if callable(_notify):
                     _notify()
                 continue
+            else:
+                # 正常返回（没抛异常）：还要看它有没有往 ctx.errors 里记致命话。
+                # 判据只有一条"变长了"，不猜内容——支路里 40 处写入点全是
+                # 「缺 X / 没通过 / 不合格 / 为空 / 不完整」这一类，没有"仅供参考"的写法。
+                # 唯一要放过的是取消：ctx.run() 在取消路径上不写 errors（直接 return None），
+                # 真的取消会走上面的 _PipelineCancelled，所以这里不会把取消误判成失败。
+                if _err_before is not None and isinstance(_errs, list) and len(_errs) > _err_before:
+                    _new = [str(x) for x in _errs[_err_before:]]
+                    _why = _new[-1] if _new else ""
+                    _verdict = "fail"
+                    _steps = getattr(ctx, "steps", None)
+                    if _steps is not None:
+                        _steps.append({
+                            "name": step.label or step.name,
+                            "status": "fail",
+                            "stderr": _why[:400],
+                        })
+                    try:
+                        sys.stderr.write("[pipeline-step] %s 没抛异常但记了错误: %s\n"
+                                         % (step.label or step.name, _why[:200]))
+                    except Exception:
+                        pass
+                    _warnings = getattr(ctx, "warnings", None)
+                    if isinstance(_warnings, list):
+                        _warnings.append("%s 步骤记了错误: %s" % (step.label or step.name, _why[:160]))
+                    _notify = getattr(ctx, "notify", None)
+                    if callable(_notify):
+                        _notify()
             finally:
                 _record_step_usage(ctx, step, _usage_before)
+                # 主线程写"收工"这一行：真实 span + 结局（ok/fail/cancelled）。
+                # 它与心跳线程无关，所以哪怕心跳整段空白，这一步的耗时也是真的。
+                try:
+                    if _hbk is not None:
+                        _hbk.mark_stage(getattr(ctx, "output_path", None), _stage,
+                                        "step_out",
+                                        span=round(time.time() - _t_in, 1),
+                                        verdict=(_verdict or "ok"),
+                                        job=(getattr(ctx, "job_id", "") or ""))
+                except Exception:
+                    pass
+                # 先收心跳壳再进下一步：不收尾的话线程会一直盯着 steps 列表，
+                # 把下一阶段的步骤名当成自己的（P61 在支路上就是这么漏了 40 秒）。
+                if _sh is not None:
+                    try:
+                        _sh.stop(verdict=(_verdict or ""))
+                    except Exception:
+                        pass
             # 步骤主动早退（如 ①大纲 缺失）：原函数在这里直接 return 结果字典，
             # 不经过末尾的 warnings 汇总，行为必须逐字保持。
             if isinstance(result, dict) and "steps" in result:
@@ -326,6 +404,11 @@ def build_context(novel_text, output_dir, cfg, outline_data=None,
     # 让「每个 run 花了多少 token / 多少次调用」可查。append-only 跨进程安全；
     # 只记数字不记 key，缺 usage 或路径未注入时零行为。
     env["SHUOHAO_USAGE_STATE"] = str(output_path / ".usage.jsonl")
+    # P72 上游故障流水账：③ 出图的闸在主进程看得见，⑨ 视频/④b 出图在子进程里
+    # 各自撞、各自停手，父进程只看到一个退出码。让子进程把「撞了几次、有没有开闸、
+    # 拦了几次」追加进这一个文件，父进程渲染健康表时并进同一张表。
+    # 与 usage 台账同一目录、同样 append-only；只记「类型 · 主机」与计数。
+    env["SHUOHAO_CIRCUIT_JOURNAL"] = str(output_path / ".circuit.jsonl")
     # 出图异步兜底（P10 契约）：把回调地址/密钥/run_id 注入子进程环境。
     # ⑥ 的链路是 pipeline_steps → character-refs.mjs → studio_tenview.py，跨了 node，
     # 只能靠 env 继承才能把配置带到真正发请求的那层；④b/⑧ 顺带共用同一份配置。
@@ -677,7 +760,17 @@ def _finish(ctx):
     _plan = set((getattr(ctx, "cfg", {}) or {}).get("stage_plan") or [])
     _want_delivery = (not _plan) or bool(
         _plan & {"generate", "videos", "assembly", "concat", "finalize"})
-    append_run_checks(steps, output_path, include_delivery=_want_delivery)
+    # 交付完整度：drama 看 storyboard/board.json；支路（talk/reverse/persona）
+    # 的产物清单完全不同，由 ctx.checks_fn 提供自己的校验器。drama 上下文没有
+    # 这个属性 → 逐字走原路径，零回归。
+    _checks_fn = getattr(ctx, "checks_fn", None)
+    if callable(_checks_fn):
+        try:
+            _checks_fn(steps, output_path, include_delivery=_want_delivery)
+        except TypeError:
+            _checks_fn(steps, output_path)
+    else:
+        append_run_checks(steps, output_path, include_delivery=_want_delivery)
     # 把「非致命但需要人看」的步骤统一汇总成 warnings：
     # 前端以前只显示「完成/失败」，warn 步骤要展开长列表才能发现，等于没有。
     _seen = set(warnings)

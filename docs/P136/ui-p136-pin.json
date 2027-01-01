@@ -1,0 +1,102 @@
+{
+ "say": {
+  "pin2": {
+   "status": 200,
+   "body": {
+    "ok": true,
+    "off": false,
+    "pin": {
+     "until": "2026-12-30",
+     "until_ts": 1798625016.0873952,
+     "at": "2026-12-28 18:03:36",
+     "names": [
+      "E01.mp4"
+     ],
+     "expired": false,
+     "days_left": 2
+    },
+    "dir": {
+     "n": 1,
+     "bytes": 1966977,
+     "files": [
+      {
+       "name": "E01.mp4",
+       "bytes": 1966977,
+       "at": "2026-12-28 10:47:24"
+      }
+     ],
+     "cap": 3,
+     "pin": {
+      "until": "2026-12-30",
+      "until_ts": 1798625016.0873952,
+      "at": "2026-12-28 18:03:36",
+      "names": [
+       "E01.mp4"
+      ],
+      "expired": false,
+      "days_left": 2
+     },
+     "pinned": [
+      "E01.mp4"
+     ]
+    }
+   }
+  },
+  "row2": {
+   "has": true,
+   "text": "钉住仅剩 2 天",
+   "cls": "voiceless-pill",
+   "title": "prev 里这一份被钉到 2026-12-30（还剩 2 天）。钉住的不占「最多留几份」的名额，过期后仍按上限裁",
+   "color": "rgb(224, 168, 74)"
+  },
+  "pin30": {
+   "status": 200,
+   "body": {
+    "ok": true,
+    "off": false,
+    "pin": {
+     "until": "2027-01-27",
+     "until_ts": 1801044218.0274303,
+     "at": "2026-12-28 18:03:38",
+     "names": [
+      "E01.mp4"
+     ],
+     "expired": false,
+     "days_left": 30
+    },
+    "dir": {
+     "n": 1,
+     "bytes": 1966977,
+     "files": [
+      {
+       "name": "E01.mp4",
+       "bytes": 1966977,
+       "at": "2026-12-28 10:47:24"
+      }
+     ],
+     "cap": 3,
+     "pin": {
+      "until": "2027-01-27",
+      "until_ts": 1801044218.0274303,
+      "at": "2026-12-28 18:03:38",
+      "names": [
+       "E01.mp4"
+      ],
+      "expired": false,
+      "days_left": 30
+     },
+     "pinned": [
+      "E01.mp4"
+     ]
+    }
+   }
+  },
+  "row30": {
+   "has": true,
+   "text": "钉住 30 天",
+   "cls": "",
+   "title": "prev 里这一份被钉到 2027-01-27（还剩 30 天）。钉住的不占「最多留几份」的名额，过期后仍按上限裁",
+   "color": "rgb(152, 163, 176)"
+  }
+ }
+}

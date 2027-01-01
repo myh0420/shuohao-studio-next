@@ -1,0 +1,19 @@
+{
+ "sec": 15.5,
+ "hits": 3,
+ "ticks": 31,
+ "style": "signal",
+ "root_hz": 110.0,
+ "rms_db": -18.0,
+ "peak_db": -4.6,
+ "seed": 99999,
+ "intensity": 0.9,
+ "hit_gain": 1.43,
+ "tick_gain": 1.16,
+ "duck_depth": 0.685,
+ "duck_db": -10.03,
+ "wav": "music.wav",
+ "bytes": 2734244,
+ "gen_ms": 312,
+ "meter": "rms（近似 −16 LUFS，未做 BS.1770 门限）"
+}

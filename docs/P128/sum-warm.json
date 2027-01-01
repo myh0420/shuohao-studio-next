@@ -1,0 +1,35 @@
+{
+ "at": "2026-12-27 21:25:49",
+ "delay_sec": 3.0,
+ "n": 122,
+ "got": 122,
+ "ms": 108.5,
+ "all": 444,
+ "jobs": 120,
+ "skip": 324,
+ "cap": 120,
+ "floor": 20,
+ "per_lane": {
+  "codev": {
+   "picked": 23,
+   "all": 47
+  },
+  "talk": {
+   "picked": 36,
+   "all": 226
+  },
+  "drama": {
+   "picked": 10,
+   "all": 10
+  },
+  "reverse": {
+   "picked": 27,
+   "all": 100
+  },
+  "cut": {
+   "picked": 24,
+   "all": 61
+  }
+ },
+ "hot_pool": true
+}

@@ -1,0 +1,71 @@
+{
+  "version": 2,
+  "note": "镜头配方（P32）。只放镜头动效参数，不放镜长：镜长由 TTS 语音决定，配方改时长会让音画错位。P159 把「短视频钩子」一条拆成四条：原来一条 hook_fast 同时管开头抢眼、中段快切、字幕卡和结尾，结果每种场面都只能用折中的幅度。",
+  "safe_zoom_max": 1.03,
+  "recipes": [
+    {
+      "id": "explainer_slow",
+      "name": "科普慢讲",
+      "desc": "每镜 3% 缓慢推/拉，方向按板型（时间轴/流程/数字推近，地点/人物拉远）",
+      "motion": "kenburns",
+      "zoom": 1.03,
+      "dir": "semantic"
+    },
+    {
+      "id": "hook_fast",
+      "name": "短视频钩子（旧·通用）",
+      "desc": "每镜都推近、幅度 5%，节奏更抓人；代价是画面边缘各裁 2.5%，贴边文字有被切风险。留着给老任务续跑用，新片子从下面四条里挑",
+      "motion": "kenburns",
+      "zoom": 1.05,
+      "dir": "all-in"
+    },
+    {
+      "id": "hook_3s",
+      "name": "开头强钩",
+      "desc": "幅度拉到 7%、每镜推近：一上来画面就往里钻，适合短视频开头抢注意力；代价是左右各裁 3.5%，贴边小字会被切，只给大标题/大字号的镜用",
+      "motion": "kenburns",
+      "zoom": 1.07,
+      "dir": "all-in"
+    },
+    {
+      "id": "fast_cut",
+      "name": "快切（中段推进）",
+      "desc": "5%、推拉交替：相邻两镜方向相反，切的时候眼睛有明显换气，节奏快又不至于一直往一个方向顶；适合平铺直叙的中段",
+      "motion": "kenburns",
+      "zoom": 1.05,
+      "dir": "alternate"
+    },
+    {
+      "id": "caption_card",
+      "name": "字幕卡（要读字）",
+      "desc": "只推 1.5%、方向按板型：几乎不动，让眼睛停在字上；字幕卡、清单、条款这类必须读完的镜全用它",
+      "motion": "kenburns",
+      "zoom": 1.015,
+      "dir": "semantic"
+    },
+    {
+      "id": "cta_end",
+      "name": "结尾收束",
+      "desc": "3%、推拉交替：幅度回到安全线内，收尾镜不抢戏；上一镜若是快切，切到这里会明显松下来",
+      "motion": "kenburns",
+      "zoom": 1.03,
+      "dir": "alternate"
+    },
+    {
+      "id": "documentary",
+      "name": "纪录片感",
+      "desc": "幅度收到 2%、推拉交替，最不打扰画面；适合数据密、要人慢慢读的片子",
+      "motion": "kenburns",
+      "zoom": 1.02,
+      "dir": "alternate"
+    },
+    {
+      "id": "still_clean",
+      "name": "纯静帧（省算力）",
+      "desc": "完全不推拉，一镜一帧直接铺时长；最快，但 PPT 感最强",
+      "motion": "still",
+      "zoom": 1.0,
+      "dir": "semantic"
+    }
+  ]
+}

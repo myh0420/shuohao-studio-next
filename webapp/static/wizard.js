@@ -120,12 +120,42 @@ function stepOutputLinks(key, outputRel) {
 }
 
 // 新建任务页进度卡里的 12 节点圆点（id 前缀 runDot-，与详情弹窗的 wizDot- 不冲突）
+// P65：每个节点右下角补一个"本节点累计耗时"（id runDur-/wizDur-），由台账的
+// beat_span 汇总而来。圆点只回答"跑没跑过"，这里回答"跑了多久"——两件事都得有，
+// 否则用户看到 12 个绿点，仍然不知道时间花在哪一步。
 function _runStepBarHtml() {
   return STEP_NODES.map((st, i) => `
-    <span title="${st.label}" style="display:flex;align-items:center;gap:4px;border:1px solid var(--border);border-radius:6px;padding:4px 8px;background:var(--surface2);">
-      <span id="runDot-${st.key}">${_wizDotHtml('pending')}</span>
-      <span style="font-size:11px;">${i + 1}. ${st.label}</span>
+    <span title="${st.label}" style="display:flex;flex-direction:column;gap:2px;border:1px solid var(--border);border-radius:6px;padding:4px 8px;background:var(--surface2);">
+      <span style="display:flex;align-items:center;gap:4px;">
+        <span id="runDot-${st.key}">${_wizDotHtml('pending')}</span>
+        <span style="font-size:11px;">${i + 1}. ${st.label}</span>
+      </span>
+      <span id="runDur-${st.key}" style="font-size:10px;color:var(--text2);line-height:1;min-height:10px;font-variant-numeric:tabular-nums;"></span>
     </span>`).join('');
+}
+
+function _fmtNodeDur(v) {
+  const n = Number(v || 0);
+  if (!n) return '';
+  if (n >= 3600) return (n / 3600).toFixed(1) + 'h';
+  if (n >= 60) return Math.floor(n / 60) + 'm' + String(Math.round(n % 60)).padStart(2, '0') + 's';
+  return n.toFixed(n >= 10 ? 0 : 1) + 's';
+}
+
+// 一个节点下所有步骤的台账时长之和（同一 run 目录下多个任务合并，重复名只算一次最大值，
+// 因为重跑会让同名步骤出现多次，累加会把 3 次重试算成 3 倍耗时）。
+function _nodeDurOf(steps, node) {
+  const seen = new Map();
+  (steps || []).forEach(s => {
+    if (!s || !node.match(s)) return;
+    const v = Number(s.beat_span || 0);
+    if (!v) return;
+    const k = s.name || '';
+    seen.set(k, Math.max(seen.get(k) || 0, v));
+  });
+  let sum = 0;
+  seen.forEach(v => { sum += v; });
+  return sum;
 }
 
 function renderStepStepper(job) {
@@ -136,11 +166,14 @@ function renderStepStepper(job) {
   if (bar) {
     bar.innerHTML = STEP_NODES.map((st, i) => `
       <div id="wizCard-${st.key}" title="点 ▶ 只跑该步，不连带后续"
-           style="display:flex;align-items:center;gap:6px;border:1px solid var(--border);border-radius:6px;padding:6px 10px;background:var(--surface2);">
-        <span id="wizDot-${st.key}">${_wizDotHtml('pending')}</span>
-        <span style="font-size:12px;">${i + 1}. ${st.label}</span>
-        <button class="btn btn-secondary btn-sm" style="font-size:11px;padding:2px 8px;"
-                onclick="runWizardStage('${job.id}','${st.key}',this)">▶</button>
+           style="display:flex;flex-direction:column;gap:2px;border:1px solid var(--border);border-radius:6px;padding:6px 10px;background:var(--surface2);">
+        <span style="display:flex;align-items:center;gap:6px;">
+          <span id="wizDot-${st.key}">${_wizDotHtml('pending')}</span>
+          <span style="font-size:12px;">${i + 1}. ${st.label}</span>
+          <button class="btn btn-secondary btn-sm" style="font-size:11px;padding:2px 8px;"
+                  onclick="runWizardStage('${job.id}','${st.key}',this)">▶</button>
+        </span>
+        <span id="wizDur-${st.key}" style="font-size:10px;color:var(--text2);line-height:1;min-height:10px;font-variant-numeric:tabular-nums;"></span>
       </div>`).join('');
     // 详情弹窗步进区：在 12 节点上方放「当前进度 + 继续下一步」入口。
     // 以前这里只有一句静态提示、没有按钮，用户看不出进行到哪步、也找不到下一步入口。
@@ -256,7 +289,9 @@ async function _fetchRunSteps() {
   const want = _normOut(_wizCtx.outputRel);
   let merged = [];
   try {
-    const res = await fetch(API + '/api/jobs?with_steps=1');
+    // P79：六步向导只服务剧情短剧，但这里按产出目录筛，一条都不能少 → 显式要全量，
+    // 免得哪天默认口径变成只 drama/只某支路时，节点圆点突然少一批兄弟任务。
+    const res = await fetch(API + '/api/jobs?with_steps=1&durs=1&lane=all');
     const jobs = await res.json();
     (jobs || []).filter(j => _normOut(j.output) === want).forEach(j => {
       // 已结束的任务里可能残留 running 步骤（取消/崩溃时没来得及收尾）→ 降级为 cancelled，
@@ -288,6 +323,11 @@ async function _wizRefreshStepDots() {
     if (el) el.innerHTML = html;
     const el2 = document.getElementById('runDot-' + st.key);
     if (el2) el2.innerHTML = html;
+    const dur = _fmtNodeDur(_nodeDurOf(merged, st));
+    const d1 = document.getElementById('wizDur-' + st.key);
+    if (d1) d1.textContent = dur ? '⏱ ' + dur : '';
+    const d2 = document.getElementById('runDur-' + st.key);
+    if (d2) d2.textContent = dur ? '⏱ ' + dur : '';
   });
   // 圆点状态刷新后同步刷新「当前进度 + 继续下一步」，避免两者口径分叉。
   const nextBox = document.getElementById('wizNextBox');
@@ -421,11 +461,14 @@ function _wizRenderCards() {
   if (!bar) return;
   bar.innerHTML = WIZ_STAGES.map(st => `
     <div id="wizCard-${st.key}" title="${st.dep}"
-         style="display:flex;align-items:center;gap:6px;border:1px solid var(--border);border-radius:6px;padding:6px 10px;background:var(--surface2);">
-      <span id="wizDot-${st.key}">${_wizDotHtml('pending')}</span>
-      <span style="font-size:12px;">${st.label}</span>
-      <button class="btn btn-secondary btn-sm" style="font-size:11px;padding:2px 8px;"
-              onclick="runWizardStage('${(_wizCtx && _wizCtx.jid) || ''}','${st.key}',this)">▶</button>
+         style="display:flex;flex-direction:column;gap:2px;border:1px solid var(--border);border-radius:6px;padding:6px 10px;background:var(--surface2);">
+      <span style="display:flex;align-items:center;gap:6px;">
+        <span id="wizDot-${st.key}">${_wizDotHtml('pending')}</span>
+        <span style="font-size:12px;">${st.label}</span>
+        <button class="btn btn-secondary btn-sm" style="font-size:11px;padding:2px 8px;"
+                onclick="runWizardStage('${(_wizCtx && _wizCtx.jid) || ''}','${st.key}',this)">▶</button>
+      </span>
+      <span id="wizDur-${st.key}" style="font-size:10px;color:var(--text2);line-height:1;min-height:10px;font-variant-numeric:tabular-nums;"></span>
     </div>`).join('');
 }
 
@@ -437,6 +480,13 @@ async function _wizRefreshDots() {
   WIZ_STAGES.forEach(st => {
     const el = document.getElementById('wizDot-' + st.key);
     if (el) el.innerHTML = _wizDotHtml(_wizStatusOf(merged, st));
+    // P65：六步向导也标耗时（同 run 目录合并后的台账时长），否则 6 个绿点仍然
+    // 回答不了"哪一步最贵"。
+    const d = document.getElementById('wizDur-' + st.key);
+    if (d) {
+      const v = _fmtNodeDur(_nodeDurOf(merged, st));
+      d.textContent = v ? '⏱ ' + v : '';
+    }
   });
 }
 
@@ -839,4 +889,5 @@ async function deleteJob(jid) {
     toast('删除失败: ' + e.message, 'error');
   }
 }
+
 

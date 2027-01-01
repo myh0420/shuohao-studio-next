@@ -84,7 +84,7 @@ check("加 salt 后 → 不同缓存 key（强制 miss）",
       k_no not in k_salts and len(k_salts) == len(vals), len(k_salts))
 
 # ── 5. 契约：网关 fwd 不透传 temperature（出图语义零污染）────────
-gw_src = Path("E:/mayuh/AI/Enhanced Gateways/image/image-gateway.py")
+gw_src = ROOT.parent / "Enhanced Gateways" / "image" / "image-gateway.py"
 if gw_src.exists():
     src = gw_src.read_text(encoding="utf-8", errors="replace")
     # 定位 openai 分支 fwd 构造段（572 行附近）原文
@@ -94,7 +94,7 @@ if gw_src.exists():
           '"temperature"' not in seg and "'temperature'" not in seg)
     check("网关缓存 make_key 纳入 temperature",
           '"temperature": payload.get("temperature")' in
-          Path("E:/mayuh/AI/Enhanced Gateways/core/cache.py").read_text(encoding="utf-8", errors="replace"))
+          (ROOT.parent / "Enhanced Gateways" / "core" / "cache.py").read_text(encoding="utf-8", errors="replace"))
 else:
     print("  · 网关源码不在本机，跳过 fwd/key 静态断言（helper 逻辑已验证）")
 

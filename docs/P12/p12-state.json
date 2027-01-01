@@ -1,0 +1,170 @@
+{
+ "p12-1-first-run": {
+  "id": "ff878c76",
+  "status": "done",
+  "steps": [
+   {
+    "name": "R1 抽样分析",
+    "status": "ok",
+    "stdout": "7镜 均5.28s(p10 3.95/p90 6.80) 切点scene 0+帧差 6 静音28% 语速—（无字幕）  触表2路",
+    "stderr": ""
+   },
+   {
+    "name": "R2 节奏画像",
+    "status": "ok",
+    "stdout": "min_shot 3.95s / max_shot 8.00s / rate +0% / LUFS -14.4",
+    "stderr": ""
+   },
+   {
+    "name": "交付自检(拆片)",
+    "status": "ok",
+    "stdout": "画像齐全且可用：probe 7 镜 / 36.9s · 接触表 195KB · 画像 min 3.95s / max 8.00s / +0%",
+    "stderr": ""
+   }
+  ]
+ },
+ "p12-2-stale-src": {
+  "id": "c0b93ee2",
+  "status": "done",
+  "steps": [
+   {
+    "name": "R1 抽样分析",
+    "status": "ok",
+    "stdout": "（未沿用上次产物：参考片时长 180.0s 与 probe 量的 36.9s 不一致（同路径换过内容））52镜 均3.46s(p10 2.50/p90 4.25) 切点scene 0+帧差 51 静音34% 语速—（无字幕）  触表2路",
+    "stderr": ""
+   },
+   {
+    "name": "R2 节奏画像",
+    "status": "ok",
+    "stdout": "（未沿用上次产物：画像镜数 7 与 probe 52 对不上）min_shot 3.00s / max_shot 8.00s / rate +0% / LUFS -14.6",
+    "stderr": ""
+   },
+   {
+    "name": "交付自检(拆片)",
+    "status": "ok",
+    "stdout": "画像齐全且可用：probe 52 镜 / 180.0s · 接触表 245KB · 画像 min 3.00s / max 8.00s / +0%",
+    "stderr": ""
+   }
+  ]
+ },
+ "p12-3-broken-probe": {
+  "id": "b0c19f1b",
+  "status": "done",
+  "steps": [
+   {
+    "name": "R1 抽样分析",
+    "status": "ok",
+    "stdout": "（未沿用上次产物：probe.json 读不出来（Expecting value: line 315 column 5 (char 3811)，多半是写到一半被中断））7镜 均5.28s(p10 3.95/p90 6.80) 切点scene 0+帧差 6 静音28% 语速—（无字幕）  触表2路",
+    "stderr": ""
+   },
+   {
+    "name": "R2 节奏画像",
+    "status": "ok",
+    "stdout": "（未沿用上次产物：画像镜数 52 与 probe 7 对不上）min_shot 3.95s / max_shot 8.00s / rate +0% / LUFS -14.4",
+    "stderr": ""
+   },
+   {
+    "name": "交付自检(拆片)",
+    "status": "ok",
+    "stdout": "画像齐全且可用：probe 7 镜 / 36.9s · 接触表 195KB · 画像 min 3.95s / max 8.00s / +0%",
+    "stderr": ""
+   }
+  ]
+ },
+ "p12-4-broken-pace": {
+  "id": "860e93f8",
+  "status": "done",
+  "steps": [
+   {
+    "name": "R1 抽样分析",
+    "status": "skip",
+    "stdout": "",
+    "stderr": "probe.json 可用（7 镜 / 36.9s），续跑不重算（要重算就删掉它）"
+   },
+   {
+    "name": "R2 节奏画像",
+    "status": "ok",
+    "stdout": "（未沿用上次产物：pace_baseline.json 读不出来（Unterminated string starting at: line 19 column 2 (char 360)，多半是写到一半被中断））min_shot 3.95s / max_shot 8.00s / rate +0% / LUFS -14.4",
+    "stderr": ""
+   },
+   {
+    "name": "交付自检(拆片)",
+    "status": "ok",
+    "stdout": "画像齐全且可用：probe 7 镜 / 36.9s · 接触表 195KB · 画像 min 3.95s / max 8.00s / +0%",
+    "stderr": ""
+   }
+  ]
+ },
+ "p12-5-no-sheet": {
+  "id": "8160aea6",
+  "status": "done",
+  "steps": [
+   {
+    "name": "R1 抽样分析",
+    "status": "skip",
+    "stdout": "",
+    "stderr": "probe.json 可用（7 镜 / 36.9s），续跑不重算（要重算就删掉它）"
+   },
+   {
+    "name": "R2 节奏画像",
+    "status": "skip",
+    "stdout": "",
+    "stderr": "pace_baseline.json 可用（min 3.95s / max 8.00s / +0%）且比 probe.json 新，沿用不重算"
+   },
+   {
+    "name": "交付自检(拆片)",
+    "status": "warn",
+    "stdout": "",
+    "stderr": "接触表不见了（contact_sheet.jpg）"
+   }
+  ]
+ },
+ "p12-6-clean": {
+  "id": "da194d5b",
+  "status": "done",
+  "steps": [
+   {
+    "name": "R1 抽样分析",
+    "status": "ok",
+    "stdout": "7镜 均5.28s(p10 3.95/p90 6.80) 切点scene 0+帧差 6 静音28% 语速—（无字幕）  触表2路",
+    "stderr": ""
+   },
+   {
+    "name": "R2 节奏画像",
+    "status": "ok",
+    "stdout": "（未沿用上次产物：比 probe.json 旧）min_shot 3.95s / max_shot 8.00s / rate +0% / LUFS -14.4",
+    "stderr": ""
+   },
+   {
+    "name": "交付自检(拆片)",
+    "status": "ok",
+    "stdout": "画像齐全且可用：probe 7 镜 / 36.9s · 接触表 195KB · 画像 min 3.95s / max 8.00s / +0%",
+    "stderr": ""
+   }
+  ]
+ },
+ "p12-2b-mtime-lies": {
+  "id": "57315b23",
+  "status": "done",
+  "steps": [
+   {
+    "name": "R1 抽样分析",
+    "status": "skip",
+    "stdout": "",
+    "stderr": "probe.json 可用（7 镜 / 36.9s），续跑不重算（要重算就删掉它）"
+   },
+   {
+    "name": "R2 节奏画像",
+    "status": "skip",
+    "stdout": "",
+    "stderr": "pace_baseline.json 可用（min 3.95s / max 8.00s / +0%）且比 probe.json 新，沿用不重算"
+   },
+   {
+    "name": "交付自检(拆片)",
+    "status": "ok",
+    "stdout": "画像齐全且可用：probe 7 镜 / 36.9s · 接触表 195KB · 画像 min 3.95s / max 8.00s / +0%",
+    "stderr": ""
+   }
+  ]
+ }
+}

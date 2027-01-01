@@ -45,6 +45,7 @@ from grade_concat import _find_ffmpeg, _find_ffprobe, _grade_single_clip
 from model_manifest import resolve_engine_family
 # 告警 sidecar：报告页顶部的「执行告警」面板读它（run_warnings 零依赖）
 from run_warnings import write_run_warnings
+from upstream_health import write_upstream_health
 
 from board_video import _wait_keyframe_async  # noqa: F401
 _CAMERA_MOVES_JSCAM = {
@@ -1303,6 +1304,17 @@ def _render_run_reports(output_path, steps=None, tag="⑧报告", env=None, job_
     _warn_file = write_run_warnings(output_path, steps)
     if _warn_file:
         pane_args += ["--warnings", str(_warn_file)]
+    # P71 上游健康表：与告警 sidecar 同一个位置、同一个时机落盘。
+    # 这样报告重渲染时顺手刷新"哪些上游被关过闸、省了多少次"，前端详情页也读它。
+    try:
+        write_upstream_health(output_path)
+    except Exception:
+        pass
+    # P73：健康表也要进报告顶部。以前只有任务详情弹窗能看见"谁被关过闸"，
+    # 而验收只看 report.html —— 报告全绿、实际撞了三次同因被跳过，这种情况得消掉。
+    _health_file = output_path / "upstream_health.json"
+    if _health_file.is_file():
+        pane_args += ["--health", str(_health_file)]
     pane_present = False
     if outline_json.exists():
         pane_args += ["--outline", str(outline_json)]; pane_present = True

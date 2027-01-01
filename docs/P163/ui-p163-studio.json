@@ -1,0 +1,22 @@
+{
+ "at": "2026-12-31T06:38:51.583Z",
+ "consoleErrors": [],
+ "personaCards": 6,
+ "thumbsLoaded": 6,
+ "skins": 8,
+ "combos": "216",
+ "skeletonRows": 12,
+ "visualRows": 6,
+ "paceRows": 3,
+ "planRows": 3,
+ "tplTag": "12 骨架 × 6 视觉包 × 3 节奏 · 校验通过",
+ "btnLabelBefore": "生成试片（约 20 秒）",
+ "clipMs": 11273,
+ "clipInfo": {
+  "src": "http://127.0.0.1:8799/api/output/output/_persona/clip_archivist.mp4",
+  "readyState": 4,
+  "duration": 5.18,
+  "info": "档案员 · 口型与音频相关 0.928 · 嘴开合幅度 0.83 · 155 帧"
+ },
+ "frameDiff": 5.96
+}

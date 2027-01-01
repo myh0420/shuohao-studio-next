@@ -1,0 +1,180 @@
+{
+ "when": "2026-12-28 00:30:57",
+ "open_growth": {
+  "lane": "cut",
+  "job": "8c7e9ab2",
+  "weights_now": {},
+  "how": "打开支路记一次、点开某条记 3 次；上限 7"
+ },
+ "open_before_after": {
+  "lane": "talk",
+  "job": "28de07bd",
+  "before": {
+   "v": 3,
+   "o": 0,
+   "weight": 4
+  },
+  "after": {
+   "v": 3,
+   "o": 0,
+   "weight_api": 7.0
+  }
+ },
+ "list_reason": {
+  "n_error": 18,
+  "have_reason": 18,
+  "rows": [
+   {
+    "id": "b8846b83",
+    "status": "error",
+    "error": "C6 合成质检: 缺 frames/frames.json（C4 逐帧没渲成）"
+   },
+   {
+    "id": "813f1424",
+    "status": "error",
+    "error": "C4 逐帧: 缺 edit.json（C1 没跑成）"
+   },
+   {
+    "id": "45c9f1fe",
+    "status": "error",
+    "error": "C4 逐帧: 缺 edit.json（C1 没跑成）"
+   },
+   {
+    "id": "ba6791a9",
+    "status": "error",
+    "error": "C4 逐帧: 缺 edit.json（C1 没跑成）"
+   },
+   {
+    "id": "9d5dd297",
+    "status": "error",
+    "error": "C4 逐帧: 缺 edit.json（C1 没跑成）"
+   }
+  ]
+ },
+ "ledger": {
+  "path": "logs/lane-visit.json",
+  "v": 2,
+  "lanes": {
+   "codev": {
+    "2026-12-27": {
+     "v": 1,
+     "o": 0
+    },
+    "2026-12-28": {
+     "v": 10,
+     "o": 2
+    }
+   },
+   "talk": {
+    "2026-12-27": {
+     "v": 1,
+     "o": 0
+    },
+    "2026-12-28": {
+     "v": 2,
+     "o": 0
+    }
+   },
+   "reverse": {
+    "2026-12-27": {
+     "v": 1,
+     "o": 0
+    },
+    "2026-12-28": {
+     "v": 2,
+     "o": 0
+    }
+   },
+   "cut": {
+    "2026-12-27": {
+     "v": 1,
+     "o": 0
+    },
+    "2026-12-28": {
+     "v": 5,
+     "o": 6
+    }
+   },
+   "drama": {
+    "2026-12-27": {
+     "v": 1,
+     "o": 0
+    },
+    "2026-12-28": {
+     "v": 2,
+     "o": 0
+    }
+   }
+  }
+ },
+ "weights_from_ledger": {
+  "codev": {
+   "v": 11,
+   "o": 2,
+   "weight": 7
+  },
+  "talk": {
+   "v": 3,
+   "o": 0,
+   "weight": 4
+  },
+  "reverse": {
+   "v": 3,
+   "o": 0,
+   "weight": 4
+  },
+  "cut": {
+   "v": 6,
+   "o": 6,
+   "weight": 7
+  },
+  "drama": {
+   "v": 3,
+   "o": 0,
+   "weight": 4
+  }
+ },
+ "list_time": {
+  "has": true,
+  "periods": 7,
+  "jobs": [
+   null,
+   null,
+   null,
+   null,
+   null,
+   null,
+   440
+  ],
+  "latest": {
+   "at": "2026-12-28 00:29:45",
+   "rows": [
+    {
+     "lane": "talk",
+     "cold_ms": 10284.0
+    },
+    {
+     "lane": "reverse",
+     "cold_ms": 6781.9
+    },
+    {
+     "lane": "codev",
+     "cold_ms": 30.6
+    },
+    {
+     "lane": "cut",
+     "cold_ms": 10.5
+    },
+    {
+     "lane": "drama",
+     "cold_ms": 555.3
+    },
+    {
+     "lane": "全部",
+     "cold_ms": 292.5
+    }
+   ],
+   "jobs": 440
+  }
+ }
+}

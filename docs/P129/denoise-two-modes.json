@@ -1,0 +1,50 @@
+{
+ "when": "2026-12-27 23:14:52",
+ "rows": [
+  {
+   "mode": "off",
+   "dir": "output/_tests/p129/denoise-off",
+   "wall": 162.1,
+   "c4": 125.6,
+   "c6": 35.4,
+   "finished": true,
+   "denoise": null,
+   "denoise_mode": "off",
+   "frames": 495,
+   "total_sec": 16.5,
+   "ok": true,
+   "final": "E01.mp4",
+   "w": 2160,
+   "h": 3840,
+   "bytes": 6801971,
+   "mb": 6.487
+  },
+  {
+   "mode": "light",
+   "dir": "output/_tests/p129/denoise-light",
+   "wall": 177.9,
+   "c4": 138.9,
+   "c6": 38.2,
+   "finished": true,
+   "denoise": "hqdn3d=1.5:1.5:3:3",
+   "denoise_mode": "light",
+   "frames": 495,
+   "total_sec": 16.5,
+   "ok": true,
+   "final": "E01.mp4",
+   "w": 2160,
+   "h": 3840,
+   "bytes": 3184178,
+   "mb": 3.037
+  }
+ ],
+ "mb_delta_pct": 113.6,
+ "c4_delta_pct": 10.6,
+ "c4_repeat": {
+  "mode": "off",
+  "dir": "output/_tests/p129/denoise-off2",
+  "c4": 126.7,
+  "finished": false,
+  "spread_pct": 0.9
+ }
+}

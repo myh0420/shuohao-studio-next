@@ -1,0 +1,330 @@
+{
+ "panel": "P163",
+ "title": "三件旧事各自落地一次，外带三条皮肤收尾",
+ "generated": "2026-12-31 15:46:01",
+ "chapters": [
+  {
+   "no": 1,
+   "name": "数字人形象库",
+   "before": "试片卡在口型门禁，嘴唇不张合（帧间均差 0.147/0.296，阈值 0.6）",
+   "now": "六套静态形象 + 包络驱动口型微动，一条 5.17 秒 155 帧",
+   "evidence": {
+    "mouth_vs_audio_r": 0.928,
+    "mouth_range": 0.83,
+    "control_r": 0.323,
+    "frames": 155,
+    "seconds": 5.166667
+   },
+   "files": [
+    "webapp/lanes/persona_lib.py",
+    "webapp/handlers_studio.py"
+   ]
+  },
+  {
+   "no": 2,
+   "name": "模板库",
+   "before": "想靠手写多写几套（被回绝两次）",
+   "now": "骨架 12 × 视觉包 6 × 节奏 3 = 216 套，validate 0 问题",
+   "evidence": {
+    "combos": 216,
+    "validate_bad_first_run": 57,
+    "validate_bad_final": 0,
+    "demo_seconds": 18,
+    "demo_frames": 540
+   },
+   "files": [
+    "webapp/lanes/templates_model.py"
+   ]
+  },
+  {
+   "no": 3,
+   "name": "Three.js 片头三秒",
+   "before": "只议过一句话，无库无图板无帧",
+   "now": "three 0.160.0 内联 + 双环/发光核心/网格/浮尘/标题推近，真渲 90 帧",
+   "evidence": {
+    "lib_bytes": 669884,
+    "frames": 90,
+    "mp4_bytes": 838404,
+    "lum": [
+     14.01,
+     19.89,
+     5.06
+    ],
+    "frame_diff": 15.5,
+    "colors": [
+     148,
+     3282
+    ]
+   },
+   "files": [
+    "scenes/boards/three-intro.js",
+    "scenes/manifest.json",
+    "scripts/talk_render_html.py"
+   ]
+  },
+  {
+   "no": 4,
+   "name": "皮肤对比度体检",
+   "before": "7 处次要文字 5.18–5.94，低于自设 6.0",
+   "now": "八套 × 11 对全检，硬性 0、提示 0（七处提亮）",
+   "evidence": {
+    "skins": 8,
+    "bad": 0,
+    "warn": 0
+   },
+   "files": [
+    "scripts/skin_contrast.py",
+    "webapp/static/skin.css"
+   ]
+  },
+  {
+   "no": 5,
+   "name": "列表语义条跟皮肤走",
+   "before": "11 处写死琥珀/红",
+   "now": "全部 color-mix 语义色，固定 rgba(226, 归零",
+   "evidence": {
+    "fixed_rgba_left": 0,
+    "color_mix_uses": 11
+   },
+   "files": [
+    "webapp/static/lanes.html"
+   ]
+  },
+  {
+   "no": 6,
+   "name": "创作库入口（替换原计划的空态换皮）",
+   "before": "三件事都没有页面入口",
+   "now": "/lanes/studio 上排形象卡、下排 216 套模板，两页导航都挂上",
+   "evidence": {
+    "personaCards": 6,
+    "thumbsLoaded": 6,
+    "combos": "216",
+    "planRows": 3,
+    "clipMs": 11273,
+    "duration": 5.18,
+    "frameDiff": 5.96,
+    "consoleErrors": 0
+   },
+   "files": [
+    "webapp/handlers_studio.py",
+    "webapp/static/lanes_studio.html",
+    "webapp/server.py"
+   ]
+  }
+ ],
+ "old_items": [
+  {
+   "name": "数字人形象库",
+   "stuck": "卡在口型门禁",
+   "done": "静态形象 + 包络口型微动，可单独出片",
+   "edge": "未接进口播 T4/T5 当可选叠加"
+  },
+  {
+   "name": "上百套模板",
+   "stuck": "要内容模型支撑",
+   "done": "216 套 + 校验 + 计划表 + 一条真渲短版",
+   "edge": "未接管 T3 出镜计划，无「一键真渲」按钮"
+  },
+  {
+   "name": "Three.js 片头",
+   "stuck": "只议过三秒",
+   "done": "库落盘 + 图板注册 + 90 帧出片",
+   "edge": "未在真实口播任务里当过第一镜"
+  }
+ ],
+ "defects": [
+  {
+   "id": "D1",
+   "what": "-shortest 把成片截到音频长度",
+   "symptom": "155 帧被切成 125 帧，尾留 1 秒消失",
+   "fix": "-af apad + -shortest",
+   "after": "5.1667 秒"
+  },
+  {
+   "id": "D2",
+   "what": "字体每帧重开",
+   "symptom": "一条 155 帧要 134 秒",
+   "fix": "按字号缓存 ImageFont",
+   "after": "8.4 秒（服务端直调）"
+  },
+  {
+   "id": "D3",
+   "what": "按钮文案与实测不符",
+   "symptom": "写「约 15 秒」而实测 134 秒",
+   "fix": "修完 D2 后按实测改「约 20 秒」",
+   "after": "真机 11.5 秒"
+  },
+  {
+   "id": "D4",
+   "what": "六张形象卡掉行",
+   "symptom": "第 6 张单独一行",
+   "fix": "grid 列宽 190 → 168",
+   "after": "一行 6 张"
+  },
+  {
+   "id": "D5",
+   "what": "视频按 100% 宽铺开",
+   "symptom": "整页被撑成一屏黑",
+   "fix": "限宽 210px + 9:16",
+   "after": "与取证行同屏"
+  },
+  {
+   "id": "D6",
+   "what": "headless 截图不含视频合成层",
+   "symptom": "截出来是黑块",
+   "fix": "挂形象图作封面；画面在动由抽帧差与口型序列图取证",
+   "after": "frameDiff 5.96"
+  }
+ ],
+ "verification": {
+  "selftest": {
+   "file": "tests/lanes/selftest_p163_batch.py",
+   "passed": 64,
+   "failed": 0
+  },
+  "ui": {
+   "file": "docs/P163/ui-p163-studio.json",
+   "console_errors": 0,
+   "skins": 8,
+   "combos": "216"
+  },
+  "contrast": {
+   "file": "docs/P163/contrast.json",
+   "skins": 8,
+   "bad": 0,
+   "warn": 0
+  },
+  "report": {
+   "file": "docs/P163-形象库-模板模型-Three片头.md",
+   "hanzi": 3020,
+   "mask_hits": 0
+  }
+ },
+ "regression": {
+  "items": 200,
+  "rounds": 2,
+  "round2_seconds": 1033.8,
+  "round3_seconds": 1036.4,
+  "failed": 0,
+  "command": "tests/run_all.py --only lanes,webapp -q",
+  "note": "首轮抓到 2 条既有断言不再成立（无外链资源 / manifest 覆盖全部板型），已把断言修准后重跑两轮全过"
+ },
+ "artifacts": [
+  {
+   "file": "contrast.json",
+   "bytes": 9673
+  },
+  {
+   "file": "p163-six.png",
+   "bytes": 653589
+  },
+  {
+   "file": "p163-three.png",
+   "bytes": 159781
+  },
+  {
+   "file": "persona-archivist-closed.png",
+   "bytes": 72311
+  },
+  {
+   "file": "persona-archivist-open.png",
+   "bytes": 72639
+  },
+  {
+   "file": "persona-archivist.mp4",
+   "bytes": 177703
+  },
+  {
+   "file": "persona-mouth-sheet.png",
+   "bytes": 78456
+  },
+  {
+   "file": "persona-nightshift-closed.png",
+   "bytes": 73601
+  },
+  {
+   "file": "persona-nightshift-open.png",
+   "bytes": 73799
+  },
+  {
+   "file": "persona-thumb-anchor.png",
+   "bytes": 29342
+  },
+  {
+   "file": "persona-thumb-archivist.png",
+   "bytes": 29151
+  },
+  {
+   "file": "persona-thumb-narrator.png",
+   "bytes": 27515
+  },
+  {
+   "file": "persona-thumb-nightshift.png",
+   "bytes": 29909
+  },
+  {
+   "file": "persona-thumb-scribe.png",
+   "bytes": 27954
+  },
+  {
+   "file": "persona-thumb-witness.png",
+   "bytes": 29918
+  },
+  {
+   "file": "persona-witness.mp4",
+   "bytes": 189769
+  },
+  {
+   "file": "regression-exit.txt",
+   "bytes": 19
+  },
+  {
+   "file": "regression-round1.err.log",
+   "bytes": 0
+  },
+  {
+   "file": "regression-round1.log",
+   "bytes": 1800
+  },
+  {
+   "file": "regression-round2.log",
+   "bytes": 537
+  },
+  {
+   "file": "regression-round3.log",
+   "bytes": 537
+  },
+  {
+   "file": "summary.json",
+   "bytes": 7045
+  },
+  {
+   "file": "template-short-punch.mp4",
+   "bytes": 2649796
+  },
+  {
+   "file": "three-intro-3s.mp4",
+   "bytes": 838404
+  },
+  {
+   "file": "ui-p163-studio.json",
+   "bytes": 583
+  },
+  {
+   "file": "ui-studio-clip.png",
+   "bytes": 217460
+  },
+  {
+   "file": "ui-studio-default.png",
+   "bytes": 243224
+  },
+  {
+   "file": "ui-studio-neon.png",
+   "bytes": 332851
+  },
+  {
+   "file": "ui-studio-paper.png",
+   "bytes": 234687
+  }
+ ]
+}

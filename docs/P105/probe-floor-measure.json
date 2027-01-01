@@ -1,0 +1,90 @@
+{
+ "3": {
+  "floor2": {
+   "max": 40,
+   "total": 21,
+   "want_total": 18,
+   "shots": 3,
+   "capped": false,
+   "over": false,
+   "floor_to": 2,
+   "floor": false
+  },
+  "floor1": {
+   "max": 40,
+   "total": 21,
+   "want_total": 18,
+   "shots": 3,
+   "capped": false,
+   "over": false,
+   "floor_to": 1,
+   "floor": false
+  }
+ },
+ "8": {
+  "floor2": {
+   "max": 40,
+   "total": 40,
+   "want_total": 32,
+   "shots": 8,
+   "capped": true,
+   "over": false,
+   "floor_to": 2,
+   "floor": false
+  },
+  "floor1": {
+   "max": 40,
+   "total": 40,
+   "want_total": 32,
+   "shots": 8,
+   "capped": true,
+   "over": false,
+   "floor_to": 1,
+   "floor": false
+  }
+ },
+ "20": {
+  "floor2": {
+   "max": 40,
+   "total": 60,
+   "want_total": 40,
+   "shots": 20,
+   "capped": true,
+   "over": true,
+   "floor_to": 2,
+   "floor": true
+  },
+  "floor1": {
+   "max": 40,
+   "total": 20,
+   "want_total": 20,
+   "shots": 20,
+   "capped": true,
+   "over": false,
+   "floor_to": 1,
+   "floor": false
+  }
+ },
+ "24": {
+  "floor2": {
+   "max": 40,
+   "total": 72,
+   "want_total": 48,
+   "shots": 24,
+   "capped": true,
+   "over": true,
+   "floor_to": 2,
+   "floor": true
+  },
+  "floor1": {
+   "max": 40,
+   "total": 24,
+   "want_total": 24,
+   "shots": 24,
+   "capped": true,
+   "over": false,
+   "floor_to": 1,
+   "floor": false
+  }
+ }
+}

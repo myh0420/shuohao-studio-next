@@ -1,0 +1,401 @@
+{
+  "job": {
+    "id": "13527233",
+    "status": "done",
+    "output": "output\\_tests\\p96\\gate3_9x16",
+    "lane": "codev"
+  },
+  "round": 19,
+  "reopens_total": 19,
+  "waited": {
+    "this_round": 15.0,
+    "before": 217.2,
+    "total": 258.6
+  },
+  "edit": {
+    "ms": 22104,
+    "span_ms": 22104
+  },
+  "ledger": {
+    "opened_at": "2026-12-25 14:33:28",
+    "closed_at": "2026-12-25 14:34:09",
+    "exit": "confirm",
+    "waited": 15.0,
+    "wait_sec": null,
+    "patches": 1,
+    "patch_shots": [
+      2
+    ],
+    "sample_total_ms": 22104,
+    "edit_ms": 22104,
+    "edit_span_ms": 22104,
+    "renewals": 1,
+    "renew_denied": 0,
+    "since_at": "2026-12-25 14:33:55",
+    "waited_before": 217.2,
+    "waited_total": 258.6,
+    "events": [
+      {
+        "at": "2026-12-25 14:33:10",
+        "ev": "reopen",
+        "shot": null,
+        "fields": null,
+        "waited": null,
+        "ms": null,
+        "renewals": null,
+        "cmp": null,
+        "cost_pct": null,
+        "by": "detail-button",
+        "start_frames": null,
+        "saved_pct": null,
+        "from_shot": null,
+        "total_frames": null,
+        "digest": null,
+        "why": null,
+        "note": null
+      },
+      {
+        "at": "2026-12-25 14:33:28",
+        "ev": "open",
+        "shot": null,
+        "fields": null,
+        "waited": null,
+        "ms": null,
+        "renewals": null,
+        "cmp": null,
+        "cost_pct": null,
+        "by": null,
+        "start_frames": null,
+        "saved_pct": null,
+        "from_shot": null,
+        "total_frames": null,
+        "digest": null,
+        "why": null,
+        "note": null
+      },
+      {
+        "at": "2026-12-25 14:33:54",
+        "ev": "patch",
+        "shot": 2,
+        "fields": [
+          "items"
+        ],
+        "waited": null,
+        "ms": 22104,
+        "renewals": null,
+        "cmp": "patch_compare_2_1.jpg",
+        "cost_pct": 23.4,
+        "by": "script:p101_flow",
+        "start_frames": null,
+        "saved_pct": null,
+        "from_shot": null,
+        "total_frames": null,
+        "digest": "第2镜 柱=采样=0.42/续期=0.61/并排=0.7",
+        "why": null,
+        "note": null
+      },
+      {
+        "at": "2026-12-25 14:33:55",
+        "ev": "renew",
+        "shot": null,
+        "fields": null,
+        "waited": null,
+        "ms": null,
+        "renewals": 1,
+        "cmp": null,
+        "cost_pct": null,
+        "by": null,
+        "start_frames": null,
+        "saved_pct": null,
+        "from_shot": null,
+        "total_frames": null,
+        "digest": null,
+        "why": null,
+        "note": null
+      },
+      {
+        "at": "2026-12-25 14:34:09",
+        "ev": "confirm",
+        "shot": null,
+        "fields": null,
+        "waited": 15.0,
+        "ms": null,
+        "renewals": 1,
+        "cmp": null,
+        "cost_pct": null,
+        "by": "ui",
+        "start_frames": null,
+        "saved_pct": null,
+        "from_shot": null,
+        "total_frames": null,
+        "digest": null,
+        "why": null,
+        "note": null
+      },
+      {
+        "at": "2026-12-25 14:35:00",
+        "ev": "render",
+        "shot": null,
+        "fields": null,
+        "waited": null,
+        "ms": 50229,
+        "renewals": null,
+        "cmp": null,
+        "cost_pct": null,
+        "by": null,
+        "start_frames": 0,
+        "saved_pct": 0.0,
+        "from_shot": 0,
+        "total_frames": 450,
+        "digest": null,
+        "why": "stale",
+        "note": "前缀末帧（第 149 帧）内容对不上（1f1f1f5747670302 → 0000000000000000）→ 退回整段"
+      }
+    ],
+    "event_count": 6,
+    "one_line": "开 14:33:28 · 改 1 处（第 2 镜） · 续期 1 次 · 确认放行 · 一共 258.6s（含前几轮 217.2s） · 前缀末帧对不上，退回整段 · 改表 22.1s"
+  },
+  "rounds": [
+    {
+      "file": "gate.prev1.json",
+      "round": 1,
+      "opened_at": "2026-12-25 10:18:41",
+      "closed_at": "2026-12-25 10:19:26",
+      "exit": "confirm",
+      "patches": 3,
+      "patch_shots": [
+        3
+      ],
+      "waited": 9.7,
+      "reopens_total": null
+    },
+    {
+      "file": "gate.prev2.json",
+      "round": 2,
+      "opened_at": "",
+      "closed_at": "",
+      "exit": "",
+      "patches": 0,
+      "patch_shots": [],
+      "waited": null,
+      "reopens_total": 2
+    },
+    {
+      "file": "gate.prev3.json",
+      "round": 3,
+      "opened_at": "",
+      "closed_at": "",
+      "exit": "",
+      "patches": 0,
+      "patch_shots": [],
+      "waited": null,
+      "reopens_total": 3
+    },
+    {
+      "file": "gate.prev4.json",
+      "round": 4,
+      "opened_at": "2026-12-25 11:36:42",
+      "closed_at": "",
+      "exit": "",
+      "patches": 0,
+      "patch_shots": [],
+      "waited": null,
+      "reopens_total": 4
+    },
+    {
+      "file": "gate.prev5.json",
+      "round": 5,
+      "opened_at": "2026-12-25 11:37:56",
+      "closed_at": "2026-12-25 11:37:57",
+      "exit": "confirm",
+      "patches": 0,
+      "patch_shots": [],
+      "waited": 1.1,
+      "reopens_total": 5
+    },
+    {
+      "file": "gate.prev6.json",
+      "round": 6,
+      "opened_at": "2026-12-25 11:41:00",
+      "closed_at": "2026-12-25 11:41:10",
+      "exit": "confirm",
+      "patches": 1,
+      "patch_shots": [
+        3
+      ],
+      "waited": 10.1,
+      "reopens_total": 6
+    },
+    {
+      "file": "gate.prev7.json",
+      "round": 7,
+      "opened_at": "2026-12-25 12:20:44",
+      "closed_at": "2026-12-25 12:21:30",
+      "exit": "confirm",
+      "patches": 1,
+      "patch_shots": [
+        2
+      ],
+      "waited": 16.7,
+      "reopens_total": 7
+    },
+    {
+      "file": "gate.prev8.json",
+      "round": 8,
+      "opened_at": "2026-12-25 12:24:26",
+      "closed_at": "2026-12-25 12:25:08",
+      "exit": "confirm",
+      "patches": 1,
+      "patch_shots": [
+        2
+      ],
+      "waited": 17.1,
+      "reopens_total": 8
+    },
+    {
+      "file": "gate.prev9.json",
+      "round": 9,
+      "opened_at": "2026-12-25 12:49:14",
+      "closed_at": "2026-12-25 12:50:06",
+      "exit": "confirm",
+      "patches": 1,
+      "patch_shots": [
+        2
+      ],
+      "waited": 40.2,
+      "reopens_total": 9
+    },
+    {
+      "file": "gate.prev10.json",
+      "round": 10,
+      "opened_at": "2026-12-25 12:51:13",
+      "closed_at": "2026-12-25 12:51:49",
+      "exit": "confirm",
+      "patches": 1,
+      "patch_shots": [
+        2
+      ],
+      "waited": 14.7,
+      "reopens_total": 10
+    },
+    {
+      "file": "gate.prev11.json",
+      "round": 11,
+      "opened_at": "2026-12-25 12:52:32",
+      "closed_at": "2026-12-25 12:52:51",
+      "exit": "confirm",
+      "patches": 0,
+      "patch_shots": [],
+      "waited": 19.5,
+      "reopens_total": 11
+    },
+    {
+      "file": "gate.prev12.json",
+      "round": 12,
+      "opened_at": "2026-12-25 12:55:52",
+      "closed_at": "2026-12-25 12:59:29",
+      "exit": "confirm",
+      "patches": 1,
+      "patch_shots": [
+        2
+      ],
+      "waited": 12.8,
+      "reopens_total": 12
+    },
+    {
+      "file": "gate.prev13.json",
+      "round": 13,
+      "opened_at": "2026-12-25 13:45:02",
+      "closed_at": "2026-12-25 13:45:38",
+      "exit": "confirm",
+      "patches": 1,
+      "patch_shots": [
+        2
+      ],
+      "waited": 9.9,
+      "reopens_total": 13
+    },
+    {
+      "file": "gate.prev14.json",
+      "round": 14,
+      "opened_at": "2026-12-25 13:46:53",
+      "closed_at": "2026-12-25 13:47:07",
+      "exit": "confirm",
+      "patches": 0,
+      "patch_shots": [],
+      "waited": 14.3,
+      "reopens_total": 14
+    },
+    {
+      "file": "gate.prev15.json",
+      "round": 15,
+      "opened_at": "2026-12-25 13:50:35",
+      "closed_at": "2026-12-25 13:51:00",
+      "exit": "confirm",
+      "patches": 1,
+      "patch_shots": [
+        2
+      ],
+      "waited": 9.9,
+      "reopens_total": 15
+    },
+    {
+      "file": "gate.prev16.json",
+      "round": 16,
+      "opened_at": "2026-12-25 13:52:44",
+      "closed_at": "2026-12-25 13:53:07",
+      "exit": "confirm",
+      "patches": 0,
+      "patch_shots": [],
+      "waited": 22.7,
+      "reopens_total": 16
+    },
+    {
+      "file": "gate.prev17.json",
+      "round": 17,
+      "opened_at": "2026-12-25 13:55:26",
+      "closed_at": "2026-12-25 13:55:38",
+      "exit": "confirm",
+      "patches": 0,
+      "patch_shots": [],
+      "waited": 11.9,
+      "reopens_total": 17
+    },
+    {
+      "file": "gate.prev18.json",
+      "round": 18,
+      "opened_at": "2026-12-25 14:30:09",
+      "closed_at": "2026-12-25 14:30:53",
+      "exit": "confirm",
+      "patches": 2,
+      "patch_shots": [
+        2
+      ],
+      "waited": 14.4,
+      "reopens_total": 18
+    },
+    {
+      "file": "gate.json",
+      "round": 19,
+      "opened_at": "2026-12-25 14:33:28",
+      "closed_at": "2026-12-25 14:34:09",
+      "exit": "confirm",
+      "patches": 1,
+      "patch_shots": [
+        2
+      ],
+      "waited": 15.0,
+      "reopens_total": 19
+    }
+  ],
+  "render": {
+    "start_frames": 0,
+    "total_frames": 450,
+    "saved_frames": 0,
+    "saved_pct": 0.0,
+    "from_shot": 0,
+    "why": "stale",
+    "note": "前缀末帧（第 149 帧）内容对不上（1f1f1f5747670302 → 0000000000000000）→ 退回整段",
+    "ms": 50229
+  }
+}

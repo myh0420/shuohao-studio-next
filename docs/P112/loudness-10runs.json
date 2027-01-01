@@ -1,0 +1,79 @@
+{
+ "target": -14,
+ "range": [
+  -16,
+  -12
+ ],
+ "items": [
+  {
+   "run": "run-1797739046-aad1668f",
+   "lufs": -14.43,
+   "tp": null,
+   "verdict": "ok",
+   "hint": ""
+  },
+  {
+   "run": "run-1797743723-440a64a6",
+   "lufs": -14.5,
+   "tp": null,
+   "verdict": "ok",
+   "hint": ""
+  },
+  {
+   "run": "run-1797764632-3abd0ffc",
+   "lufs": -14.43,
+   "tp": null,
+   "verdict": "ok",
+   "hint": ""
+  },
+  {
+   "run": "run-1797765639-be1dff0e",
+   "lufs": -14.43,
+   "tp": null,
+   "verdict": "ok",
+   "hint": ""
+  },
+  {
+   "run": "run-1797766915-cbe843af",
+   "lufs": -14.43,
+   "tp": null,
+   "verdict": "ok",
+   "hint": ""
+  },
+  {
+   "run": "run-1797767182-7a3a7b74",
+   "lufs": -14.43,
+   "tp": null,
+   "verdict": "ok",
+   "hint": ""
+  },
+  {
+   "run": "run-1797767833-4f71920d",
+   "lufs": -14.43,
+   "tp": null,
+   "verdict": "ok",
+   "hint": ""
+  },
+  {
+   "run": "run-1797772064-f978fd5e",
+   "lufs": -14.9,
+   "tp": null,
+   "verdict": "ok",
+   "hint": ""
+  },
+  {
+   "run": "run-1797773838-d29878a9",
+   "lufs": -14.9,
+   "tp": null,
+   "verdict": "ok",
+   "hint": ""
+  },
+  {
+   "run": "run-1797775369-290c9604",
+   "lufs": -14.9,
+   "tp": null,
+   "verdict": "ok",
+   "hint": ""
+  }
+ ]
+}

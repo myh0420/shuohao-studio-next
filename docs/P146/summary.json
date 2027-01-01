@@ -1,0 +1,199 @@
+{
+ "batch": "P146",
+ "title": "把「这一回」说到人手里的时间",
+ "at": "2026-12-29",
+ "items": [
+  {
+   "no": 1,
+   "what": "摊开层补一句「这几次是哪几天量的」",
+   "where": "webapp/static/lanes.js · roweightSpanTxt + roweightBriefHtml",
+   "now": "这 6 次散在 3 天：12-29 4 次 / 12-28 1 次 / 12-27 1 次。",
+   "rule": "单天说「都在 12-29 这一天里」；跨天最多列三天，更早只报个数；没有时刻整句不出现",
+   "proof": "docs/P146/ui-p146-span.png"
+  },
+  {
+   "no": 2,
+   "what": "告警条补一句「比上一期慢/快多少」",
+   "where": "webapp/static/lanes.js · ltDeltaTxt + listTimeBar",
+   "now": "（比上一期（12-29 16:00）慢 59.4 倍）",
+   "rule": "最后一笔就是这一期时取倒数第二笔；差不到 5% 说差不多；慢≥2 倍给倍数、快≥50% 给百分比、其余给毫秒",
+   "proof": "docs/P146/ui-p146-lt-delta.png"
+  },
+  {
+   "no": 3,
+   "what": "成本格补一句「这一档最近一次是什么时候跑的」",
+   "where": "webapp/static/lanes.js · cvCostAgoTxt + cvCostGap",
+   "now": "，这一档最近一次是 12-28 16:24（1 天前）",
+   "rule": "刚刚 / 分钟前 / 小时前 / 天前；时刻认不出退回绝对时刻；没有时刻一个字都不加",
+   "proof": "docs/P146/ui-p146-cost-ago.png"
+  },
+  {
+   "no": 4,
+   "what": "第五种搜索前缀「画幅」（原计划的「批次」换掉）",
+   "where": "webapp/static/lanes.js · Q_PREFIXES / Q_PREFIX_HINTS / qPrefixHay；webapp/static/lanes.html 提示",
+   "now": "画幅:9:16 筛出 54 / 共 65；画幅:16:9 筛出 4 条",
+   "rule": "只看 ar，不做等值（画幅:9 也捞 9:16）；换掉「批次」的理由：账里没有批次号，按接口与任务字段核对后改用真维度",
+   "proof": "docs/P146/ui-p146-ar-filter.png"
+  },
+  {
+   "no": 5,
+   "what": "同一颗钉子点第二下撤掉前缀（值留着）",
+   "where": "webapp/static/lanes.js · qPrefixPick",
+   "now": "原因:C6 → C6 → 画幅:C6（光标分别落在 0 与 3）",
+   "rule": "判定看整条查询里含不含该前缀，不只看光标前；撤掉时只撤前缀连同冒号；仍走输入事件那条老写账路",
+   "proof": "docs/P146/ui-p146-qpre-toggle.png"
+  },
+  {
+   "no": 6,
+   "what": "重对回话挂「还想再看一遍」，点了就不走",
+   "where": "webapp/static/lanes.js · jobNoteAuto（走 jobNote 已有的 act 通道）",
+   "now": "点开时回话带手、auto=1；点手后 3.6 秒仍在、auto 已去掉、手 0 个",
+   "rule": "钉住时清掉定时器并删 auto 标记，不挂第二只手（否则是点不完的链）",
+   "proof": [
+    "docs/P146/ui-p146-again-hand.png",
+    "docs/P146/ui-p146-again-pin.png"
+   ]
+  }
+ ],
+ "tests": {
+  "file": "tests/lanes/selftest_p146_batch.py",
+  "sections": 7,
+  "asserts": 65,
+  "passed": 65,
+  "failed": 0,
+  "log": "docs/P146/selftest.log",
+  "preexisting": [
+   {
+    "file": "tests/lanes/selftest_p145_batch.py",
+    "asserts": 76,
+    "passed": 76,
+    "note": "上一批六条因本批改动挂过，已补 document 桩 / 改 temp 断言名 / 补抽 cvCostAgoTxt"
+   },
+   {
+    "file": "tests/lanes/selftest_p144_batch.py",
+    "asserts": 70,
+    "passed": 70
+   }
+  ]
+ },
+ "readouts": {
+  "roweight": {
+   "all_n": 12,
+   "first_at": "2026-12-27 11:20",
+   "brief": 6,
+   "span": "散在 3 天",
+   "note": "截图时把最早两笔时刻挪到前两天以展示跨天档；同日那档读真账"
+  },
+  "list_time": {
+   "alarm_lane": "reverse",
+   "now_ms_per_row": 304.93,
+   "usual_ms_per_row": 5.15,
+   "ratio": 4.4,
+   "delta_text": "比上一期（12-29 16:00）慢 59.4 倍",
+   "note": "本机无超阈值期，按真账字段放大一条 alarm 并补两期历史；逻辑走真函数"
+  },
+  "codev_cost": {
+   "bucket": "4K|off|full",
+   "full_n": 2,
+   "try_n": 0,
+   "gap": "还差 1 片，约 17 秒",
+   "last_at": "2026-12-28 16:24"
+  },
+  "ar_filter": {
+   "all": 65,
+   "9:16": 54,
+   "16:9": 4,
+   "1:1": 0,
+   "note": "均为真账：全部 65 条，9:16 54 条，16:9 4 条"
+  },
+  "qpre": {
+   "pins": [
+    "原因:",
+    "目录:",
+    "标题:",
+    "状态:",
+    "画幅:"
+   ],
+   "toggle": {
+    "cause_c6": "C6",
+    "then_ar": "画幅:C6"
+   }
+  },
+  "job_note": {
+   "text": "已重对：这一档扫了 190 个目录 / 5ms，读数与时刻都换成刚才这一趟了",
+   "pinned_after_3_6s": true,
+   "auto_after_pin": "(无)"
+  }
+ },
+ "review_side_task": {
+  "doc": "工作区上一个独立目录里的《确定性帧契约与渲染前校验方案》（只读，未改）",
+  "verdict": "方向成立、可落地，但四处要改",
+  "fixes": [
+   "voice / voice_why 在 info 之下（顶层只有 at/info/metrics/ok/problems/warnings），照文档读顶层会永远不报",
+   "frames.json 字段清单漏了 hud_bar_ratio / probe_cap / probe_picks / probe_plan / probe_sigs",
+   "「旁白缺失」在时序上不是渲染前指标：配音在第六段才合成；应拆成渲前组 + 渲后音频强制闸，或先修「配音挂了 ok 仍为真」这处破口",
+   "因为第一条，文档里指向配音错误文件的证据链不成立"
+  ],
+  "evidence": "真片 codev_report.json 顶层键与 info.voice=null / info.voice_why 为网络失败串；frames.json 二十个键；gate.json 两事件（full 与 none）"
+ },
+ "artifacts": {
+  "report": "docs/P146-把这一回说到人手里的时间.md",
+  "report_chars": 2874,
+  "redact_hits": 0,
+  "shots": [
+   "docs/P146/ui-p146-span.png",
+   "docs/P146/ui-p146-lt-delta.png",
+   "docs/P146/ui-p146-cost-ago.png",
+   "docs/P146/ui-p146-ar-filter.png",
+   "docs/P146/ui-p146-qpre-toggle.png",
+   "docs/P146/ui-p146-again-hand.png",
+   "docs/P146/ui-p146-again-pin.png"
+  ],
+  "charts": [
+   "docs/P146/p146-three.png",
+   "docs/P146/p146-six.png"
+  ],
+  "browser_records": [
+   "docs/P146/ui-p146-browser.json",
+   "docs/P146/ui-p146-browser2.json"
+  ],
+  "raw_element_shots": [
+   "docs/P146/raw-ar-tools.png",
+   "docs/P146/raw-ar-hint.png"
+  ],
+  "logs": [
+   "docs/P146/selftest.log",
+   "docs/P146/selftest-p145-after.log",
+   "docs/P146/regression-round1.log",
+   "docs/P146/regression-round2.log"
+  ]
+ },
+ "service": {
+  "port": 8799,
+  "pid": 30148,
+  "note": "重启脚本 .tmp/p126_restart.py，up after 2.0s"
+ },
+ "regression": {
+  "items": 183,
+  "rounds": [
+   {
+    "round": 1,
+    "passed": 181,
+    "failed": 2,
+    "known_failed": 0,
+    "note": "与真机取证并发；P145 上一批单测 63/69（替身缺 document + 源码断言名 + 漏抽新依赖），P72 限流退避 69/72（on=26.2s 被并发拖长）",
+    "log": "docs/P146/regression-round1.log"
+   },
+   {
+    "round": 2,
+    "passed": 183,
+    "failed": 0,
+    "known_failed": 0,
+    "seconds": 1255.2,
+    "note": "独占机器重跑，两处失败均恢复",
+    "log": "docs/P146/regression-round2.log"
+   }
+  ],
+  "status": "done"
+ }
+}

@@ -143,9 +143,15 @@ def main():
     check("竖屏换行更窄（同句行数更多）",
           v.count("\\N") > h.count("\\N"),
           "h=%d v=%d" % (h.count("\\N"), v.count("\\N")))
-    check("竖屏 MarginV 抬高",
-          re.search(r"Style: Default,[^\n]*,2,(\d+)", v) is not None
-          and int(re.search(r"Style: Default,[^\n]*,2,(\d+)", v).group(1)) >= 90)
+    # MarginV 必须按字段位取（V4+ 第 22 个字段）。原来用 `,2,(\d+)` 正则，
+    # 实际抓到的是 Alignment 后面的 MarginL，等于什么也没验到。
+    def _margin_v(ass):
+        for line in (ass or "").splitlines():
+            if line.startswith("Style: Default,"):
+                return int(line.split(",")[21])
+        return -1
+
+    check("竖屏 MarginV 抬高", _margin_v(v) >= 90, str(_margin_v(v)))
     check("无画面尺寸时回落 1280x720（老行为）",
           "PlayResX: 1280" in fin.build_ass(cues, 10))
     check("ffprobe_size 存在", callable(getattr(fin, "ffprobe_size", None)))
@@ -163,7 +169,11 @@ def main():
     hsrc = (WEBAPP / "handlers_jobs.py").read_text(encoding="utf-8")
     check("_h_post_run 按 _PIPELINE_CFG_KEYS 合并请求",
           "for k in _PIPELINE_CFG_KEYS:" in hsrc
-          and 'if k in data:\n                cfg[k] = data[k]' in hsrc)
+          and "_normalize_lane_enum(k, data[k])" in hsrc
+          and "cfg[k] = _v" in hsrc)
+    check("入站与持久化共用同一份枚举规范",
+          hsrc.count("_normalize_lane_enum(k, data[k])") >= 2
+          and '_LANE_ENUM_CFG' in ssrc)
     check("_h_post_run 不再手抄键列表",
           'for k in ["default_episodes", "default_duration"' not in hsrc)
     check("handlers_jobs 导入 _PIPELINE_CFG_KEYS",

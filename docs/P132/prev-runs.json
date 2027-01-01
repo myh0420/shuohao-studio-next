@@ -1,0 +1,108 @@
+{
+ "payload_out": "output\\_tests\\p132\\prev",
+ "runs": [
+  {
+   "i": 1,
+   "jid": "7f5e0d30",
+   "status": "done",
+   "sec": 85.0,
+   "prev": {
+    "stashed": false,
+    "why": "这条目录里还没有成片（第一次出片）",
+    "bytes": null,
+    "keep_sec": null,
+    "ssim": null,
+    "ssim_why": "这条目录里还没有成片（第一次出片）",
+    "from_job": null,
+    "from_at": null,
+    "same_run": true
+   },
+   "cost_key": "1080|na",
+   "mb": 1.874,
+   "prev_dir": null
+  },
+  {
+   "i": 2,
+   "jid": "b24fadc5",
+   "status": "done",
+   "sec": 89.1,
+   "prev": {
+    "stashed": true,
+    "why": "",
+    "bytes": 1964990,
+    "keep_sec": 3600.0,
+    "ssim": 1.0,
+    "ssim_why": "",
+    "from_job": "prev-7f5e0d30",
+    "from_at": "2026-12-28 09:31:08",
+    "same_run": false
+   },
+   "cost_key": "1080|na",
+   "mb": 1.874,
+   "prev_dir": [
+    "E01.mp4"
+   ]
+  },
+  {
+   "i": 3,
+   "jid": "e0321ab2",
+   "status": "done",
+   "sec": 85.2,
+   "edit_changed_shot1": true,
+   "prev": {
+    "stashed": true,
+    "why": "",
+    "bytes": 1964994,
+    "keep_sec": 3600.0,
+    "ssim": 0.996052,
+    "ssim_why": "",
+    "from_job": "prev-b24fadc5",
+    "from_at": "2026-12-28 09:32:37",
+    "same_run": false
+   },
+   "cost_key": "1080|na",
+   "mb": 1.876,
+   "prev_dir": [
+    "E01.mp4"
+   ]
+  }
+ ],
+ "cost_file": {
+  "v": 1,
+  "buckets": {
+   "1080|na": [
+    {
+     "at": "2026-12-28 09:27:20",
+     "job": "dc54d7af",
+     "sec": 1.0,
+     "mb": 0.201
+    },
+    {
+     "at": "2026-12-28 09:27:46",
+     "job": "4d395f7c",
+     "sec": 1.0,
+     "mb": 0.201
+    },
+    {
+     "at": "2026-12-28 09:31:14",
+     "job": "7f5e0d30",
+     "sec": 15.0,
+     "mb": 1.874
+    },
+    {
+     "at": "2026-12-28 09:32:44",
+     "job": "b24fadc5",
+     "sec": 15.0,
+     "mb": 1.874
+    },
+    {
+     "at": "2026-12-28 09:34:23",
+     "job": "e0321ab2",
+     "sec": 15.0,
+     "mb": 1.876
+    }
+   ]
+  },
+  "at": "2026-12-28 09:34:23"
+ }
+}

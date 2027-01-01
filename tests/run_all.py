@@ -27,7 +27,7 @@ from _paths import ROOT  # noqa: E402
 # 分类顺序 = 打印顺序，也方便按流水线步骤阅读
 CATEGORY_ORDER = [
     "pipeline", "script", "stage", "image", "video", "finalize",
-    "model", "webapp", "canvas",
+    "model", "webapp", "canvas", "lanes",
 ]
 CATEGORY_LABEL = {
     "pipeline": "流水线编排",
@@ -39,6 +39,7 @@ CATEGORY_LABEL = {
     "model": "模型层 / 记账",
     "webapp": "服务端 / 运行时",
     "canvas": "画布 app",
+    "lanes": "支路（talk / reverse / persona）",
     "skills": "技能包自带自测",
 }
 
@@ -48,7 +49,15 @@ def _node():
 
 
 def discover():
-    """返回 [(category, name, argv, cwd)]，按分类顺序。"""
+    """返回 [(category, name, argv, cwd)]，按分类顺序。
+
+    两处来源：
+    - `tests/<分类>/selftest*`（老结构，按目录分类）；
+    - `tests/test_*.py`（支路时代的根级单元测试：talk / reverse / 并发 / 模板库）。
+      这些以前只能手动直跑，漏跑一次就没人知道，现在统一归到 `lanes` 分类。
+      `smoke_*.py` 是真起任务跑片的冒烟脚本（十几秒到几分钟），**不进默认套件**，
+      要跑就手动 `python tests/smoke_reverse_lane.py`。
+    """
     found = {c: [] for c in CATEGORY_ORDER}
     for cat in CATEGORY_ORDER:
         d = TESTS_DIR / cat
@@ -59,6 +68,8 @@ def discover():
                 found[cat].append((p.stem, [sys.executable, str(p)], ROOT))
             elif p.suffix == ".mjs" and p.name.startswith("selftest"):
                 found[cat].append((p.stem, [_node(), str(p)], ROOT))
+    for p in sorted(TESTS_DIR.glob("test_*.py")):
+        found["lanes"].append((p.stem, [sys.executable, str(p)], ROOT))
     return found
 
 

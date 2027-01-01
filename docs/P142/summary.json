@@ -1,0 +1,199 @@
+{
+ "batch": "P142",
+ "title": "骨架按账、历史记状态、失败留痕",
+ "selftest": {
+  "file": "tests/lanes/selftest_p142_batch.py",
+  "pass": 72,
+  "fail": 0,
+  "log": "docs/P142/selftest.log"
+ },
+ "regression": {
+  "cmd": "run_all --only lanes,webapp -q",
+  "total": 179,
+  "round1": {
+   "pass": 179,
+   "fail": 0,
+   "seconds": 999.9,
+   "log": "docs/P142/regression-round1.log"
+  },
+  "round2": {
+   "pass": 179,
+   "fail": 0,
+   "seconds": 1090.1,
+   "log": "docs/P142/regression.log"
+  },
+  "note": "本轮开始前的一轮曾出现 selftest_p141_batch 挂 2 条（骨架改读账、历史改读写本地存储），已按依赖一起抽修好；上述两轮是修好之后跑的"
+ },
+ "readings": {
+  "real_rowheight_codev_24": [
+   148,
+   147,
+   147,
+   118,
+   118,
+   148,
+   118,
+   143,
+   113,
+   118,
+   118,
+   142,
+   142,
+   142,
+   148,
+   147,
+   147,
+   147,
+   147,
+   147,
+   147,
+   147,
+   171,
+   171
+  ],
+  "roweight_after_real": {
+   "mode": 147,
+   "second": 118,
+   "rows": 24,
+   "samples": 6,
+   "hist": {
+    "70": 3,
+    "113": 4,
+    "118": 25,
+    "120": 3,
+    "142": 15,
+    "143": 4,
+    "147": 48,
+    "148": 14,
+    "171": 10
+   }
+  },
+  "roweight_fake_post": {
+   "posted": [
+    120,
+    70
+   ],
+   "mode": 70,
+   "second": 120,
+   "rows": 6,
+   "samples": 6
+  },
+  "skel_from_ledger": {
+   "early_h": [
+    70,
+    120,
+    70,
+    120,
+    70,
+    120,
+    70,
+    120
+   ],
+   "later_rows": 0,
+   "note": "点击后 320ms 抓的第一帧就是账里的 70/120；账里换成真行高后回到 147/118"
+  },
+  "skel_talk": {
+   "rows": 8,
+   "heights": [
+    89,
+    89,
+    89,
+    89,
+    89,
+    89,
+    89,
+    89
+   ]
+  },
+  "warm": {
+   "ask_n": 3,
+   "ok_n": 1,
+   "fail_n": 3,
+   "why": [
+    [
+     "ut-p140-noout",
+     "这条任务没有产出目录"
+    ],
+    [
+     "ut-p140-bad",
+     "产出目录在盘上不在了"
+    ],
+    [
+     "p93reclaim",
+     "产出目录在盘上不在了"
+    ]
+   ],
+   "page_fail_rows": 5,
+   "page_txt": "摘要没补上· 目录里没有可读的摘要文件再试一次 / 摘要没补上· 这条任务没有产出目录再试一次 / 摘要没补上· 产出目录在盘上不在了再试一次"
+  },
+  "wide_cost": {
+   "bar": "6 小时（扫 190 个目录 / 9ms） / 1 天（还没试过） / 7 天（还没试过）",
+   "tail": "这一档上次对账：扫 190 个目录 / 9ms（只读目录名，不读片）",
+   "scanned": 190,
+   "ms": [
+    7,
+    9,
+    11,
+    30
+   ]
+  },
+  "hist_open": {
+   "ls": [
+    "2026-12-28"
+   ],
+   "after_reload_chars": 336,
+   "shot": [
+    360,
+    220
+   ]
+  },
+  "kind_matcher": {
+   "full": 58,
+   "of": 65,
+   "median_sec": 85,
+   "bar": "现在只列整片〔看全部〕（成本账的「这一档一般」也跟着算这一头）"
+  },
+  "detail_c7": {
+   "before": 0,
+   "after_remix_fail": 1,
+   "txt": "上次没成 语音引擎没通（不是片子的问题） · 结论：连得上那台机器，加密这一步被掐了（最近 8 次都断在 tls 段） · 怎么办：这不是音色填错：等一会儿再探一次…"
+  },
+  "detail_real_jid": "2090b9c9"
+ },
+ "root_causes_fixed": [
+  "补摘要的 hit 判据原来是 bool(dict)——空目录也能拼出字段全空的摘要，被判成补上了；改成「有实字段才算补上」",
+  "认支路的函数认不出时默认返回短剧；老任务没有支路字段，在代码视频支路里被静默跳过（既不 ok 也不 fail，失败率永远 0）；改成认不出就按调用方给的支路"
+ ],
+ "shots": [
+  "ui-p142-skel-talk.png",
+  "ui-p142-skel-before.png",
+  "ui-p142-warmwhy.png",
+  "ui-p142-wide-before.png",
+  "ui-p142-wide-after.png",
+  "ui-p142-histopen.png",
+  "ui-p142-kindonly.png",
+  "ui-p142-list.png",
+  "ui-p142-c7.png"
+ ],
+ "charts": [
+  "p142-skel-ledger.png",
+  "p142-c7.png"
+ ],
+ "accounts": [
+  "ui-p142-browser.json",
+  "ui-p142-browser2.json"
+ ],
+ "assertions_touched": 5,
+ "assertions_detail": [
+  "P142 骨架那节：判「量行高在滚动还原之后」要拿带分号的调用去比，否则撞上函数定义行",
+  "P142 历史那节：数据只有两天，断言原写三天",
+  "P142 档位那节：跑前要把档位状态设成 6 小时，否则走默认档、不发对账请求",
+  "P141 骨架那节：skelRows 现在读账，抽函数时要把 roweightOf 与 SKEL_DEF 一起抽，桩补 S.roweight；断言从「样式表里写死 147」改成「每行带 inline 高度」",
+  "P141 历史那节：cvHistRender 现在读写本地存储，把两个读写函数一起抽，桩补一个最小 localStorage"
+ ],
+ "tool_pitfalls": [
+  "取证抓骨架要等读账的请求回来（慢 300ms 以上）；列表太快时骨架只有第一帧，抓第二帧抓不到",
+  "判断「页面上有没有这句」时，选择器要指向真正渲染那块内容的容器；用到处都在的通用类名会读到别处的同类节点，得出「没有」的错误结论",
+  "回归日志有缓冲，跑完才一次性写全；跑之前不要读长度为 313 的中间态当结果"
+ ]
+}

@@ -1,0 +1,141 @@
+{
+  "batch": "P154",
+  "title": "钉最慢那期、逐支路差、把成本档固定、今天耗多久、上上周、跨天不说瞎话",
+  "at": "2026-12-30 12:31",
+  "items": [
+    {
+      "no": 1,
+      "what": "块尾「最慢」后面给一颗手，点一下把最慢那期钉进对比",
+      "where": "webapp/static/lanes.js：ltCmpSlowest（改为扫整份账）、ltSlowPin、slowHand（在 ltLaneHistHtml 里）、ltWireLaneHist",
+      "now": "块尾那句后面挂一颗金手「把全账最慢那期（12-30 10:31:32）钉进对比」；已在对比里就只写「全账最慢那期（X）已经在对比里了」，不给反着来的手；钉进去要挤掉最早一期时说清挤掉谁、现在几期，并把块尾那块重画一遍",
+      "rule": "扫整份账里这一路最慢的那一期（不看已选了哪几期），不足三期有读数就不给；挤掉用对比上限常量，不写死 4",
+      "proof": "真机：三期对比（10:34:03 1.32 秒 / 10:36:24 845ms / 12:27:43 10.31 秒）块尾写「最慢的就是最后那期自己（10.31 秒）」；颗手写「把全账最慢那期（12-30 10:31:32）钉进对比」；点后回话「把全账最慢那期 12-30 10:31:32 钉进对比了——现在 4 期，块尾那句话跟着重算了。」块尾改「4 期对比：12-30 10:31:32 冷 16.64 秒 → … → 12-30 12:27:43 冷 10.31 秒；……最慢是 12-30 10:31:32 的 16.64 秒，比最后那期慢 6.33 秒（1.6 倍）」"
+    },
+    {
+      "no": 2,
+      "what": "摊开某一期，顺带铺「与这一期逐支路差」",
+      "where": "webapp/static/lanes.js：ltLanesDiffHtml（新）、ltHistAtPick（摊开时拼上去）",
+      "now": "摊开之后多一小段「与这一期（12-30 13:07:58）逐支路比：「图形口播」845ms → 11.75 秒，这一期慢 10.91 秒（13.9 倍）；「拆片分析」340ms → 4.20 秒，这一期慢 3.86 秒（12.4 倍）…」；某期没记读数就说「有一期没记读数」，不拿 0 凑；比值不到 1.2 只给差多少",
+      "rule": "两期都要在账里、都带同一支路的冷读才比；差 0 说一样；比值 <1.2 不给倍数；返回空就不撑高度",
+      "proof": "真机：点 12-30 10:36:24 那一行，六条支路逐条给变化（图形口播 845ms → 11.75 秒慢 10.91 秒；拆片分析 340ms → 4.20 秒慢 3.86 秒；代码视频 52ms → 83ms 慢 30ms；轻剪辑 13ms → 22ms 慢 9ms；drama 11ms → 25ms 慢 14ms；全部 108ms → 1.24 秒慢 1.13 秒，11.5 倍）"
+    },
+    {
+      "no": 3,
+      "what": "成本档从「记住」改成「固定」：给一颗「以后就按这一档」，固定过就说已固定",
+      "where": "webapp/static/lanes.js：cvKeyName / cvKeyPinNow / cvKeyPinBar（新）、cvKeySaveNow（改读旧值只改档）、cvScaleHint / cvApplyKey（各刷一次）；webapp/static/lanes.html：成本格下新增 #codevKeyPin",
+      "now": "成本格下面多一行：没固定时给金手「以后就按「4K / 不降噪」这一档，不再问」，点了就说「已按「4K / 不降噪」这一档固定：改档就自动按新的记」；改档只改档位、不抹掉固定记号；从没切过档就这一行什么都不显示",
+      "rule": "固定只是把 pin 记真，不改档位；写本机时读旧值改 scale/dn，不正份覆盖（正份覆盖会把 pin 抹掉）；1080 那一档说「不分降噪」",
+      "proof": "真机：固定后落盘 {\"scale\":\"2\",\"dn\":\"off\",\"pin\":true}；回话「以后进这一屏就按「4K / 不降噪」摆好，不再问；要换就在上面改档，改完自动按新的记。」；单测：改降噪为 light 后 pin 仍在、dn 变 light"
+    },
+    {
+      "no": 4,
+      "what": "切支路回话补「今天在这一路累计待了多久」",
+      "where": "webapp/static/lanes.js：LANE_TOTAL_KEY / ltLaneTotalRead / ltLaneTotalAdd / ltLaneTotalTxt（新）、switchLane（切走时结算）",
+      "now": "切走时把这一段加进当天这一路的累计；切回来时回话末尾接一句「今天在这一路累计待了 4 分钟」；不到一分钟不说，跨日从头算",
+      "rule": "按日历日存（跨日重置）；一段最长只记 12 小时（页面开着人走开不算数）；不足一分钟不开口，省得读成人刚点错",
+      "proof": "真机（先注入 4 分钟历史累计）：「切到「图形口播」了 · 刚才在 codev（在那儿待了 不到 1 分钟；12:31 切的） · 今天头一趟来这一路 · 今天在这一路累计待了 4 分钟」；切回 codev 时报「累计待了 2 分钟」"
+    },
+    {
+      "no": 5,
+      "what": "留屏再上一档「上上周X」",
+      "where": "webapp/static/lanes.js：ltKeepWhen（4 到 14 天按周差算）",
+      "now": "四到十四天都按自然周说：本周X、上周X、上上周X；超过十四天才退回月日钟点；两天内那几档不变",
+      "rule": "分别算「今天所在周一」与「那天所在周一」的周差：0 本周、1 上周、2 上上周，超过 14 天仍退回月日钟点",
+      "proof": "真机：塞一条十天前留的 → 刷新回来「（上次留的：上上周日 18:20 留的，刷新回来也还在）」；单测：4 天仍说上周/本周、8 天与 14 天说上上周且星期几对得上、20 天退回月日"
+    },
+    {
+      "no": 6,
+      "what": "页面开了一夜：说清这屏是什么时候开的，不再报假时长",
+      "where": "webapp/static/lanes.js：ltDwellTxt（满一天返回空）、ltDwellStaleTxt（新）、switchLane（跨天时换成这句）",
+      "now": "一天以上不再说「N 天 M 小时」，改说「这屏是 12-30 12:31 开的（1 天前），时长不算数」；没跨天照旧说时长，零与非数照旧不出这句",
+      "rule": "满 86400000ms 一律不报时长；跨天那句拿进屏时刻（ltLaneSinceMs）算，并明说「时长不算数」",
+      "proof": "真机：ltDwellTxt(26 小时) 为空、ltDwellTxt(7 天) 为空、ltDwellStaleTxt(26 小时) 为「这屏是 12-30 12:31 开的（1 天前），时长不算数」、ltDwellTxt(3 小时) 仍「3 小时」"
+    }
+  ],
+  "fixed_bugs": [
+    {
+      "what": "第 1 条那颗手自己写反了口径：ltCmpSlowest 原来只在已选那几期里挑最慢，最慢因此永远在对比里，颗手永远只剩一句「已经在对比里了」，点不动",
+      "how": "取证时真机点下去没有任何反应，回话还是上一步的旧话；对照源码发现 ltCmpSlowest 扫的是 a1..a4",
+      "fix": "改成扫整份账（hist 里这一路全部有读数的期），并把文案里的「最慢那期」改成「全账最慢那期」，与块尾那句「这几期对比里最慢」分开说"
+    }
+  ],
+  "tests": {
+    "file": "tests/lanes/selftest_p154_batch.py",
+    "sections": 7,
+    "asserts": 99,
+    "passed": 99,
+    "failed": 0,
+    "log": "selftest.log",
+    "preexisting": [
+      "tests/lanes/selftest_p152_batch.py：ltDwellTxt(26 小时) 原期望「1 天 2 小时」，本批特意改成返回空（跨天不报时长）→ 断言改为期望空，并在注释里写明是本批有意变更",
+      "tests/lanes/selftest_p152_batch.py：ltKeepWhen 九天前原期望退回「月-日 时:分」，本批扩到 4-14 天 → 断言改为说周几",
+      "tests/lanes/selftest_p152_batch.py：ltLaneHistHtml 自本批起会调 ltCmpSlowest，旧桩没提供该函数 → 补进 parts"
+    ]
+  },
+  "readouts": {
+    "list_time_at": "2026-12-30 13:07:58",
+    "history_periods": 7,
+    "talk_cold_series_ms": [16640, 11753, 10310, 1320, 845, 681, 254],
+    "codev_cold_series_ms": [47, 83, 52, 6],
+    "cost_key_after_pin": "{\"scale\":\"2\",\"dn\":\"off\",\"pin\":true}",
+    "five_lane_split_at_10_36_24": {
+      "talk": "845ms → 11.75 秒（这一期慢 10.91 秒，13.9 倍）",
+      "reverse": "340ms → 4.20 秒（这一期慢 3.86 秒，12.4 倍）",
+      "codev": "52ms → 83ms（这一期慢 30ms，1.6 倍）",
+      "cut": "13ms → 22ms（这一期慢 9ms，1.7 倍）",
+      "drama": "11ms → 25ms（这一期慢 14ms，2.3 倍）",
+      "all": "108ms → 1.24 秒（这一期慢 1.13 秒，11.5 倍）"
+    },
+    "slow_hand_text": "把全账最慢那期（12-30 10:31:32）钉进对比",
+    "slow_pinned_note": "把全账最慢那期 12-30 10:31:32 钉进对比了——现在 4 期，块尾那句话跟着重算了。",
+    "cmp_4_after_pin": "4 期对比：12-30 10:31:32 冷 16.64 秒 → 12-30 10:34:03 冷 1.32 秒 → 12-30 10:36:24 冷 845ms → 12-30 12:27:43 冷 10.31 秒；从 16.64 秒 到 10.31 秒，快了 6.33 秒（1.6 倍）——中间有涨有落（1 段涨、2 段落），不是一路走。最慢是 12-30 10:31:32 的 16.64 秒，比最后那期慢 6.33 秒（1.6 倍）。",
+    "total_say": "切到「代码视频」了 · 刚才在 talk（在那儿待了 不到 1 分钟；13:42 切的） · 今天头一趟来这一路 · 今天在这一路累计待了 2 分钟",
+    "keep_ten_days": "上上周日 18:20",
+    "stale_26h": "这屏是 12-30 13:42 开的（1 天前），时长不算数",
+    "console_errors": 0
+  },
+  "artifacts": [
+    "docs/P154-钉最慢那期与逐支路差.md",
+    "docs/P154/summary.json",
+    "docs/P154/ui-p154-cost-pin-hand.png",
+    "docs/P154/ui-p154-cost-pinned.png",
+    "docs/P154/ui-p154-lanes-diff.png",
+    "docs/P154/ui-p154-slow-hand.png",
+    "docs/P154/ui-p154-slow-pinned.png",
+    "docs/P154/ui-p154-total-say.png",
+    "docs/P154/ui-p154-keep-upup.png",
+    "docs/P154/ui-p154-browser.json",
+    "docs/P154/p154-six.png",
+    "docs/P154/p154-chain.png",
+    "docs/P154/selftest.log",
+    "docs/P154/regression-round1.log",
+    "docs/P154/regression-round2.log"
+  ],
+  "service": {
+    "port": 8799,
+    "pid": 26584,
+    "up_after_s": 2.0,
+    "codev_jobs": 0
+  },
+  "regression": {
+    "round1": {
+      "total": 191,
+      "passed": 188,
+      "failed": 3,
+      "failed_items": [
+        "selftest_p150_batch（旧桩缺 ltCmpSlowest）",
+        "selftest_p151_batch（旧桩缺 ltLanesDiffHtml）",
+        "selftest_p153_batch（三处结构断言与本批有意变更冲突）"
+      ],
+      "log": "regression-round1.log",
+      "note": "三处都旧桩/旧断言没跟上本批：补函数、改断言口径"
+    },
+    "round2": {
+      "total": 191,
+      "passed": 191,
+      "failed": 0,
+      "elapsed_s": 1857.9,
+      "log": "regression-round2.log"
+    }
+  }
+}

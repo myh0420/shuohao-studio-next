@@ -1,0 +1,70 @@
+{
+ "http": 200,
+ "ms": 14621,
+ "ok": true,
+ "touched": [
+  1,
+  2,
+  3,
+  4,
+  5,
+  6,
+  7,
+  8
+ ],
+ "filled": [],
+ "tweak_by": "model",
+ "total_after": 21.0,
+ "notes": [],
+ "shots": [
+  {
+   "n": 1,
+   "same": false,
+   "dur_before": 3.0,
+   "dur_after": 2.5
+  },
+  {
+   "n": 2,
+   "same": false,
+   "dur_before": 3.0,
+   "dur_after": 2.5
+  },
+  {
+   "n": 3,
+   "same": false,
+   "dur_before": 3.0,
+   "dur_after": 2.5
+  },
+  {
+   "n": 4,
+   "same": false,
+   "dur_before": 3.0,
+   "dur_after": 2.5
+  },
+  {
+   "n": 5,
+   "same": false,
+   "dur_before": 3.0,
+   "dur_after": 2.5
+  },
+  {
+   "n": 6,
+   "same": false,
+   "dur_before": 3.0,
+   "dur_after": 2.5
+  },
+  {
+   "n": 7,
+   "same": false,
+   "dur_before": 3.0,
+   "dur_after": 2.5
+  },
+  {
+   "n": 8,
+   "same": false,
+   "dur_before": 4.0,
+   "dur_after": 3.5
+  }
+ ],
+ "model": "free-llm-gateway"
+}

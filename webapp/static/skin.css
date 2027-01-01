@@ -1,0 +1,380 @@
+/* ══ 木鱼工作室 · 全站皮肤层（P162）═══════════════════════════════════════
+   为什么单独一个文件：皮肤原来只写在支路工作台（lanes.html）里，主站（短剧流水线）
+   打开还是另一套观感——同一个产品两副面孔。这一版把皮肤变成「一份定义、两个页面共用」：
+   lanes.html 与 index.html 都引这一份，变量名两页都写（各页只认自己那几个，多余的变量
+   在那边是空转，没有副作用）。
+
+   观感纪律（这一版按用户的判据重写）：
+   1) 光要有「来源」：每套至少两层径向光斑，位置不同，不是均匀提亮；
+   2) 玻璃要么真做（顶栏/侧栏 saturate+blur），要么彻底不做（直角套、纸面套给实底）；
+   3) 数字单独一套渐变（自上而下由亮到淡），这是"有仪表感"的最大来源；
+   4) 动效只给「活的东西」：当前页签一道扫描光、品牌字一次呼吸；静止的东西不动；
+   5) 每套改真结构（圆角/线宽/底纹/投影/字形/描边），只换配色必被判 AI 味。
+
+   首屏不闪：两页 <head> 里都有一段极早脚本先落 data-skin，这里只管按属性出样式。
+   这里所有规则都带 html[data-skin=…] 前缀，特异性高于各页自己的布局样式，
+   所以引用顺序放在各页样式**之后**也照样压得住。
+*/
+
+/* ───── 通用：跟变量走的装饰 ─────────────────────────────────────────── */
+
+html[data-skin] body{
+  background-image:var(--pattern);
+  background-color:var(--bg);
+  background-attachment:fixed;
+}
+html[data-skin] .topbar{
+  background:var(--sk-bar);
+  -webkit-backdrop-filter:saturate(160%) blur(14px);
+  backdrop-filter:saturate(160%) blur(14px);
+}
+html[data-skin] .sidebar{background:var(--sk-side)}
+
+/* 侧栏/顶栏底边那道渐变亮线：一条就够，能让"上沿"看起来是玻璃的切面 */
+html[data-skin] .topbar{position:relative}
+html[data-skin] .topbar::after{
+  content:'';position:absolute;left:0;right:0;bottom:-1px;height:1px;
+  background:linear-gradient(90deg,transparent,var(--accent-line) 18%,transparent 62%);
+  pointer-events:none;
+}
+html[data-skin] .sidebar{position:relative}
+html[data-skin] .sidebar::after{
+  content:'';position:absolute;top:0;bottom:0;right:-1px;width:1px;
+  background:linear-gradient(180deg,transparent,var(--accent-line) 22%,transparent 78%);
+  pointer-events:none;
+}
+
+/* 数字：渐变字（亮到淡），仪表感几乎全靠这一条 */
+html[data-skin] .stat-num,
+html[data-skin] .meta-row b,
+html[data-skin] .card-h .num{
+  background-image:var(--sk-num);
+  -webkit-background-clip:text;background-clip:text;
+  -webkit-text-fill-color:transparent;color:transparent;
+}
+/* 主操作：渐变 + 内高光 + 外发光；hover 再亮一档 */
+html[data-skin] .btn-primary,
+html[data-skin] .btn.primary{
+  background-image:linear-gradient(135deg,var(--accent) 0%,var(--accent-dim) 100%);
+  color:var(--on-accent);border-color:transparent;
+  box-shadow:0 8px 22px -12px var(--accent),inset 0 1px 0 rgba(255,255,255,.26);
+  transition:filter .15s ease,box-shadow .15s ease;
+}
+html[data-skin] .btn-primary:hover,
+html[data-skin] .btn.primary:hover{filter:brightness(1.08);box-shadow:0 10px 26px -10px var(--accent),inset 0 1px 0 rgba(255,255,255,.3)}
+
+/* 卡片：一层顶部内高光 + 一条 1px 顶亮边，让"贴在背景上"变成"浮在背景上"。
+   这一条是"像不像仪表盘"的分水岭：只有平涂色的卡，无论配色多准都像表格。 */
+html[data-skin] .card{
+  background-image:linear-gradient(180deg,rgba(255,255,255,.075) 0%,rgba(255,255,255,.014) 46%,rgba(255,255,255,0) 100%);
+  background-blend-mode:overlay;
+  box-shadow:inset 0 1px 0 rgba(255,255,255,.09);
+}
+html[data-skin] .card-h{
+  border-bottom:1px solid var(--line);
+  padding-bottom:8px;
+  background-image:linear-gradient(90deg,var(--accent-soft),transparent 46%);
+  background-repeat:no-repeat;
+  background-size:100% 2px;
+  background-position:0 100%;
+}
+html[data-skin] .stat-card{
+  background-image:linear-gradient(180deg,rgba(255,255,255,.08) 0%,rgba(255,255,255,.015) 100%);
+  transition:transform .18s ease,box-shadow .18s ease,border-color .18s ease;
+}
+html[data-skin] .stat-card:hover{transform:translateY(-2px);box-shadow:0 16px 34px -22px var(--accent),0 0 0 1px var(--accent-line)}
+
+/* 当前页签：一道扫描光慢慢划过（只给"活的"那一颗） */
+@keyframes sk-scan{0%{transform:translateX(-130%)}55%{transform:translateX(230%)}100%{transform:translateX(230%)}}
+html[data-skin] .lane-tab.on{overflow:hidden}
+html[data-skin] .lane-tab.on::after{
+  content:'';position:absolute;top:0;bottom:0;width:34%;left:0;
+  background:linear-gradient(90deg,transparent,rgba(255,255,255,.34),transparent);
+  animation:sk-scan 3.4s ease-in-out infinite;pointer-events:none;
+}
+/* 侧栏当前项：左侧那道竖条自己会呼吸 */
+@keyframes sk-breathe{0%,100%{opacity:.45}50%{opacity:1}}
+html[data-skin] .nav-item.active{border-left-color:var(--accent);animation:none}
+html[data-skin] .nav-item.active::before{
+  content:'';position:absolute;left:0;top:6px;bottom:6px;width:3px;border-radius:3px;
+  background:var(--accent);box-shadow:0 0 14px 0 var(--accent);
+  animation:sk-breathe 2.6s ease-in-out infinite;
+}
+html[data-skin] .nav-item{position:relative}
+
+/* 品牌字：一次很慢的辉光呼吸，不闪 */
+@keyframes sk-glow{0%,100%{text-shadow:0 0 12px var(--accent-soft)}50%{text-shadow:0 0 26px var(--accent-line)}}
+html[data-skin] .brand,html[data-skin] .sidebar-logo{animation:sk-glow 5.2s ease-in-out infinite}
+
+/* 皮肤条（两页共用同一批按钮） */
+.skinbar{display:flex;gap:7px;align-items:center;flex-wrap:wrap}
+.skinbar .lb{font-size:12px;color:var(--fg4,#8a8173);opacity:.85}
+.sidebar-skin{padding:10px 14px 14px;border-top:1px solid var(--border,#2e3345);margin-top:auto;display:flex;gap:6px;align-items:center;flex-wrap:wrap}
+.sidebar-skin .lb{width:100%;margin-bottom:2px}
+.sidebar-skin .skin-sw{width:16px;height:16px}
+.skin-sw{
+  width:20px;height:20px;border-radius:50%;border:1px solid rgba(255,255,255,.22);
+  cursor:pointer;padding:0;display:block;
+  transition:transform .14s ease,box-shadow .14s ease;
+}
+.skin-sw:hover{transform:translateY(-3px) scale(1.06)}
+.skin-sw.on{box-shadow:0 0 0 2px rgba(0,0,0,.55),0 0 0 3px currentColor}
+
+@media (prefers-reduced-motion:reduce){
+  html[data-skin] .lane-tab.on::after,
+  html[data-skin] .nav-item.active::before,
+  html[data-skin] .brand,html[data-skin] .sidebar-logo{animation:none}
+}
+
+/* ══ ① 深空：双层冷光 + 细网格 + 玻璃顶栏 + 渐变数字（默认）════════════ */
+html[data-skin="default"]{
+  --bg:#0a0d12; --bg2:#0e1319; --card:#0f151c; --card2:#141b24;
+  --line:#1d2733; --line2:#2b3a4a;
+  --fg:#eaf1f8; --fg2:#b8c6d4; --fg3:#8a99a8; --fg4:#5f6d7b;
+  --accent:#39c2d7; --accent-dim:#1b6b7a;
+  --accent-soft:rgba(57,194,215,.13); --accent-line:rgba(57,194,215,.42);
+  --on-accent:#04121a; --gold:#d9b45a; --ok:#4ec97a; --warn:#e0a84a; --err:#e0605a;
+  --run:#39c2d7; --bad:#e0605a; --r:12px;
+  --pattern:
+    radial-gradient(760px 380px at 12% -8%,rgba(57,194,215,.18),transparent 66%),
+    radial-gradient(820px 400px at 88% -14%,rgba(56,132,255,.14),transparent 68%),
+    radial-gradient(1100px 940px at 50% -6%,rgba(10,13,18,0) 32%,rgba(10,13,18,.94) 100%),
+    repeating-linear-gradient(0deg,rgba(255,255,255,.016) 0 1px,transparent 1px 26px),
+    repeating-linear-gradient(90deg,rgba(255,255,255,.016) 0 1px,transparent 1px 26px);
+  --sk-bar:rgba(10,13,18,.78); --sk-side:rgba(12,16,22,.9);
+  --sk-num:linear-gradient(180deg,#ffffff 0%,#9fd7e4 100%);
+  --surface:#0f151c; --surface2:#141b24; --border:#1d2733; --accent2:#7fe3f2;
+  --success:#4ec97a; --warning:#e0a84a; --danger:#e0605a; --text:#eaf1f8; --text2:#8b9aa9; --radius:12px;
+}
+html[data-skin="default"] .card{border-radius:12px;box-shadow:inset 0 1px 0 rgba(255,255,255,.10),0 20px 44px -34px #000}
+
+/* ══ ② 机房监视：全直角 + 青绿细网格 + 左侧状态条 + 等宽数字，一点投影不留 ══ */
+html[data-skin="console"]{
+  --bg:#07090c; --bg2:#0a0d11; --card:#0d1116; --card2:#11161c;
+  --line:#1b2430; --line2:#2a3746;
+  --fg:#dfe7ef; --fg2:#a9b6c4; --fg3:#7e8b99; --fg4:#5f6b78;
+  --accent:#3ddc97; --accent-dim:#1d7a55;
+  --accent-soft:rgba(61,220,151,.10); --accent-line:rgba(61,220,151,.38);
+  --on-accent:#04140d; --gold:#e3b341; --ok:#3ddc97; --warn:#e0a84a; --err:#e0605a;
+  --run:#3ddc97; --bad:#e0605a; --r:0px;
+  --pattern:
+    radial-gradient(640px 300px at 16% -10%,rgba(61,220,151,.10),transparent 62%),
+    radial-gradient(560px 320px at 92% -8%,rgba(90,200,255,.07),transparent 66%),
+    repeating-linear-gradient(0deg,rgba(61,220,151,.055) 0 1px,transparent 1px 30px),
+    repeating-linear-gradient(90deg,rgba(61,220,151,.055) 0 1px,transparent 1px 30px);
+  --sk-bar:rgba(7,9,12,.9); --sk-side:rgba(9,12,15,.96);
+  --sk-num:linear-gradient(180deg,#ffffff 0%,#7ff0bd 100%);
+  --surface:#0d1116; --surface2:#11161c; --border:#1b2430; --accent2:#7ff0bd;
+  --success:#3ddc97; --warning:#e0a84a; --danger:#e0605a; --text:#dfe7ef; --text2:#8b97a3; --radius:0px;
+}
+html[data-skin="console"] .card,
+html[data-skin="console"] .stat-card{border-radius:0;border-left:2px solid var(--accent-dim);box-shadow:none;background-image:none}
+html[data-skin="console"] .ghost,
+html[data-skin="console"] .lane-tab,
+html[data-skin="console"] .job,
+html[data-skin="console"] .btn,
+html[data-skin="console"] select,
+html[data-skin="console"] input[type="text"],
+html[data-skin="console"] textarea,
+html[data-skin="console"] .nav-item{border-radius:0}
+html[data-skin="console"] .topbar{border-bottom:2px solid var(--line2)}
+html[data-skin="console"] .sidebar{border-right:2px solid var(--line2)}
+html[data-skin="console"] .topbar::after,
+html[data-skin="console"] .sidebar::after{display:none}
+html[data-skin="console"] .lane-tab.on{background:transparent;border-color:var(--accent);box-shadow:inset 0 -2px 0 var(--accent)}
+html[data-skin="console"] .lane-tab.on::after{display:none}
+html[data-skin="console"] .nav-item.active{background:transparent;border-left:3px solid var(--accent)}
+html[data-skin="console"] .nav-item.active::before{display:none}
+html[data-skin="console"] .job .l2,
+html[data-skin="console"] .k,
+html[data-skin="console"] .meta-row b,
+html[data-skin="console"] .stat-num{font-variant-numeric:tabular-nums}
+html[data-skin="console"] .brand,html[data-skin="console"] .sidebar-logo{animation:none;letter-spacing:.1em;text-shadow:none}
+
+/* ══ ③ 暗房胶片：暖褐 + 横纹纸 + 大圆角 + 厚投影 + 衬线小标 ═══════════ */
+html[data-skin="film"]{
+  --bg:#14100c; --bg2:#191410; --card:#1c1712; --card2:#231c15;
+  --line:#3a2f24; --line2:#4d3f31;
+  --fg:#f2e8da; --fg2:#cbbda9; --fg3:#a2917c; --fg4:#7f6f5c;
+  --accent:#e0a458; --accent-dim:#8a5f2b;
+  --accent-soft:rgba(224,164,88,.13); --accent-line:rgba(224,164,88,.42);
+  --on-accent:#1a120a; --gold:#d9b26a; --ok:#7fbf8a; --warn:#e0a84a; --err:#d9675c;
+  --run:#e0a458; --bad:#d9675c; --r:16px;
+  --pattern:
+    radial-gradient(900px 520px at 82% -12%,rgba(224,164,88,.18),transparent 62%),
+    radial-gradient(700px 420px at 10% 8%,rgba(120,72,36,.22),transparent 66%),
+    repeating-linear-gradient(180deg,rgba(255,240,220,.022) 0 2px,transparent 2px 5px);
+  --sk-bar:rgba(20,16,12,.82); --sk-side:rgba(24,19,14,.94);
+  --sk-num:linear-gradient(180deg,#fff4e2 0%,#e0a458 100%);
+  --surface:#1c1712; --surface2:#231c15; --border:#3a2f24; --accent2:#f0bc78;
+  --success:#7fbf8a; --warning:#e0a84a; --danger:#d9675c; --text:#f2e8da; --text2:#a99985; --radius:16px;
+}
+html[data-skin="film"] .card,
+html[data-skin="film"] .stat-card{border-radius:16px;box-shadow:0 1px 0 rgba(255,240,220,.06) inset,0 22px 48px -28px #000}
+html[data-skin="film"] .ghost,html[data-skin="film"] .job,html[data-skin="film"] .btn{border-radius:12px}
+html[data-skin="film"] .lane-tab{border-radius:6px 6px 0 0;border-bottom-width:2px}
+html[data-skin="film"] .brand,html[data-skin="film"] .sidebar-logo{letter-spacing:.08em;font-family:Georgia,"Songti SC","SimSun",serif}
+
+/* ══ ④ 霓虹赛博：紫青双色 + 斜纹底 + 只让活动处发光 ═══════════════════ */
+html[data-skin="neon"]{
+  --bg:#08060f; --bg2:#0c0817; --card:#100a1c; --card2:#160d26;
+  --line:#2b1a47; --line2:#4a2a78;
+  --fg:#efe9ff; --fg2:#c3b4e6; --fg3:#9a86c4; --fg4:#75659b;
+  --accent:#b17cff; --accent-dim:#6b3fd1;
+  --accent-soft:rgba(177,124,255,.14); --accent-line:rgba(177,124,255,.5);
+  --on-accent:#120520; --gold:#39d7f0; --ok:#5ce0a8; --warn:#f0b965; --err:#f06f8a;
+  --run:#b17cff; --bad:#f06f8a; --r:14px;
+  --pattern:
+    radial-gradient(860px 460px at 10% -10%,rgba(177,124,255,.26),transparent 64%),
+    radial-gradient(760px 420px at 92% 6%,rgba(57,215,240,.18),transparent 66%),
+    repeating-linear-gradient(135deg,rgba(177,124,255,.07) 0 2px,transparent 2px 14px);
+  --sk-bar:rgba(8,6,15,.86); --sk-side:rgba(11,8,20,.94);
+  --sk-num:linear-gradient(180deg,#ffffff 0%,#c9a6ff 58%,#39d7f0 100%);
+  --surface:#100a1c; --surface2:#160d26; --border:#2b1a47; --accent2:#c9a6ff;
+  --success:#5ce0a8; --warning:#f0b965; --danger:#f06f8a; --text:#efe9ff; --text2:#9c88c5; --radius:14px;
+}
+html[data-skin="neon"] .card,
+html[data-skin="neon"] .stat-card{border-radius:14px;box-shadow:0 0 0 1px rgba(177,124,255,.12) inset,0 24px 60px -34px #6b3fd1}
+html[data-skin="neon"] .ghost,html[data-skin="neon"] .job,html[data-skin="neon"] .btn{border-radius:10px}
+html[data-skin="neon"] .lane-tab.on{box-shadow:0 0 0 1px var(--accent),0 0 22px -6px var(--accent)}
+html[data-skin="neon"] .ghost:hover{box-shadow:0 0 18px -6px var(--accent)}
+html[data-skin="neon"] .job.sel{box-shadow:0 0 0 1px var(--accent),0 0 26px -10px var(--accent)}
+html[data-skin="neon"] .brand,html[data-skin="neon"] .sidebar-logo{animation:none;text-shadow:0 0 18px rgba(177,124,255,.6),0 0 42px rgba(57,215,240,.25)}
+html[data-skin="neon"] .stat-card:hover{box-shadow:0 0 0 1px var(--accent),0 18px 40px -18px var(--accent)}
+
+/* ══ ⑤ 纸上档案：唯一浅色套，双线顶边当档案卡，标题换衬线 ═══════════ */
+html[data-skin="paper"]{
+  --bg:#f1ece1; --bg2:#f8f4ec; --card:#fdfaf3; --card2:#f5f0e5;
+  --line:#d9d0bd; --line2:#c1b6a0;
+  --fg:#211c16; --fg2:#4a4238; --fg3:#6d6355; --fg4:#8a8173;
+  --accent:#8a6b3f; --accent-dim:#6d5230;
+  --accent-soft:rgba(138,107,63,.10); --accent-line:rgba(138,107,63,.35);
+  --on-accent:#fffbef; --gold:#7a5a2c;
+  /* 语义色在浅底上必须压深一档：给深底调的黄绿搬到米白上会发虚 */
+  --ok:#2f7a4a; --warn:#8a6412; --err:#a03a34; --run:#8a6b3f; --bad:#a03a34; --r:2px;
+  --pattern:
+    radial-gradient(700px 420px at 50% -18%,rgba(255,255,255,.9),transparent 70%),
+    radial-gradient(560px 320px at 12% 4%,rgba(138,107,63,.09),transparent 64%),
+    repeating-linear-gradient(0deg,rgba(23,33,31,.028) 0 1px,transparent 1px 24px),
+    repeating-linear-gradient(90deg,rgba(23,33,31,.028) 0 1px,transparent 1px 24px);
+  --sk-bar:rgba(247,242,232,.9); --sk-side:rgba(242,236,225,.96);
+  --sk-num:linear-gradient(180deg,#211c16 0%,#8a6b3f 100%);
+  --surface:#fdfaf3; --surface2:#f5f0e5; --border:#d9d0bd; --accent2:#8a6b3f;
+  --success:#2f7a4a; --warning:#8a6412; --danger:#a03a34; --text:#211c16; --text2:#62594c; --radius:2px;
+}
+html[data-skin="paper"] .card,
+html[data-skin="paper"] .stat-card{border-radius:2px;border-top:3px double var(--line2);box-shadow:none;background-image:none}
+html[data-skin="paper"] .brand,html[data-skin="paper"] .sidebar-logo{animation:none;font-family:Georgia,"Songti SC","SimSun",serif;letter-spacing:.04em;text-shadow:none}
+html[data-skin="paper"] .topbar{border-bottom:1px solid var(--line2)}
+html[data-skin="paper"] .ghost,
+html[data-skin="paper"] .job,
+html[data-skin="paper"] .btn,
+html[data-skin="paper"] .lane-tab{border-radius:2px}
+html[data-skin="paper"] .job{background:#fdfaf3}
+html[data-skin="paper"] .thumb{filter:saturate(.85)}
+html[data-skin="paper"] .btn-primary{box-shadow:0 6px 16px -12px rgba(80,60,30,.7),inset 0 1px 0 rgba(255,255,255,.5)}
+html[data-skin="paper"] .lane-tab.on::after{background:linear-gradient(90deg,transparent,rgba(138,107,63,.22),transparent)}
+
+/* ══ ⑥ 琥珀巡航：单色琥珀 + CRT 扫描线 + 近乎直角 ═════════════════════ */
+html[data-skin="amber"]{
+  --bg:#0a0805; --bg2:#0e0b07; --card:#12100a; --card2:#171309;
+  --line:#33290f; --line2:#4a3b16;
+  --fg:#f4dda4; --fg2:#cdb478; --fg3:#a08a55; --fg4:#7d6b49;
+  --accent:#f5b942; --accent-dim:#8a6412;
+  --accent-soft:rgba(245,185,66,.12); --accent-line:rgba(245,185,66,.4);
+  --on-accent:#160f03; --gold:#f5b942; --ok:#a8c65a; --warn:#f5b942; --err:#e0605a;
+  --run:#f5b942; --bad:#e0605a; --r:4px;
+  --pattern:
+    radial-gradient(760px 420px at 50% -12%,rgba(245,185,66,.20),transparent 68%),
+    radial-gradient(520px 300px at 88% 10%,rgba(255,120,40,.10),transparent 66%),
+    repeating-linear-gradient(180deg,rgba(0,0,0,.34) 0 1px,transparent 1px 3px);
+  --sk-bar:rgba(10,8,5,.9); --sk-side:rgba(12,10,6,.96);
+  --sk-num:linear-gradient(180deg,#fff3cf 0%,#f5b942 100%);
+  --surface:#12100a; --surface2:#171309; --border:#33290f; --accent2:#f5b942;
+  --success:#a8c65a; --warning:#f5b942; --danger:#e0605a; --text:#f4dda4; --text2:#a6915f; --radius:4px;
+}
+html[data-skin="amber"] .card,
+html[data-skin="amber"] .stat-card{border-radius:4px;box-shadow:none}
+html[data-skin="amber"] .ghost,
+html[data-skin="amber"] .job,
+html[data-skin="amber"] .btn,
+html[data-skin="amber"] .lane-tab,
+html[data-skin="amber"] .nav-item{border-radius:2px}
+html[data-skin="amber"] .brand,html[data-skin="amber"] .sidebar-logo{letter-spacing:.1em}
+html[data-skin="amber"] .job .l2,
+html[data-skin="amber"] .k,
+html[data-skin="amber"] .meta-row b,
+html[data-skin="amber"] .stat-num{font-variant-numeric:tabular-nums}
+
+/* ══ ⑦ 网点波普：粗描边 + 硬投影 + 网点底，唯一"印刷品"那套 ══════════ */
+html[data-skin="comic"]{
+  --bg:#12131a; --bg2:#181a23; --card:#1c1e2a; --card2:#232637;
+  --line:#0a0b10; --line2:#0a0b10;
+  --fg:#f6f6ff; --fg2:#cfd2e6; --fg3:#a4a8c4; --fg4:#7c8099;
+  --accent:#ffd21e; --accent-dim:#c98f00;
+  --accent-soft:rgba(255,210,30,.16); --accent-line:rgba(255,210,30,.6);
+  --on-accent:#141005; --gold:#ff5fa2; --ok:#39e08a; --warn:#ffd21e; --err:#ff5f6d;
+  --run:#ffd21e; --bad:#ff5f6d; --r:6px;
+  --pattern:
+    radial-gradient(700px 380px at 14% -6%,rgba(255,95,162,.26),transparent 62%),
+    radial-gradient(680px 360px at 88% -10%,rgba(255,210,30,.22),transparent 64%),
+    radial-gradient(rgba(255,255,255,.20) 1.1px,transparent 1.9px),
+    radial-gradient(1100px 900px at 50% -8%,rgba(18,19,26,0) 30%,rgba(18,19,26,.9) 100%);
+  --sk-bar:rgba(18,19,26,.94); --sk-side:rgba(22,24,32,.98);
+  --sk-num:linear-gradient(180deg,#ffffff 0%,#ffd21e 100%);
+  --surface:#1c1e2a; --surface2:#232637; --border:#0a0b10; --accent2:#ffd21e;
+  --success:#39e08a; --warning:#ffd21e; --danger:#ff5f6d; --text:#f6f6ff; --text2:#a4a8c4; --radius:6px;
+}
+html[data-skin="comic"] body{background-size:auto,auto,13px 13px,auto}
+/* 波普的分量全在"贴纸感"：亮描边 + 硬投影（投影要带色，纯黑压在深底上等于没有） */
+html[data-skin="comic"] .card,
+html[data-skin="comic"] .stat-card{
+  border:2px solid rgba(246,246,255,.92);border-radius:6px;
+  background-image:linear-gradient(180deg,rgba(255,255,255,.06) 0%,rgba(255,255,255,0) 60%);
+  box-shadow:6px 6px 0 0 #ff5fa2,12px 12px 0 -2px rgba(0,0,0,.5);
+}
+html[data-skin="comic"] .stat-card:hover{transform:translate(-3px,-3px);box-shadow:9px 9px 0 0 #ffd21e,15px 15px 0 -2px rgba(0,0,0,.5)}
+html[data-skin="comic"] .job{border:1px solid rgba(246,246,255,.28);border-radius:6px;box-shadow:3px 3px 0 0 rgba(0,0,0,.45)}
+html[data-skin="comic"] .ghost,html[data-skin="comic"] .btn{border:2px solid rgba(246,246,255,.85);border-radius:6px;box-shadow:3px 3px 0 0 rgba(0,0,0,.6)}
+html[data-skin="comic"] .btn-primary{box-shadow:4px 4px 0 0 #0a0b10,inset 0 1px 0 rgba(255,255,255,.45);border:2px solid #0a0b10}
+html[data-skin="comic"] .lane-tab{border:2px solid rgba(246,246,255,.8);font-weight:700;letter-spacing:.02em}
+html[data-skin="comic"] .lane-tab.on{background:var(--accent);color:var(--on-accent);box-shadow:3px 3px 0 0 #0a0b10}
+html[data-skin="comic"] .lane-tab.on::after{display:none}
+html[data-skin="comic"] .card-h{border-bottom:2px solid rgba(246,246,255,.5);background:none}
+html[data-skin="comic"] .brand,html[data-skin="comic"] .sidebar-logo{animation:none;text-shadow:3px 3px 0 #ff5fa2;letter-spacing:.02em}
+html[data-skin="comic"] .nav-item.active{background:var(--accent-soft);border-left:4px solid var(--accent)}
+html[data-skin="comic"] .nav-item.active::before{display:none}
+
+/* ══ ⑧ 熔岩：深红底 + 上升火星 + 内发光，最"热"的那套 ═════════════════ */
+html[data-skin="ember"]{
+  --bg:#0d0705; --bg2:#140a07; --card:#1a0d09; --card2:#22120c;
+  --line:#3d1a11; --line2:#5a2418;
+  --fg:#ffded2; --fg2:#e0aa96; --fg3:#b07f6c; --fg4:#87604f;
+  --accent:#ff6a3d; --accent-dim:#a32f10;
+  --accent-soft:rgba(255,106,61,.14); --accent-line:rgba(255,106,61,.5);
+  --on-accent:#1a0603; --gold:#ffb347; --ok:#8fd06a; --warn:#ffb347; --err:#ff4d4d;
+  --run:#ff6a3d; --bad:#ff4d4d; --r:18px;
+  --pattern:
+    radial-gradient(700px 300px at 50% 108%,rgba(255,106,61,.30),transparent 70%),
+    radial-gradient(620px 340px at 10% -10%,rgba(255,140,60,.14),transparent 64%),
+    radial-gradient(520px 300px at 90% -6%,rgba(160,30,20,.26),transparent 66%);
+  --sk-bar:rgba(13,7,5,.86); --sk-side:rgba(18,10,7,.95);
+  --sk-num:linear-gradient(180deg,#ffffff 0%,#ffb347 54%,#ff6a3d 100%);
+  --surface:#1a0d09; --surface2:#22120c; --border:#3d1a11; --accent2:#ff9b73;
+  --success:#8fd06a; --warning:#ffb347; --danger:#ff4d4d; --text:#ffded2; --text2:#b78b79; --radius:18px;
+}
+html[data-skin="ember"] .card,
+html[data-skin="ember"] .stat-card{
+  border-radius:18px;border-color:var(--line2);
+  box-shadow:0 0 0 1px rgba(255,106,61,.14) inset,0 26px 60px -34px #ff4d1a;
+}
+html[data-skin="ember"] .ghost,html[data-skin="ember"] .job,html[data-skin="ember"] .btn{border-radius:12px}
+html[data-skin="ember"] .lane-tab.on{box-shadow:0 0 0 1px var(--accent),0 0 26px -8px var(--accent)}
+html[data-skin="ember"] .brand,html[data-skin="ember"] .sidebar-logo{animation:none;text-shadow:0 0 20px rgba(255,106,61,.65)}
+html[data-skin="ember"] .btn-primary{box-shadow:0 10px 28px -12px #ff4d1a,inset 0 1px 0 rgba(255,255,255,.32)}
+html[data-skin="ember"] .stat-card:hover{box-shadow:0 0 0 1px var(--accent-line),0 22px 46px -22px #ff4d1a}
+
+/* P173：列表一屏能到 226 行，以前是"全插进 DOM、全部参与排版"——看不见的那些
+   行也在算。`content-visibility:auto` 让屏外的行跳过绘制与排版，滚动到哪儿算哪儿；
+   `contain-intrinsic-size` 给一个占位高度，滚动条长度与"跳过去"都还是对的。 */
+.job{content-visibility:auto;contain-intrinsic-size:auto 96px}

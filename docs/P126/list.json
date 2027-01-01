@@ -1,0 +1,42 @@
+{
+ "when": "2026-12-27 13:37:10",
+ "rows": [
+  {
+   "lane": "talk",
+   "cold_ms": 287.4,
+   "hot_ms": 83.7,
+   "bytes": 196215
+  },
+  {
+   "lane": "reverse",
+   "cold_ms": 159.5,
+   "hot_ms": 59.9,
+   "bytes": 70828
+  },
+  {
+   "lane": "codev",
+   "cold_ms": 49.9,
+   "hot_ms": 16.3,
+   "bytes": 28200
+  },
+  {
+   "lane": "cut",
+   "cold_ms": 34.5,
+   "hot_ms": 6.6,
+   "bytes": 11463
+  },
+  {
+   "lane": "drama",
+   "cold_ms": 30.3,
+   "hot_ms": 23.1,
+   "bytes": 10342
+  },
+  {
+   "lane": "全部",
+   "cold_ms": 324.9,
+   "hot_ms": 114.3,
+   "bytes": 306623
+  }
+ ],
+ "note": "同机 Python urllib 只读字节；冷=隔 9.2 秒（缓存 TTL 8 秒）后第一发，热=紧接着第二发"
+}

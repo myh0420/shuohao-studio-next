@@ -97,3 +97,21 @@ webapp/electron/runtime/
 installer-output/
 # 打包验证用的临时输出目录（不改动 installer-output 里的正式产物）
 installer-output-test/
+
+# P42：run.json 的环境快照缓存（git/版本/skills），按机器生成，别提交
+/webapp/.cache/
+
+# ===== P178：本机依赖、运行账与打包产物（体积大，按机器重装，不入库） =====
+# 本机解出的第三方依赖与模型权重（align / asr / models，733 MB）
+/.deps/
+# 根目录运行日志账（*.log 已被上行挡住，这里连 json/txt/err 一起挡）
+/logs/
+# 环境探测缓存
+/cache/
+/.cache/
+# electron 打包中间产物（含内置运行时与安装包碎片）
+/webapp/electron/build/
+# 交付用的大体积视频证据（可从 output 重生成，报告与截图仍入库）
+docs/**/*.mp4
+docs/**/*.mov
+

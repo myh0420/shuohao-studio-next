@@ -1,0 +1,91 @@
+{
+ "http": 200,
+ "ms": 28711,
+ "ok": true,
+ "tweak": true,
+ "touched": [
+  2
+ ],
+ "filled": [],
+ "tweak_by": "model",
+ "total_before": 25.0,
+ "total_after": 25.0,
+ "notes": [],
+ "error": null,
+ "problems": [],
+ "model": "free-llm-gateway",
+ "shots": [
+  {
+   "n": 1,
+   "type": "title",
+   "num_before": null,
+   "num_after": null,
+   "dur_before": 3.0,
+   "dur_after": 3.0,
+   "content_same": true
+  },
+  {
+   "n": 2,
+   "type": "kpi",
+   "num_before": 4.0,
+   "num_after": 10.0,
+   "dur_before": 3.0,
+   "dur_after": 3.0,
+   "content_same": false
+  },
+  {
+   "n": 3,
+   "type": "bars",
+   "num_before": null,
+   "num_after": null,
+   "dur_before": 3.0,
+   "dur_after": 3.0,
+   "content_same": true
+  },
+  {
+   "n": 4,
+   "type": "line",
+   "num_before": null,
+   "num_after": null,
+   "dur_before": 3.0,
+   "dur_after": 3.0,
+   "content_same": true
+  },
+  {
+   "n": 5,
+   "type": "steps",
+   "num_before": null,
+   "num_after": null,
+   "dur_before": 3.0,
+   "dur_after": 3.0,
+   "content_same": true
+  },
+  {
+   "n": 6,
+   "type": "quote",
+   "num_before": null,
+   "num_after": null,
+   "dur_before": 3.0,
+   "dur_after": 3.0,
+   "content_same": true
+  },
+  {
+   "n": 7,
+   "type": "bars",
+   "num_before": null,
+   "num_after": null,
+   "dur_before": 3.0,
+   "dur_after": 3.0,
+   "content_same": true
+  },
+  {
+   "n": 8,
+   "type": "title",
+   "num_before": null,
+   "num_after": null,
+   "dur_before": 4.0,
+   "dur_after": 4.0,
+   "content_same": true
+  }
+ ]
+}
