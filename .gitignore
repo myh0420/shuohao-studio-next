@@ -115,3 +115,13 @@ installer-output-test/
 docs/**/*.mp4
 docs/**/*.mov
 
+# ===== P181：源码目录整洁化的硬边界（判据见 scripts/check_layout.py） =====
+# 死代码坟场：被移出 src 的历史备份，本地留底、绝不入库。
+# 搬迁规则见 docs/webapp目录规范.md 第 4 节；每次整理新建 archive/<日期>_bak/ 并保持原相对路径。
+/archive/
+# 带版本号的备份：*.bak 与 *.bak-* 挡不住 .bak_p124 这种写法，单独补一条
+*.bak_*
+# 一次性数据修复/迁移脚本（跑完即弃，硬编码具体 run 目录，因机因次而异）
+/scripts/_*.py
+/webapp/_*.py
+
