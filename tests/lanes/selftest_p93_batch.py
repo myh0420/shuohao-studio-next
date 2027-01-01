@@ -21,6 +21,8 @@ import time
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
+sys.path.insert(0, str(ROOT / "tests"))
+from _src import src_of  # noqa: E402  P184：codev.py 已拆成 7 个模块
 for p in (str(ROOT / "scripts"), str(ROOT / "webapp")):
     if p not in sys.path:
         sys.path.insert(0, p)
@@ -222,7 +224,7 @@ try:
     ok("门没过：不产出 contact.jpg", not (run4 / "contact.jpg").is_file())
 
     # C5/C6 也必须有同一道守卫，否则"没烧帧"还是会去合成一个空片子
-    src = (ROOT / "webapp" / "lanes" / "codev.py").read_text(encoding="utf-8")
+    src = src_of("lanes/codev.py")
     ok("C5 配乐有 abort 守卫", src.count("_aborted(ctx)") >= 5, src.count("_aborted(ctx)"))
 
     # ── 5. 接口与页面能说出"看的是哪张表、整段渲了几帧" ────────────

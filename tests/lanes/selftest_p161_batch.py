@@ -15,6 +15,8 @@ from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parent.parent
+sys.path.insert(0, str(ROOT / "tests"))
+from _src import src_of  # noqa: E402  P184：codev.py 已拆成 7 个模块
 sys.path.insert(0, str(HERE))
 for _p in (str(ROOT / "webapp"), str(ROOT / "webapp" / "lanes"), str(ROOT / "scripts")):
     if _p not in sys.path:
@@ -31,7 +33,7 @@ SKINJS = (ROOT / "webapp" / "static" / "skin.js").read_text(encoding="utf-8")
 SKIN_SRC = HTML + "\n" + SKINCSS + "\n" + SKINJS
 MEDIA_SRC = (ROOT / "webapp" / "lanes" / "mediacheck.py").read_text(encoding="utf-8")
 TALK_SRC = (ROOT / "webapp" / "lanes" / "talk.py").read_text(encoding="utf-8")
-CODEV_SRC = (ROOT / "webapp" / "lanes" / "codev.py").read_text(encoding="utf-8")
+CODEV_SRC = src_of("lanes/codev.py")
 HAND_SRC = (ROOT / "webapp" / "handlers_lanes.py").read_text(encoding="utf-8")
 
 

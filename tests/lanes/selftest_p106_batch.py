@@ -12,6 +12,8 @@ import tempfile
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
+sys.path.insert(0, str(ROOT / "tests"))
+from _src import src_of  # noqa: E402  P184：codev.py 已拆成 7 个模块
 sys.path.insert(0, str(ROOT / "scripts"))
 sys.path.insert(0, str(ROOT / "webapp"))
 os.environ.setdefault("LANES_ROOT", str(ROOT))
@@ -270,7 +272,7 @@ ok("累计账有轻缓存（账没变不重算）", "_CUM_CACHE" in HL and "sig"
 ok("轮询不重扫归档（按 mtime + 份数判）", "gate.prev*.json" in HL)
 ok("链上事件白名单放了 item_idx", '"item_idx"' in HL)
 ok("改表时算动的是第几根柱", "item_idx=_changed_items(" in
-   (ROOT / "webapp" / "lanes" / "codev.py").read_text(encoding="utf-8"))
+   src_of("lanes/codev.py"))
 ok("累计那行只在有轮次时写", 'if cum.get("rounds")' in MDS)
 ok("覆盖判定只在有历史时读盘", "if not hist:" in MDS)
 
@@ -278,7 +280,7 @@ ok("覆盖判定只在有历史时读盘", "if not hist:" in MDS)
 # 新任务第一次到门时 frames.json 还没写（C4 在门后才渲整段），
 # 抽点计划原来整段空着——「到没到每镜 1 点」这件事恰恰要在点头之前看见。
 print("\n── 7. 门阶段看得见抽点计划（不再等 frames.json）──")
-CVS = (ROOT / "webapp" / "lanes" / "codev.py").read_text(encoding="utf-8")
+CVS = src_of("lanes/codev.py")
 ok("C3s 就把抽点计划写进采样表", 'info["probe_plan"] = codev_render.probe_plan(edit)' in CVS)
 ok("C3s 也算上限账", 'info["probe_cap"] = codev_render.probe_cap(edit)' in CVS)
 ok("C3s 之前先按配置设上限/下限（否则退回默认 40/2）",

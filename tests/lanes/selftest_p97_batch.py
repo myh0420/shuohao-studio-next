@@ -13,6 +13,8 @@ import threading
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
+sys.path.insert(0, str(ROOT / "tests"))
+from _src import src_of  # noqa: E402  P184：codev.py 已拆成 7 个模块
 for p in (ROOT / "scripts", ROOT / "webapp"):
     if str(p) not in sys.path:
         sys.path.insert(0, str(p))
@@ -82,7 +84,7 @@ d3 = cp.text_dupes(edit, 3, window=w3)
 eq("改第 3 镜：比到隔一镜命中", len(d3), 1)
 eq("命中项给了等级", d3[0].get("level"), "near")
 eq("命中项给了距离", d3[0].get("dist"), 2)
-src = (ROOT / "webapp" / "lanes" / "codev.py").read_text(encoding="utf-8")
+src = src_of("lanes/codev.py")
 ok("改表按镜号算窗口", "d_win = max(1, min(2, n - 1))" in src)
 ok("窗口传进查重", "text_dupes(edit, n, window=d_win)" in src)
 
@@ -171,12 +173,12 @@ for name, cond in [
      and 'j["_gate_state"] = "waiting"' not in hl),
     ("重开门前先换账", "_cv.gate_rotate(out_dir)" in hl),
     ("累计次数写进顶层", 'doc["reopens_total"]' in hl or 'doc["reopens_total"]' in
-     (ROOT / "webapp" / "lanes" / "codev.py").read_text(encoding="utf-8")),
+     src_of("lanes/codev.py")),
     ("详情给了轮次与上一轮", '"prev_gate"' in hl and '"round"' in hl),
     ("账导出写了第几轮", "重开门累计" in hl),
     ("账导出自己有 codev 句柄", "from lanes import codev as _cv97" in hl.split("def _h_get_job_codev_ledger")[1]),
     ("整段渲前先把版本帧挪出来", "_park_versions(frames)" in hl or "_park_versions" in
-     (ROOT / "webapp" / "lanes" / "codev.py").read_text(encoding="utf-8")),
+     src_of("lanes/codev.py")),
     ("页面写了第几轮", "第 ${Number(g.round || 1)} 轮" in js),
     ("重开门把源表钉回任务", 'j["config"]["codev_edit"] = src_text' in hl),
     ("重开门从 C1 重跑整条", "Runner(_cv.CODEV_PIPELINE).run(_ctx)" in hl),

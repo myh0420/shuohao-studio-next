@@ -18,11 +18,13 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import _js  # noqa: E402
 
 ROOT = Path(os.environ.get("LANES_ROOT") or Path(__file__).resolve().parents[2])
+sys.path.insert(0, str(ROOT / "tests"))
+from _src import src_of  # noqa: E402  P184：codev.py 已拆成 7 个模块
 JS = (ROOT / "webapp" / "static" / "lanes.js").read_text(encoding="utf-8")
 HTML = (ROOT / "webapp" / "static" / "lanes.html").read_text(encoding="utf-8")
 HLANE = (ROOT / "webapp" / "handlers_lanes.py").read_text(encoding="utf-8")
 SRV = (ROOT / "webapp" / "server.py").read_text(encoding="utf-8")
-CVPY = (ROOT / "webapp" / "lanes" / "codev.py").read_text(encoding="utf-8")
+CVPY = src_of("lanes/codev.py")
 HI = (ROOT / "scripts" / "codev_hi.py").read_text(encoding="utf-8")
 TMP = Path(tempfile.mkdtemp(prefix="p128ut_"))
 OK = [0, 0]

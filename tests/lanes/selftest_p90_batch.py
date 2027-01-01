@@ -186,6 +186,7 @@ try:
 
     # ── 4. 管线八步（P92 加门，P93 门挪到采样帧上、排在逐帧之前）─────
     import lanes.codev as lc
+    from lanes.codev import render as _cv_render  # P184：_probe_dur 真身在 render.py
     names = [s.name for s in lc.CODEV_PIPELINE]
     eq("管线八步", names, ["C1 剪辑表", "C2 场景", "C3s 采样表", "C3b 确认门",
                           "C4 逐帧", "C3 接触表", "C5 配乐", "C6 合成质检"])
@@ -250,7 +251,9 @@ try:
     c6 = FakeCtx(run, cfg={"codev_voice": "0", "codev_sfx": "0"})
     # 探时长是外部 ffprobe：假 ffmpeg 造出来的 2KB 文件探不出真时长，
     # 这里把它换成"表的时长"，只测 C6 自己的判断逻辑（真 ffprobe 由真机任务证）。
-    lc._probe_dur = lambda path: float(ed["total_sec"])
+    # P184：桩打在 render 真身上——打到门面 `lc._probe_dur` 只是改门面自己的副本，
+    # C6（在 steps.py 里）走的是 `_render._probe_dur`，打不中。
+    _cv_render._probe_dur = lambda path: float(ed["total_sec"])
     lc._c6_final(c6)
     argv = " ".join(c6.ran[-1]) if c6.ran else ""
     ok("C6 用配乐当音轨", "-stream_loop" in argv and "music.wav" in argv, argv[:160])

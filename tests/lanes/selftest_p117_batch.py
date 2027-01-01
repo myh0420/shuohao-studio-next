@@ -16,6 +16,8 @@ import tempfile
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
+sys.path.insert(0, str(ROOT / "tests"))
+from _src import src_of  # noqa: E402  P184：codev.py 已拆成 7 个模块
 sys.path.insert(0, str(ROOT / "scripts"))
 sys.path.insert(0, str(ROOT / "webapp"))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -29,7 +31,7 @@ import warn_history as WH  # noqa: E402
 JS = (ROOT / "webapp" / "static" / "lanes.js").read_text(encoding="utf-8")
 HTML = (ROOT / "webapp" / "static" / "lanes.html").read_text(encoding="utf-8")
 SCENE = (ROOT / "scenes" / "codev.js").read_text(encoding="utf-8")
-CODEV = (ROOT / "webapp" / "lanes" / "codev.py").read_text(encoding="utf-8")
+CODEV = src_of("lanes/codev.py")
 HL = (ROOT / "webapp" / "handlers_lanes.py").read_text(encoding="utf-8")
 SRV = (ROOT / "webapp" / "server.py").read_text(encoding="utf-8")
 TRY = (ROOT / "scripts" / "try_aspect.py").read_text(encoding="utf-8")

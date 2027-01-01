@@ -12,6 +12,8 @@ import tempfile
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
+sys.path.insert(0, str(ROOT / "tests"))
+from _src import src_of  # noqa: E402  P184：codev.py 已拆成 7 个模块
 for p in (ROOT / "scripts", ROOT / "webapp"):
     if str(p) not in sys.path:
         sys.path.insert(0, str(p))
@@ -41,7 +43,7 @@ from lanes import codev as cv  # noqa: E402
 HL = (ROOT / "webapp" / "handlers_lanes.py").read_text(encoding="utf-8")
 JS = (ROOT / "webapp" / "static" / "lanes.js").read_text(encoding="utf-8")
 SC = (ROOT / "scripts" / "scene_render_pw.js").read_text(encoding="utf-8")
-CVS = (ROOT / "webapp" / "lanes" / "codev.py").read_text(encoding="utf-8")
+CVS = src_of("lanes/codev.py")
 
 
 def _edit(fps=1, shots=None, frames=None):

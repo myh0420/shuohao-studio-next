@@ -13,6 +13,8 @@ import threading
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
+sys.path.insert(0, str(ROOT / "tests"))
+from _src import src_of  # noqa: E402  P184：codev.py 已拆成 7 个模块
 for p in (ROOT / "scripts", ROOT / "webapp"):
     if str(p) not in sys.path:
         sys.path.insert(0, str(p))
@@ -180,7 +182,7 @@ print("── 7. 接线守卫 ──")
 hl = (ROOT / "webapp" / "handlers_lanes.py").read_text(encoding="utf-8")
 sv = (ROOT / "webapp" / "server.py").read_text(encoding="utf-8")
 js = (ROOT / "webapp" / "static" / "lanes.js").read_text(encoding="utf-8")
-cvs = (ROOT / "webapp" / "lanes" / "codev.py").read_text(encoding="utf-8")
+cvs = src_of("lanes/codev.py")
 pw = (ROOT / "scripts" / "scene_render_pw.js").read_text(encoding="utf-8")
 ren = (ROOT / "scripts" / "codev_render.py").read_text(encoding="utf-8")
 for name, cond in [

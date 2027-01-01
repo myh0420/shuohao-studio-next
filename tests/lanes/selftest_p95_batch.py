@@ -19,6 +19,8 @@ import time
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
+sys.path.insert(0, str(ROOT / "tests"))
+from _src import src_of  # noqa: E402  P184：codev.py 已拆成 7 个模块
 for p in (str(ROOT / "scripts"), str(ROOT / "webapp")):
     if p not in sys.path:
         sys.path.insert(0, p)
@@ -326,7 +328,7 @@ try:
     ok("页面写续期次数", "已续期" in js)
     ok("页面门的账分开说这一轮/一共", "waited_total" in js)
     ok("改表最多续期的上限是 3", lc.CODEV_RENEW_MAX == 3, lc.CODEV_RENEW_MAX)
-    cv_src = (ROOT / "webapp" / "lanes" / "codev.py").read_text(encoding="utf-8")
+    cv_src = src_of("lanes/codev.py")
     ok("codev 里有 gate.json 的写锁", "_GATE_LOCK" in cv_src)
     ok("门的账里镜号去重", "dict.fromkeys" in hl_src)
 

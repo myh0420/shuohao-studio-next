@@ -116,6 +116,7 @@ try:
 
     # ── 2. C1：配置进表（含越界夹回）────────────────────────────────
     import lanes.codev as lc
+    from lanes.codev import render as _cv_render  # P184：_probe_dur 真身在 render.py
 
     class FakeStep(dict):
         def __init__(self):
@@ -174,7 +175,8 @@ try:
          "size": [ed["w"], ed["h"]], "total_sec": ed["total_sec"], "hud_bar": True}),
         encoding="utf-8")
     # 假 ffprobe：真编码不做，只测 C6 自己的判断（真 ffprobe 由真机证）
-    lc._probe_dur = lambda path: float(json.loads((run / "edit.json").read_text(encoding="utf-8"))["total_sec"])
+    # P184：桩打 render 真身，门面副本改不动 steps.py 里的调用
+    _cv_render._probe_dur = lambda path: float(json.loads((run / "edit.json").read_text(encoding="utf-8"))["total_sec"])
     c6 = FakeCtx(run, cfg={})
     lc._c6_final(c6)
     argv = " ".join(c6.ran[-1]) if c6.ran else ""

@@ -53,6 +53,23 @@ FRAGMENTS = {
         "webapp/creative_script_trim.py",
         "webapp/creative.py",
     ],
+    # P184：lanes/codev.py（3457 行 / 68 个函数）按函数级依赖图拆成子包 lanes/codev/
+    # （core / gate / render / steps / edit / prev / cost + __init__ 门面）。
+    # 进子包而不平铺，是因为 scripts/ 下已有 11 个 codev_*.py，平铺的 codev_render.py
+    # 会把 `import codev_render` 从 scripts 那个劫持掉。
+    # 顺序 = 原文件里代码出现的先后（core 常量 L32 → gate L146 → render L251 →
+    # steps L606 → edit L1229 → prev L2123 → cost L2445 → 门面 L3394），不是字母序：
+    # 有些断言带「A 出现在 B 之前」的隐含依赖，靠的就是拼接顺序。
+    "lanes/codev.py": [
+        "webapp/lanes/codev/core.py",
+        "webapp/lanes/codev/gate.py",
+        "webapp/lanes/codev/render.py",
+        "webapp/lanes/codev/steps.py",
+        "webapp/lanes/codev/edit.py",
+        "webapp/lanes/codev/prev.py",
+        "webapp/lanes/codev/cost.py",
+        "webapp/lanes/codev/__init__.py",
+    ],
 }
 
 # 相对路径的兜底搜索目录，按优先级：相对 webapp/ 找，找不到再相对仓库根找。

@@ -17,6 +17,8 @@ import time
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
+sys.path.insert(0, str(ROOT / "tests"))
+from _src import src_of  # noqa: E402  P184：codev.py 已拆成 7 个模块
 sys.path.insert(0, str(ROOT / "scripts"))
 sys.path.insert(0, str(ROOT / "webapp"))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -33,7 +35,7 @@ SERVER = (ROOT / "webapp" / "server.py").read_text(encoding="utf-8")
 PWJS = (ROOT / "scripts" / "scene_render_pw.js").read_text(encoding="utf-8")
 RSRC = (ROOT / "scripts" / "codev_render.py").read_text(encoding="utf-8")
 DRAFT_SRC = (ROOT / "scripts" / "codev_draft.py").read_text(encoding="utf-8")
-CODEV = (ROOT / "webapp" / "lanes" / "codev.py").read_text(encoding="utf-8")
+CODEV = src_of("lanes/codev.py")
 
 TMP = Path(tempfile.mkdtemp(prefix="p126ut_"))
 OK = [0, 0]

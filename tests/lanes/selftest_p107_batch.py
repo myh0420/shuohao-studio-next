@@ -11,6 +11,8 @@ import tempfile
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
+sys.path.insert(0, str(ROOT / "tests"))
+from _src import src_of  # noqa: E402  P184：codev.py 已拆成 7 个模块
 sys.path.insert(0, str(ROOT / "scripts"))
 sys.path.insert(0, str(ROOT / "webapp"))
 os.environ.setdefault("LANES_ROOT", str(ROOT))
@@ -21,7 +23,7 @@ from lanes.codev import _item_deltas, _item_val, _item_label  # noqa: E402
 MDS = (ROOT / "scripts" / "codev_md.py").read_text(encoding="utf-8")
 JS = (ROOT / "webapp" / "static" / "lanes.js").read_text(encoding="utf-8")
 HL = (ROOT / "webapp" / "handlers_lanes.py").read_text(encoding="utf-8")
-CVS = (ROOT / "webapp" / "lanes" / "codev.py").read_text(encoding="utf-8")
+CVS = src_of("lanes/codev.py")
 
 OK = [0, 0]
 

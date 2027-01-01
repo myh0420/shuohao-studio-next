@@ -16,6 +16,7 @@
      改之前先确认 docs/大文件拆分台账.md 已同步。
 """
 
+import ast
 import json
 import pathlib
 import re
@@ -35,6 +36,177 @@ BAD_SUFFIX = (".bak", ".old", ".orig", ".rej", "~")
 BAD_PREFIX = (".", "_")    # webapp 顶层不允许 点/下划线 开头的一次性脚本
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
+
+
+def fragile_names(pyfile):
+    """这个文件里「从别处 import 进来、随后以裸名调用」的名字。
+
+    为什么要专门数它：模块级 `from llm import _call_agnes_text` 之后函数体里直接写
+    `_call_agnes_text(...)`，这个裸名是**模块内的一份副本**。把文件拆成 N 个模块，
+    每个新模块都要各自写一遍 import → 变成 N 份副本；测试 `mod._call_agnes_text = fake`
+    只改得动其中一份，其余副本照旧调真函数 → 桩静默失效、测试假绿。
+    P183 拆 creative.py 踩的就是这个：46 处打桩全打在这类裸名上。
+    返回 set[str]。
+    """
+    try:
+        tree = ast.parse((ROOT / pyfile).read_text(encoding="utf-8", errors="replace"))
+    except (OSError, SyntaxError):
+        return set()
+    imported = set()
+    for node in ast.walk(tree):
+        if isinstance(node, (ast.ImportFrom, ast.Import)):
+            for a in node.names:
+                if a.name == "*":
+                    continue
+                imported.add(a.asname or a.name)
+    used = {n.id for n in ast.walk(tree)
+            if isinstance(n, ast.Name) and isinstance(n.ctx, ast.Load)}
+    return imported & used
+
+
+_IMPORT_AS = re.compile(r"^\s*import\s+([A-Za-z_][\w.]*)(?:\s+as\s+([A-Za-z_]\w*))?", re.M)
+_FROM_IMPORT_AS = re.compile(
+    r"^\s*from\s+([A-Za-z_][\w.]*)\s+import\s+([A-Za-z_]\w*)(?:\s+as\s+([A-Za-z_]\w*))?", re.M)
+_STUB_ASSIGN = re.compile(r"\b([A-Za-z_]\w*)\.([A-Za-z_]\w*)\s*=\s*(?!=)")
+_STUB_SETATTR = re.compile(r"setattr\s*\(\s*([A-Za-z_]\w*)\s*,\s*[\"'](\w+)[\"']")
+
+# P184 起有「门面」的文件：门面里的名字全是 import 时的副本，赋值打桩打不到真身。
+# 新拆一个模块组就把门面登记到这里，R10 才能管住它。
+FACADES = (
+    "webapp/lanes/codev/__init__.py",   # P184 子包门面
+    "webapp/creative.py",               # P183 平铺门面
+)
+
+
+def facade_exports(rel):
+    """{门面 re-export 的名字: 真身相对路径}，只含门面自身没有定义的名字。
+
+    门面里每个名字都是 import 时的一份副本：`codev._probe_dur` 与
+    `codev/render.py::_probe_dur` 是两个不同的绑定。测试写
+    `codev._probe_dur = fake` 只改前者，而 C6 在 steps.py 里调的是后者 —— 桩静默失效。
+    P184 就是这么炸的：selftest_p90/p91_batch 全绿到 C6，然后 `codev_report.json` 不存在。
+    """
+    p = ROOT / rel
+    try:
+        tree = ast.parse(p.read_text(encoding="utf-8", errors="replace"))
+    except (OSError, SyntaxError):
+        return {}
+    own, imported = set(), {}
+    for node in tree.body:
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+            own.add(node.name)
+        elif isinstance(node, ast.Assign):
+            own |= {t.id for t in node.targets if isinstance(t, ast.Name)}
+        elif isinstance(node, ast.AnnAssign) and isinstance(node.target, ast.Name):
+            own.add(node.target.id)
+        elif isinstance(node, ast.ImportFrom) and node.module:
+            pkg = p.parent
+            for _ in range(max(0, (node.level or 0) - 1)):
+                pkg = pkg.parent
+            stem = node.module.replace(".", "/")
+            real = None
+            for cand in (pkg / (stem + ".py"), pkg / stem / "__init__.py"):
+                if cand.is_file():
+                    real = cand
+                    break
+            for a in node.names:
+                imported[a.asname or a.name] = real
+    out = {}
+    for name, real in imported.items():
+        if name in own or real is None:
+            continue
+        out[name] = real.relative_to(ROOT).as_posix()
+    return out
+
+
+def facade_modules():
+    """{模块名（含短名）: (门面相对路径, exports)}；同一短名指向多个门面时不登记短名。"""
+    labels, shorts = {}, {}
+    for rel in FACADES:
+        ex = facade_exports(rel)
+        if not ex:
+            continue
+        p = ROOT / rel
+        if p.name == "__init__.py":
+            mod = p.parent.relative_to(ROOT / "webapp").as_posix().replace("/", ".")
+        else:
+            mod = p.relative_to(ROOT / "webapp").with_suffix("").as_posix().replace("/", ".")
+        labels[mod] = (rel, ex)
+        shorts.setdefault(mod.rsplit(".", 1)[-1], []).append(mod)
+    for stem, mods in shorts.items():
+        if len(mods) == 1:
+            labels.setdefault(stem, labels[mods[0]])
+    return labels
+
+
+def facade_stub_misses(test_files):
+    """[(测试文件, 别名, 属性, 真身路径, 门面)]：赋值打桩打在门面副本上。
+
+    只认「alias 绑定到门面」这一类赋值；判据不需要调用图——
+    门面自己不定义这个名字（facade_exports 已排除），调用一定发生在子模块里，
+    所以打到门面必然无效。
+    """
+    labels = facade_modules()
+    if not labels:
+        return []
+    out = []
+    for p in test_files:
+        try:
+            src = p.read_text(encoding="utf-8", errors="replace")
+        except OSError:
+            continue
+        alias = {}
+        for m in _IMPORT_AS.finditer(src):
+            if m.group(1) in labels:
+                alias[m.group(2) or m.group(1)] = labels[m.group(1)]
+        for m in _FROM_IMPORT_AS.finditer(src):
+            key = f"{m.group(1)}.{m.group(2)}"
+            if key in labels:
+                alias[m.group(3) or m.group(2)] = labels[key]
+        if not alias:
+            continue
+        for pat in (_STUB_ASSIGN, _STUB_SETATTR):
+            for m in pat.finditer(src):
+                tgt = alias.get(m.group(1))
+                if not tgt:
+                    continue
+                facade, ex = tgt
+                attr = m.group(2)
+                if attr in ex:
+                    out.append((p.relative_to(ROOT).as_posix(), m.group(1), attr,
+                                ex[attr], facade))
+    return out
+
+
+
+def module_globals(pyfile):
+    """本文件定义在模块级、又被本文件的函数以裸名读写的名字。
+
+    这一类是 R9 的第二号风险，与 fragile_names 不同源但同样致命：
+    `_DEADLINE = 30` 写在文件顶部、`_http()` 里读它，测试 `pg._DEADLINE = 0` 打桩有效；
+    拆成 `provider_gen_core` + `provider_gen_main` 之后，若 `_DEADLINE` 搬去了 core，
+    `main` 的 `_http()` 会 import 一份值拷贝，改门面再也打不到 —— 桩静默失效。
+    （P183 的 `CHAPTER_RE` / `DIGEST_MAX_BATCHES` 属这一类，只是当时没有测试打它们的桩，
+    所以没爆；换一个模块就可能爆。）
+    返回 set[str]。
+    """
+    try:
+        tree = ast.parse((ROOT / pyfile).read_text(encoding="utf-8", errors="replace"))
+    except (OSError, SyntaxError):
+        return set()
+    assigned = set()
+    for node in tree.body:
+        if isinstance(node, ast.Assign):
+            for t in node.targets:
+                if isinstance(t, ast.Name):
+                    assigned.add(t.id)
+        elif isinstance(node, ast.AnnAssign) and isinstance(node.target, ast.Name):
+            assigned.add(node.target.id)
+    used = set()
+    for node in tree.body:
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+            used |= {n.id for n in ast.walk(node) if isinstance(n, ast.Name)}
+    return assigned & used
 
 
 def tracked():
@@ -172,7 +344,10 @@ def main():
     checks.append(("ok" if biggest[0] <= BIGGEST_MAX else "red", "R6",
                    f"最大单文件 {biggest[0]} 行 {biggest[1]}（硬上限 {BIGGEST_MAX}）", []))
 
-    # ---- R7 台账「待拆队列」里还剩多大（进度看板，不判红） ----
+    # ---- R7 台账「待拆队列」还剩几个没拆（进度看板，不判红） ----
+    # P184 改口径：以前只在 `big`（>3000 行）里筛，结果队列里 2000~2900 行的
+    # provider_gen / board / talk 一律看不见 —— 台账说要拆它们，判据却不管，
+    # R8/R9 也跟着漏。现在直接解析台账表格行，按队列本身算。
     pending = []
     if ledger:
         # 只看「待拆队列」这一节：从"待拆队列"标题到下一个二级标题之间。
@@ -184,13 +359,21 @@ def main():
                 continue
             if inside:
                 block.append(line)
-        queue = "\n".join(block)
-        # 必须匹配完整相对路径：台账里"server.py 注入列表加几行"这种句子会误伤，
-        # 而真正的排队行写的是 `webapp/handlers_lanes.py` 全路径。
-        for n, f in big:
-            if f in queue:
-                pending.append(f"{n} 行 {f}")
-    checks.append(("info", "R7", f"待拆队列中仍超阈值 {len(pending)} 个", pending))
+        for line in block:
+            cells = [c.strip() for c in line.strip().strip("|").split("|")]
+            if len(cells) < 2 or not cells[0].isdigit() or "已拆" in cells[1]:
+                continue
+            paths = re.findall(r"`([^`]+\.(?:py|js|mjs|html))`", cells[1])
+            if not paths:
+                continue
+            # 表格里合写的第二个文件常省略目录（`a/x.py` + `y.py`），按第一个补全
+            base_dir = paths[0].rsplit("/", 1)[0] if "/" in paths[0] else ""
+            for p in paths:
+                full = p if ("/" in p or not base_dir) else f"{base_dir}/{p}"
+                if (ROOT / full).exists():
+                    pending.append((line_count(full), full))
+    checks.append(("info", "R7", f"台账待拆队列还剩 {len(pending)} 个文件没拆",
+                   [f"{n} 行 {f}" for n, f in pending]))
 
     # ---- R8 源码文本契约成本：拆这个文件要改多少个测试（只报数，不判红） ----
     # 这是"拆前算价"：tests 里凡是 `read_text()` 之后 `"某段字面" in src` 的断言，
@@ -207,7 +390,7 @@ def main():
             except OSError:
                 continue
         cost = []
-        for n, f in big:
+        for n, f in pending:
             base = pathlib.Path(f).name
             cnt = sum(
                 1
@@ -215,9 +398,85 @@ def main():
                 for line in t.splitlines()
                 if base in line and ("read_text" in line or ".read(" in line)
             )
-            cost.append(f"{cnt:>3d} 处  {f}")
+            cost.append(f"{cnt:>3d} 处  {n} 行 {f}")
+        cost.sort(reverse=True)
         checks.append(("info", "R8",
-                       f"拆前成本：{len(test_files)} 个测试里把文件位置当契约的断言数", cost))
+                       f"拆前成本：{len(test_files)} 个测试里把文件位置当契约的断言数（按台账队列）", cost))
+
+    # ---- R9 拆前打桩清点：待拆文件里有几处桩打在「裸名副本」上（判红） ----
+    # R8 数的是「文本断言」，只覆盖 `read_text()` + `"字面" in src` 那一类。
+    # P183 实测：creative.py 的 R8 成本只有 99（全仓口径），真正的痛点是 46 处打桩，
+    # 全部打在 `from llm import ...` 之后裸名调用的那几个名字上 —— 拆开后每个新模块各有
+    # 一份 import 副本，`creative._f = fake` 只改得动一份，其余照旧调真函数，测试假绿。
+    # R9 就是把这个坑提前数出来：只对待拆队列里的文件判，已拆/不拆的不算。
+    def stub_points(mod_stems):
+        """{模块名: {属性名: 打桩次数}}，按测试文件里的 `import X as Y` 归属。"""
+        hits = {}
+        for p in test_files:
+            try:
+                src = p.read_text(encoding="utf-8", errors="replace")
+            except OSError:
+                continue
+            alias = {}
+            for m in _IMPORT_AS.finditer(src):
+                mod, asname = m.group(1), m.group(2)
+                head = mod.split(".")[0]
+                if head in mod_stems:
+                    alias[asname or head] = head
+            if not alias:
+                continue
+            for pat in (_STUB_ASSIGN, _STUB_SETATTR):
+                for m in pat.finditer(src):
+                    mod = alias.get(m.group(1))
+                    if mod:
+                        d = hits.setdefault(mod, {})
+                        d[m.group(2)] = d.get(m.group(2), 0) + 1
+        return hits
+
+    if test_files and pending:
+        mod_stems = set()
+        for f in files:
+            if f.endswith(".py") and (f.startswith(("webapp/", "scripts/"))):
+                stem = pathlib.Path(f).stem
+                mod_stems.add(stem)
+                mod_stems.add(stem.replace("-", "_"))
+        sp = stub_points(mod_stems)
+        detail, red_n = [], 0
+        for _n, f in pending:
+            pts = sp.get(pathlib.Path(f).stem, {})
+            fragile = fragile_names(f)
+            globs = module_globals(f)
+            hit_f = {a: c for a, c in pts.items() if a in fragile}
+            hit_g = {a: c for a, c in pts.items() if a in globs and a not in fragile}
+            total = sum(pts.values())
+            if hit_f or hit_g:
+                red_n += 1
+                parts = []
+                if hit_f:
+                    parts.append("跨模块副本 " + "、".join(
+                        f"{a}×{c}" for a, c in sorted(hit_f.items(), key=lambda kv: -kv[1])[:5]))
+                if hit_g:
+                    parts.append("本模块全局 " + "、".join(
+                        f"{a}×{c}" for a, c in sorted(hit_g.items(), key=lambda kv: -kv[1])[:5]))
+                detail.append(f"{f}：{total} 处打桩，风险 {sum(hit_f.values()) + sum(hit_g.values())} 处"
+                              f"（{'；'.join(parts)}）→ 先收敛再拆")
+            else:
+                detail.append(f"{f}：{total} 处打桩，0 处风险（可直接拆）")
+        checks.append(("red" if red_n else "ok", "R9",
+                       f"拆前打桩清点：{red_n}/{len(pending)} 个待拆文件有「裸名打桩」", detail))
+
+    # ---- R10 拆后复核：赋值打桩打在门面副本上（判红） ----
+    # R9 只管"拆之前"。P184 拆完 codev 才发现的第二类静默失效：桩打到门面，
+    # 真身搬进了子模块 —— 测试一路绿到 C6，然后 FileNotFoundError: codev_report.json。
+    # 这一条不需要调用图：门面自己不定义该名字，调用一定在子模块里，打到门面必然无效。
+    if test_files:
+        miss = facade_stub_misses(test_files)
+        detail = []
+        for tf, alias, attr, real, facade in miss:
+            detail.append(f"{tf}：`{alias}.{attr} = …` 打到门面，真身在 {real}"
+                          f"（{facade}）→ 改打真身")
+        checks.append(("red" if miss else "ok", "R10",
+                       f"拆后复核：{len(miss)} 处赋值打桩打在门面副本上", detail))
 
     if "--json" in sys.argv:
         print(json.dumps({
