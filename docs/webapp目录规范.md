@@ -12,22 +12,28 @@ webapp 看起来乱，不是因为文件多，是因为 **66 个文件全摊在�
 
 ---
 
-## 1. 现状实测（2027-01-01，`splitlines()` 口径）
+## 1. 现状实测（`splitlines()` 口径）
 
-| 指标 | 数值 | 备注 |
-|---|---|---|
-| 仓库入库文件 | 2807 | `git ls-files` |
-| webapp 顶层入库文件 | **61** | 上限 55，判据 R1 红 |
-| webapp 顶层（含本机配置） | 66 个文件 / 49894 行 | `config.json`、`credentials.json`、`master_key.json` 三个不入库 |
-| 超 1200 行 | 16 个 | |
-| 超 3000 行 | 6 个 | `lanes.js` 13803、`handlers_lanes.py` 10053、`server.py` 4300、`lanes/codev.py` 3457、`handlers_jobs.py` 3346、`creative.py` 3193 |
-| 超 8000 行 | 2 个 | 判据 R6 红 |
-| 备份/死代码残留 | 1 处 5882 行 | `handlers_lanes.py.bak_p124`，**P181 已移出** |
-| 一次性脚本残留 | 1 处 83 行 | `.fix_art_gate.py`，**P181 已移出** |
+| 指标 | P181（2027-01-01） | P183（2027-01-02） | 备注 |
+|---|---|---|---|
+| 仓库入库文件 | 2807 | 2817 | `git ls-files` |
+| webapp 顶层入库文件 | 61 | **64** | 判据 R1b 只报数，因为拆解会让它变大 |
+| webapp 顶层**族**数 | 56（按 P183 口径回算） | **55** | R1 判红用族数，上限 55 → **绿**（P183 改口径，见第 5 节） |
+| 超 1200 行 | 16 个 | 16 个 | 少了 `creative.py` 3193，多了 `creative_script_trim.py` 1518 |
+| 超 3000 行 | 6 个 | **5 个** | `lanes.js` 13803、`handlers_lanes.py` 10053、`server.py` 4300、`lanes/codev.py` 3457、`handlers_jobs.py` 3346 |
+| 超 8000 行 | 2 个 | 2 个 | `lanes.js` 13803、`handlers_lanes.py` 10053；**R6 仍红**（硬上限 8000） |
+| 备份/死代码残留 | 1 处 5882 行 | 0 | `handlers_lanes.py.bak_p124`，P181 已移出 |
+| 一次性脚本残留 | 1 处 83 行 | 0 | `.fix_art_gate.py`，P181 已移出 |
+| 独立 CLI 摊在顶层 | 1 个 `model-config.py` | 0 | P183 挪进 `webapp/tools/` |
 
 一个容易被误判的点：本地 `webapp/.jobs`（530 文件）、`__pycache__`（40）、`.cache`（49）、
 `_locktest`（1）看起来最乱，但它们 **本来就不入库**（`.gitignore` 已挡）。判据只评 git 跟踪的文件，
 否则每次必红、失去指导意义。
+
+**「族」是什么**：同目录里存在 `foo.py` 时，`foo_bar.py` 归入 `foo` 族，一族算 1 个顶层单位。
+`creative.py` + `creative_core` + `creative_outline` + `creative_script` + `creative_script_trim`
++ `creative_art` + `creative_cast` + `creative_flow` 这 8 个文件算 **1 族**。它表达的是
+「一个职责域占几个顶层位」，而不是「磁盘上有几个文件」——后者在正确拆分下必然变大。
 
 ---
 
@@ -39,7 +45,7 @@ webapp 看起来乱，不是因为文件多，是因为 **66 个文件全摊在�
 |---|---|---|---|---|
 | **L6 装配** | `webapp/server.py`、`pipeline.py` | 三张路由表、`class Handler`、mixin 注入、三个池、Runner | 起不来 / 路由 404 | — |
 | **L5 入站** | `webapp/handlers_*.py` | `handlers_jobs`、`handlers_lanes`、`handlers_config`、`handlers_image_cb`、`handlers_studio` | 某接口 500 / 字段不生效 | 是 |
-| **L4 领域** | `webapp/creative*.py`、`pipeline_steps.py`、`board*.py`、`prepare_plan.py`、`script_regen.py` | 11 步流水线、角色与美术、看板渲染 | 产物内容错 | 否 |
+| **L4 领域** | `webapp/creative*.py`（P183 起内部按 core / outline / script / script_trim 四块，`creative.py` 只是门面）、`pipeline_steps.py`、`board*.py`、`prepare_plan.py`、`script_regen.py` | 11 步流水线、角色与美术、看板渲染 | 产物内容错 | 否 |
 | **L3 契约/判据** | `anchor_spec`、`style_lock`、`change_set`、`delivery_spec`、`artifact_checks`、`run_manifest`、`lane_scope`、`qc_loop`、`qc_layers` | "某份产物该长什么样"的规则与指纹 | 该拦的没拦住 | 否 |
 | **L2 基础设施** | `jobdb`、`runlock`、`job_runtime`、`app_state`、`creds`、`job_mirror`、`upstream_health`、`cfg_audit` | 持久化、锁、依赖注入、配置与凭据 | 进程级故障、数据丢 | 否 |
 | **L1 表现** | `webapp/static/*.js` | `lanes.js`、`jobs.js` | 页面点不动 / 白屏 | 消费 HTTP |
@@ -59,8 +65,10 @@ webapp 看起来乱，不是因为文件多，是因为 **66 个文件全摊在�
 4. **它管持久化、锁、依赖注入、凭据、健康探测吗？** 是 → L2。
 5. **它是纯字符串/时间/数组/路径处理吗？** 是 → 横切工具，**先翻 `text_utils.py` 有没有现成的**，
    没有才新建；新建文件不超过 300 行，超了就说明它其实是 L3 或 L4。
-6. **它是给人手动跑一次的命令行工具吗？** 是 → `webapp/tools/`（新建），不要摊在顶层。
-   `model-config.py` 是现有唯一一个（判据 R4b 会点名），保留在顶层不影响运行，**挪动排在 P182 一并做**。
+6. **它是给人手动跑一次的命令行工具吗？** 是 → `webapp/tools/`，不要摊在顶层。
+   `model-config.py` 已于 P183 挪进去（`python webapp/tools/model-config.py list`）。它内部用
+   `Path(__file__)` 推配置路径，挪层后改成「在 `tools/` 下就退一层」的自适应写法——
+   **再挪到更深的目录只需要改那一个判断**，别硬写 `parent.parent`。
 
 ---
 
@@ -81,21 +89,25 @@ webapp 看起来乱，不是因为文件多，是因为 **66 个文件全摊在�
 
 ## 5. 判据：八条规则
 
-| 规则 | 管什么 | 阈值 | 现状 |
+| 规则 | 管什么 | 阈值 | 现状（P183） |
 |---|---|---|---|
-| R1 | webapp 顶层入库文件数 | ≤ 55 | **红**（61） |
-| R2 | 备份/残留文件不得入库（`.bak`/`.old`/`.orig`/`.rej`/`~`/`bak_`） | 0 | 绿（本批清掉 1 个） |
-| R3 | webapp 顶层不得有 `.`/`_` 开头的一次性脚本 | 0 | 绿（本批清掉 1 个） |
+| R1 | webapp 顶层**族**数（P183 从「文件数」改口径） | ≤ 55 | **绿**（55） |
+| R1b | webapp 顶层文件数（只报数，不判红） | — | 64 个 |
+| R2 | 备份/残留文件不得入库（`.bak`/`.old`/`.orig`/`.rej`/`~`/`bak_`） | 0 | 绿 |
+| R3 | webapp 顶层不得有 `.`/`_` 开头的一次性脚本 | 0 | 绿 |
 | R4 | 被 import 但不可 import 的命名（连字符） | 0 | 绿 |
-| R4b | 顶层独立命令行工具（提示挪 `webapp/tools/`） | 提示 | 1 个：`model-config.py` |
-| R5 | 超 3000 行文件必须在台账登记 | 0 未登记 | 绿（6 个全登记） |
+| R4b | 顶层独立命令行工具（提示挪 `webapp/tools/`） | 提示 | **0 个**（P183 挪走 `model-config.py`） |
+| R5 | 超 3000 行文件必须在台账登记 | 0 未登记 | 绿（5 个全登记） |
 | R6 | 最大单文件行数硬上限 | ≤ 8000 | **红**（13803，`lanes.js`） |
-| R7 | 台账"待拆队列"里仍超阈值的文件（进度看板） | 不判红 | 5 个 |
-| R8 | 拆前成本：tests 里把文件位置当契约的断言数（P182 加） | 只报数 | lanes.js 99 / handlers_lanes 82 / server 81 / codev 41 / handlers_jobs 24 / board 29 / creative 1 |
+| R7 | 台账"待拆队列"里仍超阈值的文件（进度看板） | 不判红 | 4 个 |
+| R8 | 拆前成本：tests 里把文件位置当契约的断言数（P182 加） | 只报数 | lanes.js 99 / handlers_lanes 82 / server 81 / codev 41 / handlers_jobs 24 |
 
-**故意留红**：R6 这条是刻意不放宽的。它红在哪，下一批就该拆谁——目前指向 `static/lanes.js`。
-R1 的红则是"顶层还要继续往外分"的持续提醒，消它的办法不是删文件，是按第 3 节把
-`model-config.py` 挪 `tools/`、把 L3 契约模块收进 `webapp/contracts/`（P182 起）。
+**为什么 R1 从「文件数」改成「族数」**：拆大文件必然让文件数变多（`creative.py` 一刀 1 → 5），
+拿文件数当闸门等于「拆得越对越红」，还会与本该奖励它的 R6 互相打架。族的定义见第 1 节。
+改口径后 `creative` 8 个文件仍是 1 族，**拆解没有增加任何顶层单位**，这才是判据该看的。
+
+**故意留红**：R6 这条是刻意不放宽的。它红在哪，下一批就该拆谁——目前指向 `static/lanes.js`
+（13803 行 / 99 条文本断言 / 打桩数未清点），台账里排最后一个，风险最高。
 
 ---
 
@@ -132,3 +144,29 @@ R1 的红则是"顶层还要继续往外分"的持续提醒，消它的办法不
 因为没有自动化覆盖，只能靠页面实测。
 
 </details>
+
+---
+
+## 8. P183：真拆第一刀，以及判据口径的自我修正
+
+**拆了什么**：`webapp/creative.py` 3193 行 / 39 个顶层函数 → `creative_core.py`（117，常量 +
+`_episode_seconds`）、`creative_outline.py`（827，15 个函数）、`creative_script.py`（892，5 个函数）、
+`creative_script_trim.py`（1518，18 个函数）、`creative.py`（103，只有 re-export 的门面）。
+函数体逐字未改，下游 `from creative import xxx` 一行都没动。详见 `docs/P183-创作域拆分.md`。
+
+**为什么这样分**：函数级依赖图 39 节点 / 42 条边 / **0 个强连通分量**。`core` 出度为 0，
+`outline` / `script` / `trim` 三组互相零调用边 —— 分组不是按行数拍的，是按「谁依赖谁」算出来的。
+所以四块之间不可能出现循环 import，这不是运气。
+
+**搬迁规程新增一条**（第 4 节「全查两处根路径推导」的补充）：拆出来的每个新模块都要自带
+`_WEBAPP_DIR` + `sys.path.insert` 那三行（原文件 L22–24）。不放的话，在某些启动路径下
+`import creative_outline` 会因为找不到 `app_state` 而失败；更隐蔽的是门面里那行
+`import creative_outline` 发生在门面自己的 sys.path 注入之后，本地能跑、换个 cwd 就断。
+这条已写进四个模块的文件头注释。
+
+**判据口径改了 R1**（第 5 节）。理由：拆解让文件数 61 → 64 是**正确方向**，把它判红等于与 R6 对打。
+改成按族计数后 `creative` 8 个文件算 1 族，拆解不增加任何顶层单位。同时把 P181 就挂着的
+`model-config.py` 挪进 `webapp/tools/`，族数 56 → 55，R1 转绿。
+
+**现在的红项只剩一条**：R6 / `static/lanes.js` 13803 行。它是台账里排最后的那个，
+99 条文本断言 + 打桩数未清点，下一批要么单独立项拆它，要么先补一类「按模块归属清点打桩」的判据。

@@ -26,8 +26,14 @@ import json
 import argparse
 from pathlib import Path
 
-CONFIG_FILE = Path(__file__).parent.parent / "config" / "models.json"
-CREDENTIALS_FILE = Path(__file__).parent / "credentials.json"
+# P183：本文件从 webapp/ 挪到 webapp/tools/（判据 R4b 建议的位置）。
+# 不能硬写 Path(__file__).parent.parent —— 挪一层之后 CONFIG 会指到 webapp/config（不存在），
+# credentials.json 会指到 tools/ 下（读不到用户已经存好的 key）。这里按「是否在 tools/ 下」自适应，
+# 以后再挪到更深的目录也只需要改这一个判断。
+_HERE = Path(__file__).resolve().parent
+_WEBAPP_DIR = _HERE.parent if _HERE.name == "tools" else _HERE
+CONFIG_FILE = _WEBAPP_DIR.parent / "config" / "models.json"
+CREDENTIALS_FILE = _WEBAPP_DIR / "credentials.json"
 
 MODEL_TYPES = ["llm", "image", "video", "vision", "tts"]
 # vision（⑩）复用 profile 的 llm 段，不存在独立的 `vision` 键。

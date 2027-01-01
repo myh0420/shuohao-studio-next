@@ -41,7 +41,19 @@ SCRIPTS = ROOT / "scripts"
 
 # 模块 → 碎片相对路径清单。未登记的按"单文件"处理，即 <webapp>/<rel>。
 # 拆完一个文件就把它的碎片登记在这里，是拆解流程的一部分（见台账第三节四道闸）。
-FRAGMENTS = {}
+FRAGMENTS = {
+    # P183：creative.py（3200 行 / 39 个函数）按函数级依赖图拆成 core/outline/script/
+    # script_trim 四块 + 一个只管 re-export 的门面。顺序 = 原文件里代码的先后：
+    # 常量与 _episode_seconds 在最前，大纲在剧本之前，裁剪在剧本之后，门面垫在最后。
+    # 断言里若有「A 出现在 B 之前」这种隐含依赖，靠的就是这个顺序。
+    "creative.py": [
+        "webapp/creative_core.py",
+        "webapp/creative_outline.py",
+        "webapp/creative_script.py",
+        "webapp/creative_script_trim.py",
+        "webapp/creative.py",
+    ],
+}
 
 # 相对路径的兜底搜索目录，按优先级：相对 webapp/ 找，找不到再相对仓库根找。
 _SEARCH = (WEBAPP, ROOT)

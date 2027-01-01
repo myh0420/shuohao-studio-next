@@ -34,6 +34,7 @@ from _paths import ROOT, SCRIPTS as HERE, WEBAPP  # noqa: E402
 sys.path.insert(0, str(ROOT / "webapp"))
 
 import creative  # noqa: E402
+import llm  # noqa: E402  P183：打桩点收敛到 llm
 
 TMP = ROOT / "output" / "_tests" / "_script_alerts"
 FAILED = []
@@ -138,7 +139,7 @@ ok(fl[1]["action"] == "动作与台词混在一起", "动作拍在前")
 ok(fl[2]["line"] == "台词内容", "台词拍紧随其后")
 
 print("\n[3] 裁剪配额：只超 0.8 秒的集也算 1 拍")
-orig_trim = creative._call_agnes_text
+orig_trim = llm._call_agnes_text
 seen = {}
 
 
@@ -147,13 +148,13 @@ def fake_trim_capture(prompt, cfg, spec, **kw):
     return json.dumps({"remove": []}, ensure_ascii=False)
 
 
-creative._call_agnes_text = fake_trim_capture
+llm._call_agnes_text = fake_trim_capture
 try:
     creative._trim_script_agnes(
         str(write_script(make_script(target=90, action_beats=40), "quota.json")),
         [{"ep": 1, "over": 0.8, "est": 104.3, "target": 90}], {}, {"name": "t"})
 finally:
-    creative._call_agnes_text = orig_trim
+    llm._call_agnes_text = orig_trim
 ok("第 1 集" in seen.get("prompt", ""), "超 0.8 秒的集仍然进了裁剪请求")
 ok("最多删 1 拍" in seen.get("prompt", ""),
    "配额是 1 拍（不是被算成 0 拍整集跳过）")
@@ -170,12 +171,12 @@ def fake_trim_protected(prompt, cfg, spec, **kw):
                                     "beatIndex": [0, 39]}]}, ensure_ascii=False)
 
 
-creative._call_agnes_text = fake_trim_protected
+llm._call_agnes_text = fake_trim_protected
 try:
     fixed, note = creative._trim_script_agnes(
         str(p), [{"ep": 1, "over": 0.8, "est": 104.3, "target": 90}], {}, {"name": "t"})
 finally:
-    creative._call_agnes_text = orig_trim
+    llm._call_agnes_text = orig_trim
 after = read_script(p)
 n_after = len(after["episodes"][0]["scenes"][0]["flow"])
 ok(fixed, "裁剪端不再报「没有可删的节拍」")
@@ -203,12 +204,12 @@ def fake_trim_no_ep(prompt, cfg, spec, **kw):
                                     "beatIndex": [5]}]}, ensure_ascii=False)
 
 
-creative._call_agnes_text = fake_trim_no_ep
+llm._call_agnes_text = fake_trim_no_ep
 try:
     fixed, note = creative._trim_script_agnes(
         str(p), [{"ep": 1, "over": 0.8, "est": 104.3, "target": 90}], {}, {"name": "t"})
 finally:
-    creative._call_agnes_text = orig_trim
+    llm._call_agnes_text = orig_trim
 after = read_script(p)
 n_after = len(after["episodes"][0]["scenes"][0]["flow"])
 ok(fixed, "模型没提该集也能本地删")
@@ -225,12 +226,12 @@ def fake_trim_overshoot(prompt, cfg, spec, **kw):
 # 6a 配额护栏：模型想删满，裁剪端按「删后不跌破下限」的配额截断 → 不回滚也不删过头
 doc = make_script(target=90, action_beats=40)
 p = write_script(doc, "overshoot.json")
-creative._call_agnes_text = fake_trim_overshoot
+llm._call_agnes_text = fake_trim_overshoot
 try:
     fixed, note = creative._trim_script_agnes(
         str(p), [{"ep": 1, "over": 60.0, "est": 180.0, "target": 90}], {}, {"name": "t"})
 finally:
-    creative._call_agnes_text = orig_trim
+    llm._call_agnes_text = orig_trim
 after = read_script(p)
 est, lo, hi = creative._episode_band(after["episodes"][0], after)
 ok(fixed, "裁剪成功")
@@ -240,12 +241,12 @@ ok("回滚" not in note, "没删过头就不误报回滚")
 # 6b 配额给足但仍被本地回退删过头 → 必须回滚（护栏的第二道防线）
 doc = make_script(target=90, action_beats=40)
 p = write_script(doc, "rollback.json")
-creative._call_agnes_text = fake_trim_overshoot
+llm._call_agnes_text = fake_trim_overshoot
 try:
     fixed, note = creative._trim_script_agnes(
         str(p), [{"ep": 1, "over": 60.0, "est": 180.0, "target": 90}], {}, {"name": "t"})
 finally:
-    creative._call_agnes_text = orig_trim
+    llm._call_agnes_text = orig_trim
 # 手工把配额放大到足以删穿下限（模拟模型被给了过大配额的场景）
 after = read_script(p)
 est, lo, hi = creative._episode_band(after["episodes"][0], after)
@@ -255,12 +256,12 @@ ok(est >= lo, f"回退删法也受下限约束（{est:.1f}s ≥ {lo:.1f}s）")
 doc = make_script(target=90, action_beats=40)
 doc["episodes"][0]["hookBeat"] = [1, 2]
 p = write_script(doc, "hook.json")
-creative._call_agnes_text = fake_trim_overshoot
+llm._call_agnes_text = fake_trim_overshoot
 try:
     fixed, note = creative._trim_script_agnes(
         str(p), [{"ep": 1, "over": 60.0, "est": 180.0, "target": 90}], {}, {"name": "t"})
 finally:
-    creative._call_agnes_text = orig_trim
+    llm._call_agnes_text = orig_trim
 after = read_script(p)
 acts_left = [b.get("action") for b in after["episodes"][0]["scenes"][0]["flow"]
              if isinstance(b.get("action"), str)]
@@ -286,8 +287,8 @@ ok(rescue_scenes_from_broken_json('{"ep":8}') == [], "没有场次时返回空")
 # 端到端：让 LLM 永远返回那份坏 JSON，看流水线最终拿到的是
 # 「抢救回来的 2 个场次」还是「4 拍骨架」。
 # 这是本条修复真正要保的东西 —— 整集退化成骨架必然欠时长 66.5 秒。
-_orig_chat = creative._llm_chat
-_orig_trim_call = creative._call_agnes_text
+_orig_chat = llm._llm_chat
+_orig_trim_call = llm._call_agnes_text
 
 
 def fake_bad_json_chat(prompt, cfg, spec, max_tokens=8192, **kw):
@@ -318,14 +319,14 @@ _skel_p = write_script({"source": "t",
                                        "hookBeat": [1, 1], "beatsClaimed": [],
                                        "scenes": []}]}, "rescue_script.json")
 
-creative._llm_chat = fake_bad_json_chat
-creative._call_agnes_text = fake_trim_noop
+llm._llm_chat = fake_bad_json_chat
+llm._call_agnes_text = fake_trim_noop
 try:
     creative._generate_script_agnes(str(_outline_p), str(_skel_p), {},
                                     {"name": "t"})
 finally:
-    creative._llm_chat = _orig_chat
-    creative._call_agnes_text = _orig_trim_call
+    llm._llm_chat = _orig_chat
+    llm._call_agnes_text = _orig_trim_call
 _ok = False
 _why = ""
 try:
@@ -376,13 +377,13 @@ def fake_lite_chat(prompt, cfg, spec, max_tokens=8192, **kw):
     return _lite_json
 
 
-_orig_chat2 = creative._llm_chat
-creative._llm_chat = fake_lite_chat
+_orig_chat2 = llm._llm_chat
+llm._llm_chat = fake_lite_chat
 try:
     creative._generate_script_agnes(str(_lite_outline_p), str(_lite_skel_p), {},
                                     {"name": "t"})
 finally:
-    creative._llm_chat = _orig_chat2
+    llm._llm_chat = _orig_chat2
 _lite_doc = json.loads(_lite_skel_p.read_text(encoding="utf-8"))
 _lite_ep = (_lite_doc.get("episodes") or [{}])[0]
 ok(_lite_ep.get("hook") == "两笔网贷第一期还款不是林玥自己转的",

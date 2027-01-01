@@ -73,7 +73,7 @@ ok(i_ad < i_ch < i_be < i_pr, "adaptation < characters < beats < props 顺序未
 
 print("\n[3] 调用处：_llm_chat 用的是动态预算而非写死 8192")
 ok("_outline_token_budget(episodes_n)" in fn, "调用处引用纯函数")
-call = fn[fn.index("content = _llm_chat"):fn.index("outline = _repair_json")]
+call = fn[fn.index("content = llm._llm_chat"):fn.index("outline = _repair_json")]
 ok("max_tokens=8192" not in call, "该调用段不再写死 max_tokens=8192")
 
 print("\n[4] prompt 约束：梗概叙述体、禁引号对白（G11 门生成端锁，2026-11-27）")

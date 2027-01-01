@@ -1323,24 +1323,24 @@ outline.json ──→ cast.json ──→ character-refs (gen ten-view)
 
 ```bash
 # 查看当前默认 profile
-python webapp/model-config.py get image    # 输出当前 image_profile 及 key 状态
-python webapp/model-config.py get video    # 输出当前 video_profile 及 key 状态
-python webapp/model-config.py get vision   # 输出当前 vision_profile（⑩ 漂移检测用的视觉模型）及 key 状态
-python webapp/model-config.py get tts      # 输出当前 tts_profile（⑫ 配音引擎）及 key 状态
-python webapp/model-config.py list         # 列出所有已配置 profile（含视觉/TTS 能力标记与默认值）
+python webapp/tools/model-config.py get image    # 输出当前 image_profile 及 key 状态
+python webapp/tools/model-config.py get video    # 输出当前 video_profile 及 key 状态
+python webapp/tools/model-config.py get vision   # 输出当前 vision_profile（⑩ 漂移检测用的视觉模型）及 key 状态
+python webapp/tools/model-config.py get tts      # 输出当前 tts_profile（⑫ 配音引擎）及 key 状态
+python webapp/tools/model-config.py list         # 列出所有已配置 profile（含视觉/TTS 能力标记与默认值）
 
 # 切换默认 profile
-python webapp/model-config.py set image ark    # 图片切到火山方舟
-python webapp/model-config.py set video ark    # 视频切到火山方舟
-python webapp/model-config.py set vision openai  # 漂移检测视觉模型切到 OpenAI（如 gpt-4o）
-python webapp/model-config.py set tts tts-gateway  # ⑫ 配音切到本机 8796 TTS 网关
+python webapp/tools/model-config.py set image ark    # 图片切到火山方舟
+python webapp/tools/model-config.py set video ark    # 视频切到火山方舟
+python webapp/tools/model-config.py set vision openai  # 漂移检测视觉模型切到 OpenAI（如 gpt-4o）
+python webapp/tools/model-config.py set tts tts-gateway  # ⑫ 配音切到本机 8796 TTS 网关
 
 # 设置 API Key（支持多 key 池）
-python webapp/model-config.py credentials ark "sk-volc-xxx"
+python webapp/tools/model-config.py credentials ark "sk-volc-xxx"
 
 # 测试连接
-python webapp/model-config.py test image
-python webapp/model-config.py test video
+python webapp/tools/model-config.py test image
+python webapp/tools/model-config.py test video
 ```
 
 #### 模型 Manifest 合同（2026-11-26）：协议差异写进配置，不再硬编码在 Python
@@ -1520,7 +1520,7 @@ IP-Adapter 是「事前」锁身份：给扩散模型加一条独立的图像特
 | 画布白屏                                             | GPU 与 WebView2 不兼容                                                                                                                                                                                                                                                                                                                 | 加 `--use-gl=swiftshader` 启动参数                                                                                                                                                                                                                                                                                |
 | Seedance 提示词缺圣经卡                                 | `--char-refs` 路径不对或角色无十视图                                                                                                                                                                                                                                                                                                          | 检查路径和 `ten-view.v<N>.png` 是否存在                                                                                                                                                                                                                                                                               |
 | `gen-studio` 报「缺少 API Key」                       | 当前 image_profile 无 key                                                                                                                                                                                                                                                                                                             | 检查 `config/models.json` 的 `defaults.image_profile` 对应 profile 是否配 key                                                                                                                                                                                                                                        |
-| 火山 Ark 出图返回错误                                    | ARK_API_KEY 未设或模型 ID 拼错                                                                                                                                                                                                                                                                                                            | `ARK_API_KEY` 写环境变量，或用 `model-config.py test image` 验证                                                                                                                                                                                                                                                       |
+| 火山 Ark 出图返回错误                                    | ARK_API_KEY 未设或模型 ID 拼错                                                                                                                                                                                                                                                                                                            | `ARK_API_KEY` 写环境变量，或用 `webapp/tools/model-config.py test image` 验证                                                                                                                                                                                                                                                       |
 | ComfyUI 十视图参考图失效                                 | ComfyUI 不支持 ref 节点                                                                                                                                                                                                                                                                                                                 | 降级为纯文生图，expr2-6 一致性下降；建议改用 agnes/ark 出十视图                                                                                                                                                                                                                                                                    |
 | 点「📄 报告」完全没反应                                    | ①桌面版 Electron 旧版 `setWindowOpenHandler` 把站内 `target=_blank` 一律 deny；②关掉桌面时 8765 服务被一起清掉，页面只是缓存                                                                                                                                                                                                                                     | 现版桌面会为站内报告开独立子窗口；服务掉线时任务列表顶部显示红字提示，重新双击 `start-desktop.bat` 或 `start-webapp.bat` 即可                                                                                                                                                                                                                          |
 | 任务数比 `output/` 里的文件夹多 / 两条任务详情看着一模一样             | 六步向导单步重跑、重启续跑都会**沿用原 run 目录**，每次运行生成一条新任务记录；报告/合集是产出目录级共享文件，不同任务打开的是同一份                                                                                                                                                                                                                                                            | 现按「主任务 → 子任务」缩进分组：主任务显示「含 N 个子任务」并可折叠，子任务标 `↳ 分步任务`/`↳ 续跑任务` 与本次阶段；详情弹窗画出父子关系、可点 id 跳转，并说明报告共享。不需要的记录用卡片 🗑 单独删，删主任务时最早的子任务会自动升为主                                                                                                                                                                            |

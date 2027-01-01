@@ -74,7 +74,12 @@ def _setup(base):
 def main():
     orig = (R._generate_script_agnes, R._fix_script_gates, R._cli_fix, R._script_validate)
     import creative as C
-    _orig_pmap = C.parallel_map
+    import llm  # P183：_generate_script_agnes 已走 llm.parallel_map，桩要打在 llm 上
+    # P183：原来这里是 `C.parallel_map`。creative.py 拆成 core/outline/script/script_trim
+    # 之后，_generate_script_agnes 的真身在 creative_script，它查的是自己模块命名空间里的
+    # parallel_map；patch 门面 C 只是换了门面上的副本，桩不生效 → seen 永远是 []（假绿反向：
+    # 测试红得莫名其妙）。所以打桩点统一收敛到 llm。
+    _orig_pmap = llm.parallel_map
     try:
         with tempfile.TemporaryDirectory(prefix="selftest_script_regen_") as td:
             base = Path(td)
@@ -90,7 +95,7 @@ def main():
                                                      "props": [], "flow": [{"action": "新"}]}]}, None)
                         for n in items]
 
-            C.parallel_map = fake_pmap
+            llm.parallel_map = fake_pmap
             ok, err = C._generate_script_agnes(
                 base / "outline" / "outline.json", base / "script" / "script.json",
                 {"episode_seconds": 120}, {"profile": "p"}, only_eps=[2])
@@ -177,7 +182,7 @@ def main():
                   "任务详情应有剧本重生按钮")
     finally:
         (R._generate_script_agnes, R._fix_script_gates, R._cli_fix, R._script_validate) = orig
-        C.parallel_map = _orig_pmap
+        llm.parallel_map = _orig_pmap
 
     print("PASS %d" % passed)
     if failed:

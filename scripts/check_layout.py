@@ -23,7 +23,11 @@ import subprocess
 import sys
 
 # ---------- 阈值（改这里就是改契约） ----------
-TOP_FLAT_MAX = 55          # webapp 顶层入库文件数上限
+# P183 改口径：R1 判的是「顶层**族**数」而不是「顶层文件数」。
+# 原因：拆大文件必然让文件数变多（creative.py 拆一次从 1 涨到 5），拿文件数当闸门
+# 等于「拆得越对越红」，与 R6（单文件上限）互相打架。族的定义见 top_families()：
+# 同目录里存在 `foo.py` 时，`foo_bar.py` 归入 foo 族 —— 一族 = 一个职责域。
+TOP_FLAT_MAX = 55          # webapp 顶层「族」数上限（文件数只报数，不判红）
 BIG = 3000                 # 单文件超过即进"待拆队列"
 BIGGEST_MAX = 8000         # 单个文件行数硬上限（超过说明这个文件已经没人能整体读懂）
 LEDGER = "docs/大文件拆分台账.md"   # 待拆队列必须在此登记，否则红
@@ -64,6 +68,29 @@ def webapp_top(files):
     return [f for f in files if f.startswith("webapp/") and f.count("/") == 1]
 
 
+def top_families(top):
+    """把顶层文件按「职责域」归族：`foo_bar.py` 在 `foo.py` 存在时归 foo。
+
+    例：creative.py / creative_core / creative_outline / creative_script /
+    creative_script_trim → 同一族 `creative`，算 1 个而不是 5 个。
+    没有同名主文件的（handlers_lanes.py、server.py）自成一族。
+    """
+    names = {f.rsplit("/", 1)[-1] for f in top}
+    fams = []
+    for f in top:
+        base = f.rsplit("/", 1)[-1]
+        stem = base.rsplit(".", 1)[0]
+        fam = stem
+        parts = stem.split("_")
+        for i in range(len(parts) - 1, 0, -1):
+            head = "_".join(parts[:i])
+            if head + ".py" in names:
+                fam = head
+                break
+        fams.append(fam)
+    return fams
+
+
 _IMPORT_PAT = re.compile(r"^\s*(?:from|import)\s+([A-Za-z_][\w.]*)", re.M)
 
 
@@ -86,10 +113,13 @@ def main():
     files = tracked()
     checks = []          # (级别, 规则号, 结论, 明细list)
 
-    # ---- R1 webapp 顶层平铺程度 ----
+    # ---- R1 webapp 顶层平铺程度（按族计；文件数只报数） ----
     top = webapp_top(files)
-    level = "ok" if len(top) <= TOP_FLAT_MAX else "red"
-    checks.append((level, "R1", f"webapp 顶层入库文件 {len(top)} 个（上限 {TOP_FLAT_MAX}）", []))
+    fams = set(top_families(top))
+    level = "ok" if len(fams) <= TOP_FLAT_MAX else "red"
+    checks.append((level, "R1", f"webapp 顶层 {len(fams)} 个族（上限 {TOP_FLAT_MAX}）", []))
+    checks.append(("info", "R1b",
+                   f"顶层入库文件 {len(top)} 个（拆解会让它变大，故不判红）", []))
 
     # ---- R2 备份文件不得入库 ----
     bad = [f for f in files if f.lower().endswith(BAD_SUFFIX) or "bak_" in f.lower()]

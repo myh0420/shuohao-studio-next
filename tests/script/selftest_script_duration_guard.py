@@ -35,6 +35,7 @@ from _paths import ROOT, SCRIPTS as HERE, WEBAPP  # noqa: E402
 sys.path.insert(0, str(ROOT / "webapp"))
 
 import creative  # noqa: E402
+import llm  # noqa: E402  P183：打桩点收敛到 llm
 
 TMP = ROOT / "output" / "_tests" / "_dur_guard"
 FAILED = []
@@ -158,13 +159,13 @@ def fake_trim(prompt, cfg, spec, **kw):
                       ensure_ascii=False)
 
 
-orig_trim = creative._call_agnes_text
-creative._call_agnes_text = fake_trim
+orig_trim = llm._call_agnes_text
+llm._call_agnes_text = fake_trim
 try:
     fixed, note = creative._trim_script_agnes(
         str(p), [{"ep": 1, "over": round(over, 1), "est": est, "target": 120}], {}, {"name": "t"})
 finally:
-    creative._call_agnes_text = orig_trim
+    llm._call_agnes_text = orig_trim
 
 m = __import__("re").search(r"最多删 (\d+) 拍", captured.get("prompt", ""))
 quota = int(m.group(1)) if m else -1
@@ -199,13 +200,13 @@ def fake_trim(prompt, cfg, spec, **kw):
                       ensure_ascii=False)
 
 
-orig_trim = creative._call_agnes_text
-creative._call_agnes_text = fake_trim
+orig_trim = llm._call_agnes_text
+llm._call_agnes_text = fake_trim
 try:
     fixed, note = creative._trim_script_agnes(
         str(p), [{"ep": 1, "over": round(over, 1), "est": est, "target": 120}], {}, {"name": "t"})
 finally:
-    creative._call_agnes_text = orig_trim
+    llm._call_agnes_text = orig_trim
 
 after = read_script(p)
 est_after = creative._episode_est(after["episodes"][0], 4.5, 2.5)
@@ -227,12 +228,12 @@ lo_n = 120 * (1 - 0.001)
 p = write_script(doc)
 n_before = len(doc["episodes"][0]["scenes"][0]["flow"])
 
-creative._call_agnes_text = fake_trim
+llm._call_agnes_text = fake_trim
 try:
     fixed, note = creative._trim_script_agnes(
         str(p), [{"ep": 1, "over": round(est_n - 120 * 1.001, 1), "est": est_n, "target": 120}], {}, {"name": "t"})
 finally:
-    creative._call_agnes_text = orig_trim
+    llm._call_agnes_text = orig_trim
 after = read_script(p)
 est_back = creative._episode_est(after["episodes"][0], 4.5, 2.5)
 ok(len(after["episodes"][0]["scenes"][0]["flow"]) == n_before,
@@ -257,13 +258,13 @@ def fake_extend(prompt, cfg, spec, **kw):
                       ensure_ascii=False)
 
 
-orig_ext = creative._llm_chat
-creative._llm_chat = fake_extend
+orig_ext = llm._llm_chat
+llm._llm_chat = fake_extend
 try:
     fixed, note = creative._extend_script_agnes(
         str(p), [{"ep": 1, "short": round(short, 1), "est": est, "target": 120}], {}, {"name": "t"})
 finally:
-    creative._llm_chat = orig_ext
+    llm._llm_chat = orig_ext
 
 m2 = __import__("re").search(r"第 1 集最多补 (\d+) 拍", captured2.get("prompt", ""))
 cap = int(m2.group(1)) if m2 else -1
@@ -287,13 +288,13 @@ def fake_extend_over(prompt, cfg, spec, **kw):
                       ensure_ascii=False)
 
 
-creative._llm_chat = fake_extend_over
+llm._llm_chat = fake_extend_over
 try:
     fixed, note = creative._extend_script_agnes(
         str(p), [{"ep": 1, "short": round(lo - creative._episode_est(doc["episodes"][0], 4.5, 2.5), 1),
                   "est": creative._episode_est(doc["episodes"][0], 4.5, 2.5), "target": 120}], {}, {"name": "t"})
 finally:
-    creative._llm_chat = orig_ext
+    llm._llm_chat = orig_ext
 after = read_script(p)
 est_after = creative._episode_est(after["episodes"][0], 4.5, 2.5)
 n_added = len(after["episodes"][0]["scenes"][0]["flow"]) - n_before
@@ -316,12 +317,12 @@ def fake_extend_lines(prompt, cfg, spec, **kw):
                       ensure_ascii=False)
 
 
-creative._llm_chat = fake_extend_lines
+llm._llm_chat = fake_extend_lines
 try:
     fixed, note = creative._extend_script_agnes(
         str(p), [{"ep": 1, "short": 29.5, "est": 72.5, "target": 120}], {}, {"name": "t"})
 finally:
-    creative._llm_chat = orig_ext
+    llm._llm_chat = orig_ext
 after = read_script(p)
 est_back = creative._episode_est(after["episodes"][0], 4.5, 2.5)
 ok(est_back <= 120 * 1.15, f"超上限的补拍被回滚，估时 {est_back}s 不超上限 138s")
@@ -333,12 +334,12 @@ print("\n[6] 护栏不误伤：改动幅度在区间内时保留")
 doc = make_script(action_beats=29)
 p = write_script(doc)
 n_before = len(doc["episodes"][0]["scenes"][0]["flow"])
-creative._llm_chat = fake_extend  # 只补 3 拍
+llm._llm_chat = fake_extend  # 只补 3 拍
 try:
     fixed, note = creative._extend_script_agnes(
         str(p), [{"ep": 1, "short": 7.5, "est": 72.5, "target": 120}], {}, {"name": "t"})
 finally:
-    creative._llm_chat = orig_ext
+    llm._llm_chat = orig_ext
 after = read_script(p)
 ok(len(after["episodes"][0]["scenes"][0]["flow"]) == n_before + 3, "正常幅度的补拍被保留")
 ok("回滚" not in note, "正常补拍不误报回滚")
@@ -354,12 +355,12 @@ def fake_trim_small(prompt, cfg, spec, **kw):
                       ensure_ascii=False)
 
 
-creative._call_agnes_text = fake_trim_small
+llm._call_agnes_text = fake_trim_small
 try:
     fixed, note = creative._trim_script_agnes(
         str(p), [{"ep": 1, "over": 12.0, "est": 150.0, "target": 120}], {}, {"name": "t"})
 finally:
-    creative._call_agnes_text = orig_trim
+    llm._call_agnes_text = orig_trim
 after = read_script(p)
 ok(len(after["episodes"][0]["scenes"][0]["flow"]) == n_before - 3, "正常幅度的裁剪被保留")
 ok("回滚" not in note, "正常裁剪不误报回滚")

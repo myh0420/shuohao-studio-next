@@ -21,6 +21,7 @@ sys.path.insert(0, str(WEBAPP))
 
 import creative_flow as creative  # noqa: E402
 import creative as _creative_main  # noqa: E402
+from _src import src_of  # noqa: E402
 
 FAILED = []
 PASS = 0
@@ -136,7 +137,11 @@ ok(len(flat) == len(dlg + acts)
    "拆分不动顺序与内容（按对象身份逐个对齐）")
 
 print("[6] 源码形状：三处调用点都接上了")
-src = Path(_creative_main.__file__).read_text(encoding="utf-8")
+# P183：creative.py 拆成 core/outline/script/script_trim 5 个文件后，读 __file__ 只剩门面
+# （100 行），下面要找的 _generate_script_agnes / _fix_script_gates / _extend_script_agnes
+# 的函数体分别在 creative_script 与 creative_script_trim 里。改走 src_of 读碎片拼接，
+# 顺序按 _src.FRAGMENTS 登记的原文件先后，所以「A 在 B 之前」这类断言仍然成立。
+src = src_of("creative.py")
 clean_start = src.index("def _generate_script_agnes")
 clean = src[clean_start: src.index("\ndef ", clean_start + 10)]
 ok("dedupe_scene_flow(flow)" in clean, "填充端用整场去重（不再是相邻窗口）")
