@@ -107,6 +107,10 @@ function scenario(o) {
   const REST_ALL = o.restAll !== false;
   const REST_SLOW_MS = 25;
   const keepTop = o.keepTop;
+  // P179：appendRest 的 step 顶部新增了「详情在路上就先让路」的计数闸门，
+  // 这里给 0 表示不拦（本批测的是补行本身，让路由 P179 自己的用例覆盖）。
+  let _restHold = 0;
+  let _restWake = null;
   const inserts = [];
   let scrollHandler = null;
   const box = {

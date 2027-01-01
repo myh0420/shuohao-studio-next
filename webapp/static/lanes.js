@@ -48,7 +48,78 @@
   }
   pmark('lanes:jsStart');
   // P177：对照把手用同一个入口——`?paint=sync` 时"往后一档"就直接当场做，退回旧时序。
-  const pLater = (fn) => { if (SYNC_PAINT) { try { fn(); } catch (e) {} } else afterFirstPaint(fn); };
+  // P179:gate-begin  （自测把这一段原样抽出去在 node 里跑，标记别删）
+  // P179：详情正在路上的时候，「往后一档」的那些活（补行、失败分组、补摘要）也一起排队，
+  // 等这一屏落地再一起跑。不这样，"点开一条"就要排在它们后面——实测同一帧被挤掉 320 ms。
+  const _laterQ = [];
+  const pLater = (fn) => {
+    if (SYNC_PAINT) { try { fn(); } catch (e) {} return; }
+    if (_restHold > 0) { _laterQ.push(fn); return; }
+    afterFirstPaint(fn);
+  };
+
+  // P179：点开详情的那一百来毫秒里，别让列表补行、补摘要来抢主线程。
+  // 实测同一个点击：主线程闲时 fetch→出画面 57 ms；正忙着补 202 行时 405 ms；
+  // 最早那版连点六条量到过 7.8 秒——慢的不是后端（热态 15 ms），是主线程排不上队。
+  // 计数式（可嵌套），带 5 秒保险：详情要是没回来，补行照常继续，绝不把人卡在半个列表上。
+  let _restHold = 0, _restWake = null, _restTimer = 0;
+  function restPause() {
+    _restHold++;
+    if (PROF) window.__p179Hold = _restHold;
+    if (_restTimer) clearTimeout(_restTimer);
+    _restTimer = setTimeout(restResume, 5000);
+  }
+  function restResume() {
+    if (_restHold > 0) _restHold--;
+    if (PROF) window.__p179Hold = _restHold;
+    if (_restTimer) { clearTimeout(_restTimer); _restTimer = 0; }
+    if (_restHold) return;
+    const w = _restWake;
+    _restWake = null;
+    if (w) { try { w(); } catch (e) { /* 补行自己会按代次重排 */ } }
+    // 让路期间排下的活，这一帧之后一起干完（一个 afterFirstPaint，不分多帧）。
+    if (_laterQ.length) {
+      const q = _laterQ.splice(0);
+      afterFirstPaint(() => {
+        q.forEach((fn) => { try { fn(); } catch (e) { /* 一件失败不影响其它件 */ } });
+      });
+    }
+  }
+  // P179:gate-end
+
+  // P179:pref-begin
+  // P179：鼠标在一条上停住，就把这条明细先取回来（180 ms 才动手，划过去不停就不取）。
+  // 后端按「目录 mtime + 终态时间」记一份，预取命中之后真点下去只要十几毫秒。
+  // 同时把「再跑一次会怎样」也提前问一次：那一行要起 ffprobe 验片，本来要等好几秒。
+  let _prefTimer = 0, _prefJid = '', _prefAt = {};
+  function detailSub(laneOf) {
+    return laneOf === 'reverse' ? '/reverse'
+      : (laneOf === 'cut' ? '/cut' : (laneOf === 'codev' ? '/codev' : '/talk'));
+  }
+  function prefetchDetail(jid) {
+    if (!jid) return;
+    if (Date.now() - (_prefAt[jid] || 0) < 30000) return;   // 同一条半分钟内只预取一次
+    if (Object.keys(_prefAt).length > 200) _prefAt = {};     // 浏览很久也别把这张表养肥
+    _prefAt[jid] = Date.now();
+    const laneOf = ((S.jobs || []).find((x) => x.id === jid) || {}).lane || S.lane;
+    jget('/api/job/' + encodeURIComponent(jid) + detailSub(laneOf)).catch(() => {});
+    if (laneOf !== 'codev') {
+      jget('/api/job/' + encodeURIComponent(jid) + '/predict').catch(() => {});
+    }
+  }
+  function onJobsOver(ev) {
+    const t = ev.target;
+    if (!t || !t.closest) return;
+    if (t.closest('.pick')) return;                 // 划过勾选区不算"要看这条"
+    const row = t.closest('.job[data-jid]');
+    if (!row) return;
+    const jid = row.dataset.jid;
+    if (jid === _prefJid) return;
+    _prefJid = jid;
+    clearTimeout(_prefTimer);
+    _prefTimer = setTimeout(() => prefetchDetail(jid), 180);
+  }
+  // P179:pref-end
 
   const API = location.origin;
   const CPS = { '+0%': 4.07, '+10%': 4.33, '+18%': 4.6, '+25%': 4.85, '+35%': 5.2 };
@@ -8331,6 +8402,9 @@
           step();
         };
         const step = function () {
+          // P179：有人正在点开详情——先让他把那一屏拿到手，补行等他回来再继续。
+          // 记下继续的入口，resume 时从这儿接着塞，不重排、不丢滚动位置。
+          if (_restHold > 0) { _restWake = step; return; }
           if (busy) return;                   // 滚到底与下一帧可能一起到，只认一个
           if (gen !== S.listGen) return;      // 这一屏已经被下一遍重画了，别再往里塞
           if (i >= restRows.length) { done(); return; }
@@ -8396,6 +8470,8 @@
     box.dataset.p177Bound = '1';
     box.addEventListener('click', onJobsClick);
     box.addEventListener('change', onJobsChange);
+    // P179：划过一条就预取它的明细（180 ms 停住才算），点下去时后端多半已经缓存好。
+    box.addEventListener('mouseover', onJobsOver);
   }
 
   // "开详情 → 等某一块出现 → 滚过去"。P110/P131/P133/P135/P160 五个入口只差滚到哪儿。
@@ -9586,15 +9662,18 @@
 
   // ── 详情：句级时间轴 ─────────────────────────────────
   async function openDetail(jid, silent) {
+    // P179：点开一条到看见第一屏，此前只有"点了"和"看见了"两个时刻，
+    // 中间的 fetch（后端拼 JSON + 读盘）与 render（拼串 + 塞 DOM）各占多少没人量过。
+    // 三个时刻只记在本页身上，不联网不写盘；?noprof=1 时整段不记。
+    const _t0 = PROF ? performance.now() : 0;
+    let _t1 = 0, _t2 = 0;
     S.sel = jid;
     document.querySelectorAll('.job').forEach(el => el.classList.toggle('sel', el.dataset.jid === jid));
     const card = $('detailCard');
     const wasHidden = card.hidden;
     card.hidden = false;
-    if (!silent) {
-      $('detailHead').innerHTML = '<span class="t">载入口播明细…</span>';
-      $('detailBody').innerHTML = '<div class="skel" style="width:60%;margin:18px 0"></div><div class="skel" style="width:90%"></div>';
-    }
+    // P179：骨架与行数据回显都挪到支路检查之后——同一条的缓存分支要先跑，
+    // 否则缓存命中了也会被骨架盖掉（第一版就是这里错了，读回来只剩 98 个字符的骨架）。
     if (wasHidden) { try { card.scrollIntoView({ behavior: 'smooth', block: 'start' }); } catch (e) {} }
     const laneOf = (S.jobs.find(x => x.id === jid) || {}).lane || S.lane;
     // 兜底：详情版式是按支路选的（口播 6 步 / 拆片画幅画像 / 轻剪三本账）。
@@ -9602,7 +9681,32 @@
     if (laneOf && S.lane && S.lane !== 'all' && laneOf !== S.lane) {
       $('detailHead').innerHTML = '<span class="t">这条不属于当前支路</span><button class="close" onclick="LanesUI.close()">关闭</button>';
       $('detailBody').innerHTML = `<div class="report bad">任务是「${esc(LANE_TITLE[laneOf] || laneOf)}」的，当前页签是「${esc(LANE_TITLE[S.lane] || S.lane)}」。切回对应页签再点。</div>`;
+      restResume();   // 这一趟到此为止，把补行放回去
       return;
+    }
+    // P179：「看完关掉又点回来」是最常见的动作。8 秒之内同一支路、同一条，
+    // 上次那一屏的 DOM 还在原地（close 只隐藏、不清屏），直接接管：不重拼、不重拉。
+    if (!silent && S.detailDom && S.detailDom.jid === jid
+        && (Date.now() - S.detailDom.at) < 8000) {
+      S.detail = S.detailDom.data;
+      S.lastDetail = S.detailDom.data;
+      restResume();   // 这一条不用再等接口，补行照常继续
+      return;
+    }
+    restPause();   // 这一屏拿到之前，补行与补摘要都别来抢主线程（计数式，带 5 秒保险）
+    if (!silent) {
+      // P179：接口要读盘（冷态 1 秒上下），但"点开的是哪一条"这些数早在行上写着。
+      // 先把标题、状态、时间立出来，别让人对着一个空标题干等。
+      const rowMeta = (S.jobs || []).find((x) => x.id === jid) || {};
+      const ttl = rowMeta.title || rowMeta.script_head || jid;
+      const when = rowMeta.started_at
+        ? ' · ' + String(rowMeta.started_at).replace('T', ' ').slice(5, 16) : '';
+      const stTxt = ({ running: '在跑', queued: '排队', done: '已完成', failed: '失败',
+        canceled: '已取消' })[rowMeta.status] || '';
+      $('detailHead').innerHTML = '<span class="t">' + esc(ttl) + esc(when) + '</span>'
+        + (stTxt ? '<span class="hint" style="margin-left:8px">' + esc(stTxt) + ' · 正在读明细…</span>' : '')
+        + '<button class="close" onclick="LanesUI.close()">关闭</button>';
+      $('detailBody').innerHTML = '<div class="skel" style="width:60%;margin:18px 0"></div><div class="skel" style="width:90%"></div>';
     }
     // P130：手动点开 = 一次"点开某条"（预热权重按 3 条算）；轮询刷新（silent）不记，
     // 否则盯着一个任务看十分钟会被记成十次。发完就走，不挡渲染。
@@ -9614,10 +9718,13 @@
       const sub = laneOf === 'reverse' ? '/reverse'
         : (laneOf === 'cut' ? '/cut' : (laneOf === 'codev' ? '/codev' : '/talk'));
       d = await jget('/api/job/' + encodeURIComponent(jid) + sub);
+      _t1 = PROF ? performance.now() : 0;
+      if (PROF) pmark('lanes:detFetch');
     } catch (e) {
       $('detailHead').innerHTML = '<span class="t">读不到明细</span><button class="close" onclick="LanesUI.close()">关闭</button>';
       $('detailBody').innerHTML = `<div class="report bad">${esc(e.message)}</div>
         <div class="kv"><span class="k">说明</span><span>任务还在跑时只有中间文件，跑完才会有 voice.json / shot_plan.json。</span></div>`;
+      restResume();   // 读不到也算这一趟结束，补行别一直停着
       return;
     }
     S.detail = d;
@@ -9627,6 +9734,30 @@
     else if (laneOf === 'cut') renderCutDetail(d);
     else if (laneOf === 'codev') renderCodevDetail(d);
     else renderDetail(d);
+    // P179：这一屏画好了，留一份（8 秒内再点回来直接接管 DOM）。
+    // 只记"哪一条、什么时候、数据是什么"——DOM 已经在位，序列化 5 万字符的子树
+    // 反而要 300+ ms，等于为了省一次重拼先赔进去三倍的时间。
+    S.detailDom = { jid, at: Date.now(), data: d };
+    _t2 = PROF ? performance.now() : 0;
+    if (PROF) {
+      pmark('lanes:detRender');
+      // 每次点开都追加一笔：探针取最近几次的中位，别让第一次的冷启动作数。
+      (window.__p179D = window.__p179D || []).push({
+        jid, lane: laneOf,
+        fetch: Math.round(_t1 - _t0),
+        render: Math.round(_t2 - _t1),
+        total: Math.round(_t2 - _t0),
+      });
+      // render 返回不等于人看见了：真正落地在下一帧之后，这一格单独记。
+      afterFirstPaint(() => {
+        try {
+          pmark('lanes:detPaint');
+          performance.measure('lanes:detFetch→paint', 'lanes:detFetch', 'lanes:detPaint');
+          performance.measure('lanes:detRender→paint', 'lanes:detRender', 'lanes:detPaint');
+        } catch (e) { /* 记不上不影响明细本身 */ }
+      });
+    }
+    restResume();   // 这一屏已经落地（detPaint 先注册、补行后注册），补行与补摘要回来接着干
     // P166：明细画完再去补「再跑一次会怎样」。这一项后端要起 ffprobe 验片
     // （本机 1.6 秒/次 × 3 ≈ 4.9 秒），以前压在明细里，等于点一条记录要干等 4 秒
     // 才看见第一句话。现在它自己跑，回来只改 diskBlock 里那一行。
@@ -12841,8 +12972,10 @@
 
   function close() {
     $('detailCard').hidden = true;
-    $('detailBody').innerHTML = '';
-    $('detailHead').innerHTML = '';
+    // P179：这里原来会把 detailHead / detailBody 的 innerHTML 清空。清空要连着
+    // 序列化一遍这么大的子树（一条口播明细 5 万字符、一千多节点，实测 300+ ms），
+    // 而且清掉之后"关掉又点回来"就得整屏重拼。改成只隐藏：DOM 原地留着，
+    // 再点同一条时直接接管（见 openDetail 里的 detailDom 分支），换条则照旧重画。
     S.sel = '';
     S.detail = null;
     document.querySelectorAll('.job').forEach(el => el.classList.remove('sel'));
