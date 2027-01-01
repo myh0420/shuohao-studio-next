@@ -76,6 +76,11 @@ $env:PYTHONPATH = "$root\scripts;$root\webapp;$root\webapp\lanes;$root\tests\lan
 公共文件：
 
 - `_paths.py` —— 统一路径锚点（`ROOT` / `SCRIPTS` / `WEBAPP` / `SKILLS` / `STATIC`）。
+- `_src.py` —— **读被测模块源码的统一入口**（P182 加）。凡是要断言「某段字面代码存在」的测试，
+  都改成 `src_of("handlers_lanes.py")` / `has("static/lanes.js", "...")`，别再自己拼
+  `(ROOT / "webapp" / X).read_text()`。原因：这种断言把**文件位置**当成了契约，源文件一被拆分就整片变红，
+  而且红得莫名其妙。`_src.py` 里有一张 `FRAGMENTS` 表，拆完一个文件只需登记碎片清单，
+  几十条断言一行都不用改。专项说明见 `../docs/P182-拆前算价与测试解耦垫层.md`。
 - `run_all.py` —— 统一入口。
 - `known_failures.json` —— 已知失败白名单（照跑照报，不计入失败、不染红套件）。修好后请删条目；当前无条目。
 

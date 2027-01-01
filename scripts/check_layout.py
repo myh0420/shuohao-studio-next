@@ -162,6 +162,33 @@ def main():
                 pending.append(f"{n} 行 {f}")
     checks.append(("info", "R7", f"待拆队列中仍超阈值 {len(pending)} 个", pending))
 
+    # ---- R8 源码文本契约成本：拆这个文件要改多少个测试（只报数，不判红） ----
+    # 这是"拆前算价"：tests 里凡是 `read_text()` 之后 `"某段字面" in src` 的断言，
+    # 都把文件位置当成了契约，文件一拆就整片变红——不是功能坏了。
+    # 台账第三节按这个数字排拆解顺序，不按行数排。
+    tests_dir = ROOT / "tests"
+    test_files = ([p for p in tests_dir.rglob("*.py") if "__pycache__" not in p.parts]
+                  if tests_dir.exists() else [])
+    if test_files:
+        blobs = []
+        for p in test_files:
+            try:
+                blobs.append(p.read_text(encoding="utf-8", errors="replace"))
+            except OSError:
+                continue
+        cost = []
+        for n, f in big:
+            base = pathlib.Path(f).name
+            cnt = sum(
+                1
+                for t in blobs
+                for line in t.splitlines()
+                if base in line and ("read_text" in line or ".read(" in line)
+            )
+            cost.append(f"{cnt:>3d} 处  {f}")
+        checks.append(("info", "R8",
+                       f"拆前成本：{len(test_files)} 个测试里把文件位置当契约的断言数", cost))
+
     if "--json" in sys.argv:
         print(json.dumps({
             "root": str(ROOT),

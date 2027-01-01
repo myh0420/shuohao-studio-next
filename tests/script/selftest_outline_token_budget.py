@@ -57,7 +57,8 @@ ok(all(b(n) >= 8192 for n in range(1, 50)), "1~49 集全部不低于 8192")
 ok(all(b(n) <= b(n + 1) for n in range(0, 49)), "预算随集数单调不减")
 
 print("\n[2] prompt 模板：episodes 必须在 adaptation 之前")
-src = Path(creative.__file__).read_text(encoding="utf-8")
+from _src import src_of  # noqa: E402
+src = src_of("creative.py")
 _start = src.index("def _generate_outline_agnes")
 _end = src.index("\ndef ", _start + 10)
 fn = src[_start:_end]

@@ -42,7 +42,8 @@ def ok(cond, msg):
         print("  ✗ " + msg)
 
 
-src = Path(creative.__file__).read_text(encoding="utf-8")
+from _src import src_of  # noqa: E402
+src = src_of("creative.py")
 
 # 锁定 _generate_script_agnes 函数体（逐集剧本），与大纲函数体隔离
 start = src.index("def _generate_script_agnes")

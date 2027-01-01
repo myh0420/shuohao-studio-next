@@ -1,0 +1,81 @@
+# -*- coding: utf-8 -*-
+"""读被测模块的源码，供「断言某段代码存在」这类静态检查用。
+
+## 为什么要有这个模块
+
+本项目有 300+ 处测试直接 `(ROOT / "webapp" / X).read_text()` 之后
+`"某段字面代码" in src`。这类断言在文件被拆分后会**全部变红**——不是功能坏了，
+而是它们把「文件位置」当成了契约。`docs/大文件拆分台账.md` 第三节把这种情况叫
+「源码文本契约」，`docs/webapp目录规范.md` 第 5 节的判据 R8 会统计它的数量。
+
+收敛到本模块后，将来拆一个文件只需要在 `FRAGMENTS` 里登记一行碎片清单，
+几十个测试不用动。**这是拆大文件的前置工作**，本模块本身不改任何产品代码。
+
+## 用法
+
+    from _src import src_of
+    src = src_of("handlers_lanes.py")        # webapp/ 下的 .py
+    js  = src_of("static/lanes.js")          # webapp/static/ 下的前端
+    pg  = src_of("scripts/provider_gen.py")  # scripts/ 下的一次性/子进程脚本
+
+    # 拆成多文件后（示例，实际拆完才登记）：
+    # FRAGMENTS["handlers_lanes.py"] = [
+    #     "webapp/handlers_lanes.py",
+    #     "webapp/handlers_lanes_list.py",
+    #     "webapp/handlers_lanes_cost.py",
+    # ]
+
+## 口径
+
+- 拼接顺序 = 列表顺序，**不要按字母序**：断言里常有「A 在 B 之前」这种隐含依赖。
+- 拼接用 `"\n"` 连接，不是原样拼字节；有没有 BOM、行尾是什么都不影响 `in` 判断。
+- 读不到文件直接抛异常，不要静默返回空串——静默空串会让 `"x" in ""` 恒 False，
+  测试红得莫名其妙，还会被误判成产品回归。
+"""
+
+import pathlib
+
+ROOT = pathlib.Path(__file__).resolve().parent.parent
+WEBAPP = ROOT / "webapp"
+SCRIPTS = ROOT / "scripts"
+
+# 模块 → 碎片相对路径清单。未登记的按"单文件"处理，即 <webapp>/<rel>。
+# 拆完一个文件就把它的碎片登记在这里，是拆解流程的一部分（见台账第三节四道闸）。
+FRAGMENTS = {}
+
+# 相对路径的兜底搜索目录，按优先级：相对 webapp/ 找，找不到再相对仓库根找。
+_SEARCH = (WEBAPP, ROOT)
+
+
+def _resolve(rel):
+    p = pathlib.Path(rel)
+    if p.is_absolute():
+        return p
+    for base in _SEARCH:
+        cand = base / rel
+        if cand.exists():
+            return cand
+    return WEBAPP / rel
+
+
+def src_of(rel, encoding="utf-8"):
+    """按相对路径读源码；登记过碎片的拼接后返回。"""
+    key = pathlib.PurePath(rel).as_posix()
+    frags = FRAGMENTS.get(key)
+    if not frags:
+        p = _resolve(rel)
+        if not p.exists():
+            raise FileNotFoundError(f"_src.src_of: 找不到 {rel}")
+        return p.read_text(encoding=encoding, errors="replace")
+    parts = []
+    for f in frags:
+        p = _resolve(f)
+        if not p.exists():
+            raise FileNotFoundError(f"_src.src_of: 登记的碎片不存在 {f}（来自 {key}）")
+        parts.append(p.read_text(encoding=encoding, errors="replace"))
+    return "\n".join(parts)
+
+
+def has(rel, needle, encoding="utf-8"):
+    """`needle in src_of(rel)` 的简写，省得每个测试都写三行。"""
+    return needle in src_of(rel, encoding=encoding)

@@ -82,7 +82,8 @@ def mk_script():
 
 
 print("[1] 生产调用形态：_fix_script_gates 只做 speaker 同步，不接 outline")
-src = Path(creative.__file__).read_text(encoding="utf-8")
+from _src import src_of  # noqa: E402
+src = src_of("creative.py")
 fix_start = src.index("def _fix_script_gates(")
 fix_seg = src[fix_start: fix_start + 2500]
 ok("_sync_scene_characters(script)" in fix_seg, "调用形态是 _sync_scene_characters(script)")
