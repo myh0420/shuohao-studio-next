@@ -17,6 +17,38 @@ sys.path.insert(0, str(WEBAPP))
 import board as B  # noqa: E402
 from board import _failed_eps_from_problems as F  # noqa: E402
 
+# P186：board 拆成 webapp/board/ 子包（core/plan/shots/episodes/checks/report/generate）。
+# 本测试用 12 处赋值桩跑 _generate_storyboard_agnes —— 桩必须打在**裸名调用它所在的那几个
+# 子模块**上，不能打门面：门面上的名字只是 import 时的一份副本，改它改不动子模块里的调用。
+# 注意一个名字可能有多份副本：`_ep_cut_count` 定义在 core，却被 episodes（_assemble_episode
+# 体内）和 generate 各自 import 一份 —— 两处都得打，否则走了哪条路就用哪份真身。
+from board import checks as _bd_checks  # noqa: E402,F401
+from board import core as _bd_core  # noqa: E402,F401
+from board import episodes as _bd_eps  # noqa: E402,F401
+from board import generate as _bd_gen  # noqa: E402
+from board import shots as _bd_shots  # noqa: E402,F401
+
+_STUB_MODS = {
+    "_shot_recipes_dir": (_bd_gen,),
+    "_recipe_assign_enabled": (_bd_gen,),
+    "_ep_cut_count": (_bd_gen, _bd_eps),
+    "_script_line_beats": (_bd_gen,),
+    "_parse_script_beats": (_bd_gen,),
+    "_creative_prompt": (_bd_gen,),
+    "_assemble_episode": (_bd_gen,),
+    "_enrich_agnes_prompts": (_bd_gen,),
+    "_merge_staging_blocking": (_bd_gen,),
+    "_validate_board": (_bd_gen,),
+    "_llm_chat": (_bd_gen,),
+    "parallel_map": (_bd_gen,),
+}
+
+
+def _stub(name, value):
+    """在所有裸名调用 name 的子模块上一起替换。"""
+    for m in _STUB_MODS[name]:
+        setattr(m, name, value)
+
 passed = 0
 failed = []
 
@@ -31,11 +63,7 @@ def check(cond, msg, detail=""):
 
 def _scope_test():
     """用假切镜跑 3 轮循环：第 1 轮全量，第 2 轮只切 E01。"""
-    orig = {k: getattr(B, k) for k in (
-        "_shot_recipes_dir", "_recipe_assign_enabled", "_script_line_beats",
-        "_parse_script_beats", "_merge_staging_blocking", "_ep_cut_count",
-        "_creative_prompt", "_llm_chat", "_assemble_episode", "_enrich_agnes_prompts",
-        "_validate_board", "parallel_map")}
+    orig = {k: tuple(getattr(m, k) for m in mods) for k, mods in _STUB_MODS.items()}
     try:
         with tempfile.TemporaryDirectory(prefix="selftest_board_retry_") as td:
             base = Path(td)
@@ -69,21 +97,21 @@ def _scope_test():
             def fake_assemble(epno, *a, **k):
                 return [{"segId": "E%02d-01" % int(epno), "cuts": [{"id": "x"}]}]
 
-            B._shot_recipes_dir = lambda: None
-            B._recipe_assign_enabled = lambda cfg: False
-            B._script_line_beats = lambda p: {}
-            B._parse_script_beats = lambda p: {
+            _stub("_shot_recipes_dir", lambda: None)
+            _stub("_recipe_assign_enabled", lambda cfg: False)
+            _stub("_script_line_beats", lambda p: {})
+            _stub("_parse_script_beats", lambda p: {
                 1: {"scenes": [{"sceneId": "S01"}]},
                 2: {"scenes": [{"sceneId": "S01"}]},
-            }
-            B._merge_staging_blocking = lambda *a, **k: None
-            B._ep_cut_count = lambda sbep, avg_sec=10: 2
-            B._creative_prompt = lambda *a, **k: ""
-            B._llm_chat = lambda *a, **k: "[]"
-            B._assemble_episode = fake_assemble
-            B._enrich_agnes_prompts = lambda *a, **k: None
-            B._validate_board = fake_validate
-            B.parallel_map = fake_pmap
+            })
+            _stub("_merge_staging_blocking", lambda *a, **k: None)
+            _stub("_ep_cut_count", lambda sbep, avg_sec=10: 2)
+            _stub("_creative_prompt", lambda *a, **k: "")
+            _stub("_llm_chat", lambda *a, **k: "[]")
+            _stub("_assemble_episode", fake_assemble)
+            _stub("_enrich_agnes_prompts", lambda *a, **k: None)
+            _stub("_validate_board", fake_validate)
+            _stub("parallel_map", fake_pmap)
             steps = []
             B._generate_storyboard_agnes(
                 base / "script" / "script.json", base / "outline" / "outline.json",
@@ -94,8 +122,9 @@ def _scope_test():
             e2 = next(e for e in got["episodes"] if e["ep"] == 2)
             check(e2["segments"][0].get("segId") == "E02-01", "E02 保留第 1 轮结果、未被第 2 轮重写", e2)
     finally:
-        for k, v in orig.items():
-            setattr(B, k, v)
+        for k, vals in orig.items():
+            for m, v in zip(_STUB_MODS[k], vals):
+                setattr(m, k, v)
 
 
 def main():

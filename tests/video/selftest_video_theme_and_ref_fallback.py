@@ -23,6 +23,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from _paths import ROOT, SCRIPTS  # noqa: E402
+from _src import src_of  # noqa: E402  P186：board 拆子包后源码走 src_of 拼接
 sys.path.insert(0, str(SCRIPTS))
 
 import provider_gen as pg  # noqa: E402
@@ -75,7 +76,7 @@ def main():
           "段级 agnesPrompt 也按题材前缀")
     cli = (SCRIPTS / "convert-to-agnes.py").read_text(encoding="utf-8")
     check("'--genre'" in cli and "'--look'" in cli, "CLI 提供 --genre/--look")
-    board_src = (ROOT / "webapp" / "board.py").read_text(encoding="utf-8")
+    board_src = src_of("board.py")
     check("video_style_prefix(_genre, _look)" in board_src,
           "board.py 把本任务题材传进 prompt 链")
 

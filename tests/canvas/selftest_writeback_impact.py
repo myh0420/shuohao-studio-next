@@ -20,6 +20,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from _paths import ROOT  # noqa: E402
+from _src import src_of  # noqa: E402  P186：board 拆子包后源码走 src_of 拼接
 
 WEBAPP = ROOT / "webapp"
 sys.path.insert(0, str(WEBAPP))
@@ -27,7 +28,7 @@ from storyboard_impact import compute_writeback_impact  # noqa: E402
 
 SERVER = WEBAPP / "server.py"
 JOBS = WEBAPP / "handlers_jobs.py"
-BOARD = WEBAPP / "board.py"
+# P186：board.py 已拆成 webapp/board/ 子包，源码经 src_of("board.py") 拼接
 GRADE = ROOT / "scripts" / "grade_concat.py"
 MAIN = ROOT / "apps" / "canvas" / "src" / "main.js"
 HTML = ROOT / "apps" / "canvas" / "index.html"
@@ -134,7 +135,7 @@ with tempfile.TemporaryDirectory() as td:
 print("\n== 主链路接线 ==")
 server_src = SERVER.read_text(encoding="utf-8")
 jobs_src = JOBS.read_text(encoding="utf-8")
-board_src = BOARD.read_text(encoding="utf-8")
+board_src = src_of("board.py")
 grade_src = GRADE.read_text(encoding="utf-8")
 main_src = MAIN.read_text(encoding="utf-8")
 html_src = HTML.read_text(encoding="utf-8")

@@ -163,6 +163,9 @@ from _paths import ROOT, SCRIPTS as HERE, WEBAPP  # noqa: E402
 
 `NODE_PATH` 设好、`PYTHONPATH` 没设的那一轮：**287 项 / 1175 秒（19.6 分钟）/ 276 通过 / 11 失败**。
 
+P186（2027-01-02，`logs/p186_runall.log`）实测 **287 项 / 277 通过 / 10 失败**，
+与 P184b / P185b（均 276 / 11）逐条比对为**新增 0 / 消失 1**（`selftest_qc_timeout_resume` 转绿）。
+
 11 项里有 2 项是上面「环境要求」第 2 条的假红（`selftest_p127_batch`、`selftest_p128_batch`，
 补 `PYTHONPATH` 后 163 项全过）。真正红的是 9 项：
 
@@ -176,5 +179,6 @@ from _paths import ROOT, SCRIPTS as HERE, WEBAPP  # noqa: E402
 
 **这 9 项随机器状态浮动，别把清单当契约。** 判断有没有回归，看「本轮比上轮多了谁」，
 而不是「总共红了几个」：上一轮（P179）红的 `selftest_qc_timeout_resume`、
-`selftest_grade_concat`、`selftest_video_async_e2e`、`selftest_p178_batch` 在本轮都已通过。
+`selftest_grade_concat`、`selftest_video_async_e2e`、`selftest_p178_batch` 在本轮都已通过；
+P186 那一轮里 `selftest_qc_timeout_resume` 又红了（负载敏感），P186 收尾那轮它转绿。
 

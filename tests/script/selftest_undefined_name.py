@@ -26,6 +26,7 @@ from pathlib import Path
 # 统一路径锚点：tests/_paths.py 按标志文件向根，测试挪到更深层级也不会断。
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from _paths import ROOT, SCRIPTS as HERE, WEBAPP  # noqa: E402
+from _src import src_of  # noqa: E402  P186：board 拆子包后源码走 src_of 拼接
 WEBAPP = ROOT / "webapp"
 passed = 0
 failures = []
@@ -52,7 +53,7 @@ check(not bad, "全部 %d 个模块无未定义变量" % len(py_files),
       detail="; ".join(bad[:5]))
 
 print("\n[2] _validate_board 不得引用调用方变量 output_path")
-src = (WEBAPP / "board.py").read_text(encoding="utf-8")
+src = src_of("board.py")
 tree = ast.parse(src)
 fn = next(n for n in ast.walk(tree)
           if isinstance(n, ast.FunctionDef) and n.name == "_validate_board")
@@ -100,8 +101,10 @@ try:
         calls.append(list(args))
         return SimpleNamespace(returncode=0, stdout="", stderr="")
 
-    _orig = board.run_checked
-    board.run_checked = _fake_run_checked
+    # P186：_validate_board 的真身在 board/checks.py，run_checked 是那边的 import 副本；
+    # 打到门面 board.run_checked 改不到 checks 里的裸名调用，桩会静默失效。
+    _orig = board.checks.run_checked
+    board.checks.run_checked = _fake_run_checked
     try:
         probs = board._validate_board(
             str(run / "storyboard" / "board.json"),
@@ -110,7 +113,7 @@ try:
             str(run / "characters" / "cast.json"),
             cfg=None)
     finally:
-        board.run_checked = _orig
+        board.checks.run_checked = _orig
 
     check(isinstance(probs, list), "返回违规列表而不是抛异常", detail=repr(probs)[:120])
     rc_calls = [c for c in calls if "fix-roll-call" in c]
@@ -127,7 +130,7 @@ try:
     # 反向：staging 缺失时不许加 --staging（旧 run 没有 ⑤ 产物也不能崩）
     (run / "staging" / "staging.json").unlink()
     calls.clear()
-    board.run_checked = _fake_run_checked
+    board.checks.run_checked = _fake_run_checked
     try:
         board._validate_board(
             str(run / "storyboard" / "board.json"),
@@ -136,7 +139,7 @@ try:
             str(run / "characters" / "cast.json"),
             cfg=None)
     finally:
-        board.run_checked = _orig
+        board.checks.run_checked = _orig
     check(not any("--staging" in c for c in calls),
           "staging 缺失时不加 --staging（零副作用）")
 

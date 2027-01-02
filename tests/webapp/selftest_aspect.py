@@ -26,6 +26,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from _paths import ROOT, WEBAPP  # noqa: E402
+from _src import src_of  # noqa: E402  P186：board 拆子包后源码走 src_of 拼接
 
 sys.path.insert(0, str(ROOT / "scripts"))
 sys.path.insert(0, str(WEBAPP))
@@ -91,7 +92,7 @@ def main():
           agn.video_style_prefix("仙侠古风", "xianxia-cinematic") == legacy)
 
     print("\n[3] ⑦⑧⑨ 命令接线")
-    bsrc = (WEBAPP / "board.py").read_text(encoding="utf-8")
+    bsrc = src_of("board.py")
     check("⑦ 分镜 --aspect 取 cfg",
           re.search(r'"--aspect",\s*_AU\.norm', bsrc) is not None
           or '--aspect", _asp' in bsrc or '_AU.norm(cfg.aspect_ratio)' in bsrc)

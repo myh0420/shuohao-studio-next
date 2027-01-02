@@ -17,8 +17,9 @@ import sys
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
-for p in (ROOT / "scripts", ROOT / "webapp"):
+for p in (ROOT / "scripts", ROOT / "webapp", Path(__file__).resolve().parent):
     sys.path.insert(0, str(p))
+from _src import src_of  # noqa: E402  P186：board 拆子包后源码走 src_of 拼接
 
 NODE = "node"
 REPORT_MJS = ROOT / "skills" / "shuohao-report" / "scripts" / "report.mjs"
@@ -36,7 +37,8 @@ def ck(name, cond, extra=""):
 
 
 def src(rel):
-    return (ROOT / rel).read_text(encoding="utf-8")
+    # P186：统一走 _src.src_of —— 已拆成子包/平铺碎片的模块要拼接后才能断言
+    return src_of(rel)
 
 
 # ── ② T6：hud 开关与 pixel 解耦 ────────────────────────────────────────────

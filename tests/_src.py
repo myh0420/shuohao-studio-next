@@ -90,6 +90,26 @@ FRAGMENTS = {
         "webapp/lanes/talk/view.py",
         "webapp/lanes/talk/__init__.py",
     ],
+    # P186：board.py（2031 行 / 44 个函数 / 11 个常量）拆成子包 webapp/board/
+    # （core / plan / shots / episodes / checks / report / generate + __init__ 门面）。
+    # 顺序用**拓扑序**（core ← plan/shots/checks/report ← episodes ← generate），
+    # 不是原文件顺序 —— 与前面两个不同，原因写清楚：
+    #   ① board 是按「职责」切的，core 里的 16 个小工具散布原文 L113~L2016，任何单块顺序
+    #      都还原不出原文；而 talk/codev 是按「连续块」切的，原文顺序恰好成立。
+    #   ② 实测 11 处读 board 源码的断言都不依赖跨函数先后：
+    #      两处 `src.index("def _render_run_reports(")` 只看**函数体内**连续性（同文件内成立），
+    #      两处 AST 取函数体（位置无关），其余 7 处是 `"某段字面" in src`（顺序无关）。
+    # 若将来新增「A 出现在 B 之前」的断言跨了不同模块，这条顺序假设就会失效，届时按需调整。
+    "board.py": [
+        "webapp/board/core.py",
+        "webapp/board/plan.py",
+        "webapp/board/shots.py",
+        "webapp/board/episodes.py",
+        "webapp/board/checks.py",
+        "webapp/board/report.py",
+        "webapp/board/generate.py",
+        "webapp/board/__init__.py",
+    ],
 }
 
 # 相对路径的兜底搜索目录，按优先级：相对 webapp/ 找，找不到再相对仓库根找。
@@ -111,6 +131,11 @@ def src_of(rel, encoding="utf-8"):
     """按相对路径读源码；登记过碎片的拼接后返回。"""
     key = pathlib.PurePath(rel).as_posix()
     frags = FRAGMENTS.get(key)
+    # P186：登记键统一用相对 webapp 的写法（"board.py"），但有的测试习惯传
+    # "webapp/board.py"（它自己的 helper 以仓库根为基准）。两种写法互认，
+    # 否则同一个模块会因为前缀不同而漏掉碎片、退化成读单文件再报 FileNotFoundError。
+    if not frags and key.startswith("webapp/"):
+        frags = FRAGMENTS.get(key[len("webapp/"):])
     if not frags:
         p = _resolve(rel)
         if not p.exists():

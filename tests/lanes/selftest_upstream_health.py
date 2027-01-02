@@ -15,6 +15,8 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "webapp"))
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from _src import src_of  # noqa: E402  P186：board 拆子包后源码走 src_of 拼接
 
 import lanes.circuit as C
 import upstream_health as UH
@@ -218,7 +220,7 @@ def t_pipeline_importable():
 
 
 def t_board_wires():
-    src = (ROOT / "webapp" / "board.py").read_text(encoding="utf-8")
+    src = src_of("board.py")
     ck("board 引入 write_upstream_health", "from upstream_health import write_upstream_health" in src)
     ck("board 调用落盘", "write_upstream_health(output_path)" in src)
     js = (ROOT / "webapp" / "static" / "jobs.js").read_text(encoding="utf-8")

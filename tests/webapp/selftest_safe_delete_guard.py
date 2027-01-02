@@ -189,10 +189,15 @@ def main():
 
     # ── [4] 运行期模块不得再有裸 unlink ──────────────────────────────
     print("\n[4] webapp 运行期模块不再有裸 .unlink()")
-    runtime_modules = ["server.py", "runlock.py", "board.py",
+    runtime_modules = ["server.py", "runlock.py",
                        "creative.py", "pipeline.py", "pipeline_steps.py"]
-    for fnm in runtime_modules:
-        p = WEBAPP / fnm
+    _targets = [(fnm, WEBAPP / fnm) for fnm in runtime_modules]
+    # P186：board 已拆成子包。原来只扫 board.py，拆完那一行会静默跳过（文件不存在）——
+    # 判据不能因为拆分而变松，这里改成逐个子模块都扫。
+    _bdir = WEBAPP / "board"
+    if _bdir.is_dir():
+        _targets += [("board/" + q.name, q) for q in sorted(_bdir.glob("*.py"))]
+    for fnm, p in _targets:
         if not p.exists():
             continue
         src = read(p)

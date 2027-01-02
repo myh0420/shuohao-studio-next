@@ -22,6 +22,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from _paths import ROOT, WEBAPP  # noqa: E402
+from _src import src_of  # noqa: E402  P186：board 拆子包后源码走 src_of 拼接
 
 passed = 0
 failures = []
@@ -36,7 +37,8 @@ def check(cond, label, detail=""):
 
 
 def _fn_src(path, name):
-    src = path.read_text(encoding="utf-8")
+    # P186：path 可为仓库相对路径（str）—— board 拆成子包后要拼接碎片才能拿到函数体
+    src = src_of(path) if isinstance(path, str) else path.read_text(encoding="utf-8")
     tree = ast.parse(src)
     fn = next((n for n in ast.walk(tree)
                if isinstance(n, ast.FunctionDef) and n.name == name), None)
@@ -47,7 +49,7 @@ def _fn_src(path, name):
 
 
 def test_board_step_before_run():
-    seg = _fn_src(WEBAPP / "board.py", "_generate_keyframes")
+    seg = _fn_src("board.py", "_generate_keyframes")
     check(seg is not None, "找到 _generate_keyframes")
     if not seg:
         return
@@ -67,7 +69,7 @@ def test_board_step_before_run():
 
 
 def test_progress_label_wired():
-    seg = _fn_src(WEBAPP / "board.py", "_generate_keyframes") or ""
+    seg = _fn_src("board.py", "_generate_keyframes") or ""
     check("progress_label=_st_name" in seg, "run_checked 传 progress_label=_st_name")
     check("progress_idle_timeout=900" in seg, "run_checked 带空闲续期 900s")
 

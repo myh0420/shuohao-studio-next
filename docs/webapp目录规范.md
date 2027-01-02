@@ -45,7 +45,7 @@ webapp 看起来乱，不是因为文件多，是因为 **66 个文件全摊在�
 |---|---|---|---|---|
 | **L6 装配** | `webapp/server.py`、`pipeline.py` | 三张路由表、`class Handler`、mixin 注入、三个池、Runner | 起不来 / 路由 404 | — |
 | **L5 入站** | `webapp/handlers_*.py` | `handlers_jobs`、`handlers_lanes`、`handlers_config`、`handlers_image_cb`、`handlers_studio` | 某接口 500 / 字段不生效 | 是 |
-| **L4 领域** | `webapp/creative*.py`（P183 起内部按 core / outline / script / script_trim 四块，`creative.py` 只是门面）、`pipeline_steps.py`、`board*.py`、`prepare_plan.py`、`script_regen.py` | 11 步流水线、角色与美术、看板渲染 | 产物内容错 | 否 |
+| **L4 领域** | `webapp/creative*.py`（P183 起内部按 core / outline / script / script_trim 四块，`creative.py` 只是门面）、`pipeline_steps.py`、`webapp/board/`（P186 起子包：core / plan / shots / episodes / checks / report / generate + 门面）、`board_video.py`、`prepare_plan.py`、`script_regen.py` | 11 步流水线、角色与美术、分镜与看板渲染 | 产物内容错 | 否 |
 | **L3 契约/判据** | `anchor_spec`、`style_lock`、`change_set`、`delivery_spec`、`artifact_checks`、`run_manifest`、`lane_scope`、`qc_loop`、`qc_layers` | "某份产物该长什么样"的规则与指纹 | 该拦的没拦住 | 否 |
 | **L2 基础设施** | `jobdb`、`runlock`、`job_runtime`、`app_state`、`creds`、`job_mirror`、`upstream_health`、`cfg_audit` | 持久化、锁、依赖注入、配置与凭据 | 进程级故障、数据丢 | 否 |
 | **L1 表现** | `webapp/static/*.js` | `lanes.js`、`jobs.js` | 页面点不动 / 白屏 | 消费 HTTP |
@@ -89,7 +89,7 @@ webapp 看起来乱，不是因为文件多，是因为 **66 个文件全摊在�
 
 ## 5. 判据：十条规则（R1–R10）
 
-| 规则 | 管什么 | 阈值 | 现状（P185） |
+| 规则 | 管什么 | 阈值 | 现状（P186） |
 |---|---|---|---|
 | R1 | webapp 顶层**族**数（P183 从「文件数」改口径） | ≤ 55 | **绿**（55） |
 | R1b | webapp 顶层文件数（只报数，不判红） | — | 64 个 |
@@ -97,11 +97,11 @@ webapp 看起来乱，不是因为文件多，是因为 **66 个文件全摊在�
 | R3 | webapp 顶层不得有 `.`/`_` 开头的一次性脚本 | 0 | 绿 |
 | R4 | 被 import 但不可 import 的命名（连字符） | 0 | 绿 |
 | R4b | 顶层独立命令行工具（提示挪 `webapp/tools/`） | 提示 | **0 个**（P183 挪走 `model-config.py`） |
-| R5 | 超 3000 行文件必须在台账登记 | 0 未登记 | 绿（**4 个**全登记，codev / talk 已退出） |
+| R5 | 超 3000 行文件必须在台账登记 | 0 未登记 | 绿（**4 个**全登记，codev / talk / board 已退出） |
 | R6 | 最大单文件行数硬上限 | ≤ 8000 | **红**（13803，`lanes.js`） |
-| R7 | 台账"待拆队列"还剩几个没拆（P184 改成按队列全量） | 不判红 | **7 个**（P185 拆掉 talk） |
-| R8 | 拆前成本：tests 里把文件位置当契约的断言数（P182 加，P184 改按队列全量） | 只报数 | lanes.js 99 / handlers_lanes 82 / handlers_jobs 24 / board_video 16 / provider_gen 11 / jobs.js 8 / board 7 |
-| R9 | 拆前打桩清点：待拆文件里多少桩会被拆开打断（P184 加，P185 补别名写法） | 0 处风险 | **红 5/7**（provider_gen 13、board_video 29、board 6、handlers_jobs 15、handlers_lanes 6；lanes.js / jobs.js 为 0） |
+| R7 | 台账"待拆队列"还剩几个没拆（P184 改成按队列全量） | 不判红 | **6 个**（P186 拆掉 board） |
+| R8 | 拆前成本：tests 里把文件位置当契约的断言数（P182 加，P184 改按队列全量） | 只报数 | lanes.js 99 / handlers_lanes 82 / handlers_jobs 24 / board_video 16 / provider_gen 11 / jobs.js 8 |
+| R9 | 拆前打桩清点：待拆文件里多少桩会被拆开打断（P184 加，P185 补别名写法，P186 补「同名多副本」） | 0 处风险 | **红 4/6**（board_video 29、provider_gen 13、handlers_jobs 15、handlers_lanes 6；lanes.js / jobs.js 为 0） |
 | R10 | 拆后复核：赋值打桩打在门面副本上（P184 加，P185 分 hard / soft 两档） | 0 处必然失效 | 绿（0 处 hard，另 4 处 soft；反向注入一处即报红，见 P184 第六节） |
 
 **为什么 R1 从「文件数」改成「族数」**：拆大文件必然让文件数变多（`creative.py` 一刀 1 → 5），
@@ -242,3 +242,34 @@ R10 的判定不需要调用图：**门面自己不定义这个名字**（`facad
 
 修后单跑 `p90` 84 过 / 0 败、`p91` 101 过 / 0 败。**这就是 R10 的由来**——它是在修的时候
 才想明白「R9 的拆前清单算不出拆后新出现的门面副本」，当场补的。
+
+---
+
+## 10. P186：第三刀按职责切，暴露「同名多副本」
+
+P186 拆 `webapp/board.py`（2031 行）成子包 `webapp/board/`——七块按**职责**切，不是按连续块：
+
+| 模块 | 行数 | 职责 |
+|---|---|---|
+| `core.py` | 255 | 常量口径（机位/景别/禁令/视频族）+ recipe 索引 + roll-call 参数 |
+| `plan.py` | 234 | 秒数分配、beat 分发、recipe 归一、镜头分段 |
+| `shots.py` | 323 | 清洗、`_fix_cut`、H3 中文提示词、blocking 合并 |
+| `episodes.py` | 410 | 分集装配、剧创提示词、剧本 beat 解析 |
+| `checks.py` | 301 | board 校验、硬检查、交付锁、风格锁、变更集 |
+| `report.py` | 258 | `board.html` 渲染与 ⑧ 运行报告 |
+| `generate.py` | 544 | ⑦ Agnes 分镜、⑨ 关键帧 |
+| `__init__.py` | 145 | 门面：显式 re-export 55 个符号 |
+
+**新增一条识别规矩：一个名字在拆后可能有多份副本，打桩要打"所有裸名调用它的模块"。**
+`_ep_cut_count` 定义在 `core`，却被 `episodes` 与 `generate` 各 import 一份；只打一处，
+另一条路径照样用真身 → 测试红得莫名其妙。这是 R9 的「跨模块副本」在**子包内部**的第二次出现，
+判据 R9 目前仍只看「测试 → 目标模块」一层，看不出子包内部的这一层，只能靠拆前用 AST 算一遍
+（见台账第九节 9.3）。
+
+**`__file__` 出现第四种形态**：`Path(__file__).parent.resolve()`，切分器里补 `FIX4`。
+四条的匹配顺序是 FIX4 → FIX1 → FIX2 → FIX3（先具体后宽泛），`FIX3` 的负向前瞻
+`(?!\s*\.resolve)` 保证它不会把 `.parent.resolve()` 也吃掉。
+
+**判据不能因为拆分而变松**：`selftest_safe_delete_guard` 扫运行期模块裸 `.unlink()` 时写的是
+`if not p.exists(): continue`——`board.py` 拆成包之后这条检查会静默跳过。已改成逐个子模块扫。
+同类隐患（`creative.py`、`lanes/codev/`、`lanes/talk/` 都不在那张列表里）记在台账 9.5，本批没动。

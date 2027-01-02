@@ -22,6 +22,7 @@ from pathlib import Path
 # 统一路径锚点：tests/_paths.py 按标志文件向根，测试挪到更深层级也不会断。
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from _paths import ROOT, SCRIPTS as HERE, WEBAPP  # noqa: E402
+from _src import src_of  # noqa: E402  P186：board 拆子包后源码走 src_of 拼接
 sys.path.insert(0, str(HERE))
 sys.path.insert(0, str(ROOT / "webapp"))
 sys.path.insert(0, str(ROOT / "skills" / "character-refs" / "scripts"))
@@ -158,7 +159,7 @@ check("甲居左、乙居右" in h3, "H3 首次带上 blocking")
 check(h3.count("【镜头连续性】") == 1, "H3 第 2 镜加连贯段")
 check("【镜头连续性】" not in board._build_h3_zh(
     {"cuts": [seg["cuts"][0]], "blocking": seg["blocking"]}, []), "H3 单镜不加连贯段")
-src = (ROOT / "webapp" / "board.py").read_text(encoding="utf-8")
+src = src_of("board.py")
 check("'blocking': blocking" in src, "board 调用点把 blocking 传给 H3 拼装")
 
 # ── C. ⑧关键帧提示词 ─────────────────────────────────────

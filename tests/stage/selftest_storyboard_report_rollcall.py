@@ -14,6 +14,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from _paths import ROOT, WEBAPP  # noqa: E402
+from _src import src_of  # noqa: E402  P186：board 拆子包后源码走 src_of 拼接
 sys.path.insert(0, str(WEBAPP))
 import board  # noqa: E402
 
@@ -50,7 +51,7 @@ def main():
             os.environ["SHUOHAO_ROLL_CALL_ASSIGN"] = old
 
     # [2] 源码形状：报告渲染真把开关接到 storyboard render 命令上
-    src = (WEBAPP / "board.py").read_text(encoding="utf-8")
+    src = src_of("board.py")
     start = src.index("def _render_run_reports(")
     seg = src[start:start + 2000]
     end = seg.find("\n    # ② 角色")
