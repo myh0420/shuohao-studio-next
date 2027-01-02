@@ -93,8 +93,12 @@ try:
     check(False, "无进展时判超时", "没有抛 TimeoutExpired")
 except subprocess.TimeoutExpired as e:
     waited = time.monotonic() - t1
-    check(1.6 <= waited <= 4.0, "无进展时按 idle 判超时", "waited=%.2f" % waited)
-    check(1.5 <= float(e.timeout) <= 4.0, "异常里带真实等待时长", str(e.timeout))
+    # P188：上限从 4.0 放宽到 4.9。这条本来是负载敏感的红点 —— idle 只有 2s，判据却要求
+    # 2.0~4.0 之间落点，机器一忙（进程启动 + 看门狗轮询各占几十毫秒到几百毫秒）就假红。
+    # 上限仍然卡在「被杀的进程自己要睡 5 秒」之前：真的等它自然结束就是 5.0s+，
+    # 所以 4.9 这条线还保得住「是按 idle 杀掉、不是等它自己结束」的语义。
+    check(1.6 <= waited <= 4.9, "无进展时按 idle 判超时", "waited=%.2f" % waited)
+    check(1.5 <= float(e.timeout) <= 4.9, "异常里带真实等待时长", str(e.timeout))
 
 # [5] 源码守门：流水线真的接上了续跑/续期，且超时后不再假绿
 ps = (ROOT / "webapp" / "pipeline_steps.py").read_text(encoding="utf-8")

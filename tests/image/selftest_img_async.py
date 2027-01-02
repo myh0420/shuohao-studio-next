@@ -159,10 +159,10 @@ def test_callback(root):
 def test_provider_units():
     print("[D] provider_gen 组包与 202 识别")
     import provider_gen as pg
-    pg._ASYNC_CFG = {"callback_base": "http://127.0.0.1:8765/api/image-callback",
+    pg.state._ASYNC_CFG = {"callback_base": "http://127.0.0.1:8765/api/image-callback",
                      "key": "k1", "run_id": "run-x", "dir": "", "mode": "auto",
                      "max_sync_seconds": 240}
-    pg._ASYNC_ASSET.update({"id": "S03", "kind": "场景"})
+    pg.state._ASYNC_ASSET.update({"id": "S03", "kind": "场景"})
     f = pg._async_payload_fields()
     ck("payload 带 task_id", f.get("task_id") == "run-x@S03", f.get("task_id"))
     ck("payload 带回调地址", f.get("sync_callback_url", "").endswith("/api/image-callback"))
@@ -186,7 +186,7 @@ def test_provider_units():
         normal_ok = False
     ck("正常 200 不误判为异步", normal_ok)
 
-    pg._ASYNC_CFG = None
+    pg.state._ASYNC_CFG = None
     ck("未启用时 payload 零改动", pg._async_payload_fields() == {})
 
 
@@ -248,7 +248,9 @@ def test_subprocess(tmp, mode, expect_png):
         art = _art_file(tmp, ["S01"])
         outdir = tmp / "scene-props"
         adir = tmp / ".img-async"
-        cmd = [sys.executable, str(SCRIPTS / "provider_gen.py"), "image",
+        # P188：provider_gen 已拆包，单文件不存在了，改用 `python -m provider_gen`；
+        # 包在 scripts/ 下，所以子进程要靠 PYTHONPATH 找到它。
+        cmd = [sys.executable, "-m", "provider_gen", "image",
                "--art", str(art), "--outdir", str(outdir),
                "--api-base", "http://127.0.0.1:%d" % port,
                "--endpoint", "/v1/images/generations",
@@ -257,6 +259,7 @@ def test_subprocess(tmp, mode, expect_png):
                "--callback-key", "k-mock", "--run-id", "run-mock", "--async-dir", str(adir)]
         r = subprocess.run(cmd, capture_output=True, text=True, timeout=90,
                            cwd=str(ROOT), env={**os.environ, "SHUOHAO_IMG_ASYNC": "1",
+                                               "PYTHONPATH": str(SCRIPTS),
                                                "PYTHONIOENCODING": "utf-8"})
         out = (r.stdout or "") + (r.stderr or "")
         if expect_png:
@@ -420,7 +423,7 @@ def test_dest_and_env(tmp):
         ck("async_task_id 与 payload 一致", pg.async_task_id() == f.get("task_id"))
     finally:
         pg.configure_async.__globals__["_ASYNC_CFG"] = None
-        pg._ASYNC_CFG = None
+        pg.state._ASYNC_CFG = None
         pg.async_asset("", "", "")
         for k, v in saved.items():
             if v is None:
@@ -631,8 +634,8 @@ def test_direct_upstream(tmp):
     orig = urllib.request.urlopen
     urllib.request.urlopen = _fake_open
     try:
-        pg._http("POST", gw, {"model": "m", "prompt": "p"}, {}, timeout=2, tries=1)
-        pg._http("POST", "https://apihub.agnes-ai.com/v1/images/generations",
+        pg.httpc._http("POST", gw, {"model": "m", "prompt": "p"}, {}, timeout=2, tries=1)
+        pg.httpc._http("POST", "https://apihub.agnes-ai.com/v1/images/generations",
                  {"model": "m", "prompt": "p"}, {}, timeout=2, tries=1)
     finally:
         urllib.request.urlopen = orig

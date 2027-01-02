@@ -44,9 +44,9 @@ def check(cond, label, detail=""):
 
 
 def test_constants():
-    check(pg.MAX_AGNES_VIDEO_IMAGES == 5, "视频上限常量 = 5", str(pg.MAX_AGNES_VIDEO_IMAGES))
-    check(pg.MAX_AGNES_INPUT_IMAGES == 6, "图片上限仍为 6（两套预算不混）",
-          str(pg.MAX_AGNES_INPUT_IMAGES))
+    check(pg.state.MAX_AGNES_VIDEO_IMAGES == 5, "视频上限常量 = 5", str(pg.state.MAX_AGNES_VIDEO_IMAGES))
+    check(pg.state.MAX_AGNES_INPUT_IMAGES == 6, "图片上限仍为 6（两套预算不混）",
+          str(pg.state.MAX_AGNES_INPUT_IMAGES))
     check(bv.VIDEO_REF_HARD_CAP == 5, "board_video 硬上限 = 5", str(bv.VIDEO_REF_HARD_CAP))
 
 
@@ -125,7 +125,7 @@ def test_config_defaults():
           "board_video 从能力表取上限（不再硬写数字）")
     check("min(_vc_max, max(2, _ref_max))" in bsrc, "board_video 上限夹到能力表上限")
     check("_cap_video_refs(arr, self.model_id)" in
-          (ROOT / "scripts" / "provider_gen.py").read_text(encoding="utf-8"),
+          src_of("scripts/provider_gen.py"),
           "provider 侧 payload 兜底也裁剪")
 
 
@@ -138,7 +138,7 @@ def test_async_field_misdiagnosis():
     check(pg._is_async_field_400('HTTP 400: {"error":{"message":"sync_callback_url not supported"}}')
           is True, "sync_callback_url 不支持 → 判为异步字段问题")
     check(pg._is_async_field_400("") is False, "空响应体安全")
-    src = (ROOT / "scripts" / "provider_gen.py").read_text(encoding="utf-8")
+    src = src_of("scripts/provider_gen.py")
     check("e.code == 400 and _async_on and _is_async_field_400(last)" in src,
           "400 分支必须先判 body 再摘异步字段")
 

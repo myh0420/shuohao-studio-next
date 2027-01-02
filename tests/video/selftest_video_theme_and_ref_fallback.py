@@ -112,7 +112,7 @@ def main():
               "明确拒绝首帧入参才允许回落：%s" % e[:38])
 
     # ── D. provider 源码形状 ─────────────────────────────────────
-    psrc = (SCRIPTS / "provider_gen.py").read_text(encoding="utf-8")
+    psrc = src_of("scripts/provider_gen.py")
     seg_src = psrc[psrc.index("    def generate(self, prompt, duration, resolution, aspect):"):]
     seg_src = seg_src[:seg_src.index("    def _generate_with_key(")]
     check("if not is_ref_unsupported_error(e):" in seg_src and "raise" in seg_src,

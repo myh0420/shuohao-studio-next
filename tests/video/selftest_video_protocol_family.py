@@ -126,7 +126,7 @@ check("缺 h3Prompt" in _src, "⑨ H3 回落时告警")
 check("⑨首帧参考图(不可用)" in _src, "⑨ 有首帧能力不匹配告警")
 check("--ref-images" in _src, "⑨ H3 传多图关键帧")
 
-_psrc = (ROOT / "scripts" / "provider_gen.py").read_text(encoding="utf-8")
+_psrc = src_of("scripts/provider_gen.py")
 check("supports_ref_image = False" in _psrc, "provider 基类默认不支持参考图")
 check("ref_rejected_reason" in _psrc, "拒绝原因可追溯")
 check("payload[self.ref_field] = [self.ref_image]" in _psrc
@@ -140,7 +140,7 @@ def _agnes_payload(with_ref, opts=None):
     if with_ref:
         prov.ref_image = "data:image/png;base64,AAAA"
     captured = {}
-    orig_http, orig_dl = pg._http, pg._download
+    orig_http, orig_dl = pg.httpc._http, pg.httpc._download
 
     def fake_http(method, url, payload=None, headers=None, timeout=None, tries=None, **kw):
         if method == "POST":
@@ -151,11 +151,11 @@ def _agnes_payload(with_ref, opts=None):
     def fake_dl(url, headers=None):
         return b"mp4"
 
-    pg._http, pg._download = fake_http, fake_dl
+    pg.httpc._http, pg.httpc._download = fake_http, fake_dl
     try:
         prov._generate_with_key("k", "prompt", 6, "720P", "16:9")
     finally:
-        pg._http, pg._download = orig_http, orig_dl
+        pg.httpc._http, pg.httpc._download = orig_http, orig_dl
     return captured["payload"]
 
 

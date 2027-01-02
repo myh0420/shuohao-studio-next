@@ -122,7 +122,7 @@ def test_video_queue_retry():
     import os
     os.environ["SHUOHAO_VIDEO_QUEUE_WAIT"] = "120"
     calls = []
-    real_http, real_sleep = pg._http, pg.time.sleep
+    real_http, real_sleep = pg.httpc._http, pg.state.time.sleep
 
     def fake_http(*a, **k):
         calls.append(k.get("queue_fail_fast"))
@@ -130,8 +130,8 @@ def test_video_queue_retry():
             raise RuntimeError("视频队列满(503)：video_queue_full")
         return {"video_id": "v1"}
 
-    pg._http = fake_http
-    pg.time.sleep = lambda s: None
+    pg.httpc._http = fake_http
+    pg.state.time.sleep = lambda s: None
     try:
         resp = pg.AgnesVideoProvider._submit_video("http://x/v1/videos", {}, {})
         check("队列满重提后成功", resp.get("video_id") == "v1", resp)
@@ -144,7 +144,7 @@ def test_video_queue_retry():
             calls2.append(1)
             raise RuntimeError("上游 500 内部错误")
 
-        pg._http = fake_err
+        pg.httpc._http = fake_err
         err = None
         try:
             pg.AgnesVideoProvider._submit_video("http://x/v1/videos", {}, {})
@@ -152,7 +152,7 @@ def test_video_queue_retry():
             err = e
         check("非队列满错误不重提", len(calls2) == 1 and err is not None, len(calls2))
     finally:
-        pg._http, pg.time.sleep = real_http, real_sleep
+        pg.httpc._http, pg.state.time.sleep = real_http, real_sleep
 
 
 def main():

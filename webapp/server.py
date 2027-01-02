@@ -1207,7 +1207,7 @@ def _lane_time_measure(src="boot"):
     定时那趟可能刚有人翻过列表，缓存还有余温。写清来源，读的人才不会拿两个口径比。
     """
     import urllib.request
-    port = os.environ.get("SHUOHAO_WEBAPP_PORT") or "8799"
+    port = os.environ.get("SHUOHAO_WEBAPP_PORT") or "8765"  # P188：兜底与 start-webapp.bat 的默认端口对齐（原写 8799 是媒体网关的口）
     base = "http://127.0.0.1:%s" % port
     rows = []
     for ln in ("talk", "reverse", "codev", "cut", "drama", ""):
@@ -1273,7 +1273,7 @@ def _lane_time_probe_timer(interval=4 * 3600.0):
     而要看的恰恰是"这一周有没有慢慢变慢"。
     为什么只在空闲时量：见 `_lane_time_busy`；量完的期次带 `src=timer`，页面能分别读。
     """
-    port = os.environ.get("SHUOHAO_WEBAPP_PORT") or "8799"
+    port = os.environ.get("SHUOHAO_WEBAPP_PORT") or "8765"  # P188：兜底与 start-webapp.bat 的默认端口对齐（原写 8799 是媒体网关的口）
     base = "http://127.0.0.1:%s" % port
     while True:
         time.sleep(max(60.0, float(interval)))

@@ -128,8 +128,11 @@ check("usage_json" in cols, "老库自动补 usage_json 列")
 db2.close()
 
 # ── [7] AST 接线锁 ──────────────────────────────────
+# P188：provider_gen 已拆成 scripts/provider_gen/ 子包，这里改走 tests/_src.py 的
+# `src_of`（它有 FRAGMENTS 登记，按原文件先后把 12 个碎片拼成一份源码文本）。
 def _src(rel):
-    return (ROOT / rel).read_text(encoding="utf-8")
+    from _src import src_of
+    return src_of(rel)
 
 pg = _src("scripts/provider_gen.py")
 check("from usage_ledger import note_usage" in pg, "provider_gen 引入 note_usage")

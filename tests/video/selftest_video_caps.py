@@ -59,7 +59,7 @@ check(h["multi_ref"] is True and h["keyframe"] == "compatible", "H3 多图且可
 for fam in ("seedance", "ark"):
     c = vc.video_caps(fam)
     check(c["multi_ref"] is False and c["max_ref_images"] == 1, "%s 只吃单图" % fam)
-check(pg.MAX_AGNES_VIDEO_IMAGES == a["max_ref_images"] == 5, "provider 常量与表同源")
+check(pg.state.MAX_AGNES_VIDEO_IMAGES == a["max_ref_images"] == 5, "provider 常量与表同源")
 check(vc.MAX_VIDEO_REF_IMAGES == 5, "常量导出 5")
 
 # E：文案

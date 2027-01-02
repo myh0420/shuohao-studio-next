@@ -39,8 +39,8 @@ from pathlib import Path
 # 统一路径锚点：tests/_paths.py 按标志文件向根，测试挪到更深层级也不会断。
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from _paths import ROOT, SCRIPTS as HERE, WEBAPP  # noqa: E402
+from _src import src_of  # noqa: E402  P188 拆包后按碎片清单拼源码
 WEBAPP = ROOT / "webapp"
-PG = ROOT / "scripts" / "provider_gen.py"
 
 passed = 0
 failures = []
@@ -70,7 +70,7 @@ if str(WEBAPP) not in sys.path:
     sys.path.insert(0, str(WEBAPP))
 
 os.environ.setdefault("SHUOHAO_IMG_CB_KEY", "selftest-video-key")
-pg = load(PG, "_pg_video_async_test")
+pg = __import__("provider_gen")
 img_cb = load(WEBAPP / "img_cb.py", "_img_cb_video_test")
 icb = load(WEBAPP / "handlers_image_cb.py", "_icb_video_test")
 
@@ -107,15 +107,15 @@ try:
     check(fi.get("mode") == "async", "图片仍保留 mode=async（契约要求，网关据此判 202）",
           str(fi.get("mode")))
     # 结构锁：_http 必须把 /videos 判成 for_video，否则上一条断言形同虚设
-    _src = PG.read_text(encoding="utf-8")
+    _src = src_of("scripts/provider_gen.py")
     check('for_video=("/videos" in str(url))' in _src,
           "_http 注入点按 /videos 分流传 for_video")
 
     print("\n[2] 网关 202 → AsyncSubmitted（我方 task_id，不用网关内部 id）")
     prov = pg.MediaGatewayVideoProvider("http://127.0.0.1:8799", "agnes-video-2.5-flash",
                                         "/v1/videos", pg.KeyPool(["k0"]))
-    orig_http = pg._http
-    pg._http = lambda method, url, payload=None, headers=None, timeout=300, tries=4: \
+    orig_http = pg.httpc._http
+    pg.httpc._http = lambda method, url, payload=None, headers=None, timeout=300, tries=4: \
         {"id": "vt_abc123", "object": "video", "status": "queued"}
     try:
         try:
@@ -136,12 +136,12 @@ try:
             check(bool(r.get("gw_base")) and bool(r.get("poll_url")),
                   "记录带 gw_base + poll_url（wait_pending 的兜底要用）")
     finally:
-        pg._http = orig_http
+        pg.httpc._http = orig_http
 
     print("\n[3] 网关同步快路：直接给成品 → 不进异步")
     fake_mp4 = TMP / "sync.mp4"
     fake_mp4.write_bytes(b"\x00\x00\x00\x18ftypmp42" + b"0" * 4096)
-    pg._http = lambda method, url, payload=None, headers=None, timeout=300, tries=4: \
+    pg.httpc._http = lambda method, url, payload=None, headers=None, timeout=300, tries=4: \
         {"id": "vt_fast", "status": "completed", "local_path": str(fake_mp4)}
     try:
         check(prov.generate("p", 6, "720P", "16:9") == fake_mp4.read_bytes()[:8] + b"0" * 4096
@@ -150,7 +150,7 @@ try:
     except pg.AsyncSubmitted:
         check(False, "同步快路不应抛 AsyncSubmitted")
     finally:
-        pg._http = orig_http
+        pg.httpc._http = orig_http
 
     print("\n[4] 未启用异步 → 老路轮询，行为不变")
     pg.configure_async("", "", "", "", "", 0)   # 关闭
@@ -163,7 +163,7 @@ try:
         if method == "POST":
             return {"id": "vt_sync", "status": "queued"}
         return {"status": "completed", "local_path": str(fake_mp4)}
-    pg._http = _fake_http
+    pg.httpc._http = _fake_http
     try:
         data = prov.generate("p", 6, "720P", "16:9")
         check(len(data) == fake_mp4.stat().st_size, "关闭异步时轮询拿到完整视频")
@@ -171,7 +171,7 @@ try:
     except pg.AsyncSubmitted:
         check(False, "关闭异步后绝不能抛 AsyncSubmitted")
     finally:
-        pg._http = orig_http
+        pg.httpc._http = orig_http
 
     print("\n[5] 回调字段解码（图片/视频共用一套）")
     pg.configure_async(CB, "k", RUN_ID, str(img_cb.async_dir(RUN_DIR)), "async", 0)
@@ -284,13 +284,13 @@ try:
     try:
         _port = _srv.server_address[1]
         pg.async_asset("E01-05", "视频", str(TMP / "E01-05.mp4"))
-        r = pg._http("POST", "http://127.0.0.1:%d/v1/videos" % _port,
+        r = pg.httpc._http("POST", "http://127.0.0.1:%d/v1/videos" % _port,
                      {"model": "m", "prompt": "p"}, {}, timeout=10, tries=2)
         t1 = str((seen[0] if seen else {}).get("task_id") or "")
         t2 = str((seen[1] if len(seen) > 1 else {}).get("task_id") or "")
         check(len(seen) == 2, "409 后自动重提一次", "%d 次" % len(seen))
         check(bool(t1) and t2 != t1 and "~r" in t2, "第二次换成了新 task_id", "%s → %s" % (t1, t2))
-        check(pg._async_token(pg._ASYNC_CFG["key"], t2) == seen[1].get("sync_callback_token"),
+        check(pg._async_token(pg.state._ASYNC_CFG["key"], t2) == seen[1].get("sync_callback_token"),
               "token 按新 id 重签（否则网关回调会被我端 401）")
         check((r or {}).get("status") == "queued", "最终拿到 202 body", str(r)[:120])
     finally:

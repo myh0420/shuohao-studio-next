@@ -30,7 +30,6 @@ from pathlib import Path
 # 统一路径锚点：tests/_paths.py 按标志文件向根，测试挪到更深层级也不会断。
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from _paths import ROOT, SCRIPTS as HERE, WEBAPP  # noqa: E402
-PG = ROOT / "scripts" / "provider_gen.py"
 WEBAPP = ROOT / "webapp"
 
 passed = 0
@@ -174,7 +173,8 @@ DEST = RUN_DIR / "frames" / "E99-01.mp4"
 
 try:
     print("[1] 真实 CLI 子进程：202 → 立刻退出（退出码 3）")
-    argv = [sys.executable, str(PG), "video",
+    # P188：provider_gen 拆包后单文件不存在，改 `python -m provider_gen`（PYTHONPATH 指向 scripts/）
+    argv = [sys.executable, "-m", "provider_gen", "video",
             "--profile", "media-gateway",
             "--api-base", GW_URL, "--endpoint", "/v1/videos",
             "--model", "stub-video", "--api-key", "k",
@@ -184,7 +184,8 @@ try:
             "--run-id", RUN_ID, "--async-dir", str(ADIR), "--async-mode", "async"]
     t0 = time.time()
     r = subprocess.run(argv, capture_output=True, text=True, encoding="utf-8",
-                       errors="replace", timeout=120)
+                       errors="replace", timeout=120,
+                       env={**os.environ, "PYTHONPATH": str(HERE)})
     dt = time.time() - t0
     check(r.returncode == 3, "退出码 3（已提交，不是失败）", "rc=%s stderr=%s"
           % (r.returncode, (r.stderr or "")[-300:]))

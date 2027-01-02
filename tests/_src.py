@@ -131,6 +131,30 @@ FRAGMENTS = {
         "webapp/board_video/asyncflow.py",
         "webapp/board_video/__init__.py",
     ],
+    # P188：scripts/provider_gen.py（2678 行 / 94 个顶层符号 / 69 个函数）拆成子包
+    # scripts/provider_gen/（state / errors / asyncflow / keypool / httpc / imageprov /
+    # comfy / videoprov / factory / artgen / cli + __init__ 门面）。
+    # 顺序 = 各组在原文件里**首次出现**的行号（实测）：state L44 → errors L94 →
+    # keypool L141 → asyncflow L440 → httpc L730 → imageprov L999 → comfy L1310 →
+    # videoprov L1651 → factory L2153 → artgen L2243 → cli L2362。
+    # 与拓扑序不同（拓扑是 state → asyncflow → errors → keypool → httpc → …）：
+    # 这里要的是「原文里谁先出现」，拓扑序只用于生成子模块之间的 import。
+    # 现有断言（tests/model/selftest_usage.py [7] 段）都是「某段字面在源码里」的形态，
+    # 不依赖跨模块先后；若将来出现跨模块的 index 比较，这条顺序假设要复核。
+    "scripts/provider_gen.py": [
+        "scripts/provider_gen/state.py",
+        "scripts/provider_gen/errors.py",
+        "scripts/provider_gen/keypool.py",
+        "scripts/provider_gen/asyncflow.py",
+        "scripts/provider_gen/httpc.py",
+        "scripts/provider_gen/imageprov.py",
+        "scripts/provider_gen/comfy.py",
+        "scripts/provider_gen/videoprov.py",
+        "scripts/provider_gen/factory.py",
+        "scripts/provider_gen/artgen.py",
+        "scripts/provider_gen/cli.py",
+        "scripts/provider_gen/__init__.py",
+    ],
 }
 
 # 相对路径的兜底搜索目录，按优先级：相对 webapp/ 找，找不到再相对仓库根找。

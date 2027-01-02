@@ -28,6 +28,7 @@ from _paths import ROOT  # noqa: E402
 
 sys.path.insert(0, str(ROOT / "scripts"))
 import provider_gen as pg  # noqa: E402
+from _src import src_of  # noqa: E402  P188 拆包后按碎片清单拼源码
 
 passed = 0
 failures = []
@@ -110,7 +111,7 @@ def test_pipeline_wiring():
     seg = src[i:i + 1200] if i > 0 else ""
     check('progress_label="④b场景道具"' in seg, "④b 传入 progress_label")
     check("progress_idle_timeout=" in seg, "④b 带空闲续期，慢图不被固定预算误杀")
-    pv = (ROOT / "scripts" / "provider_gen.py").read_text(encoding="utf-8")
+    pv = src_of("scripts/provider_gen.py")
     check("[%d/%d] %s %s %s" in pv, "provider_gen 打印 [done/total] 进度行")
 
 

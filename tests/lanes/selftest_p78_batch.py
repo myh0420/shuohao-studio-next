@@ -78,7 +78,8 @@ def run_case(base, name, video_ok):
 
     def fake(job_id, args, timeout=300, cwd=None, env=None):
         a = [str(x) for x in (args or [])]
-        if any(x.endswith("provider_gen.py") for x in a):
+        if any(x.endswith("provider_gen.py") or x == "provider_gen"
+                       or x.endswith("provider_gen" + os.sep + "__main__.py") for x in a):
             calls.append("video")
             return R(0, "ok", "") if video_ok else R(1, "", "HTTP 503 队列满")
         return R(0, "ok", "")

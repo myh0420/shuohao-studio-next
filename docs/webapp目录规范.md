@@ -336,3 +336,55 @@ WorkBuddy 的 sitecustomize 在删除计数撞阈值时用 `raise SystemExit(1)`
 
 **规矩**：运行期删除一律走 `app_state.safe_unlink()`；启动期/一次性的删除不受此限，
 但一旦被 `safe_delete_guard` 扫到就是红。
+
+## 12. P188：`scripts/` 下的胖子怎么拆，以及「可变全局」这一类的收敛
+
+### 12.1 位置不同，规矩不变
+
+`scripts/provider_gen.py`（2678 行）不在 `webapp/` 下，但它拆的是同一个东西：
+**一个被 13 个测试、3 个技能脚本、1 个 webapp 模块 import 的单文件**。所以六层职责表照用，
+只是「包放哪」这一条要换：
+
+- 子包放 `scripts/provider_gen/`（原地起包），**不平铺到 `scripts/` 下**
+  —— `scripts/` 已经平铺了 40+ 个文件，再摊 12 个碎片会把「`scripts/` 是一次性脚本区」
+  这个直觉彻底打散；而且 `keypool_ledger` / `model_manifest` / `video_caps` 都在同目录，
+  平铺后 `import video_caps` 这类写法会和包内同名模块打架。
+- 门面必须把 `scripts/` 补进 `sys.path`（包内要 import 同目录的三个兄弟模块），
+  这是 P187 `deps.py` 里那条「独立 import 本包时补 sys.path」的同款做法。
+
+### 12.2 三类名字，三条收敛路径
+
+P187 只处理了一类（**外部来源**的名字，靠 `deps.py` 收一份）。本批实测发现有三类，
+各有各的收敛位置，混用会互相打架：
+
+| 类别 | 例子 | 收敛到哪 | 子模块怎么写 | 测试怎么打 |
+|---|---|---|---|---|
+| 可变全局 | `_DEADLINE` / `_ASYNC_CFG` / `_ASYNC_ASSET` / `_P10_BASES` | `state.py` | `_st._DEADLINE` | `pg.state._DEADLINE = …` |
+| 可替换 stdlib | `time` | `state.py`（全包唯一的 `import time`） | `_st.time.sleep(…)` | `pg.state.time = 假时钟` |
+| 本包定义、跨模块共享且会被打桩的函数/常量 | `_http` / `_download` / `_budget_sleep` / `MAX_AGNES_*` | 各自的归属层（`httpc` / `httpc` / `errors` / `state`） | `_httpm._http(…)` / `_errm._budget_sleep(…)` / `_st.MAX_AGNES_*` | `pg.httpc._http = …` |
+
+判据 R11（包内多副本复核）对这三类一视同仁：**只要某个名字在 ≥2 个子模块各有一份裸名绑定，
+且测试只打了其中一处，就判红**。P188 之后 `scripts/provider_gen` 是第一个 0 副本的子包。
+
+### 12.3 门面不导出这七个别名
+
+`__init__.py` 只导出 94 个符号里的「函数 / 类 / 常量」，**七个可打桩面一律不导出**：
+`_DEADLINE` / `_ASYNC_CFG` / `_ASYNC_ASSET` / `_P10_BASES` / `time` / `_http` /
+两个 `MAX_AGNES_*`。
+
+理由不是洁癖：`from .state import _DEADLINE` 拿到的是**值拷贝**。门面一旦导出，
+`pg._DEADLINE = 900` 改的是门面命名空间里那个名字，子模块读的还是自己那份 → 桩静默失效，
+而且**读**也会读到旧值（`check(pg._DEADLINE is None)` 会假绿）。这比「多副本」更难查，
+因为看起来一切正常。判据 R10 抓「打在门面」，R11 抓「只打一份」，两条合起来才封住这个形态。
+
+### 12.4 落位检查清单（拆 `scripts/` 下的文件时逐条过）
+
+1. 备份移出仓库：`archive/<日期>_p<NNN>/xxx.py.before_split`（`.gitignore` 已忽略 `archive/`）。
+2. 子包目录名与原子文件名一致（`provider_gen.py` → `provider_gen/`），`import provider_gen` 一行不用改。
+3. `__main__.py`：原文件结尾的 `if __name__ == "__main__"` 拆完必须给它一个落点，
+   并把「`python scripts/xxx.py`」的旧用法在文档与测试里统一换成「`python -m xxx`」。
+4. `tests/_src.py` 的 `FRAGMENTS` 登记碎片清单（顺序 = 原文件首次出现行号）。
+5. 子进程调用点：`[sys.executable, str(SCRIPTS/"xxx.py"), …]` → `[sys.executable, "-m", "xxx", …]`，
+   并给子进程注入 `PYTHONPATH=<scripts>`（包要能被找到）。
+6. 跑一遍静态未定义名体检（本批脚本在 `.tmp/p188_undefined.py`，可复用）。
+7. `python scripts/check_layout.py`：R11 范围要把新包加进去，否则它是判据盲区。

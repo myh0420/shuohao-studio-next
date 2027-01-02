@@ -60,14 +60,14 @@ class FakeClock:
 
 
 def _with_clock(fn):
-    real = pg.time
+    real = pg.state.time
     clk = FakeClock()
-    pg.time = clk
+    pg.state.time = clk
     try:
         return fn(clk)
     finally:
-        pg.time = real
-        pg._DEADLINE = None
+        pg.state.time = real
+        pg.state._DEADLINE = None
 
 
 def test_poll_wait():
@@ -89,39 +89,39 @@ def test_poll_wait():
 def test_begin_poll_phase():
     def run(clk):
         # 无预算（max_wait=0 = 无限）时不该被改成有限值
-        pg._DEADLINE = None
+        pg.state._DEADLINE = None
         pg._begin_poll_phase(0)
-        check(pg._DEADLINE is None, "sec=0 时不改 deadline", str(pg._DEADLINE))
+        check(pg.state._DEADLINE is None, "sec=0 时不改 deadline", str(pg.state._DEADLINE))
 
         # 短预算被拉长
-        pg._DEADLINE = clk.now + 240
+        pg.state._DEADLINE = clk.now + 240
         pg._begin_poll_phase()
-        check(abs(pg._DEADLINE - (clk.now + 900)) < 1e-6,
+        check(abs(pg.state._DEADLINE - (clk.now + 900)) < 1e-6,
               "240s 提交预算 → 收片阶段拉长到 now+900",
-              "%.0f" % (pg._DEADLINE - clk.now))
+              "%.0f" % (pg.state._DEADLINE - clk.now))
 
         # 长预算不缩短
-        pg._DEADLINE = clk.now + 5000
+        pg.state._DEADLINE = clk.now + 5000
         pg._begin_poll_phase()
-        check(abs(pg._DEADLINE - (clk.now + 5000)) < 1e-6,
-              "更长的 deadline 不被收片预算缩短", "%.0f" % (pg._DEADLINE - clk.now))
+        check(abs(pg.state._DEADLINE - (clk.now + 5000)) < 1e-6,
+              "更长的 deadline 不被收片预算缩短", "%.0f" % (pg.state._DEADLINE - clk.now))
 
         # 显式秒数
-        pg._DEADLINE = clk.now + 60
+        pg.state._DEADLINE = clk.now + 60
         pg._begin_poll_phase(300)
-        check(abs(pg._DEADLINE - (clk.now + 300)) < 1e-6,
-              "显式 sec 生效", "%.0f" % (pg._DEADLINE - clk.now))
+        check(abs(pg.state._DEADLINE - (clk.now + 300)) < 1e-6,
+              "显式 sec 生效", "%.0f" % (pg.state._DEADLINE - clk.now))
     _with_clock(run)
 
 
 def test_regression_240s_budget():
     """事故本体：240s 总预算 vs 400s 出片。"""
     def run(clk):
-        pg._DEADLINE = clk.now + 240
+        pg.state._DEADLINE = clk.now + 240
         raised = ""
         try:
             while True:
-                pg._budget_sleep(8)      # 模拟每 8 秒轮询一次
+                pg.errors._budget_sleep(8)      # 模拟每 8 秒轮询一次
                 if clk.now > 1_000_000.0 + 400:
                     break
         except RuntimeError as e:
@@ -132,12 +132,12 @@ def test_regression_240s_budget():
     _with_clock(run)
 
     def run2(clk):
-        pg._DEADLINE = clk.now + 240
+        pg.state._DEADLINE = clk.now + 240
         pg._begin_poll_phase()           # 提交成功后调用
         raised = ""
         try:
             while clk.now < 1_000_000.0 + 400:
-                pg._budget_sleep(8)
+                pg.errors._budget_sleep(8)
         except RuntimeError as e:
             raised = str(e)
         check(not raised, "调了收片预算：400s 出片能等到", raised[:60])
@@ -148,10 +148,10 @@ def test_regression_240s_budget():
 def test_submit_phase_still_fast_fail():
     """收片预算只放宽「已提交之后」：提交阶段该失败还是失败。"""
     def run(clk):
-        pg._DEADLINE = clk.now + 240
+        pg.state._DEADLINE = clk.now + 240
         raised = ""
         try:
-            pg._budget_sleep(300)        # 提交阶段要多等 300s > 剩余预算
+            pg.errors._budget_sleep(300)        # 提交阶段要多等 300s > 剩余预算
         except RuntimeError as e:
             raised = str(e)
         check("预算耗尽" in raised, "提交阶段仍快速失败（不空睡）", raised[:60])
@@ -159,7 +159,7 @@ def test_submit_phase_still_fast_fail():
 
 
 def test_poll_call_sites():
-    tree = ast.parse((ROOT / "scripts" / "provider_gen.py").read_text(encoding="utf-8"))
+    tree = ast.parse(src_of("scripts/provider_gen.py"))
     calls = [n for n in ast.walk(tree)
              if isinstance(n, ast.Call) and isinstance(n.func, ast.Name)
              and n.func.id == "_begin_poll_phase"]

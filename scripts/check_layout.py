@@ -536,7 +536,8 @@ def main():
     if test_files:
         dup_detail = []
         dup_hard = 0
-        for pkg_rel in ("webapp/board", "webapp/board_video", "webapp/lanes/codev", "webapp/lanes/talk"):
+        for pkg_rel in ("webapp/board", "webapp/board_video", "webapp/lanes/codev",
+                        "webapp/lanes/talk", "scripts/provider_gen"):
             pkg = ROOT / pkg_rel
             if not pkg.is_dir():
                 continue

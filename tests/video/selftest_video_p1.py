@@ -421,7 +421,7 @@ check(0 <= _idx_def < _idx_use,
       "def@%d use@%d" % (_idx_def, _idx_use))
 
 # provider_gen 不接受未定义参数
-_pg = (ROOT / "scripts" / "provider_gen.py").read_text(encoding="utf-8")
+_pg = src_of("scripts/provider_gen.py")
 check('"--ref-image"' in _pg, "provider_gen 支持 --ref-image（尾帧走此参数）")
 
 print("\n" + "=" * 60)

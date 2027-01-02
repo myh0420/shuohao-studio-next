@@ -34,8 +34,8 @@ from pathlib import Path
 # 统一路径锚点：tests/_paths.py 按标志文件向根，测试挪到更深层级也不会断。
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from _paths import ROOT, SCRIPTS as HERE, WEBAPP  # noqa: E402
+from _src import src_of  # noqa: E402  P188 拆包后按碎片清单拼源码
 KF = ROOT / "skills" / "character-refs" / "scripts" / "agnes_keyframes.py"
-PG = ROOT / "scripts" / "provider_gen.py"
 TV = ROOT / "skills" / "character-refs" / "scripts" / "studio_tenview.py"
 
 passed = 0
@@ -65,7 +65,7 @@ if str(ROOT / "scripts") not in sys.path:
     sys.path.insert(0, str(ROOT / "scripts"))
 
 kf = load(KF, "_kf_ref_budget_test")
-pg = load(PG, "_pg_ref_budget_test")
+pg = __import__("provider_gen")
 
 
 def mk(names):
@@ -129,7 +129,7 @@ check("_select_ref_chars(chars, has_scene)" in kf_src,
       "关键帧主循环仍按预算选图（没被改回 for m in chars）")
 check("trimmed_char_refs" in kf_src and "参考图预算告警" in kf_src,
       "有独立的「参考图被截断」告警，不与「缺资产」混为一谈")
-pg_src = PG.read_text(encoding="utf-8")
+pg_src = src_of("scripts/provider_gen.py")
 check("_cap_refs_for_model" in pg_src and pg_src.count("_cap_refs_for_model(") >= 2,
       "provider 两处（agnes 直连 / media-gateway）都接了兜底")
 tv_src = TV.read_text(encoding="utf-8")

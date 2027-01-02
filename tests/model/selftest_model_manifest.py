@@ -104,6 +104,7 @@ check(n_vid["usage"] == {"seconds": 10}, "video usage 抽取")
 # [5] 工厂接入：零行为变化
 sys.path.insert(0, str(ROOT / "webapp"))
 import provider_gen as PG  # noqa: E402
+from _src import src_of  # noqa: E402  P188 拆包后按碎片清单拼源码
 
 pool = PG.KeyPool(["k-test"])
 prov = PG.build_provider("agnes", "image", cfg, pool)
@@ -156,7 +157,7 @@ check(prov14._auth_headers("ak") == {"Content-Type": "application/json", "Author
       "工厂层零代码拿到新模型鉴权")
 
 # [8] AST 结构锁
-pg_src = (HERE / "provider_gen.py").read_text(encoding="utf-8")
+pg_src = src_of("scripts/provider_gen.py")
 tree = ast.parse(pg_src)
 check('"Authorization": "Bearer " + key' not in pg_src and '"Authorization": "Key " + key' not in pg_src,
       "11 处鉴权硬编码已清零")

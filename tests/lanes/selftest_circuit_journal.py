@@ -188,7 +188,7 @@ def t_http_breaker():
         t0 = time.time()
         err = ""
         try:
-            PG._http("POST", url_ok % _port, {"model": "x"}, {"Authorization": "Bearer k"})
+            PG.httpc._http("POST", url_ok % _port, {"model": "x"}, {"Authorization": "Bearer k"})
         except Exception as e:
             err = str(e)
         dt = time.time() - t0
@@ -219,7 +219,7 @@ def t_http_breaker():
         _H.hits = 0
         os.environ["SHUOHAO_CIRCUIT_JOURNAL"] = str(j_on)
         try:
-            PG._http("POST", url_ok % _port, {"model": "x"}, {})
+            PG.httpc._http("POST", url_ok % _port, {"model": "x"}, {})
             err2 = ""
         except Exception as e:
             err2 = str(e)
@@ -244,22 +244,22 @@ def t_http_network():
     # P93：别再拿墙钟当判据。Windows 上连一个关掉的端口本身就可能耗掉
     # 1～3 秒（SYN 重试），墙钟阈值会随机器负载假红一次。这里把退避申请
     # 记下来：熔断的意义是"一次都不申请 sleep"，申请了就是 bug。
-    real_sleep = PG.time.sleep
+    real_sleep = PG.state.time.sleep
     asked = []
 
     def _spy_sleep(sec):
         asked.append(float(sec))
         real_sleep(min(0.02, float(sec)))
 
-    PG.time.sleep = _spy_sleep
+    PG.state.time.sleep = _spy_sleep
     t0 = time.time()
     try:
-        PG._http("POST", "http://127.0.0.1:%d/videos" % port, {"a": 1}, {}, tries=4)
+        PG.httpc._http("POST", "http://127.0.0.1:%d/videos" % port, {"a": 1}, {}, tries=4)
         err = ""
     except Exception as e:
         err = str(e)
     finally:
-        PG.time.sleep = real_sleep
+        PG.state.time.sleep = real_sleep
     dt = time.time() - t0
     os.environ.pop("SHUOHAO_CIRCUIT_JOURNAL", None)
     os.environ.pop("SHUOHAO_CHILD_CIRCUIT_N", None)
@@ -274,7 +274,7 @@ def t_wires():
     ck("父进程注入流水账路径", "SHUOHAO_CIRCUIT_JOURNAL" in src)
     uh = (ROOT / "webapp" / "upstream_health.py").read_text(encoding="utf-8")
     ck("落盘前合并", "merge_into" in uh)
-    pg = (ROOT / "scripts" / "provider_gen.py").read_text(encoding="utf-8")
+    pg = src_of("scripts/provider_gen.py")
     ck("_http 里有闸", "_cbs.feed(False" in pg)
     ck("成功复位", "_cbs.feed(True" in pg)
 

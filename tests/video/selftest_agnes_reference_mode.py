@@ -61,8 +61,8 @@ def build_payload(opts=None, ref_image=None, ref_images=None):
     def fake_sleep(*a, **k):
         raise RuntimeError("STOP_AFTER_PAYLOAD")
 
-    old_http, old_sleep = pg._http, pg._budget_sleep
-    pg._http, pg._budget_sleep = fake_http, fake_sleep
+    old_http, old_sleep = pg.httpc._http, pg.errors._budget_sleep
+    pg.httpc._http, pg.errors._budget_sleep = fake_http, fake_sleep
     try:
         p = pg.AgnesVideoProvider("https://apihub.agnes-ai.com", "agnes-video-2.5-flash",
                                   "/v1/videos", Pool(), opts=opts)
@@ -76,7 +76,7 @@ def build_payload(opts=None, ref_image=None, ref_images=None):
             if "STOP_AFTER_PAYLOAD" not in str(e):
                 raise
     finally:
-        pg._http, pg._budget_sleep = old_http, old_sleep
+        pg.httpc._http, pg.errors._budget_sleep = old_http, old_sleep
     return captured
 
 
@@ -137,8 +137,8 @@ def gateway_payload(opts=None, ref_images=None, ref_image=None):
     def fake_sleep(*a, **k):
         raise RuntimeError("STOP_AFTER_PAYLOAD")
 
-    old_http, old_sleep = pg._http, pg._budget_sleep
-    pg._http, pg._budget_sleep = fake_http, fake_sleep
+    old_http, old_sleep = pg.httpc._http, pg.errors._budget_sleep
+    pg.httpc._http, pg.errors._budget_sleep = fake_http, fake_sleep
     try:
         p = pg.MediaGatewayVideoProvider("http://127.0.0.1:8799", "m", "/v1/videos",
                                          Pool(), opts=opts)
@@ -153,7 +153,7 @@ def gateway_payload(opts=None, ref_images=None, ref_image=None):
             # 明确报错，两种都说明已到断言点，继续拿 captured 判断。
             pass
     finally:
-        pg._http, pg._budget_sleep = old_http, old_sleep
+        pg.httpc._http, pg.errors._budget_sleep = old_http, old_sleep
     return captured
 
 
@@ -191,7 +191,7 @@ check("video_caps" in _src, "⑨ 对引擎族做多图能力门（读能力表�
 _cfg = (ROOT / "config" / "models.json").read_text(encoding="utf-8")
 check("\"agnes-reference\"" in _cfg, "models.json 提供 agnes-reference profile")
 check("\"key_profile\"" in _cfg, "agnes-reference 复用 agnes 密钥（key_profile）")
-_warn = (ROOT / "scripts" / "provider_gen.py").read_text(encoding="utf-8")
+_warn = src_of("scripts/provider_gen.py")
 check("网关不支持多图参考" in _warn, "网关无多图字段时明确报错，不静默退化")
 
 # ── H. 凭据复用：webapp 侧也要认 key_profile ─────────────

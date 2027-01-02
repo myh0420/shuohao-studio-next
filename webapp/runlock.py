@@ -31,15 +31,14 @@ def _safe_unlink(path):
     会用 raise SystemExit(1) 表达「需要确认」。SystemExit 不是 Exception 子类，
     漏过去就是「某个线程静默消失」——曾导致释放 run 锁时整个 job 线程被带走、
     任务永远挂在 running。删不掉就留着（锁文件残留无害，见 release()）。
+
+    P188：实现已与 `app_state.safe_unlink` 合并（两边 catch 的一直是同一组异常，
+    各写一份只会各自漏改）。方向只能是 runlock → app_state：`app_state` 只 import
+    标准库，反过来会把脚本目录/日志目录的初始化带进单实例锁的启动路径。
+    这里用函数内延迟 import，避免 `server.py` 启动早期的 import 顺序敏感。
     """
-    try:
-        os.unlink(path)
-    except OSError:
-        pass
-    except SystemExit:
-        pass
-    except Exception:
-        pass
+    from app_state import safe_unlink
+    return safe_unlink(path)
 
 
 # 同一路径的原子替换串行化（rename 本身是原子的，这里防的是两个写者抢同一临时名）

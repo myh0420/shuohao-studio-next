@@ -149,7 +149,7 @@ from _paths import ROOT, SCRIPTS as HERE, WEBAPP  # noqa: E402
 且各技能 `SKILL.md` 里写的都是包内相对路径。所以只把「项目级」测试集中到这里，
 `run_all.py` 用子进程就地调用它们（会自动设置 `SHUOHAO_SKILLS_DIR`）。
 
-## 五个常踩的坑
+## 六个常踩的坑
 
 - **`--only` 分类名拼错**：`--only webap` 不会报错，它会挑出 0 项然后打印「全通过」。
   拼之前先 `--list` 看分类名（`pipeline / script / stage / image / video / finalize / model / webapp / canvas / lanes / skills`）。
@@ -163,13 +163,29 @@ from _paths import ROOT, SCRIPTS as HERE, WEBAPP  # noqa: E402
   `_find_ffmpeg` / `_find_ffprobe`）**只在 `webapp/board_video/deps.py` 里 import 一次**。
   打桩写 `board_video.deps.time = 假时钟`，不要再写 `board_video.time = …`（那是门面上的属性，
   没有任何子模块会用到它，桩静默失效、测试改成跑真函数，症状是"跑得慢但全过"）。
-  同理 `board` / `lanes.codev` / `lanes.talk` 各自有子包，按名字打桩前先用
-  `scripts/check_layout.py` 的 R10 / R11 两条看有没有打在副本上。
+  同理 `board` / `lanes.codev` / `lanes.talk` / `scripts/provider_gen` 各自有子包，
+  按名字打桩前先用 `scripts/check_layout.py` 的 R10 / R11 两条看有没有打在副本上。
+- **拆完子包，测试里"读源码"和"跑单文件"都要换入口**（P188 起）：`scripts/provider_gen.py`
+  拆成 `scripts/provider_gen/` 之后，两类写法会一起红，而它们红的样子完全不像同一件事 ——
+  ① `(ROOT / "scripts" / "provider_gen.py").read_text()` → `FileNotFoundError`，
+  一律改成 `from _src import src_of; src_of("scripts/provider_gen.py")`
+  （`tests/_src.py` 的 `FRAGMENTS` 里登记了 12 个碎片，顺序按原文件首次出现行号）；
+  ② `[sys.executable, str(SCRIPTS / "provider_gen.py"), "image", …]` → 子进程必须改成
+  `[sys.executable, "-m", "provider_gen", "image", …]` **并给子进程注入 `PYTHONPATH=<scripts>`**
+  （包在 `scripts/` 下，不给路径就 `No module named provider_gen`）。
+  还有一类更阴的：测试里写 `pg._DEADLINE` / `pg.time` / `pg._http` —— 拆包后这些名字
+  各只有一份，分别在 `provider_gen.state` 与 `provider_gen.httpc`，**门面故意不导出**
+  （导出只会造值拷贝），所以要么打 `/state` `/httpc`，要么会静默失效。
 
 
 ## 本轮基线（2027-01-02 实测，供对照）
 
 `NODE_PATH` 设好、`PYTHONPATH` 没设的那一轮：**287 项 / 1175 秒（19.6 分钟）/ 276 通过 / 11 失败**。
+
+P187（`logs/p187_runall.log`）实测 **287 项 / 280 通过 / 7 失败**，
+与 P186 逐条比对为**新增 0 / 消失 3**。
+
+P188 的基线写在 `docs/P188-provider_gen拆分与三层收敛.md` 第九节（本 README 不再抄第二份数字）。
 
 P186（`logs/p186_runall.log`）实测 **287 项 / 277 通过 / 10 失败**，
 与 P184b / P185b（均 276 / 11）逐条比对为**新增 0 / 消失 1**（`selftest_qc_timeout_resume` 转绿）。

@@ -37,6 +37,7 @@ def check(name, cond, detail=""):
 
 
 import provider_gen as pg
+from _src import src_of  # noqa: E402  P188 拆包后按碎片清单拼源码
 
 # ── 1. helper：无 salt 零副作用 ──────────────────────────────────
 os.environ.pop("SHUOHAO_IMG_CACHE_SALT", None)
@@ -99,7 +100,7 @@ else:
     print("  · 网关源码不在本机，跳过 fwd/key 静态断言（helper 逻辑已验证）")
 
 # ── 6. 源码接线断言：provider 用 helper、agnes --force 设 salt ────
-pg_src = (ROOT / "scripts" / "provider_gen.py").read_text(encoding="utf-8")
+pg_src = src_of("scripts/provider_gen.py")
 check("MediaGatewayImageProvider 调用 _gateway_payload 注入扰动",
       "self._gateway_payload(full, neg, size)" in pg_src)
 ak_src = (ROOT / "skills" / "character-refs" / "scripts" / "agnes_keyframes.py").read_text(encoding="utf-8")
