@@ -216,6 +216,26 @@ FRAGMENTS = {
         "webapp/handlers_lanes/deps.py",
         "webapp/handlers_lanes/__init__.py",
     ],
+    # P192：static/lanes.js（13803 行单 IIFE / 506 个顶层声明 / 361 个 function）按
+    # 「全局平铺 + <script> 顺序」切成 12 片 —— 用户 2027-01-02 拍板，**不收敛到
+    # window.Lanes 命名空间**（理由：这一刀不动调用点，代价最低）。
+    # 顺序 = lanes.html 里 <script> 的顺序 = 原文件行号先后，不是拓扑序、不是字母序：
+    # 断言里「A 在 B 之前」这类隐含依赖靠的就是它。
+    # 这 12 片在浏览器里共享全局词法环境，片内没有 IIFE，`'use strict'` 每片自己声明。
+    "static/lanes.js": [
+        "webapp/static/lanes_01_boot.js",
+        "webapp/static/lanes_02_submit_sfx.js",
+        "webapp/static/lanes_03_cost.js",
+        "webapp/static/lanes_04_ledger.js",
+        "webapp/static/lanes_05_voice_batch.js",
+        "webapp/static/lanes_06_list_bits.js",
+        "webapp/static/lanes_07_listtime.js",
+        "webapp/static/lanes_08_jobs_list.js",
+        "webapp/static/lanes_09_detail.js",
+        "webapp/static/lanes_10_codev_detail.js",
+        "webapp/static/lanes_11_recall_probe.js",
+        "webapp/static/lanes_12_init.js",
+    ],
 }
 
 # 相对路径的兜底搜索目录，按优先级：相对 webapp/ 找，找不到再相对仓库根找。

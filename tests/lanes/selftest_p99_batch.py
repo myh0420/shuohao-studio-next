@@ -41,7 +41,7 @@ import codev_render as cr  # noqa: E402
 from lanes import codev as cv  # noqa: E402
 
 HL = src_path("handlers_lanes.py").read_text(encoding="utf-8")
-JS = (ROOT / "webapp" / "static" / "lanes.js").read_text(encoding="utf-8")
+JS = src_of("static/lanes.js")
 SC = (ROOT / "scripts" / "scene_render_pw.js").read_text(encoding="utf-8")
 CVS = src_of("lanes/codev.py")
 

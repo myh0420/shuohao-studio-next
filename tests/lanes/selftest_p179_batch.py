@@ -11,14 +11,18 @@
 """
 import json
 import os
+import re
 import subprocess
 import sys
 import tempfile
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
-JS = ROOT / "webapp" / "static" / "lanes.js"
-SRC = JS.read_text(encoding="utf-8")
+for _p in (str(ROOT / "webapp"), str(ROOT / "scripts"), str(ROOT / "webapp" / "lanes"), str(ROOT / "tests")):
+    if _p not in sys.path:
+        sys.path.insert(0, _p)
+from _src import src_of  # noqa: E402  P192：lanes.js 已切成 12 片，读碎片拼接
+SRC = src_of("static/lanes.js")
 
 PASS, FAIL = [], []
 
@@ -169,8 +173,8 @@ ok("缓存只记 jid/at/data，不序列化 DOM 子树",
 ok("close 不再清空详情 DOM（重拼一次的代价是 300+ ms）",
    "$('detailBody').innerHTML = '';" not in SRC[SRC.index("function close()"):SRC.index("function close()") + 900])
 ok("缓存命中会 resume（不留残值把列表卡住）",
-   SRC[SRC.index("S.lastDetail = S.detailDom.data;"):].startswith(
-       "S.lastDetail = S.detailDom.data;\n      restResume();"))
+   re.search(r"S\.lastDetail = S\.detailDom\.data;\n\s*restResume\(\);",
+             SRC[SRC.index("S.lastDetail = S.detailDom.data;"):]) is not None)
 
 # ── 4. 打点与回显 ────────────────────────────────────────────────────
 print("[4] 打点与点击即回显")

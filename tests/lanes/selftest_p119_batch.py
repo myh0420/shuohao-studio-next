@@ -17,7 +17,10 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "tests"))
-from _src import src_of, src_path      # noqa: E402  P184：codev.py 已拆成 7 个模块；P191 拆包后读碎片拼接；P191 拆包后读碎片拼接
+from _src import src_of, src_path      # noqa: E402  P184：codev.py 已拆成 7 个模块；P191 拆包后读碎片拼接
+
+from _fixtures import need  # noqa: E402  P192：缺历史产物夹具就 SKIP，不当失败
+need("output/_tests/p118", why='p119 读 p118 跑出来的裁切账')
 sys.path.insert(0, str(ROOT / "scripts"))
 sys.path.insert(0, str(ROOT / "webapp"))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -28,7 +31,7 @@ import codev_voice as CV  # noqa: E402
 import handlers_lanes as H  # noqa: E402
 import try_aspect as TA  # noqa: E402
 
-JS = (ROOT / "webapp" / "static" / "lanes.js").read_text(encoding="utf-8")
+JS = src_of("static/lanes.js")
 CO = src_of("lanes/codev.py")
 TRY = (ROOT / "scripts" / "try_aspect.py").read_text(encoding="utf-8")
 

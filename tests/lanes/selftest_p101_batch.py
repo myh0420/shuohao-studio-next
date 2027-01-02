@@ -8,7 +8,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "tests"))
-from _src import src_of, src_path      # noqa: E402  P184：codev.py 已拆成 7 个模块；P191 拆包后读碎片拼接；P191 拆包后读碎片拼接
+from _src import src_of, src_path      # noqa: E402  P184：codev.py 已拆成 7 个模块；P191 拆包后读碎片拼接
 for p in (ROOT / "scripts", ROOT / "webapp"):
     if str(p) not in sys.path:
         sys.path.insert(0, str(p))
@@ -37,7 +37,7 @@ import handlers_lanes as H  # noqa: E402
 from lanes import codev as cv  # noqa: E402
 from PIL import Image  # noqa: E402
 
-JS = (ROOT / "webapp" / "static" / "lanes.js").read_text(encoding="utf-8")
+JS = src_of("static/lanes.js")
 CVS = src_of("lanes/codev.py")
 HL = src_path("handlers_lanes.py").read_text(encoding="utf-8")
 CRS = (ROOT / "scripts" / "codev_render.py").read_text(encoding="utf-8")

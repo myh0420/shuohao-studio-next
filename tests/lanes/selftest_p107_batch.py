@@ -6,13 +6,14 @@
 """
 import json
 import os
+import re
 import sys
 import tempfile
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "tests"))
-from _src import src_of, src_path      # noqa: E402  P184：codev.py 已拆成 7 个模块；P191 拆包后读碎片拼接；P191 拆包后读碎片拼接
+from _src import src_of, src_path      # noqa: E402  P184：codev.py 已拆成 7 个模块；P191 拆包后读碎片拼接
 sys.path.insert(0, str(ROOT / "scripts"))
 sys.path.insert(0, str(ROOT / "webapp"))
 os.environ.setdefault("LANES_ROOT", str(ROOT))
@@ -21,7 +22,7 @@ import codev_md  # noqa: E402
 from lanes.codev import _item_deltas, _item_val, _item_label  # noqa: E402
 
 MDS = (ROOT / "scripts" / "codev_md.py").read_text(encoding="utf-8")
-JS = (ROOT / "webapp" / "static" / "lanes.js").read_text(encoding="utf-8")
+JS = src_of("static/lanes.js")
 HL = src_path("handlers_lanes.py").read_text(encoding="utf-8")
 CVS = src_of("lanes/codev.py")
 
@@ -169,7 +170,8 @@ ok("页面读 cover_compare 摆缩略图", "Array.isArray(g.cover_compare)" in J
 # ── 6. 探活按钮 + 上次探于 + 单点镜底纹（前端）────────────────────────
 print("\n── 6. 探活能重跑、上次探于写在旁边、单点镜有底纹 ──")
 ok("页面有「再探一次」按钮", "LanesUI.probeNow(" in JS and "🔍 再探一次" in JS)
-ok("probeNow 挂在导出上（否则按钮点了报 undefined）", "    probeNow," in JS)
+ok("probeNow 挂在导出上（否则按钮点了报 undefined）",
+   bool(re.search(r"^ *probeNow,", JS, re.M)))
 ok("重跑按上一趟同一批点（不换点验出另一个结论）",
    "S.lastProbe[jid] = { base: base, ext: ext, total: total, checked: checked }" in JS)
 ok("探过就记时刻", "S.aliveAt[jid] = new Date().toLocaleTimeString" in JS)

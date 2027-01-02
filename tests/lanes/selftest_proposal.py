@@ -19,6 +19,9 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "tests"))
 from _src import src_of  # noqa: E402  P185：talk.py 已拆成 9 个模块
+
+from _fixtures import need  # noqa: E402  P192：缺历史产物夹具就 SKIP，不当失败
+need("output/_tests/p31/e2e4", why='proposal 读 p31 端到端产物')
 sys.path.insert(0, str(ROOT / "webapp"))
 sys.path.insert(0, str(ROOT / "scripts"))
 

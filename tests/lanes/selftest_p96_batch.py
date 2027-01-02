@@ -211,7 +211,7 @@ def main():
         eq("真表给三条", len(hl._patch_impact(E3)), 3)
 
     # ── 7. 接线静态守卫 ─────────────────────────────────────────
-    js = (ROOT / "webapp" / "static" / "lanes.js").read_text(encoding="utf-8")
+    js = src_of("static/lanes.js")
     hl_src = src_path("handlers_lanes.py").read_text(encoding="utf-8")
     cv_src = src_of("lanes/codev.py")
     rn_src = (ROOT / "scripts" / "codev_render.py").read_text(encoding="utf-8")

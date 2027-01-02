@@ -23,7 +23,7 @@ ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "webapp"))
 sys.path.insert(0, str(ROOT / "scripts"))
 
-from _src import src_path      # noqa: E402  (P191 拆包后读碎片拼接)；P191 拆包后读碎片拼接；P191 拆包后读碎片拼接
+from _src import src_of, src_path      # noqa: E402  (P191 拆包后读碎片拼接)；P191 拆包后读碎片拼接
 import handlers_lanes as HL            # noqa: E402
 
 OUT = ROOT / "output" / "_tests" / "p37"
@@ -158,7 +158,7 @@ def main():
 
         # ── 5. 接口与前端接线 ─────────────────────────────────
         srv = src_path("handlers_lanes.py").read_text(encoding="utf-8")
-        js = (ROOT / "webapp" / "static" / "lanes.js").read_text(encoding="utf-8")
+        js = src_of("static/lanes.js")
         check("接口：precheck 白名单已含 cut",
               '"talk", "reverse", "cut"' in srv)
         check("接口：cut 允许不填 output_dir",

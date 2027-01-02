@@ -267,7 +267,7 @@ def main():
         check("t5 行没被顺手写脏", t5.get("note") == "", str(t5))
 
     print("⑦ 前端：时间账那一行本来就渲染 note（这批不用改 UI）")
-    js = (ROOT / "webapp" / "static" / "lanes.js").read_text(encoding="utf-8")
+    js = src_of("static/lanes.js")
     check("行 note 有渲染位置", "${esc(r.note || '')}" in js)
     py = src_path("handlers_lanes.py").read_text(encoding="utf-8")
     check("_t4_note 只有一处定义", py.count("def _t4_note(") == 1)

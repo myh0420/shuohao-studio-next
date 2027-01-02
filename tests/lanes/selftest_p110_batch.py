@@ -13,13 +13,13 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "scripts"))
 sys.path.insert(0, str(ROOT / "webapp"))
-from _src import src_path  # noqa: E402  P191：读碎片拼接
+from _src import src_of, src_path  # noqa: E402  P191：读碎片拼接
 os.environ.setdefault("LANES_ROOT", str(ROOT))
 
 import codev_md  # noqa: E402
 
 MDS = (ROOT / "scripts" / "codev_md.py").read_text(encoding="utf-8")
-JS = (ROOT / "webapp" / "static" / "lanes.js").read_text(encoding="utf-8")
+JS = src_of("static/lanes.js")
 HL = src_path("handlers_lanes.py").read_text(encoding="utf-8")
 RT = (ROOT / "webapp" / "job_runtime.py").read_text(encoding="utf-8")
 TVS = (ROOT / "scripts" / "talk_visual.py").read_text(encoding="utf-8")

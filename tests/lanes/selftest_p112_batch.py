@@ -15,14 +15,17 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "scripts"))
 sys.path.insert(0, str(ROOT / "webapp"))
-from _src import src_path  # noqa: E402  P191：读碎片拼接
+from _src import src_of, src_path  # noqa: E402  P191：读碎片拼接
+
+from _fixtures import need  # noqa: E402  P192：缺历史产物夹具就 SKIP，不当失败
+need("output/_tests/p96/gate3_9x16", why='p112 拿 edit.json 校验剪辑单')
 os.environ.setdefault("LANES_ROOT", str(ROOT))
 
 import codev_md  # noqa: E402
 import codev_render as cr  # noqa: E402
 import check_talk  # noqa: E402
 
-JS_EDIT = (ROOT / "webapp" / "static" / "lanes.js").read_text(encoding="utf-8")
+JS_EDIT = src_of("static/lanes.js")
 SCENE = (ROOT / "scenes" / "codev.js").read_text(encoding="utf-8")
 CT = (ROOT / "scripts" / "check_talk.py").read_text(encoding="utf-8")
 MDS = (ROOT / "scripts" / "codev_md.py").read_text(encoding="utf-8")

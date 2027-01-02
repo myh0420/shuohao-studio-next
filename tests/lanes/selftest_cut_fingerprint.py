@@ -25,7 +25,7 @@ ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "webapp"))
 sys.path.insert(0, str(ROOT / "scripts"))
 
-from _src import src_path      # noqa: E402  (P191 拆包后读碎片拼接)；P191 拆包后读碎片拼接；P191 拆包后读碎片拼接
+from _src import src_of, src_path      # noqa: E402  (P191 拆包后读碎片拼接)；P191 拆包后读碎片拼接
 from lanes import cut as CUT  # noqa: E402
 
 FAILS = []
@@ -190,7 +190,7 @@ def main():
         check("详情页把 None 归到 warns", "源目录零写入没验成" in hl, "")
         check("同一条警告不会在页面上出现两遍（去重）",
               "def _dedupe(" in hl and '"problems": _dedupe(problems)' in hl, "")
-        js = (ROOT / "webapp" / "static" / "lanes.js").read_text(encoding="utf-8")
+        js = src_of("static/lanes.js")
         check("页面三档文案（零写入/变了/没验成）",
               "零写入</span>" in js and "变了！" in js and "没验成</span>" in js, "")
         check("页面显示指纹代价", "指纹代价" in js and "内容哈希" in js, "")

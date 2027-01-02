@@ -21,7 +21,7 @@ ROOT = Path(__file__).resolve().parents[2]
 for p in (str(ROOT / "scripts"), str(ROOT / "webapp")):
     if p not in sys.path:
         sys.path.insert(0, p)
-from _src import src_path    # noqa: E402  (P191 拆包后读碎片拼接)；P191 拆包后读碎片拼接
+from _src import src_of, src_path    # noqa: E402  (P191 拆包后读碎片拼接)；P191 拆包后读碎片拼接
 os.environ.setdefault("LANES_ROOT", str(ROOT))
 
 PASS, FAIL = [], []
@@ -259,7 +259,7 @@ try:
     ok("列表行带 gate_state", 'item["gate_state"] = str(j.get("_gate_state") or "")' in hls)
     ok("默认值兜底读全局配置", "g = load_config() or {}" in hls)
 
-    lj = (ROOT / "webapp" / "static" / "lanes.js").read_text(encoding="utf-8")
+    lj = src_of("static/lanes.js")
     ok("前端提交带 codev_gate", "codev_gate: Number" in lj)
     ok("前端提交带 codev_gate_wait", "codev_gate_wait: Number" in lj)
     ok("详情有继续烧整段按钮", "✅ 继续烧整段" in lj)

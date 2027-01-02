@@ -1094,7 +1094,21 @@ if(location.search.indexOf('nopre=1')<0){
 
 <script src="/static/lanes_batch.js"></script>
 <script src="/static/lanes_panel.js"></script>
-<script src="/static/lanes.js"></script>
+<!-- P192：lanes.js（13803 行单 IIFE）按职责切成 12 片，全局平铺，靠这里的顺序生效。
+     片与片共享全局词法环境：**顺序不能换、不能加 defer/async、不能中间插别的脚本**，
+     片内也不要再包 IIFE。判据 scripts/check_js_parts.py 会校验这里的顺序与文件名编号一致。 -->
+<script src="/static/lanes_01_boot.js"></script>
+<script src="/static/lanes_02_submit_sfx.js"></script>
+<script src="/static/lanes_03_cost.js"></script>
+<script src="/static/lanes_04_ledger.js"></script>
+<script src="/static/lanes_05_voice_batch.js"></script>
+<script src="/static/lanes_06_list_bits.js"></script>
+<script src="/static/lanes_07_listtime.js"></script>
+<script src="/static/lanes_08_jobs_list.js"></script>
+<script src="/static/lanes_09_detail.js"></script>
+<script src="/static/lanes_10_codev_detail.js"></script>
+<script src="/static/lanes_11_recall_probe.js"></script>
+<script src="/static/lanes_12_init.js"></script>
 <script src="/static/skin.js?v=163"></script>
 </body>
 </html>

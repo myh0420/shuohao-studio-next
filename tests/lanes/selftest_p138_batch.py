@@ -32,9 +32,9 @@ ROOT = Path(os.environ.get("LANES_ROOT") or Path(__file__).resolve().parents[2])
 for _p in (str(ROOT / "webapp"), str(ROOT / "scripts"), str(ROOT / "tests" / "lanes")):
     if _p not in sys.path:
         sys.path.insert(0, _p)
-from _src import src_path  # noqa: E402  P191：读碎片拼接
+from _src import src_of, src_path  # noqa: E402  P191：读碎片拼接
 
-JS = (ROOT / "webapp" / "static" / "lanes.js").read_text(encoding="utf-8")
+JS = src_of("static/lanes.js")
 HLANE = src_path("handlers_lanes.py").read_text(encoding="utf-8")
 SRV = (ROOT / "webapp" / "server.py").read_text(encoding="utf-8")
 TMP = Path(tempfile.mkdtemp(prefix="p138ut_"))

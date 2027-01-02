@@ -151,7 +151,7 @@ try:
     eq("摘要：art_fb 下发", s.get("art_fb"), 1)
     eq("摘要：art_n 取 frames.json", s.get("art_n"), 2)
 
-    js = (ROOT / "webapp" / "static" / "lanes.js").read_text(encoding="utf-8")
+    js = src_of("static/lanes.js")
     ok("列表行有降级提示", "镜降级纯色底" in js and "j.art_fb" in js)
     ok("详情页有降级注记", "已退回纯色底" in js)
 

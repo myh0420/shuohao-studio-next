@@ -17,9 +17,11 @@ import tempfile
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
-for _p in (str(ROOT / "webapp"), str(ROOT / "scripts"), str(ROOT / "webapp" / "lanes")):
+for _p in (str(ROOT / "webapp"), str(ROOT / "scripts"), str(ROOT / "webapp" / "lanes"),
+           str(ROOT / "tests")):
     if _p not in sys.path:
         sys.path.insert(0, _p)
+from _src import src_of  # noqa: E402  P192：lanes.js 已切成 12 片，读碎片拼接
 os.environ.setdefault("LANES_ROOT", str(ROOT))
 
 PASS, FAIL = [], []
@@ -38,8 +40,11 @@ def eq(name, got, want, detail=""):
     ok(name, got == want, f"{got!r} != {want!r} {detail}")
 
 
-JS_PATH = ROOT / "webapp" / "static" / "lanes.js"
-JS = JS_PATH.read_text(encoding="utf-8")
+JS = src_of("static/lanes.js")
+# 12 片从 _src 的登记里取，不要用 glob —— static/ 下还躺着 lanes_batch.js / lanes_panel.js
+# 这两个老文件，glob("lanes_*.js") 会数出 14 个。
+from _src import FRAGMENTS  # noqa: E402
+PARTS = [ROOT / p for p in FRAGMENTS["static/lanes.js"]]
 
 print("[1] 常量和把手")
 ok("一次补完是默认（REST_ALL）", "const REST_ALL =" in JS)
@@ -216,23 +221,35 @@ eq("对照侧（?rest=chunk）第一段只塞 48 行", (E.get("acc") or [[None, 
 eq("对照侧还留着下一段", E.get("q"), 1)
 
 print("[7] 语法与真机入口")
-node = subprocess.run(["node", "--check", str(JS_PATH)], capture_output=True, text=True)
-ok("lanes.js 语法通过（node --check）", node.returncode == 0, (node.stderr or "")[:140])
+_bad = [p.name for p in PARTS
+        if subprocess.run(["node", "--check", str(p)], capture_output=True, text=True).returncode]
+ok("12 片语法全部通过（node --check，逐片）", len(PARTS) == 12 and not _bad, _bad)
 
 import urllib.request
 
 BASE = "http://127.0.0.1:8799"
+
+
+def _part_ok(name):
+    """分片能不能取到（200）。取不到就返回 False，不抛。"""
+    try:
+        with urllib.request.urlopen(BASE + "/static/" + name, timeout=30) as r:
+            return r.status == 200 and len(r.read()) > 0
+    except Exception:  # noqa: BLE001
+        return False
+
 try:
     with urllib.request.urlopen(BASE + "/lanes", timeout=60) as r:
         st = r.status
     ok("页面 200", st == 200)
     with urllib.request.urlopen(BASE + "/lanes?rest=chunk", timeout=60) as r2:
         ok("对照入口 ?rest=chunk 能打开", r2.status == 200)
-    with urllib.request.urlopen(BASE + "/static/lanes.js", timeout=60) as r3:
+    with urllib.request.urlopen(BASE + "/static/lanes_01_boot.js", timeout=60) as r3:
         live = r3.read().decode("utf-8", "replace")
-    ok("线上的 lanes.js 是这一版（带 REST_ALL / onNearEnd）",
-       "const REST_ALL =" in live and "onNearEnd" in live)
-    ok("线上仍留着 ?rest=chunk 这个把手", "rest=chunk" in live)
+    ok("线上的分片是第一片（块注释写着 1/12）", "1/12" in live, live[:60])
+    ok("站上 12 个分片都发得出来",
+       all(_part_ok(p.name) for p in PARTS))
+    ok("整份拼回里的 ?rest=chunk 这个把手还在", "rest=chunk" in JS)
 except Exception as e:  # noqa: BLE001
     print(f"  ! 服务没在 8799 上，跳过真机段（{type(e).__name__}）")
 

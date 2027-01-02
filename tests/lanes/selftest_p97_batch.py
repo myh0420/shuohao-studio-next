@@ -164,7 +164,7 @@ with tempfile.TemporaryDirectory(prefix="p97_rot_") as td:
 print("── 5. 接线守卫 ──")
 hl = src_path("handlers_lanes.py").read_text(encoding="utf-8")
 sv = (ROOT / "webapp" / "server.py").read_text(encoding="utf-8")
-js = (ROOT / "webapp" / "static" / "lanes.js").read_text(encoding="utf-8")
+js = src_of("static/lanes.js")
 for name, cond in [
     ("注册了重开门接口", "'^/api/job/([^/]+)/codev/reopen$'" in sv),
     ("注册了账导出接口", "codev/ledger" in sv),

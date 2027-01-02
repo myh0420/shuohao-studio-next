@@ -24,6 +24,7 @@ ROOT = Path(os.environ.get("LANES_ROOT") or
 for _p in (ROOT / "scripts", ROOT / "webapp"):
     if str(_p) not in sys.path:
         sys.path.insert(0, str(_p))
+from _src import src_of  # noqa: E402  P192：lanes.js 已切成 12 片，读碎片拼接
 
 import codev_md            # noqa: E402
 import job_runtime         # noqa: E402
@@ -193,7 +194,7 @@ finally:
 
 # ── 九、前端那几句话真的在文件里（松断言，只查人话） ─────────────────────
 sec("九、页面那四句话在 lanes.js 里")
-js = (ROOT / "webapp" / "static" / "lanes.js").read_text(encoding="utf-8", errors="replace")
+js = src_of("static/lanes.js")
 for s, what in [("还能再放", "门前报「上限 40 点、还能再放 16 点」"),
                 ("已压到每镜", "压到下限仍超上限时的说法"),
                 ("左图这一份是", "并排图说清左图是哪一版"),

@@ -118,7 +118,7 @@ ok("轻剪辑行带 thumb_url", '"thumb_url": _thumb_url(sheet)' in HL)
 ok("thumb_url 出现 3 次（三支路各一）", HL.count('"thumb_url"') == 3, str(HL.count('"thumb_url"')))
 
 print("[4] 前端：优先缩图，缩不出来回落原图")
-JS = (ROOT / "webapp" / "static" / "lanes.js").read_text(encoding="utf-8")
+JS = src_of("static/lanes.js")
 i = JS.find("P174：这个格子 CSS 定的是 76×43")
 ok("lanes.js 里有这条改动的说明", i > 0)
 seg = JS[i:i + 1400] if i > 0 else ""

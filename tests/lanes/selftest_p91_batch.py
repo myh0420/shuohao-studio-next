@@ -25,7 +25,7 @@ ROOT = Path(__file__).resolve().parents[2]
 for p in (str(ROOT / "scripts"), str(ROOT / "webapp")):
     if p not in sys.path:
         sys.path.insert(0, p)
-from _src import src_path    # noqa: E402  (P191 拆包后读碎片拼接)；P191 拆包后读碎片拼接
+from _src import src_of, src_path    # noqa: E402  (P191 拆包后读碎片拼接)；P191 拆包后读碎片拼接
 os.environ.setdefault("LANES_ROOT", str(ROOT))
 
 PASS, FAIL = [], []
@@ -293,7 +293,7 @@ try:
     ok("详情 audio 包给 hit_gain", '"hit_gain": au.get("hit_gain")' in hl)
     ok("详情 audio 包给 duck_db", '"duck_db": au.get("duck_db")' in hl)
 
-    lj = (ROOT / "webapp" / "static" / "lanes.js").read_text(encoding="utf-8")
+    lj = src_of("static/lanes.js")
     ok("前端提交带 codev_preview", "codev_preview: pv" in lj)
     ok("前端提交带 codev_music_intensity", "codev_music_intensity: Number" in lj)
     ok("试片按钮走同一个提交函数", "submitCodev(3)" in lj)

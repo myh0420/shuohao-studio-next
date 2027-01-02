@@ -78,8 +78,17 @@ def const_of(src, name):
     return ""
 
 
-def func_of(src, name, indent=2):
-    """抽一个函数体。缩进按场景文件的层级来（顶层函数体收尾是 `\\n  }`）。"""
+def func_of(src, name, indent=None):
+    """抽一个函数体。
+
+    缩进按这一份源码**自己的**模块级层级来（`module_indent`）：
+    - P192 之前 lanes.js 是一个 IIFE，顶层函数收尾是 `\\n  }`（缩进 2）；
+    - P192 之后它切成 12 片平铺在 script 顶层，收尾是 `\\n}`（缩进 0）。
+    写死 2 的话，切完这个函数一个都抽不出来，报错只会说「那段渲染不出来」，
+    看不出是缩进的事。所以默认改成自动，只有显式传 indent 才照传的来。
+    """
+    if indent is None:
+        indent = module_indent(src)
     pat = (r"function " + re.escape(str(name)) + r"\([^)]*\) \{[\s\S]*?\n"
            + (" " * int(indent)) + r"\}\n")
     m = re.search(pat, src)
@@ -113,7 +122,10 @@ escape unescape atob btoa crypto caches indexedDB
 # 场景源码里"定义了名字"的两种形状。**只认模块级那一档缩进**：
 # 函数体里的 `const a = ...` 也长这样（lanes.js 里遍地都是），不按缩进卡一下，
 # module_defs 会把几百个局部变量当成模块级定义，deps_of 立刻变成一锅粥。
-_DEF_ANY = re.compile(r"^( +)(?:async )?(?:const |function )", re.M)
+# P192：`( +)` 改成 `( *)` —— 平铺到 script 顶层的 12 片，模块级就是 0 缩进；
+# 原来那个 `+` 只认 1 个空格以上，于是平铺文件的 module_indent 被算成 2（取到了
+# 函数体里的第一层），func_of 一个函数都抽不出来。
+_DEF_ANY = re.compile(r"^( *)(?:async )?(?:const |function )", re.M)
 _DEF_CONST_T = r"^ {%d}const\s+([A-Za-z_$][\w$]*)\s*="
 _DEF_FUNC_T = r"^ {%d}(?:async\s+)?function\s+([A-Za-z_$][\w$]*)\s*\("
 _WORD = re.compile(r"[A-Za-z_$][\w$]*")

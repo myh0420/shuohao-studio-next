@@ -14,6 +14,7 @@
 from __future__ import annotations
 
 import json
+import re
 import sys
 import tempfile
 from pathlib import Path
@@ -22,7 +23,7 @@ ROOT = Path(__file__).resolve().parent.parent.parent
 sys.path.insert(0, str(ROOT / "webapp"))
 sys.path.insert(0, str(ROOT / "scripts"))
 
-from _src import src_path    # noqa: E402  (P191 拆包后读碎片拼接)；P191 拆包后读碎片拼接
+from _src import src_of, src_path    # noqa: E402  (P191 拆包后读碎片拼接)；P191 拆包后读碎片拼接
 import handlers_lanes as hl               # noqa: E402
 
 FAILS = []
@@ -180,15 +181,16 @@ def main():
         check("记成 error 但文件在 → 失败", d3["items"][0]["state"] == "失败", d3["items"][0]["state"])
 
     print("⑨ 前端接线：判据可展开 + 并排块只插在口播详情")
-    js = (ROOT / "webapp" / "static" / "lanes.js").read_text(encoding="utf-8")
+    js = src_of("static/lanes.js")
     check("reuseBlock 带 details/summary", "<details" in js and "为什么跳过这 ${items.length} 步？（判据）" in js)
     check("空 note 有兜底文案", "这一步没记下原因" in js)
     check("diskBlock 定义一处", js.count("const diskBlock = (d) =>") == 1)
     # P22 起拆片侧也放同一块，所以是两处（口播 + 拆片）
     check("diskBlock 渲染调用两处（口播 + 拆片）", js.count("${diskBlock(d)}") == 2,
           str(js.count("${diskBlock(d)}")))
+    # P192：缩进不断言（平铺把这处从 10 空格变成 0），只锁「两句相邻、中间只有换行与缩进」。
     check("调用点紧跟口播 reuseBlock",
-          js.index("${reuseBlock(d.reuse)}\n          ${diskBlock(d)}") > 0)
+          re.search(r"\$\{reuseBlock\(d\.reuse\)\}\n\s*\$\{diskBlock\(d\)\}", js) is not None)
     py = src_path("handlers_lanes.py").read_text(encoding="utf-8")
     # P23 起 disk 外面包了一层 _with_predict（目录块要带「照上次再跑会怎样」）。
     # P166：那一层从明细里拆走了 —— 它要起 ffprobe 验片（本机 1.6s/次、一次算三项），

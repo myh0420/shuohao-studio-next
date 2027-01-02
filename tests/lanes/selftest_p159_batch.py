@@ -23,7 +23,7 @@ for _p in (str(ROOT / "webapp"), str(ROOT / "scripts")):
         sys.path.insert(0, _p)
 
 OK = [0, 0]
-JS = (ROOT / "webapp" / "static" / "lanes.js").read_text(encoding="utf-8")
+JS = src_of("static/lanes.js")
 TALK_SRC = src_of("lanes/talk.py")
 CODEV_SRC = src_of("lanes/codev.py")
 

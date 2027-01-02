@@ -38,8 +38,12 @@ def ok(name, cond, detail=""):
         print(f"  \u2717 {name}  {detail}")
 
 
-JS_PATH = ROOT / "webapp" / "static" / "lanes.js"
-JS = JS_PATH.read_text(encoding="utf-8")
+from _src import src_of  # noqa: E402  P192：lanes.js 已切成 12 片，读碎片拼接
+
+# P192：原来是 `JS_PATH = ROOT / "webapp" / "static" / "lanes.js"`。切完 12 片之后
+# 那个文件不存在了：断言走 src_of（按 <script> 顺序拼回全文），语法检查走 PARTS。
+PARTS = sorted((ROOT / "webapp" / "static").glob("lanes_??_*.js"))
+JS = src_of("static/lanes.js")
 
 print("[1] 首帧让路：先画出来，再挂行为")
 ok("有 afterFirstPaint（rAF 之后再排一个任务，等于这一帧先出）",
@@ -135,11 +139,12 @@ except json.JSONDecodeError:
     res = {}
 ok("esc 快路径与旧写法逐字一致（16 个样本，含无特殊字符与 &amp; 反例）",
    res.get("n") == 16 and res.get("bad") == [], str(rp.stdout or rp.stderr)[:160])
-ok("lanes.js 里用的是快路径", "if (!ESC_RE.test(s)) return s;" in JS)
+ok("12 片里用的是快路径", "if (!ESC_RE.test(s)) return s;" in JS)
 
 print("[8] 语法与真机")
-node = subprocess.run(["node", "--check", str(JS_PATH)], capture_output=True, text=True)
-ok("lanes.js 语法通过（node --check）", node.returncode == 0, (node.stderr or "")[:140])
+bad = [p.name for p in PARTS
+       if subprocess.run(["node", "--check", str(p)], capture_output=True, text=True).returncode != 0]
+ok(f"12 片语法全过（node --check，{len(PARTS)} 片）", not bad, str(bad[:3]))
 
 BASE = "http://127.0.0.1:8799"
 
@@ -157,12 +162,16 @@ try:
     ok("对照入口 ?paint=sync 能打开", st2 == 200)
     st3, _ = get(BASE + "/lanes?rows=all")
     ok("对照入口 ?rows=all 能打开", st3 == 200)
-    st4, body4 = get(BASE + "/static/lanes.js")
-    live = body4.decode("utf-8", "replace")
-    ok("线上的 lanes.js 已是新版（带 lanes:listStr / afterFirstPaint）",
-       "lanes:listStr" in live and "afterFirstPaint" in live)
+    # P192：原来取 /static/lanes.js 全文。切完 12 片之后按职责分片取：
+    # afterFirstPaint / lanes:listStr 在 01_boot，warmRetryBound 在 08_jobs_list。
+    st4, body4 = get(BASE + "/static/lanes_01_boot.js")
+    st5, body5 = get(BASE + "/static/lanes_08_jobs_list.js")
+    live_boot = body4.decode("utf-8", "replace")
+    live_jobs = body5.decode("utf-8", "replace")
+    ok("线上的 01_boot 已是新版（带 lanes:listStr / afterFirstPaint）",
+       st4 == 200 and "lanes:listStr" in live_boot and "afterFirstPaint" in live_boot)
     ok("线上没有把 data-warm-retry 写给宿主（勾选那条修的也是线上这一份）",
-       "warmRetryBound" in live)
+       st5 == 200 and "warmRetryBound" in live_jobs)
 except Exception as e:  # noqa: BLE001
     print(f"  ! 服务没在 8799 上，跳过真机段（{type(e).__name__}）")
 

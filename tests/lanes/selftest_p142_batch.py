@@ -28,8 +28,8 @@ for _p in (str(ROOT / "webapp"), str(ROOT / "scripts"), str(ROOT / "tests" / "la
     if _p not in sys.path:
         sys.path.insert(0, _p)
 
-from _src import src_path      # noqa: E402  (P191 拆包后读碎片拼接)；P191 拆包后读碎片拼接；P191 拆包后读碎片拼接
-JS = (ROOT / "webapp" / "static" / "lanes.js").read_text(encoding="utf-8")
+from _src import src_of, src_path      # noqa: E402  (P191 拆包后读碎片拼接)；P191 拆包后读碎片拼接
+JS = src_of("static/lanes.js")
 HTML = (ROOT / "webapp" / "static" / "lanes.html").read_text(encoding="utf-8")
 SRV = (ROOT / "webapp" / "server.py").read_text(encoding="utf-8")
 TMP = Path(tempfile.mkdtemp(prefix="p142ut_"))

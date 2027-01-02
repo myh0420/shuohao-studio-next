@@ -19,8 +19,8 @@ import _js  # noqa: E402
 
 ROOT = Path(os.environ.get("LANES_ROOT") or Path(__file__).resolve().parents[2])
 sys.path.insert(0, str(ROOT / "tests"))
-from _src import src_of, src_path      # noqa: E402  P184：codev.py 已拆成 7 个模块；P191 拆包后读碎片拼接；P191 拆包后读碎片拼接
-JS = (ROOT / "webapp" / "static" / "lanes.js").read_text(encoding="utf-8")
+from _src import src_of, src_path      # noqa: E402  P184：codev.py 已拆成 7 个模块；P191 拆包后读碎片拼接
+JS = src_of("static/lanes.js")
 HTML = (ROOT / "webapp" / "static" / "lanes.html").read_text(encoding="utf-8")
 HLANE = src_path("handlers_lanes.py").read_text(encoding="utf-8")
 SRV = (ROOT / "webapp" / "server.py").read_text(encoding="utf-8")
@@ -227,7 +227,9 @@ ok("脚本带 --reuse-out 之外还量 mp4（ffprobe 补账）", "def fill_mp4("
 # ------------------------------------------------------- ⑦ 前端：4K 提示的趟数
 print("\n[⑦ 4K 提示说清\"要起几趟\"（node 真跑）]")
 parts = [_js.const_of(JS, "CV_RUN_WASTE"), _js.const_of(JS, "CV_HI_AUTO_SHARE"),
-         _js.func_of(JS, "cvHiWantNos", indent=2), _js.func_of(JS, "cvHiPlan", indent=2)]
+         # P192：原来显式写 indent=2（IIFE 内缩进）。切成 12 片平铺后模块级是 0 缩进，
+         # 传 2 会一个函数都抽不出来、node 报语法错。默认值现在会自己按源码层级算，别再传。
+         _js.func_of(JS, "cvHiWantNos"), _js.func_of(JS, "cvHiPlan")]
 ok("常量与两个函数都抽到了", all(p for p in parts), [len(p) for p in parts])
 BODY = """
 const box = { value: '' };

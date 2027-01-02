@@ -18,7 +18,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent.parent
 sys.path.insert(0, str(ROOT / "tests"))
-from _src import src_of, src_path      # noqa: E402  P185：talk.py 已拆成 9 个模块；P191 拆包后读碎片拼接；P191 拆包后读碎片拼接
+from _src import src_of, src_path      # noqa: E402  P185：talk.py 已拆成 9 个模块；P191 拆包后读碎片拼接
 sys.path.insert(0, str(ROOT / "webapp"))
 sys.path.insert(0, str(ROOT / "scripts"))
 
@@ -293,7 +293,7 @@ def main():
         check("结论句跟着改口", "重算 3 步" in p1["text"], p1["text"])
 
     print("⑨ 接线：回执 / 面板 / 详情")
-    js = (ROOT / "webapp" / "static" / "lanes.js").read_text(encoding="utf-8")
+    js = src_of("static/lanes.js")
     py = src_path("handlers_lanes.py").read_text(encoding="utf-8")
     check("体检请求会带 params", "&params=" in js and "JSON.stringify(params)" in js)
     check("回执那句存在", js.count("function receiptNote") == 1)

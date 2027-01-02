@@ -223,7 +223,7 @@ try:
     summ2 = hl._talk_summary(TMP / "run2")
     eq("关掉的那片摘要写 on=false", bool((summ2.get("scene") or {}).get("on")), False)
     eq("老 run（没有 scene 字段）摘要给 None", hl._talk_summary(TMP / "nope"), {})
-    js = (ROOT / "webapp" / "static" / "lanes.js").read_text(encoding="utf-8")
+    js = src_of("static/lanes.js")
     ok("列表行会写氛围底", "氛围底" in js)
     ok("详情页有氛围底一行", "<span class=\"k\">氛围底</span>" in js)
     tl = src_of("lanes/talk.py")

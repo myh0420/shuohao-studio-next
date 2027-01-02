@@ -152,7 +152,7 @@ ok("开关名在源码里", "SHUOHAO_NO_COVER_INDEX" in
 print()
 print("[4] 摘要账落盘：字符串也要能读回来")
 import handlers_lanes as HL  # noqa: E402
-from _src import src_norm, src_of, src_path      # noqa: E402  P189：handlers_jobs 已拆子包；P191 拆包后读碎片拼接；P191 拆包后读碎片拼接
+from _src import src_norm, src_of, src_path      # noqa: E402  P189：handlers_jobs 已拆子包；P191 拆包后读碎片拼接
 
 src_hl = src_path("handlers_lanes.py").read_text(encoding="utf-8")
 ok("有盘上那一层的版本号", "_SUM_DISK_VER" in src_hl)
@@ -215,7 +215,7 @@ ok("主站列表有装饰账", "X-List-Decor" in src_hj)
 ok("索引读盘在请求内复用（循环外 load 一次）", "_alive_idx" in src_hj and "_cover_idx" in src_hj)
 for k in ("sum_mem", "sum_disk", "sum_live", "sum_asked", "sum_disk_rows"):
     ok(f"支路列表 timing 有 {k}", f'"{k}"' in src_hl, k)
-js = (ROOT / "webapp" / "static" / "lanes.js").read_text(encoding="utf-8")
+js = src_of("static/lanes.js")
 ok("前端会显示摘要来源三档", "摘要来源" in js)
 ok("前端区分 内存/盘上/真算", ("内存" in js and "盘上" in js and "真算" in js))
 

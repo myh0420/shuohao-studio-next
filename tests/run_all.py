@@ -112,6 +112,23 @@ def tail_lines(text, n=12):
     return "\n".join(lines[-n:])
 
 
+SKIP_MARK = "__SKIP__"
+
+
+def skip_reason(out):
+    """认出 `tests/_fixtures.py` 打的跳过标记，返回一句话原因；没标记返回 None。
+
+    口径：缺历史产物夹具 → 跳过，**不计通过也不计失败**，汇总里单独一行。
+    这样「产品坏了」和「输入不在」不会混在同一个红色里。
+    """
+    if SKIP_MARK not in (out or ""):
+        return None
+    for ln in (out or "").splitlines():
+        if ln.startswith(SKIP_MARK) and "缺夹具" in ln:
+            return ln.split("：", 1)[-1].strip()
+    return "缺历史产物夹具（见 tests/_fixtures.py）"
+
+
 def load_known_failures():
     """已知失败白名单：照跑照报，但不计入失败（避免既存问题长期把套件染红）。"""
     p = TESTS_DIR / "known_failures.json"
@@ -171,18 +188,30 @@ def main():
             cur = cat
             print("\n── %s ── %s" % (cat, CATEGORY_LABEL.get(cat, "")))
         rc, sec, out = run_one(argv, cwd, args.timeout)
-        ok = rc == 0
+        skip = skip_reason(out)
+        ok = rc == 0 and not skip
         results.append((cat, name, ok, rc, sec, out))
         if not args.quiet:
-            mark = "✓" if ok else ("⚠" if name in known else "✗")
-            print("  %s %-42s %5.1fs%s" % (
-                mark, name, sec,
-                "" if ok else ("  已知失败" if name in known
-                               else "  (rc=%s)" % (rc if rc is not None else "timeout"))))
+            if skip:
+                mark, note = "-", "  跳过：%s" % skip[:70]
+            elif ok:
+                mark, note = "✓", ""
+            else:
+                mark, note = ("⚠" if name in known else "✗"), (
+                    "  已知失败" if name in known
+                    else "  (rc=%s)" % (rc if rc is not None else "timeout"))
+            print("  %s %-42s %5.1fs%s" % (mark, name, sec, note))
 
-    fails = [r for r in results if not r[2] and r[1] not in known]
-    xfails = [r for r in results if not r[2] and r[1] in known]
+    # 跳过 = 缺历史产物夹具（output/ 不入库），既不算通过也不算失败
+    skips = [(cat, name, skip_reason(out)) for cat, name, _ok, _rc, _sec, out in results
+             if skip_reason(out)]
+    fails = [r for r in results if not r[2] and r[1] not in known and not skip_reason(r[5])]
+    xfails = [r for r in results if not r[2] and r[1] in known and not skip_reason(r[5])]
     print("\n" + "=" * 72)
+    if skips:
+        print("跳过 %d 项（缺历史产物夹具，不是失败）：" % len(skips))
+        for cat, name, why in skips:
+            print("  - [%s] %-38s %s" % (cat, name, (why or "")[:90]))
     if xfails:
         print("已知失败 %d 项（不计入失败，见 tests/known_failures.json）：" % len(xfails))
         for cat, name, _ok, rc, sec, out in xfails:
@@ -193,11 +222,13 @@ def main():
             print("\n✗ [%s] %s  (rc=%s, %.1fs)" % (cat, name, rc, sec))
             print(tail_lines(out, 15))
         print("\n" + "=" * 72)
-        print("汇总：%d 通过，%d 失败，%d 已知失败（共 %d）" % (
-            total - len(fails) - len(xfails), len(fails), len(xfails), total))
+        print("汇总：%d 通过，%d 失败，%d 已知失败，%d 跳过（共 %d）" % (
+            total - len(fails) - len(xfails) - len(skips), len(fails), len(xfails),
+            len(skips), total))
         return 1
-    print("汇总：%d 项通过，%d 项已知失败，总耗时 %.1fs" % (
-        total - len(xfails), len(xfails), sum(r[4] for r in results)))
+    print("汇总：%d 项通过，%d 项已知失败，%d 项跳过（缺夹具），总耗时 %.1fs" % (
+        total - len(xfails) - len(skips), len(xfails), len(skips),
+        sum(r[4] for r in results)))
     return 0
 
 

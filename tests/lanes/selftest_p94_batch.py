@@ -23,7 +23,7 @@ ROOT = Path(__file__).resolve().parents[2]
 for p in (str(ROOT / "scripts"), str(ROOT / "webapp")):
     if p not in sys.path:
         sys.path.insert(0, p)
-from _src import src_path    # noqa: E402  (P191 拆包后读碎片拼接)；P191 拆包后读碎片拼接
+from _src import src_of, src_path    # noqa: E402  (P191 拆包后读碎片拼接)；P191 拆包后读碎片拼接
 os.environ.setdefault("LANES_ROOT", str(ROOT))
 
 PASS, FAIL = [], []
@@ -226,7 +226,7 @@ try:
     ok("不是 codev 就拒（400）", "没有可改的剪辑表" in hl)
     ok("can_patch 只在 waiting 时为真", '(_jr._job_gate_state(jid) == "waiting")' in hl)
     ok("响应带 noop", '"noop"' in hl)
-    js = (ROOT / "webapp" / "static" / "lanes.js").read_text(encoding="utf-8")
+    js = src_of("static/lanes.js")
     ok("页面有改这一镜的按钮", "patchShot(" in js and "改这一镜" in js)
     ok("页面说清只重采这一镜及之后", "只重采" in js)
     ok("noop 有实话文案", "没有变化" in js)

@@ -20,8 +20,9 @@ import sys
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
+from _src import src_of  # noqa: E402  P192：lanes.js 已切成 12 片，读碎片拼接
 HTML = (ROOT / "webapp" / "static" / "lanes.html").read_text(encoding="utf-8")
-JS = (ROOT / "webapp" / "static" / "lanes.js").read_text(encoding="utf-8")
+JS = src_of("static/lanes.js")
 
 PASS, FAIL = [], []
 

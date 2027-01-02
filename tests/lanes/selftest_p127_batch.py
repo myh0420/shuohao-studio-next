@@ -17,11 +17,11 @@ import time
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from _src import src_path  # noqa: E402  P191：读碎片拼接
+from _src import src_of, src_path  # noqa: E402  P191：读碎片拼接
 import _js  # noqa: E402
 
 ROOT = Path(os.environ.get("LANES_ROOT") or Path(__file__).resolve().parents[2])
-JS = (ROOT / "webapp" / "static" / "lanes.js").read_text(encoding="utf-8")
+JS = src_of("static/lanes.js")
 HLANE = src_path("handlers_lanes.py").read_text(encoding="utf-8")
 SRV = (ROOT / "webapp" / "server.py").read_text(encoding="utf-8")
 TMP = Path(tempfile.mkdtemp(prefix="p127ut_"))

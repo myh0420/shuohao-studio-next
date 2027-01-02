@@ -291,7 +291,7 @@ try:
        '"total_sec": edit.get("total_sec")' in hl and '"ar": edit.get("ar")' in hl
        and '"style": edit.get("style")' in hl and '"fps": edit.get("fps")' in hl)
 
-    lj = (ROOT / "webapp" / "static" / "lanes.js").read_text(encoding="utf-8")
+    lj = src_of("static/lanes.js")
     ok("前端有提交入口", "async function submitCodev" in lj)
     ok("前端有详情版式", "function renderCodevDetail" in lj)
     ok("详情按 lane 分流到 /codev", "'/codev'" in lj)

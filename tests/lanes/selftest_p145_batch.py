@@ -15,11 +15,12 @@ from pathlib import Path
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parent.parent
 sys.path.insert(0, str(HERE))
+from _src import src_of  # noqa: E402  P192：lanes.js 已切成 12 片，读碎片拼接
 
 import _js  # noqa: E402
 
 OK = [0, 0]
-JS = (ROOT / "webapp" / "static" / "lanes.js").read_text(encoding="utf-8")
+JS = src_of("static/lanes.js")
 
 LS_STUB = r"""
 var LS = {};
@@ -56,8 +57,13 @@ except Exception as e:                          # noqa: BLE001
 # ── 1. 单测替身的依赖边界 ─────────────────────────────────────────
 print("[1] 替身边界：抽一个函数，要知道它还欠谁")
 ok("抽得到模块级定义表", len(_js.module_defs(JS)) > 200, len(_js.module_defs(JS)))
-ok("模块级缩进认得出来（这一文件是 2 空格那档）", _js.module_indent(JS) == 2,
-   _js.module_indent(JS))
+# P192：这里原来断言「这一文件是 2 空格那档」（lanes.js 那时是 IIFE，模块级缩进 2）。
+# 切成 12 片平铺到 script 顶层后模块级就是 0 缩进。断言改成「按它自己的层级认得出来」——
+# 先算出真实值，再拿它去抽一个已知函数、验抽出来的是整函数，而不是把 0/2 写死。
+_IND = _js.module_indent(JS)
+ok("模块级缩进认得出来（P192 平铺后是 0 空格那档）", _IND == 0, _IND)
+ok("认出来的缩进能抽出整函数（不是抽空串）",
+   bool(_js.func_of(JS, "paintWarnHist")), _js.func_of(JS, "paintWarnHist")[:40])
 ok("函数体内的局部 const 不算模块级定义",
    "lastUrl" not in _js.module_defs(JS) and "rows" not in _js.module_defs(JS))
 

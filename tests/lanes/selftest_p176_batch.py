@@ -24,6 +24,7 @@ ROOT = Path(__file__).resolve().parents[2]
 for _p in (str(ROOT / "webapp"), str(ROOT / "scripts"), str(ROOT / "webapp" / "lanes")):
     if _p not in sys.path:
         sys.path.insert(0, _p)
+from _src import src_of, FRAGMENTS  # noqa: E402  P192：lanes.js 已切成 12 片，读碎片拼接
 os.environ.setdefault("LANES_ROOT", str(ROOT))
 
 PASS, FAIL = [], []
@@ -38,7 +39,7 @@ def ok(name, cond, detail=""):
         print(f"  \u2717 {name}  {detail}")
 
 
-JS = (ROOT / "webapp" / "static" / "lanes.js").read_text(encoding="utf-8")
+JS = src_of("static/lanes.js")
 HTML = (ROOT / "webapp" / "static" / "lanes.html").read_text(encoding="utf-8")
 
 print("[1] js_shape：块边界要经得起模板字符串")
@@ -106,9 +107,11 @@ ok("重绘那段包在 try 里", "catch (e) { /* 重绘失败就留着上一版 
 ok("重绘不重新取数（传的是 S.jobs）", "loadJobs(S.jobs)" in seg and "jget('/api/lanes/jobs" not in seg)
 
 print("[5] 语法与真机")
-node = subprocess.run(["node", "--check", str(ROOT / "webapp" / "static" / "lanes.js")],
-                      capture_output=True, text=True)
-ok("lanes.js 语法通过（node --check）", node.returncode == 0, (node.stderr or "")[:120])
+_bad = [p for p in FRAGMENTS["static/lanes.js"]
+        if subprocess.run(["node", "--check", str(ROOT / p)], capture_output=True,
+                          text=True).returncode]
+ok("12 片语法全部通过（node --check，逐片）",
+   len(FRAGMENTS["static/lanes.js"]) == 12 and not _bad, _bad)
 
 BASE = "http://127.0.0.1:8799"
 
@@ -122,14 +125,15 @@ try:
     st, body = get(BASE + "/lanes")
     txt = body.decode("utf-8", "replace")
     ok("页面 200 且带着预取脚本（P175 没被这批改坏）", st == 200 and "__preJobs" in txt)
-    ok("页面带着 lanes.js", "/static/lanes.js" in txt)
+    ok("页面带着 12 个分片（P192 切开后按序引入）",
+       all(("/static/" + p.split("/")[-1]) in txt for p in FRAGMENTS["static/lanes.js"]))
     st2, _ = get(BASE + "/lanes?bootlist=late")
     ok("对照入口 ?bootlist=late 也能打开", st2 == 200)
     st3, body3 = get(BASE + "/api/lanes/jobs?lane=talk")
     ok("列表接口可用", st3 == 200 and b'"items"' in body3)
-    st4, body4 = get(BASE + "/static/lanes.js")
+    st4, body4 = get(BASE + "/static/lanes_01_boot.js")
     js_txt = body4.decode("utf-8", "replace")
-    ok("线上的 lanes.js 已经是新版本（带 lanes:jsStart）", "lanes:jsStart" in js_txt)
+    ok("线上的第一片带 lanes:jsStart 打点", "lanes:jsStart" in js_txt)
 except Exception as e:  # noqa: BLE001
     print(f"  ! 服务没在 8799 上，跳过真机段（{type(e).__name__}）")
 

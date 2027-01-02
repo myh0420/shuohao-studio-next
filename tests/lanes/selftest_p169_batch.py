@@ -15,13 +15,13 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "tests"))
-from _src import src_of, src_path      # noqa: E402  P185：talk.py 已拆成 9 个模块；P191 拆包后读碎片拼接；P191 拆包后读碎片拼接
+from _src import src_of, src_path      # noqa: E402  P185：talk.py 已拆成 9 个模块；P191 拆包后读碎片拼接
 for _p in (str(ROOT / "webapp"), str(ROOT / "scripts"), str(ROOT / "webapp" / "lanes")):
     if _p not in sys.path:
         sys.path.insert(0, _p)
 os.environ.setdefault("LANES_ROOT", str(ROOT))
 
-JS = (ROOT / "webapp" / "static" / "lanes.js").read_text(encoding="utf-8")
+JS = src_of("static/lanes.js")
 HTML = (ROOT / "webapp" / "static" / "lanes.html").read_text(encoding="utf-8")
 MANIFEST = (ROOT / "webapp" / "run_manifest.py").read_text(encoding="utf-8")
 TALK_SRC = src_of("lanes/talk.py")

@@ -16,14 +16,14 @@ from pathlib import Path
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parent.parent
 sys.path.insert(0, str(ROOT / "tests"))
-from _src import src_of, src_path      # noqa: E402  P184：codev.py 已拆成 7 个模块；P191 拆包后读碎片拼接；P191 拆包后读碎片拼接
+from _src import src_of, src_path      # noqa: E402  P184：codev.py 已拆成 7 个模块；P191 拆包后读碎片拼接
 sys.path.insert(0, str(HERE))
 for _p in (str(ROOT / "webapp"), str(ROOT / "webapp" / "lanes"), str(ROOT / "scripts")):
     if _p not in sys.path:
         sys.path.insert(0, _p)
 
 OK = [0, 0]
-JS = (ROOT / "webapp" / "static" / "lanes.js").read_text(encoding="utf-8")
+JS = src_of("static/lanes.js")
 PANEL = (ROOT / "webapp" / "static" / "lanes_panel.js").read_text(encoding="utf-8")
 HTML = (ROOT / "webapp" / "static" / "lanes.html").read_text(encoding="utf-8")
 # P162：皮肤定义搬到共享的 skin.css、换肤脚本搬到共享的 skin.js（主站与支路共用一份）。
@@ -182,7 +182,10 @@ const SRC = fs.readFileSync(process.argv[2], 'utf8');
 function grab(name) {
   const i = SRC.indexOf('function ' + name + '(');
   if (i < 0) throw new Error('no ' + name);
-  const j = SRC.indexOf('\n  function ', i + 5);
+  // P192：改成认「行首任意缩进的 function」——平铺后兄弟函数是 0 缩进，
+  // 写死 '\n  function ' 会找不到边界，只能退回 i+2000 硬截，函数被切半。
+  const m = /\n *function /.exec(SRC.slice(i + 5));
+  const j = m ? i + 5 + m.index : -1;
   return SRC.slice(i, j > i ? j : i + 2000);
 }
 const code = [grab('jobHay'), grab('qTerms'), grab('qPrefixTerm'), grab('qPrefixHay'), grab('jobMatchQ')]
@@ -208,7 +211,9 @@ console.log(JSON.stringify({q:q, hit:hit, none_hay:hay}));
 with tempfile.TemporaryDirectory() as td:
     probe = Path(td) / "probe.js"
     probe.write_text(JS_PROBE, encoding="utf-8")
-    jsjs = ROOT / "webapp" / "static" / "lanes.js"
+    # P192：lanes.js 已切成 12 片，node 探针要读「拼回后的整份」—— 落一个临时文件给它。
+    jsjs = Path(td) / "lanes_all.js"
+    jsjs.write_text(JS, encoding="utf-8")
     import subprocess
     r1 = subprocess.run(["node", str(probe), str(jsjs), "体检:没过"],
                         capture_output=True, text=True, encoding="utf-8")

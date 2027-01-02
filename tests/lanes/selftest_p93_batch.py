@@ -231,7 +231,7 @@ try:
     hl = src_path("handlers_lanes.py").read_text(encoding="utf-8")
     for key in ('"contact_sample"', '"sample_ready"', '"rendered_frames"', '"sheet"'):
         ok("详情接口带 %s" % key, key in hl)
-    js = (ROOT / "webapp" / "static" / "lanes.js").read_text(encoding="utf-8")
+    js = src_of("static/lanes.js")
     ok("页面读 contact_sample", "d.contact_sample" in js.replace(" ", "") or
        "d.contact_sample" in js)
     ok("页面按 sheet 说明看的是哪张表", "gSheet" in js)

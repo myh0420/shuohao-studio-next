@@ -21,6 +21,7 @@ import tempfile
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+from _src import src_of  # noqa: E402  P192：lanes.js 已切成 12 片，读碎片拼接
 import _js  # noqa: E402
 
 ROOT = Path(os.environ.get("LANES_ROOT") or Path(__file__).resolve().parents[2])
@@ -28,7 +29,7 @@ for _p in (str(ROOT / "webapp"), str(ROOT / "scripts"), str(ROOT / "tests" / "la
     if _p not in sys.path:
         sys.path.insert(0, _p)
 
-JS = (ROOT / "webapp" / "static" / "lanes.js").read_text(encoding="utf-8")
+JS = src_of("static/lanes.js")
 HTML = (ROOT / "webapp" / "static" / "lanes.html").read_text(encoding="utf-8")
 TMP = Path(tempfile.mkdtemp(prefix="p144ut_"))
 OK = [0, 0]

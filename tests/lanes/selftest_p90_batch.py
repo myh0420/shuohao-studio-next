@@ -26,7 +26,7 @@ ROOT = Path(__file__).resolve().parents[2]
 for p in (str(ROOT / "scripts"), str(ROOT / "webapp")):
     if p not in sys.path:
         sys.path.insert(0, p)
-from _src import src_path    # noqa: E402  (P191 拆包后读碎片拼接)；P191 拆包后读碎片拼接
+from _src import src_of, src_path    # noqa: E402  (P191 拆包后读碎片拼接)；P191 拆包后读碎片拼接
 os.environ.setdefault("LANES_ROOT", str(ROOT))
 
 PASS, FAIL = [], []
@@ -307,7 +307,7 @@ try:
     # 现有静态守卫看到 `m.get(` 就判"用了 m 却没绑 ctx.m"。这次真的踩到了。
     ok("详情 lambda 不借用 m 这个名字", "(lambda m:" not in hl)
 
-    lj = (ROOT / "webapp" / "static" / "lanes.js").read_text(encoding="utf-8")
+    lj = src_of("static/lanes.js")
     ok("前端提交带 codev_music", "codev_music: Number" in lj)
     ok("详情有接触表行", "接触表</span>" in lj)
     ok("详情有配乐行", "配乐</span>" in lj)

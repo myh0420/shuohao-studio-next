@@ -16,6 +16,7 @@
 import importlib
 import json
 import os
+import re
 import shutil
 import sys
 import tempfile
@@ -27,12 +28,12 @@ import _js  # noqa: E402
 
 ROOT = Path(os.environ.get("LANES_ROOT") or Path(__file__).resolve().parents[2])
 sys.path.insert(0, str(ROOT / "tests"))
-from _src import src_of, src_path      # noqa: E402  P184：codev.py 已拆成 7 个模块；P191 拆包后读碎片拼接；P191 拆包后读碎片拼接
+from _src import src_of, src_path      # noqa: E402  P184：codev.py 已拆成 7 个模块；P191 拆包后读碎片拼接
 for _p in (str(ROOT / "webapp"), str(ROOT / "scripts"), str(ROOT / "tests" / "lanes")):
     if _p not in sys.path:
         sys.path.insert(0, _p)
 
-JS = (ROOT / "webapp" / "static" / "lanes.js").read_text(encoding="utf-8")
+JS = src_of("static/lanes.js")
 HTML = (ROOT / "webapp" / "static" / "lanes.html").read_text(encoding="utf-8")
 HLANE = src_path("handlers_lanes.py").read_text(encoding="utf-8")
 SRV = (ROOT / "webapp" / "server.py").read_text(encoding="utf-8")
@@ -393,7 +394,9 @@ ok("格式化用的是 %g", "超过预算 %g 秒" in CODEV)
 
 ok("pinPrev 不再按 S.jid 决定是否重刷详情",
    "S.jid && String(S.jid) === id) openDetail" not in JS)
-ok("pinPrev 无条件 openDetail", "      openDetail(id);" in JS)
+# P192：原来写死 6 空格（`"      openDetail(id);"`）—— IIFE 内那层缩进是 6；
+# 平铺后整体左移 2 格变 4。改成「行首任意空格 + openDetail(id);」，只锁这句话在、不锁缩进。
+ok("pinPrev 无条件 openDetail", bool(re.search(r"^\s*openDetail\(id\);", JS, re.M)))
 _pin_src = "async " + _js.func_of(JS, "pinPrev")
 ok("pinPrev 的源码抽出来了", bool(_pin_src.strip()))
 if _pin_src.strip():

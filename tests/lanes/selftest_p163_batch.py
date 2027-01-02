@@ -26,6 +26,9 @@ for _p in (ROOT / "scripts", ROOT / "webapp", ROOT / "webapp" / "lanes"):
 OK = [0, 0]
 ST = ROOT / "webapp" / "static"
 
+from _fixtures import need  # noqa: E402  P192：缺历史产物夹具就 SKIP，不当失败
+need("output/_tests/persona-gate-demo/in.wav", why='p163 拿门禁实验音频')
+
 
 def ok(name, cond, why=""):
     if cond:

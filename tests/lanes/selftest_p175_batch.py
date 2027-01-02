@@ -26,6 +26,7 @@ ROOT = Path(__file__).resolve().parents[2]
 for _p in (str(ROOT / "webapp"), str(ROOT / "scripts"), str(ROOT / "webapp" / "lanes")):
     if _p not in sys.path:
         sys.path.insert(0, _p)
+from _src import src_of, FRAGMENTS  # noqa: E402  P192：lanes.js 已切成 12 片，读碎片拼接
 os.environ.setdefault("LANES_ROOT", str(ROOT))
 
 PASS, FAIL = [], []
@@ -41,7 +42,7 @@ def ok(name, cond, detail=""):
 
 
 HTML = (ROOT / "webapp" / "static" / "lanes.html").read_text(encoding="utf-8")
-JS = (ROOT / "webapp" / "static" / "lanes.js").read_text(encoding="utf-8")
+JS = src_of("static/lanes.js")
 
 print("[1] 预取：在 head 里、极早、跟着记忆的支路")
 ok("有 __preJobs 这个挂点", "window.__preJobs" in HTML)
@@ -91,7 +92,8 @@ try:
     st, body = get(BASE + "/lanes?nopre=1")
     txt = body.decode("utf-8", "replace")
     ok("页面 200 且带着预取脚本", st == 200 and "__preJobs" in txt)
-    ok("页面还带着 lanes.js（没被这批改坏）", "/static/lanes.js" in txt)
+    ok("页面还带着 12 个分片（没被这批改坏）",
+       all(("/static/" + p.split("/")[-1]) in txt for p in FRAGMENTS["static/lanes.js"]))
     st, body = get(BASE + "/api/lanes/jobs?lane=codev")
     ok("预取目标接口可用（codev）", st == 200 and b'"items"' in body)
 except Exception as e:  # noqa: BLE001

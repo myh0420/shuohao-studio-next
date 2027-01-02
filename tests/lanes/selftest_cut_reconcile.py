@@ -22,7 +22,7 @@ sys.path.insert(0, str(ROOT / "webapp"))
 sys.path.insert(0, str(ROOT / "scripts"))
 
 import handlers_lanes as HL  # noqa: E402
-from _src import src_norm, src_of, src_path      # noqa: E402  P189：handlers_jobs 已拆子包；P191 拆包后读碎片拼接；P191 拆包后读碎片拼接
+from _src import src_norm, src_of, src_path      # noqa: E402  P189：handlers_jobs 已拆子包；P191 拆包后读碎片拼接
 
 SAMPLE = ROOT / "output" / "_tests" / "p33-src" / "E01_36s.mp4"
 GOOD = "0-3.2\n7.8-12\n20.4-end"
@@ -290,7 +290,7 @@ def main():
               'out_dir / "precheck.json"' in sl, "handlers_lanes")
         check("成片只留在记录里也要报（plan 说有、盘上没有）",
               "但 final/E01.mp4 不在盘上" in sl, "handlers_lanes")
-        js = (ROOT / "webapp" / "static" / "lanes.js").read_text(encoding="utf-8")
+        js = src_of("static/lanes.js")
         check("详情页画「体检说的 / 实际做的」", "体检说的 / 实际做的" in js, "")
         check("没有快照时明说「没有可对账的记录」", "没有可对账的记录" in js, "")
         check("页面读的是 d.reconcile（不是自己再算一遍）", "const rec = d.reconcile" in js, "")

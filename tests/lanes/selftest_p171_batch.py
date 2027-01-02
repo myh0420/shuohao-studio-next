@@ -25,7 +25,7 @@ ROOT = Path(__file__).resolve().parents[2]
 for _p in (str(ROOT / "webapp"), str(ROOT / "scripts"), str(ROOT / "webapp" / "lanes")):
     if _p not in sys.path:
         sys.path.insert(0, _p)
-from _src import src_path    # noqa: E402  (P191 拆包后读碎片拼接)；P191 拆包后读碎片拼接
+from _src import src_of, src_path    # noqa: E402  (P191 拆包后读碎片拼接)；P191 拆包后读碎片拼接
 os.environ.setdefault("LANES_ROOT", str(ROOT))
 
 PASS, FAIL = [], []
@@ -279,7 +279,7 @@ ok("它仍然走同源判断与 cookie 刷新那两道", "_is_local_origin" in _
    "_send_auth_cookie" in _server_src)
 ok("它接受额外响应头", "def _send_json_bytes(self, body, headers=None)" in _server_src)
 ok("前端会认 warming 这一态", "pr.warming" in
-   (ROOT / "webapp" / "static" / "lanes.js").read_text(encoding="utf-8"))
+   src_of("static/lanes.js"))
 
 print()
 print("=" * 56)

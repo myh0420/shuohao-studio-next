@@ -115,7 +115,7 @@ def main():
     hs2 = (src_path("handlers_jobs.py")).read_text(encoding="utf-8")
     ck("排队放行要求队首（ahead == 0）", "_alive < _cap and _ahead == 0" in hs2)
     ck("提交时给排队任务定序号", 'job["queue_seq"] = _next_queue_seq(jobs)' in hs2)
-    js = (ROOT / "webapp" / "static" / "lanes.js").read_text(encoding="utf-8")
+    js = src_of("static/lanes.js")
     ck("前端显示队列位次", "queue_pos" in js and "前面还有" in js)
     # 2026-12-21 实地验收发现：从列表点开在跑/排队的任务时，进度卡一直是
     # switchLane 藏起来的状态 —— 位次写进了 stepsBox 却看不见。openDetail 必须自己把它打开。

@@ -20,7 +20,10 @@ ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "scripts"))
 sys.path.insert(0, str(ROOT / "webapp"))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from _src import src_path  # noqa: E402  P191：读碎片拼接
+from _src import src_of, src_path  # noqa: E402  P191：读碎片拼接
+
+from _fixtures import need  # noqa: E402  P192：缺历史产物夹具就 SKIP，不当失败
+need("output/_tests/p96/gate3_9x16", why='p118 拿成片量裁切')
 os.environ.setdefault("LANES_ROOT", str(ROOT))
 
 import _js  # noqa: E402
@@ -29,7 +32,7 @@ import handlers_lanes as H  # noqa: E402
 import try_aspect as TA  # noqa: E402
 import warn_history as WH  # noqa: E402
 
-JS = (ROOT / "webapp" / "static" / "lanes.js").read_text(encoding="utf-8")
+JS = src_of("static/lanes.js")
 HL = src_path("handlers_lanes.py").read_text(encoding="utf-8")
 TRY = (ROOT / "scripts" / "try_aspect.py").read_text(encoding="utf-8")
 P112 = (ROOT / "tests" / "lanes" / "selftest_p112_batch.py").read_text(encoding="utf-8")

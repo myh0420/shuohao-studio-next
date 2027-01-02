@@ -28,6 +28,7 @@ ROOT = Path(__file__).resolve().parents[2]
 for _p in (str(ROOT / "webapp"), str(ROOT / "scripts"), str(ROOT / "webapp" / "lanes")):
     if _p not in sys.path:
         sys.path.insert(0, _p)
+from _src import src_of, FRAGMENTS  # noqa: E402  P192：lanes.js 已切成 12 片，读碎片拼接
 os.environ.setdefault("LANES_ROOT", str(ROOT))
 
 PASS, FAIL = [], []
@@ -44,7 +45,7 @@ def ok(name, cond, detail=""):
 
 SERVER = (ROOT / "webapp" / "server.py").read_text(encoding="utf-8")
 CSS = (ROOT / "webapp" / "static" / "skin.css").read_text(encoding="utf-8")
-JS = (ROOT / "webapp" / "static" / "lanes.js").read_text(encoding="utf-8")
+JS = src_of("static/lanes.js")
 
 print("[1] 服务端先把自己的时间说清楚（X-Serve-Ms）")
 ok("有 handle_one_request 记连接被接手的时刻", "def handle_one_request(self):" in SERVER)
@@ -75,11 +76,13 @@ ok("回 Content-Encoding: gzip", "Content-Encoding" in SERVER and "gzip" in SERV
 ok("回 Vary: Accept-Encoding", "Accept-Encoding" in SERVER and "Vary" in SERVER)
 ok("有开关 SHUOHAO_NO_GZIP", "SHUOHAO_NO_GZIP" in SERVER)
 
-LJ = ROOT / "webapp" / "static" / "lanes.js"
-raw = LJ.read_bytes()
+# P192：lanes.js 已切成 12 片 —— 压缩口径改成「12 片合计」，每片自己还会被
+# 服务端逐片 gzip。单片的压缩率与整份接近（同一份代码、同样的缩进密度）。
+PARTS = [ROOT / p for p in FRAGMENTS["static/lanes.js"]]
+raw = b"".join(p.read_bytes() for p in PARTS)
 gz = gzip.compress(raw, 6)
 rate = len(gz) / len(raw)
-ok(f"lanes.js 真压得下来（{len(raw)} → {len(gz)} B，{rate:.0%}）", rate < 0.45,
+ok(f"12 片合计真压得下来（{len(raw)} → {len(gz)} B，{rate:.0%}）", rate < 0.45,
    f"raw={len(raw)} gz={len(gz)} rate={rate:.3f}")
 ok("压完还是合法 gzip（还能解回原样）", gzip.decompress(gz) == raw)
 
@@ -105,7 +108,7 @@ ok("这条写在 P173 的说明里（不是悄悄加的）", "P173" in CSS)
 
 print("[6] 两条解释性读数让路：行先出来，读数后补")
 i = JS.find("P173：listTimeBar")
-ok("lanes.js 里有 P173 说明", i > 0)
+ok("拼回的整份里有 P173 说明", i > 0)
 seg = JS[i:i + 900] if i > 0 else ""
 ok("listTimeBar 与 weightHistBar 都在同一个 setTimeout 里",
    seg.count("setTimeout(function () {") >= 1 and "listTimeBar()" in seg and "weightHistBar()" in seg)
@@ -127,7 +130,7 @@ def _req(path, headers):
 
 
 try:
-    st, hd, body = _req("/static/lanes.js", {"Accept-Encoding": "gzip"})
+    st, hd, body = _req("/static/lanes_01_boot.js", {"Accept-Encoding": "gzip"})
     ok("静态 200", st == 200)
     ok("Accept-Encoding: gzip 时回 gzip", hd.get("Content-Encoding") == "gzip",
        str(hd.get("Content-Encoding")))

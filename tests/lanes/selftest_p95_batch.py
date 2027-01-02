@@ -319,7 +319,7 @@ try:
 
     # ── 6. 接线：接口与页面都要真的用上这些字段 ─────────────────────
     hl_src = src_path("handlers_lanes.py").read_text(encoding="utf-8")
-    js = (ROOT / "webapp" / "static" / "lanes.js").read_text(encoding="utf-8")
+    js = src_of("static/lanes.js")
     for key in ('"compare_url"', '"dupes"', '"hint"', '"renewals"'):
         ok("接口带 %s" % key, key in hl_src, key)
     ok("页面显示并排图", "cmpBlock" in js and "g.compare_url" in js)

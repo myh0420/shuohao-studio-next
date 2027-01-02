@@ -396,3 +396,118 @@ Select-String -Path tests\*.py,tests\lanes\*.py,tests\image\*.py -Pattern '\.tmp
 凡是 `ROOT / ".tmp" / "<名字>"` 出现在测试里的，那个名字就是样本，不能删。
 已知的固定样本：`.tmp/p17/E01_36s.mp4`（36 秒 1280×720，`ffmpeg -f lavfi -i testsrc2=…`
 重建即可）、`.tmp/p115_aspect.json`、`.tmp/p124ut_zoomrun`、`.tmp/p28_thumbs`。
+
+## P192 补的坑（十七、十八）
+
+### 坑十七：`func_of` 的缩进写死成 2，平铺之后一个函数都抽不出来
+
+`lanes.js` 原来是一个 IIFE，顶层函数收尾是 `\n  }`（缩进 2），所以
+`tests/lanes/_js.py::func_of(src, name, indent=2)` 把 2 写死在默认值里。
+
+P192 把它切成 12 片、顶格平铺到 script 顶层，收尾变成 `\n}`（缩进 0）——
+`func_of` 无论找哪个函数都返回空串，`selftest_p119_batch.py` 的 7 项跟着红，
+报的是 `t.js:178` 那段渲染不出来。**症状在 JS harness，病根在抽取函数。**
+
+修法：`indent=None` 作默认，走 `module_indent(src)` 按这块源码自己的层级算。
+
+### 坑十八：修了 `func_of` 还在报同样的错 —— 病在它下游
+
+改完默认值，`selftest_p119_batch.py` 依然 7 红。原因是 `module_indent()` 依赖的
+
+```python
+_DEF_ANY = re.compile(r"^( +)(?:async )?(?:const |function )", re.M)
+```
+
+`( +)` 只认 **1 个空格以上**。平铺文件的模块级声明是 0 缩进，它匹配不到，于是取到了
+「函数体里的第一层」→ `module_indent` 仍返回 2 → `func_of` 还是抽不出。
+把 `+` 改成 `*`（`^( *)`）之后 `module_indent=0`，`p119` **97/0**、`p177` **46/0**。
+
+**规程**：一处判据修完还在报同一个错，说明病在它下游，别再在原来那处加打印；
+先把「它依赖的下一层」单独跑一遍（本批就是先单跑 `module_indent(JS)` 打印出 2 才定位的）。
+
+### 坑十九：分片之后，「这个函数在哪个 URL 里」成了测试要写清的事实
+
+`selftest_p177_batch.py` 原来把 `JS_PATH` 指向单文件读文本、真机段取 `/static/lanes.js`。
+分片后要改成 `PARTS = sorted(...glob("lanes_??_*.js"))` + `src_of`，语法检查逐片 `node --check`，
+真机段分别取 `/static/lanes_01_boot.js`（验 `lanes:listStr` / `afterFirstPaint`）与
+`/static/lanes_08_jobs_list.js`（验 `warmRetryBound`）。
+
+**别嫌这一改麻烦**：它把「某函数属于哪一片」变成了测试里的显式断言，
+以后谁把函数挪到别的片，这条会立刻红 —— 这正是分片后最需要的那层保护。
+
+### 坑二十：在浏览器里读 `window.xxx` 全是 undefined，不代表脚本没跑
+
+`tab.evaluate` 跑在**隔离上下文**，看不到页面主世界的全局变量：`window.__lanes`、
+`window.afterFirstPaint` 一律 `undefined`，看着像 12 片全没执行。
+
+判「JS 到底跑了没有」要用 **DOM 证据**，三样任取其一即可：
+
+- JS 才会写的 DOM 属性 —— 本页是 `#jobList` 上的 `data-p177-bound="1"` 与 `data-warm-retry-bound`；
+- `performance.getEntriesByType('mark')` 里 `lanes:*` 那一串（`jsStart` / `initStart` / `firstRow` /
+  `listStr` / `listHtml` / `initJobs` / `initDone`）；
+- 只有跑起来才会有的界面文本 —— 本页是耗时账「这次列表 1.19 秒：取任务 64 毫秒 / 判定 2 毫秒 /
+  摘要 1.12 秒 / 拼装 1 毫秒」。
+
+
+### 坑二十一：`output/_tests` 里也有共享样本，按 mtime 清理会连它一起删
+
+P192 按用户口径清 `output/_tests`（只删 7 天前、近 7 天留样）时，删掉了 168 个顶层目录，
+其中 **`p33-src` 不是测试产物，是 6 条测试的输入样本**：
+
+| 谁用 | 用什么 |
+|---|---|
+| `selftest_cut_parallel` / `cut_precheck` / `cut_reconcile` / `cutlist` | `p33-src/E01_36s.mp4`（33.77 秒样片，时长被断言写死） |
+| `selftest_media_bridge` | 同上 + `p33-src/E01_tts.mp3` |
+| `selftest_reverse_read` | 同上 + `p33-src/E01_truth.txt`（台词，用于算字符相似度） |
+| `selftest_cut_parallel` | `p41/rot/rot90real.mp4`（显示旋转 90° 的夹具，`rot=90` 读得到） |
+
+删完 7 条测试红，症状各不相同（`总长 ≈ 33.77s` 断言对不上、`旋转夹具在盘上` 找不到文件），
+看起来像「拆包拆坏了」，实际是样本没了。
+
+**两条硬规矩**：
+
+1. **删 `output/_tests` 前先 grep 测试里的 `_tests` 路径**（同坑十六，但范围更大）：
+   ```powershell
+   Select-String -Path tests\*.py,tests\lanes\*.py,tests\image\*.py,tests\webapp\*.py -Pattern '_tests' |
+     Select-Object Filename,LineNumber,Line
+   ```
+   出现在 `SAMPLE = …` / `SRC = …` 这类**读入**位置上的，都是样本，不在清理范围。
+2. **样本必须能重建**。`output/` 是 gitignore 的，样本删了就没有第二份 —— 所以
+   `tests/samples/rebuild_p33src.py` 是真源：它用 edge-tts + ffmpeg 重建 `p33-src` 三件套
+   与 `p41/rot/rot90real.mp4`，并保证片长精确 **33.770 秒**（cutlist / cut_reconcile 的
+   `< 0.05` 断言依赖这个数）。
+
+**重建时踩的两个坑**（脚本注释里也写了）：
+
+- `ffprobe -show_entries format=duration -of csv=p=0` 读 edge-tts 出的 mp3 返回空串，
+  被 `max(dur, 20)` 兜成 20 秒，后半段台词整段被裁 → 相似度掉到 84%。
+  用 `scripts/voice_track.py::_ffprobe_dur`。
+- 时长要**双向对齐**：长了裁 `-t`、短了 `apad` 补静音。只做「裁」这一条，
+  合成比 33.77 短时片长就随机飘，断言照样红。
+
+
+### 坑二十二：`output/_tests` 里还有「历史产物当输入」的一整类测试 —— 缺了要 SKIP，不要报红
+
+坑二十一修的是 7 条**样本**测试。同一刀清理还打红了另外 **16 条**：它们拿更早批次的**真跑产物**
+当输入（剪辑单 `edit.json`、成片、关键帧 jpg、体检账、`beds.json`、talk 试片 mp4）。这些产物
+删了就没法「重建」—— 造一个形状对、内容不对的假货只会把断言骗绿。
+
+所以引入 `tests/_fixtures.py`，口径是**缺夹具 → SKIP，且跳过得看得见**：
+
+```python
+from _fixtures import need
+need("output/_tests/p96/gate3_9x16", why="p112 拿 edit.json 校验剪辑单")
+```
+
+- 路径都在：什么都不做，照常跑；
+- 缺任一条：打印 `__SKIP__ 缺夹具：<路径>（<why>）`，`sys.exit(0)`；
+- `run_all.py` 认 `__SKIP__` 标记，把这类测试单独计进**跳过**，既不算通过也不算失败，
+  汇总里打印一行 `跳过 N 项（缺历史产物夹具，不是失败）：` 加原因。
+
+为什么不让它 exit 1 然后进 `known_failures.json`：`known_failures` 的语义是「照跑照红、
+已知有问题」，而这些测试**根本没跑**。混进去之后，真回归和「输入不在」就分不开了 ——
+P192 这一刀之后，20 条红里有 16 条是「输入不在」，只有 4 条是真问题，这个比例说明一切。
+
+**新写测试时的规矩**：凡是读 `output/_tests/**` 的，都在 import 之后加一行 `need(...)`；
+夹具必须是**能在本机重造的东西**（样片、试片），或者干脆别依赖它 —— 用手写的 `sample_board()`
+这类构造函数造输入，比读历史产物稳。

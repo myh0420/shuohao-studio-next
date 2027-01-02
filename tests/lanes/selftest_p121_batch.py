@@ -18,7 +18,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "tests"))
-from _src import src_of, src_path      # noqa: E402  P184：codev.py 已拆成 7 个模块；P191 拆包后读碎片拼接；P191 拆包后读碎片拼接
+from _src import src_of, src_path      # noqa: E402  P184：codev.py 已拆成 7 个模块；P191 拆包后读碎片拼接
 sys.path.insert(0, str(ROOT / "scripts"))
 sys.path.insert(0, str(ROOT / "webapp"))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -32,7 +32,7 @@ import handlers_lanes as H  # noqa: E402
 import try_aspect as TA  # noqa: E402
 import voice_text_tpl as VT  # noqa: E402
 
-JS = (ROOT / "webapp" / "static" / "lanes.js").read_text(encoding="utf-8")
+JS = src_of("static/lanes.js")
 HTML = (ROOT / "webapp" / "static" / "lanes.html").read_text(encoding="utf-8")
 CO = src_of("lanes/codev.py")
 SRV = (ROOT / "webapp" / "server.py").read_text(encoding="utf-8")
@@ -488,7 +488,10 @@ def _slice(src, start, end_marker):
 
 _S_VT = _slice(JS, "const vtextBlock = vtRows.length ?", "</details>` : '';")
 _S_VTSTATE = _slice(JS, "const vtState = {", "};")
-_S_SRC = _slice(JS, "function renderNosplitSources(jid, sources, atFile, total)", "\n  }")
+# P192：原来用 `_slice(..., "\n  }")` 收尾 —— 那条边界写死「2 空格 + 右花括号」，
+# 是 IIFE 里函数的收尾形态。lanes.js 切成 12 片平铺后收尾变成 `\n}`，`_slice` 找不到就返回空串。
+# 改走 `_js.func_of`，它按这块源码自己的模块级缩进算（见 `_js.module_indent`）。
+_S_SRC = _js.func_of(JS, "renderNosplitSources")
 ok("念法块抽得出来", bool(_S_VT), _S_VT[:50])
 ok("来源表函数抽得出来", bool(_S_SRC), _S_SRC[:50])
 if _S_VT and _S_VTSTATE and _S_SRC:

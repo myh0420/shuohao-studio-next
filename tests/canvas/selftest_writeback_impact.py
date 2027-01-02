@@ -22,6 +22,13 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from _paths import ROOT  # noqa: E402
 from _src import src_of, src_path# noqa: E402  P186：board 拆子包后源码走 src_of 拼接
 
+# P192：这条要在 output 下找一份真实 board.json 来换序。清理 output/_tests 之后可能一份都没有
+# （output/ 不入库，换台机器也不会带过来）—— 那样就 SKIP，不要报成「换序功能坏了」。
+from _fixtures import skip_if  # noqa: E402
+_boards = (list((ROOT / "output").glob("*/storyboard/board.json"))
+           + list((ROOT / "output").glob("_tests/*/*/storyboard/board.json")))
+skip_if(not _boards, why="output 下没有带 storyboard/board.json 的真实 run")
+
 WEBAPP = ROOT / "webapp"
 sys.path.insert(0, str(WEBAPP))
 from storyboard_impact import compute_writeback_impact  # noqa: E402

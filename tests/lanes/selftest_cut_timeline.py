@@ -24,7 +24,7 @@ ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "webapp"))
 sys.path.insert(0, str(ROOT / "scripts"))
 
-from _src import src_path      # noqa: E402  (P191 拆包后读碎片拼接)；P191 拆包后读碎片拼接；P191 拆包后读碎片拼接
+from _src import src_of, src_path      # noqa: E402  (P191 拆包后读碎片拼接)；P191 拆包后读碎片拼接
 import handlers_lanes as HL  # noqa: E402
 
 FAILS = []
@@ -148,7 +148,7 @@ def main():
     check("C1 用进入时刻当 started_at", '"name": name, "status": "ok", "started_at": t0' in cu, "")
     check("C1 之前是写完才盖两个同一秒（P39 的根因）",
           cu.count('"started_at": t0') >= 3, cu.count('"started_at": t0'))
-    js = (ROOT / "webapp" / "static" / "lanes.js").read_text(encoding="utf-8")
+    js = src_of("static/lanes.js")
     check("页面画「时间去哪了」", "时间去哪了" in js, "")
     # P47 起时间账块抽成 timelineBlock(tl)，页面读的是 d.timeline（经它传入）
     check("页面读的是 d.timeline", "timelineBlock(d.timeline" in js and "const tl = tlArg || {}" in js, "")
@@ -186,7 +186,7 @@ def main():
     check("没有 .submit.json 时退回三段式口径（退到「取任务前」，不空着）",
           "取任务前" in ((row(tlwo, "boot") or {}).get("note") or ""),
           (row(tlwo, "boot") or {}).get("note"))
-    js2 = (ROOT / "webapp" / "static" / "lanes.js").read_text(encoding="utf-8")
+    js2 = src_of("static/lanes.js")
     check("页面画「提交期明细」折叠块", "提交期明细" in js2, "")
     check("页面按 CPU 占比判「在等/在算」", "在等 · CPU" in js2 and "在算" in js2, "")
 
@@ -360,7 +360,7 @@ def main():
     check("老任务没有预热快照时退回当前进程，但标明是推断",
           oi.get("src") == "live" and "推断" in (oi.get("note") or ""), oi)
 
-    js_warm = (ROOT / "webapp" / "static" / "lanes.js").read_text(encoding="utf-8")
+    js_warm = src_of("static/lanes.js")
     check("前端只渲染后端给的脚注（不再自己编一句安慰话）",
           "tl.warm.note" in js_warm and "tlWarm" in js_warm, "")
     _i_sm = js_warm.find("${smBlock}")

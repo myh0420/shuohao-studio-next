@@ -259,7 +259,7 @@ try:
     eq("摘要：t4 没写 art 时退到 frames.json", s2.get("art_n"), 2)
     eq("摘要：退回时也能拿到压暗值", s2.get("art_scrim"), 0.75)
 
-    js = (ROOT / "webapp" / "static" / "lanes.js").read_text(encoding="utf-8")
+    js = src_of("static/lanes.js")
     ok("列表行渲染插画数", "'插画 ' + j.art_n + ' 镜'" in js)
     ok("列表行显示压暗值", "压暗 " in js and "j.art_scrim" in js)
     ok("详情页有插图一行", "镜带背景 · 压暗" in js)

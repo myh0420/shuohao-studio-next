@@ -16,7 +16,10 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "tests"))
-from _src import src_of, src_path      # noqa: E402  P184：codev.py 已拆成 7 个模块；P191 拆包后读碎片拼接；P191 拆包后读碎片拼接
+from _src import src_of, src_path      # noqa: E402  P184：codev.py 已拆成 7 个模块；P191 拆包后读碎片拼接
+
+from _fixtures import need  # noqa: E402  P192：缺历史产物夹具就 SKIP，不当失败
+need("output/_tests/p96/gate3_9x16", why='p113 拿成片量条高')
 sys.path.insert(0, str(ROOT / "scripts"))
 sys.path.insert(0, str(ROOT / "webapp"))
 os.environ.setdefault("LANES_ROOT", str(ROOT))
@@ -26,7 +29,7 @@ import codev_md  # noqa: E402
 import codev_render as cr  # noqa: E402
 import handlers_lanes as H  # noqa: E402
 
-JS = (ROOT / "webapp" / "static" / "lanes.js").read_text(encoding="utf-8")
+JS = src_of("static/lanes.js")
 HTML = (ROOT / "webapp" / "static" / "lanes.html").read_text(encoding="utf-8")
 CT = (ROOT / "scripts" / "check_talk.py").read_text(encoding="utf-8")
 SCENE = (ROOT / "scenes" / "codev.js").read_text(encoding="utf-8")

@@ -22,6 +22,9 @@ for p in (ROOT / "scripts", ROOT / "webapp"):
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))  # tests/（P187：让 _src 可 import）
 from _src import src_norm, src_of, src_path  # noqa: E402  P187：拆包后按碎片拼回原文件文本
 
+from _fixtures import need  # noqa: E402  P192：缺历史产物夹具就 SKIP，不当失败
+need("output/_tests/p73", "output/_tests/p47/talkp52e", why='p74 读 p73 账与 talk 试片')
+
 _ok = 0
 _bad = []
 

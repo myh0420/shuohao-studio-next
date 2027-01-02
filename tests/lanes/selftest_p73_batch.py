@@ -21,6 +21,9 @@ for p in (ROOT / "scripts", ROOT / "webapp", Path(__file__).resolve().parent):
     sys.path.insert(0, str(p))
 from _src import src_of, src_path    # noqa: E402  P186：board 拆子包后源码走 src_of 拼接；P191 拆包后读碎片拼接
 
+from _fixtures import need  # noqa: E402  P192：缺历史产物夹具就 SKIP，不当失败
+need("output/_tests/p47/talkp54c", "output/_tests/p47/talkp53a", "output/_tests/p72/demo", why='p73 拿 talk 试片与 demo 健康表')
+
 NODE = "node"
 REPORT_MJS = ROOT / "skills" / "shuohao-report" / "scripts" / "report.mjs"
 

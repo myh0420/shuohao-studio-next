@@ -217,7 +217,7 @@ ok("handlers_jobs 有 _ua_tag", "def _ua_tag(handler)" in
 # ── 6. 切支路的残留行（真机验收撞出来的）─────────────────────────────
 # 拆片页签点开，量到的却是口播的 215 行、详情也是口播版式。原因是换支路时
 # 旧列表要等新请求（100~200 行缩略图，1~2 秒）才被替换，这期间旧行可点。
-_lanes_src = (WEBAPP / "static" / "lanes.js").read_text(encoding="utf-8", errors="replace")
+_lanes_src = src_of("static/lanes.js")
 ok("换支路先清空旧列表", "正在切到「" in _lanes_src and "$('listHint').textContent = '';" in _lanes_src)
 ok("慢响应回程丢弃（lane 变了就不画）", "if (lane !== S.lane) return;" in _lanes_src)
 ok("详情拦跨支路（版式按支路选，不能画错）",

@@ -9,17 +9,19 @@
 """
 import importlib
 import json
+import re
 import sys
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parent.parent
 sys.path.insert(0, str(HERE))
+from _src import src_of  # noqa: E402  P192：lanes.js 已切成 12 片，读碎片拼接
 
 import _js  # noqa: E402
 
 OK = [0, 0]
-JS = (ROOT / "webapp" / "static" / "lanes.js").read_text(encoding="utf-8")
+JS = src_of("static/lanes.js")
 
 LS_STUB = r"""
 var LS = {};
@@ -345,7 +347,9 @@ else:
 # ── 7. 源码与导出的边界 ───────────────────────────────────────
 print("[7] 五处改动都真的接在页面上、也都导出了")
 ok("摊开层把按天折那句接在了合计之后（P147 起走可点那一版）",
-   "+ roweightRestTxt(rows.length)\n      + roweightSpanTxt(rows, true)" in JS)
+   # P192：原来写成带 6 空格缩进的整段字面（`\n      + roweightSpanTxt`），平铺后左移 2 格即假红。
+   # 改成「这两句仍相邻、中间只有换行与缩进与加号」——锁结构，不锁缩进。
+   bool(re.search(r"roweightRestTxt\(rows\.length\)\s*\n\s*\+\s*roweightSpanTxt\(rows, true\)", JS)))
 ok("告警条每段都带了与上一期比（P147 起带可点开关）",
    "const dd = ltDeltaTxt(hist0, a && a.lane, d && d.at, a && a.now_ms, true)" in JS
    and JS.count("+ dd") >= 2)
