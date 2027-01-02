@@ -24,6 +24,8 @@ import time
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
+sys.path.insert(0, str(ROOT / "tests"))
+from _src import src_of  # noqa: E402  P185：talk.py 已拆成 9 个模块
 sys.path.insert(0, str(ROOT / "webapp"))
 sys.path.insert(0, str(ROOT / "scripts"))
 
@@ -185,7 +187,7 @@ def main():
               "open(" not in src and "write_text" not in src and "write_bytes" not in src)
 
         # ── 7. 接线在位 ───────────────────────────────────────
-        tsrc = (ROOT / "webapp" / "lanes" / "talk.py").read_text(encoding="utf-8")
+        tsrc = src_of("lanes/talk.py")
         check("接线：探针处调用 probe_clip", "_mb.probe_clip(p)" in tsrc)
         check("接线：探针处保留回退（返回 None 才落到旧实现）",
               "if _via is not None:" in tsrc)
@@ -195,8 +197,27 @@ def main():
         check("接线：T5 验真处调用第二名证人", "_mb.cross_check(" in tsrc)
         check("接线：证人不改原判据（原分支一个字没动）",
               "画面只到 %.1fs（应为 %.1fs）" in tsrc)
-        check("接线：只在 lanes 内（talk.py 唯一 import 点）",
-              tsrc.count("from lanes import media_bridge") == 1)
+        # P185：talk.py 拆成子包后，切分器把原 import 块原样复制进每个子模块，
+        # 于是「拼接源里 `from lanes import media_bridge` 恰好出现一次」这条天然不成立
+        # （不是重复接线，是同一份 import 被九个文件各带一行）。
+        # 断言意图不变，换成两条等价判据：
+        #   a) 子包内每个模块至多一行（防真的重复接线）；
+        #   b) 全仓除 talk 子包之外没有人 import 它（防散到 handlers / 其他支路）。
+        talk_pkg = ROOT / "webapp" / "lanes" / "talk"
+        dup = [p.name for p in sorted(talk_pkg.glob("*.py"))
+               if p.read_text(encoding="utf-8").count("from lanes import media_bridge") > 1]
+        stray = []
+        scan = (list((ROOT / "webapp").glob("*.py"))
+                + list((ROOT / "webapp" / "lanes").glob("*.py"))
+                + list((ROOT / "webapp" / "lanes").glob("*/*.py")))
+        for p in scan:
+            if talk_pkg in p.parents:
+                continue
+            if "from lanes import media_bridge" in p.read_text(encoding="utf-8", errors="replace"):
+                stray.append(p.relative_to(ROOT).as_posix())
+        check("接线：只在 lanes 内（talk 子包唯一 import 点）", not dup and not stray)
+        if dup or stray:
+            print("    重复 %s / 越界 %s" % (dup, stray))
 
         report = {"ok": _ok, "fail": len(_bad), "failed": _bad, "cases": _cases,
                   "sec": round(time.time() - t0, 1),

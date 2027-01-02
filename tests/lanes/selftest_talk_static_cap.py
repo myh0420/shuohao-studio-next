@@ -28,6 +28,8 @@ from pathlib import Path
 from PIL import Image
 
 ROOT = Path(__file__).resolve().parent.parent.parent
+sys.path.insert(0, str(ROOT / "tests"))
+from _src import src_of  # noqa: E402  P185：talk.py 已拆成 9 个模块
 sys.path.insert(0, str(ROOT / "webapp"))
 sys.path.insert(0, str(ROOT / "scripts"))
 
@@ -126,7 +128,7 @@ check("timing.json 写指纹单价", '"thumb_per_ms"' in th)
 check("timing.json 写截图通道", '"shot_cdp"' in th)
 
 # ── ④ 连复制上限：服务侧 ────────────────────────────────────────────────
-tk = _src("webapp/lanes/talk.py")
+tk = src_of("lanes/talk.py")
 check("talk.py 有 talk_max_copy", 'talk_max_copy' in tk)
 check("talk.py 传 --max-copy", '"--max-copy"' in tk)
 check("talk.py 传 --shot-cdp", '"--shot-cdp"' in tk)

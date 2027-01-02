@@ -17,6 +17,8 @@ import tempfile
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent.parent
+sys.path.insert(0, str(ROOT / "tests"))
+from _src import src_of  # noqa: E402  P185：talk.py 已拆成 9 个模块
 sys.path.insert(0, str(ROOT / "webapp"))
 sys.path.insert(0, str(ROOT / "scripts"))
 
@@ -318,7 +320,7 @@ def main():
           js.count("{ [k]: gate.forceStep }") == 2, str(js.count("{ [k]: gate.forceStep }")))
     check("回执说「只重跑这一步」", "只重跑「" in js)
     check("talk.py 五处 skip 都认自己的 key",
-          all(('_force(ctx, "%s")' % k) in (ROOT / "webapp" / "lanes" / "talk.py").read_text(encoding="utf-8")
+          all(('_force(ctx, "%s")' % k) in src_of("lanes/talk.py")
               for k in ("t1", "t2", "t3", "t4", "t5")))
     _rv_src = (ROOT / "webapp" / "lanes" / "reverse.py").read_text(encoding="utf-8")
     check("reverse.py 三步各认 r1/r2/r3（接触表单独一步）",

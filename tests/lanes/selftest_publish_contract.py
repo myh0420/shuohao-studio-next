@@ -34,6 +34,8 @@ import time
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent.parent
+sys.path.insert(0, str(ROOT / "tests"))
+from _src import src_of  # noqa: E402  P185：talk.py 已拆成 9 个模块
 sys.path.insert(0, str(ROOT / "scripts"))
 sys.path.insert(0, str(ROOT / "webapp"))
 sys.path.insert(0, str(ROOT / "webapp" / "lanes"))
@@ -282,7 +284,7 @@ check("读端 retries=0 时立刻认输（退让是显式开关，不是偷偷�
 
 # ── ⑧ 接线 ─────────────────────────────────────────────────────────────
 print("[8] 接线：talk.py / cut.py 的写点与续跑判据")
-tk = _src("webapp/lanes/talk.py")
+tk = src_of("lanes/talk.py")
 ct = _src("webapp/lanes/cut.py")
 check("talk.py 里已经没有 `write_text(json.dumps`", "write_text(json.dumps" not in tk)
 check("talk.py 里已经没有裸 .write_text(", ".write_text(" not in tk)

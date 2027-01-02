@@ -27,6 +27,8 @@ import numpy as np
 from PIL import Image
 
 ROOT = Path(__file__).resolve().parent.parent.parent
+sys.path.insert(0, str(ROOT / "tests"))
+from _src import src_of  # noqa: E402  P185：talk.py 已拆成 9 个模块
 sys.path.insert(0, str(ROOT / "webapp"))
 sys.path.insert(0, str(ROOT / "scripts"))
 
@@ -171,7 +173,7 @@ def main():
     check("这行不打到控制台", "别打到控制台" in py)
     check("timing.json 记每帧毫秒", '"per_frame_ms"' in py)
     check("timing.json 记真渲/复制帧数", '"rendered"' in py and '"copied"' in py)
-    tk = (ROOT / "webapp" / "lanes" / "talk.py").read_text(encoding="utf-8")
+    tk = src_of("lanes/talk.py")
     check("talk.py 传 --reuse-static", '"--reuse-static"' in tk)
     check("talk.py 有 talk_static_reuse 开关", 'talk_static_reuse' in tk)
     check("talk.py 有 talk_static_diff 阈值", 'talk_static_diff' in tk)

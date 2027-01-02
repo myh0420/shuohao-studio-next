@@ -19,6 +19,8 @@ import tempfile
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
+sys.path.insert(0, str(ROOT / "tests"))
+from _src import src_of  # noqa: E402  P185：talk.py 已拆成 9 个模块
 for p in (str(ROOT / "scripts"), str(ROOT / "webapp")):
     if p not in sys.path:
         sys.path.insert(0, p)
@@ -148,7 +150,7 @@ try:
     # ── 6. 流水线开关：talk.py 两个通道都必须带上同一套 art 参数 ──────
     # P86 改口径：两处不再各写一行 `--art-scrim`，收成 `_art_args(ctx)` 一份
     # （各写一行时，默认值一给就等于把人显式指定，自适应压暗在真跑里永远不生效）。
-    src = (ROOT / "webapp" / "lanes" / "talk.py").read_text(encoding="utf-8")
+    src = src_of("lanes/talk.py")
     ok("定义了两通道共用的 _art_args", "def _art_args(ctx):" in src)
     # 两条通道各一处调用 + 定义里那一次（`def _art_args(ctx):` 也被这个计数抓到）
     eq("两条通道都调用 _art_args", src.count("_art_args(ctx)"), 3)

@@ -17,6 +17,8 @@ import time
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
+sys.path.insert(0, str(ROOT / "tests"))
+from _src import src_of  # noqa: E402  P185：talk.py 已拆成 9 个模块
 sys.path.insert(0, str(ROOT / "webapp"))
 sys.path.insert(0, str(ROOT / "scripts"))
 
@@ -248,7 +250,7 @@ def main():
               and "some_private" not in snap, snap)
         posts = [r[1] for r in S._POST_ROUTES]
         check("POST /api/lanes/proposal 已注册", "/api/lanes/proposal" in posts, posts[-4:])
-        src = (ROOT / "webapp" / "lanes" / "talk.py").read_text(encoding="utf-8")
+        src = src_of("lanes/talk.py")
         check("T1 会落提案、T2 会记实测 cps",
               "_pz.record(ctx)" in src and "_pz.record_cps(ctx.output_path" in src)
     finally:

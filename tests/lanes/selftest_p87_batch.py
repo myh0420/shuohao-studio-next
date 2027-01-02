@@ -21,6 +21,8 @@ import tempfile
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
+sys.path.insert(0, str(ROOT / "tests"))
+from _src import src_of  # noqa: E402  P185：talk.py 已拆成 9 个模块
 for p in (str(ROOT / "scripts"), str(ROOT / "webapp")):
     if p not in sys.path:
         sys.path.insert(0, p)
@@ -174,7 +176,7 @@ try:
     ok("半截条：仍然只 warn 不拦", _p == [], _p)
 
     # ── 5. 流水线开关与文案 ───────────────────────────────────────────
-    tk = (ROOT / "webapp" / "lanes" / "talk.py").read_text(encoding="utf-8")
+    tk = src_of("lanes/talk.py")
     ok("流水线传降级开关", '"--no-art-fallback", "1"' in tk)
     ok("T4 账收降级镜数", '"art_fallback_n"' in tk)
     ok("报告 info 写 hud 长度两项",

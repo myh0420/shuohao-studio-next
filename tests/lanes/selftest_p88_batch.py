@@ -24,6 +24,8 @@ import tempfile
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
+sys.path.insert(0, str(ROOT / "tests"))
+from _src import src_of  # noqa: E402  P185：talk.py 已拆成 9 个模块
 for p in (str(ROOT / "scripts"), str(ROOT / "webapp")):
     if p not in sys.path:
         sys.path.insert(0, p)
@@ -224,7 +226,7 @@ try:
     js = (ROOT / "webapp" / "static" / "lanes.js").read_text(encoding="utf-8")
     ok("列表行会写氛围底", "氛围底" in js)
     ok("详情页有氛围底一行", "<span class=\"k\">氛围底</span>" in js)
-    tl = (ROOT / "webapp" / "lanes" / "talk.py").read_text(encoding="utf-8")
+    tl = src_of("lanes/talk.py")
     ok("T4 两条通道都传氛围参数", tl.count("_scene_args(ctx)") >= 2)
     ok("T4 账里带 scene", "\"scene\")" in tl or '"scene")' in tl)
     # 详情页的 job 是白名单式合并，漏一个键那行 HTML 就永远拼不出来——

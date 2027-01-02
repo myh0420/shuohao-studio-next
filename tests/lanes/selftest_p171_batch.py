@@ -158,6 +158,7 @@ DC.clear_disk()
 print()
 print("[4] 验片账：只查、不测量")
 from lanes import talk as TK  # noqa: E402
+from lanes.talk import finalcache as _tk_fc  # noqa: E402  P185：打桩要打真身
 
 fake_mp4 = TMP / "final" / "E01.mp4"
 fake_mp4.parent.mkdir(parents=True, exist_ok=True)
@@ -179,7 +180,7 @@ ok("key_env 是个元组（ffprobe 路径, 证人）", isinstance(_ke, tuple) an
 ok("ffprobe 已有进程级缓存：二次探测零成本", _env_ms < 5.0, f"{_env_ms:.2f}ms")
 ok("预热会替用户把这一笔先付掉", "_talk_env.key_env()" in _src_for_warm)
 called = {"n": 0}
-_real_final_ok = TK._final_ok
+_real_final_ok = _tk_fc._final_ok
 
 
 def _spy(*a, **k):
@@ -187,14 +188,14 @@ def _spy(*a, **k):
     return _real_final_ok(*a, **k)
 
 
-TK._final_ok = _spy
+_tk_fc._final_ok = _spy
 try:
     TK.final_verdict_cached(fake_mp4, 12.5)
 finally:
-    TK._final_ok = _real_final_ok
+    _tk_fc._final_ok = _real_final_ok
 ok("查账路径一次都没碰 _final_ok", called["n"] == 0, f"{called['n']} 次")
 ok("路径不存在也不炸", TK.final_verdict_cached(TMP / "nope.mp4", 1.0) is None)
-ok("_final_ok 仍然在（判据没动）", callable(TK._final_ok))
+ok("_final_ok 仍然在（判据没动）", callable(_tk_fc._final_ok))
 ok("预测那边先回 warming 再补", '_warm_final_verdict(_mp4, _tot)' in _src and '"warming": True' in _src)
 ok("warming 只在成片真在的时候说", "if _cached is None and _mp4.is_file():" in _src)
 ok("同一份成片只排队一次", '_FINAL_WARM' in _src and 'busy' in _src)

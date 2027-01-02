@@ -22,6 +22,8 @@ import time
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
+sys.path.insert(0, str(ROOT / "tests"))
+from _src import src_of  # noqa: E402  P185：talk.py 已拆成 9 个模块
 for p in (str(ROOT / "scripts"), str(ROOT / "webapp"), str(ROOT / "webapp" / "lanes")):
     if p not in sys.path:
         sys.path.insert(0, p)
@@ -43,7 +45,7 @@ MAIN_JS = (ROOT / "webapp" / "electron" / "main.js").read_text(encoding="utf-8")
 LANES_JS = (ROOT / "webapp" / "static" / "lanes.js").read_text(encoding="utf-8")
 HANDLERS = (ROOT / "webapp" / "handlers_lanes.py").read_text(encoding="utf-8")
 SERVER = (ROOT / "webapp" / "server.py").read_text(encoding="utf-8")
-TALK = (ROOT / "webapp" / "lanes" / "talk.py").read_text(encoding="utf-8")
+TALK = src_of("lanes/talk.py")
 BASE = (ROOT / "scripts" / "media" / "base.py").read_text(encoding="utf-8")
 
 print("[1] 工具路径缓存")
@@ -90,10 +92,12 @@ finally:
 
 print("[2] 验片结果缓存")
 import lanes.talk as TK
+from lanes.talk import finalcache as _tk_fc  # noqa: E402  P185：打桩要打真身
+from lanes.talk import probe as _tk_probe  # noqa: E402  P185：打桩要打真身
 
 seen = {"probe": 0, "final": 0}
-_orig_probe = TK._probe_video_uncached
-_orig_final = TK._final_ok_uncached
+_orig_probe = _tk_probe._probe_video_uncached
+_orig_final = _tk_fc._final_ok_uncached
 
 
 def _c_probe(p):
@@ -106,9 +110,9 @@ def _c_final(p, t):
     return _orig_final(p, t)
 
 
-TK._probe_video_uncached = _c_probe
-TK._final_ok_uncached = _c_final
-TK._PROBE_CACHE.clear()
+_tk_probe._probe_video_uncached = _c_probe
+_tk_fc._final_ok_uncached = _c_final
+TK._VIDEO_PROBE_CACHE.clear()
 
 sample = None
 for cand in (ROOT / "output").glob("run-*/final/E01.mp4"):
@@ -144,10 +148,10 @@ else:
     TK._probe_video(sample)
     ok("文件 mtime 变了要重量", seen["probe"] == n + 1, str(seen))
     os.utime(sample, ns=(st.st_atime_ns, st.st_mtime_ns))
-    TK._PROBE_CACHE.clear()
+    TK._VIDEO_PROBE_CACHE.clear()
 
-TK._probe_video_uncached = _orig_probe
-TK._final_ok_uncached = _orig_final
+_tk_probe._probe_video_uncached = _orig_probe
+_tk_fc._final_ok_uncached = _orig_final
 
 print("[3] 明细不再替预测等验片")
 m = re.search(r'"disk":\s*(_with_predict\(\s*)?_talk_disk', HANDLERS)

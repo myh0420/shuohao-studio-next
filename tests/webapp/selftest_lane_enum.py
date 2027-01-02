@@ -14,6 +14,8 @@ import sys
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
+sys.path.insert(0, str(ROOT / "tests"))
+from _src import src_of  # noqa: E402  P185：talk.py 已拆成 9 个模块
 sys.path.insert(0, str(ROOT / "webapp"))
 sys.path.insert(0, str(ROOT / "scripts"))
 
@@ -84,7 +86,7 @@ def main():
           "%r %r" % (ok, why))
     check("探针通过时 why 为空", (not ok) or why == "", why)
     _doc = (lane_talk._t4_boards.__doc__ or "").replace("`", "")
-    _src = (ROOT / "webapp" / "lanes" / "talk.py").read_text(encoding="utf-8")
+    _src = src_of("lanes/talk.py")
     check("T4 文档写明 auto 回落策略", "auto：" in _doc and "回落 pil" in _doc,
           _doc[:70])
     check("T4 按探针结果选通道",

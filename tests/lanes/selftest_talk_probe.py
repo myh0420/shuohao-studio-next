@@ -25,6 +25,8 @@ import time
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent.parent
+sys.path.insert(0, str(ROOT / "tests"))
+from _src import src_of  # noqa: E402  P185：talk.py 已拆成 9 个模块
 sys.path.insert(0, str(ROOT / "webapp"))
 sys.path.insert(0, str(ROOT / "scripts"))
 
@@ -270,7 +272,7 @@ def main():
     py = (ROOT / "webapp" / "handlers_lanes.py").read_text(encoding="utf-8")
     check("_t4_note 只有一处定义", py.count("def _t4_note(") == 1)
     check("_timeline 里挂了 _t4_note", "_t4_note(job)" in py)
-    tk = (ROOT / "webapp" / "lanes" / "talk.py").read_text(encoding="utf-8")
+    tk = src_of("lanes/talk.py")
     check("探针缓存键含 NODE_PATH（换环境不命中）", 'os.environ.get("NODE_PATH"' in tk)
     check("探针有可关闭的开关（ttl<=0）", "ttl_ok > 0" in tk)
     for f in ("talk_render.py", "talk_render_html.py"):

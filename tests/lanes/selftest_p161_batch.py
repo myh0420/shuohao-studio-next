@@ -32,7 +32,7 @@ SKINCSS = (ROOT / "webapp" / "static" / "skin.css").read_text(encoding="utf-8")
 SKINJS = (ROOT / "webapp" / "static" / "skin.js").read_text(encoding="utf-8")
 SKIN_SRC = HTML + "\n" + SKINCSS + "\n" + SKINJS
 MEDIA_SRC = (ROOT / "webapp" / "lanes" / "mediacheck.py").read_text(encoding="utf-8")
-TALK_SRC = (ROOT / "webapp" / "lanes" / "talk.py").read_text(encoding="utf-8")
+TALK_SRC = src_of("lanes/talk.py")
 CODEV_SRC = src_of("lanes/codev.py")
 HAND_SRC = (ROOT / "webapp" / "handlers_lanes.py").read_text(encoding="utf-8")
 

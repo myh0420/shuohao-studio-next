@@ -28,10 +28,13 @@ import time
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent.parent
+sys.path.insert(0, str(ROOT / "tests"))
+from _src import src_of  # noqa: E402  P185：talk.py 已拆成 9 个模块
 sys.path.insert(0, str(ROOT / "webapp"))
 sys.path.insert(0, str(ROOT / "scripts"))
 
 from lanes import talk as tk  # noqa: E402
+from lanes.talk import view as _tk_view  # noqa: E402  P185：打桩要打真身
 
 FAILS = []
 CHECKS = [0]
@@ -131,7 +134,7 @@ def main():
     check("cfg 里没这个键 → 假（老链路不受影响）", tk._force(Ctx(".")) is False)
 
     print("③ 六处 skip 判据都挂了 force")
-    src = (ROOT / "webapp" / "lanes" / "talk.py").read_text(encoding="utf-8")
+    src = src_of("lanes/talk.py")
     n = len(re.findall(r'not _force\(ctx, "t[1-6]"\)', src))
     bare = len(re.findall(r"not _force\(ctx\)", src))
     keys = sorted(set(re.findall(r'not _force\(ctx, "(t[1-6])"\)', src)))
@@ -168,9 +171,9 @@ def main():
               str(c.steps)[:120])
 
     print("⑤ 快照 req 记下 talk_force")
-    orig_view, orig_merge = tk._view_from_disk, tk._snap.merge
+    orig_view, orig_merge = _tk_view._view_from_disk, tk._snap.merge
     got = {}
-    tk._view_from_disk = lambda out: {
+    _tk_view._view_from_disk = lambda out: {
         "narration": {}, "voice": {}, "plan": {}, "sentences": [], "shots": [],
         "checks": [], "report": {}, "final": {"duration": 0},
     }
@@ -190,7 +193,7 @@ def main():
             check("不勾时记 False（老任务/正常续跑行为不变）",
                   (got.get("req") or {}).get("talk_force") is False)
     finally:
-        tk._view_from_disk, tk._snap.merge = orig_view, orig_merge
+        _tk_view._view_from_disk, tk._snap.merge = orig_view, orig_merge
 
     print()
     if FAILS:

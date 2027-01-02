@@ -34,6 +34,8 @@ import sys
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent.parent
+sys.path.insert(0, str(ROOT / "tests"))
+from _src import src_of  # noqa: E402  P185：talk.py 已拆成 9 个模块
 sys.path.insert(0, str(ROOT / "webapp"))
 sys.path.insert(0, str(ROOT / "scripts"))
 sys.path.insert(0, str(ROOT / "webapp" / "lanes"))
@@ -124,7 +126,7 @@ check("build_data 把 7 带进 data", d7.get("hud_bar_h") == 7, d7.get("hud_bar_
 d0 = RH.build_data(plan, voice, STYLE, (1080, 1920), 30, hud_bar=False)
 check("不传条高时 data 里是 0（= 让画布自己算）", d0.get("hud_bar_h") == 0)
 
-talk = _src("webapp/lanes/talk.py")
+talk = src_of("lanes/talk.py")
 check("talk.py 有 _hud_bar_h()", "def _hud_bar_h(ctx, height=None):" in talk)
 check("talk_bar_h 可钉死，0 = 自动", 'int(_cfg(ctx, "talk_bar_h", 0) or 0)' in talk)
 check("_hud_cfg 返回四元组", "return hb, mc, _hud_bar_h(ctx), note" in talk)

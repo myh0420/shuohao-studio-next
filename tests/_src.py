@@ -70,6 +70,26 @@ FRAGMENTS = {
         "webapp/lanes/codev/cost.py",
         "webapp/lanes/codev/__init__.py",
     ],
+    # P185：lanes/talk.py（2284 行 / 64 个函数）按函数级依赖图拆成子包 lanes/talk/
+    # （core / beats / probe / finalcache / steps_text / steps_board / motion /
+    #  finalize / view + __init__ 门面）。
+    # 顺序 = 原文件里代码出现的先后（core L33 → beats L186 → probe L348 →
+    # finalcache L411 → steps_text L657 → steps_board L966 → motion L1302 →
+    # finalize L1567 → view L1941 → 门面 L2226），不是拓扑序、更不是字母序。
+    # 拓扑序（core → view → beats → …）只用于子模块之间的 import 生成，
+    # 这里要的是「原文件里的先后」，两回事，别混。
+    "lanes/talk.py": [
+        "webapp/lanes/talk/core.py",
+        "webapp/lanes/talk/beats.py",
+        "webapp/lanes/talk/probe.py",
+        "webapp/lanes/talk/finalcache.py",
+        "webapp/lanes/talk/steps_text.py",
+        "webapp/lanes/talk/steps_board.py",
+        "webapp/lanes/talk/motion.py",
+        "webapp/lanes/talk/finalize.py",
+        "webapp/lanes/talk/view.py",
+        "webapp/lanes/talk/__init__.py",
+    ],
 }
 
 # 相对路径的兜底搜索目录，按优先级：相对 webapp/ 找，找不到再相对仓库根找。

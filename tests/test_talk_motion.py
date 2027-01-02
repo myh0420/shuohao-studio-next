@@ -22,6 +22,7 @@ sys.path.insert(0, str(ROOT / "webapp"))
 from PIL import Image, ImageDraw  # noqa: E402
 
 from lanes import talk  # noqa: E402
+from lanes.talk import motion as _tk_motion  # noqa: E402  P185：打桩要打真身
 
 PASS = FAIL = 0
 FAILS = []
@@ -166,22 +167,22 @@ def main():
 
     # 指纹里必须带编码参数：只改 preset/tune 不重编的话，改了参数成片看不出来
     sig_now = talk._motion_sig(Ctx(OUT), frames, SIZE)
-    _old_preset = talk._PIL_PRESET
+    _old_preset = _tk_motion._PIL_PRESET
     try:
-        talk._PIL_PRESET = "veryfast"
+        _tk_motion._PIL_PRESET = "veryfast"
         ck("换 preset 指纹就变", talk._motion_sig(Ctx(OUT), frames, SIZE) != sig_now)
     finally:
-        talk._PIL_PRESET = _old_preset
-    _old_tune = talk._PIL_TUNE
+        _tk_motion._PIL_PRESET = _old_preset
+    _old_tune = _tk_motion._PIL_TUNE
     try:
-        talk._PIL_TUNE = []
+        _tk_motion._PIL_TUNE = []
         ck("去掉 tune 指纹也变", talk._motion_sig(Ctx(OUT), frames, SIZE) != sig_now)
     finally:
-        talk._PIL_TUNE = _old_tune
-    ck("中间片段用 ultrafast（半成品，省的是时间）", talk._PIL_PRESET == "ultrafast",
-       talk._PIL_PRESET)
-    ck("中间片段带 -tune stillimage", talk._PIL_TUNE == ["-tune", "stillimage"],
-       str(talk._PIL_TUNE))
+        _tk_motion._PIL_TUNE = _old_tune
+    ck("中间片段用 ultrafast（半成品，省的是时间）", _tk_motion._PIL_PRESET == "ultrafast",
+       _tk_motion._PIL_PRESET)
+    ck("中间片段带 -tune stillimage", _tk_motion._PIL_TUNE == ["-tune", "stillimage"],
+       str(_tk_motion._PIL_TUNE))
 
     print("[5] 源图缺失时返回 [] 交给上层回落")
     bad = [dict(f) for f in frames]

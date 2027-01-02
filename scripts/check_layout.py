@@ -74,6 +74,7 @@ _STUB_SETATTR = re.compile(r"setattr\s*\(\s*([A-Za-z_]\w*)\s*,\s*[\"'](\w+)[\"']
 # 新拆一个模块组就把门面登记到这里，R10 才能管住它。
 FACADES = (
     "webapp/lanes/codev/__init__.py",   # P184 子包门面
+    "webapp/lanes/talk/__init__.py",    # P185 子包门面
     "webapp/creative.py",               # P183 平铺门面
 )
 
@@ -140,15 +141,44 @@ def facade_modules():
 
 
 def facade_stub_misses(test_files):
-    """[(测试文件, 别名, 属性, 真身路径, 门面)]：赋值打桩打在门面副本上。
+    """[(测试文件, 别名, 属性, 真身路径, 门面, 是否必然无效)]：赋值打桩打在门面副本上。
 
-    只认「alias 绑定到门面」这一类赋值；判据不需要调用图——
-    门面自己不定义这个名字（facade_exports 已排除），调用一定发生在子模块里，
-    所以打到门面必然无效。
+    判定不需要调用图，但**需要一条前提**（P185 补，P184 时漏了）：
+
+      `from lanes.talk import voice_status` 写在函数体里时，是**运行时从模块对象取属性**，
+      替换门面属性是生效的（handlers_lanes._precheck 就是这么用的）。所以「打到门面」本身
+      不等于无效 —— 只有当**包内某个子模块里有该名字的裸名调用**（LOAD）时才必然无效，
+      那条路径解析的是子模块自己的全局，与门面那份副本互不相干。
+
+    于是分两档：
+      hard（必然无效）：子模块里存在裸名引用 → 判红，必须改打真身；
+      soft（可能仍有效）：子模块里没人裸名引用，只有外部按属性取用 → 只提示，不判红。
+    P184 的 `_probe_dur`（render 定义、steps 裸名调用）属 hard；
+    P185 的 `voice_status`（core 定义、包内无他人裸名调用）属 soft。
     """
     labels = facade_modules()
     if not labels:
         return []
+    inner_cache = {}
+
+    def inner_loads(rel):
+        """门面真身所在目录里，除门面自身外所有 .py 的裸名（LOAD）集合。"""
+        if rel in inner_cache:
+            return inner_cache[rel]
+        names = set()
+        d = (ROOT / rel).parent
+        for q in d.glob("*.py"):
+            if q.name == "__init__.py":
+                continue
+            try:
+                t = ast.parse(q.read_text(encoding="utf-8", errors="replace"))
+            except (OSError, SyntaxError):
+                continue
+            names |= {n.id for n in ast.walk(t)
+                      if isinstance(n, ast.Name) and isinstance(n.ctx, ast.Load)}
+        inner_cache[rel] = names
+        return names
+
     out = []
     for p in test_files:
         try:
@@ -173,8 +203,9 @@ def facade_stub_misses(test_files):
                 facade, ex = tgt
                 attr = m.group(2)
                 if attr in ex:
+                    hard = attr in inner_loads(ex[attr])
                     out.append((p.relative_to(ROOT).as_posix(), m.group(1), attr,
-                                ex[attr], facade))
+                                ex[attr], facade, hard))
     return out
 
 
@@ -423,6 +454,13 @@ def main():
                 head = mod.split(".")[0]
                 if head in mod_stems:
                     alias[asname or head] = head
+            # P185 补：`from lanes import talk as tk` 这种写法上面抓不到。
+            # talk 的 24 处别名绑定里 19 处都是这种，导致 R9 对 talk 报 0/0
+            # （判据说"零打桩风险"，实际有 18 处），后续拆解顺序全按错的成本排。
+            for m in _FROM_IMPORT_AS.finditer(src):
+                mod, name, asname = m.group(1), m.group(2), m.group(3)
+                if name in mod_stems:
+                    alias[asname or name] = name
             if not alias:
                 continue
             for pat in (_STUB_ASSIGN, _STUB_SETATTR):
@@ -471,12 +509,18 @@ def main():
     # 这一条不需要调用图：门面自己不定义该名字，调用一定在子模块里，打到门面必然无效。
     if test_files:
         miss = facade_stub_misses(test_files)
+        hard = [x for x in miss if x[5]]
+        soft = [x for x in miss if not x[5]]
         detail = []
-        for tf, alias, attr, real, facade in miss:
+        for tf, alias, attr, real, facade, _h in hard:
             detail.append(f"{tf}：`{alias}.{attr} = …` 打到门面，真身在 {real}"
-                          f"（{facade}）→ 改打真身")
-        checks.append(("red" if miss else "ok", "R10",
-                       f"拆后复核：{len(miss)} 处赋值打桩打在门面副本上", detail))
+                          f"（{facade}）→ 包内有子模块裸名调用，桩必然失效，改打真身")
+        for tf, alias, attr, real, facade, _h in soft:
+            detail.append(f"{tf}：`{alias}.{attr} = …` 打在门面 —— 包内无子模块裸名调用，"
+                          f"只有外部按属性取用时有效（真身 {real}），不判红")
+        checks.append(("red" if hard else "ok", "R10",
+                       f"拆后复核：{len(hard)} 处赋值打桩打在门面副本上必然失效"
+                       f"（另 {len(soft)} 处打在门面但无子模块调用点）", detail))
 
     if "--json" in sys.argv:
         print(json.dumps({

@@ -30,6 +30,8 @@ import tempfile
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent.parent
+sys.path.insert(0, str(ROOT / "tests"))
+from _src import src_of  # noqa: E402  P185：talk.py 已拆成 9 个模块
 sys.path.insert(0, str(ROOT / "webapp"))
 sys.path.insert(0, str(ROOT / "scripts"))
 # talk.py 在 webapp/lanes 下，但它自己的 import 走 PYTHONPATH；这里只要找到 talk 这个模块
@@ -192,7 +194,7 @@ check("main 有 --hud-bar", 'ap.add_argument("--hud-bar", default="1"' in th)
 check("timing.json 写 sec_forces", '"sec_forces"' in th)
 check("timing.json 写 hud_bar", '"hud_bar": _hud_bar' in th)
 
-tk = _src("webapp/lanes/talk.py")
+tk = src_of("lanes/talk.py")
 check("talk.py 有 _hud_cfg", "def _hud_cfg(ctx):" in tk)
 check("talk.py 传 --hud-bar", '"--hud-bar"' in tk)
 check("talk.py 默认 talk_hud_bar=0", '_cfg(ctx, "talk_hud_bar", 0)' in tk)

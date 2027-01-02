@@ -24,7 +24,7 @@ for _p in (str(ROOT / "webapp"), str(ROOT / "scripts")):
 
 OK = [0, 0]
 JS = (ROOT / "webapp" / "static" / "lanes.js").read_text(encoding="utf-8")
-TALK_SRC = (ROOT / "webapp" / "lanes" / "talk.py").read_text(encoding="utf-8")
+TALK_SRC = src_of("lanes/talk.py")
 CODEV_SRC = src_of("lanes/codev.py")
 
 

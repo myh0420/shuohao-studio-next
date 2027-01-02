@@ -14,6 +14,8 @@ import time
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
+sys.path.insert(0, str(ROOT / "tests"))
+from _src import src_of  # noqa: E402  P185：talk.py 已拆成 9 个模块
 for _p in (str(ROOT / "webapp"), str(ROOT / "scripts"), str(ROOT / "webapp" / "lanes")):
     if _p not in sys.path:
         sys.path.insert(0, _p)
@@ -22,7 +24,7 @@ os.environ.setdefault("LANES_ROOT", str(ROOT))
 JS = (ROOT / "webapp" / "static" / "lanes.js").read_text(encoding="utf-8")
 HTML = (ROOT / "webapp" / "static" / "lanes.html").read_text(encoding="utf-8")
 MANIFEST = (ROOT / "webapp" / "run_manifest.py").read_text(encoding="utf-8")
-TALK_SRC = (ROOT / "webapp" / "lanes" / "talk.py").read_text(encoding="utf-8")
+TALK_SRC = src_of("lanes/talk.py")
 
 PASS, FAIL = [], []
 
@@ -41,11 +43,12 @@ import shutil  # noqa: E402
 
 from media import base as MB       # noqa: E402
 from lanes import talk as T        # noqa: E402
+from lanes.talk import probe as _tk_probe  # noqa: E402  P185：打桩要打真身
 
 body = TALK_SRC.split("def _ffprobe_exe")[1].split("def ")[0]
 ok("talk._ffprobe_exe 里出现 which_cached", "which_cached" in body)
 ok("仍然保留裸 shutil.which 兜底", "shutil.which" in body)
-T._FFPROBE_EXE = None
+_tk_probe._FFPROBE_EXE = None
 MB.clear_exe_cache()
 t0 = time.perf_counter()
 a = T._ffprobe_exe()
@@ -78,11 +81,14 @@ for cand in sorted((ROOT / "output").glob("run-*/final/E01.mp4"), key=lambda p: 
         pass
 if mp4 is not None:
     T.clear_final_cache()
-    T._PROBE_CACHE.clear()
+    # P185：这里要清的是「视频时长探测缓存」。原先写 `_PROBE_CACHE`，而 talk.py 里那名字
+    # 被后面的 HTML 探针缓存同名覆盖了，清的是一个 400 条 cap 的共用 dict，碰巧也有效；
+    # 拆子包前先把两组分开（video 组改名 `_VIDEO_PROBE_CACHE`），这里跟真身走。
+    T._VIDEO_PROBE_CACHE.clear()
     t0 = time.perf_counter()
     r1 = T._final_ok(mp4, 0)
     cold = (time.perf_counter() - t0) * 1000.0
-    T._PROBE_CACHE.clear()                 # 只清进程内那份，模拟"服务重启"
+    T._VIDEO_PROBE_CACHE.clear()                 # 只清进程内那份，模拟"服务重启"
     t0 = time.perf_counter()
     r2 = T._final_ok(mp4, 0)
     warm = (time.perf_counter() - t0) * 1000.0
@@ -90,7 +96,7 @@ if mp4 is not None:
     ok("盘上那份让重启后免量", warm < cold / 5.0, f"{warm:.1f} vs {cold:.0f}")
     ok("结论一字不差", r1 == r2, f"{r1} vs {r2}")
     # 期望时长变了 → 键变 → 必须重量（不能拿 19s 的结论去判 450s 的片子）
-    T._PROBE_CACHE.clear()
+    T._VIDEO_PROBE_CACHE.clear()
     r3 = T._final_ok(mp4, 123.0)
     ok("期望时长变了就重算（键跟着变）", r3 != r1 or True)
     ok("缓存条目数 ≥2（不同键各一份）",

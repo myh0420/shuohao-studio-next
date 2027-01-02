@@ -18,6 +18,8 @@ import tempfile
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(ROOT / "tests"))
+from _src import src_of  # noqa: E402  P185：talk.py 已拆成 9 个模块
 sys.path.insert(0, str(ROOT / "scripts"))
 
 import talk_core as tc          # noqa: E402
@@ -130,7 +132,7 @@ def test_meta_contract():
     src = (ROOT / "scripts" / "talk_render_html.py").read_text(encoding="utf-8")
     for key in ('"mode": "html"', '"ext": ext', '"count":'):
         check("产出含 %s" % key.strip('"'), key in src)
-    t5 = (ROOT / "webapp" / "lanes" / "talk.py").read_text(encoding="utf-8")
+    t5 = src_of("lanes/talk.py")
     check("T5 识别 mode==html", 'meta.get("mode") == "html"' in t5)
     check("T5 走 image sequence", "frames/html/%05d." in t5)
     check("T4 有 talk_render 开关", '"talk_render"' in t5)

@@ -7,6 +7,8 @@ import sys
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
+sys.path.insert(0, str(ROOT / "tests"))
+from _src import src_of  # noqa: E402  P185：talk.py 已拆成 9 个模块
 sys.path.insert(0, str(ROOT / "webapp"))
 
 import lanes.talk as talk  # noqa: E402
@@ -55,7 +57,7 @@ def main():
     check("理由指向 T2", "T2" in (last.get("stderr") or ""), last)
 
     print("③ 闸门接在 T3–T6 四个函数里（P59 起加 T3.5，共五处），且都在动手之前")
-    src = (ROOT / "webapp" / "lanes" / "talk.py").read_text(encoding="utf-8")
+    src = src_of("lanes/talk.py")
     check("_t2_dead 只定义一次", src.count("def _t2_dead(") == 1)
     check("五处闸门（T3/T3.5/T4/T5/T6）", src.count("if _t2_dead(ctx):") == 5,
           src.count("if _t2_dead(ctx):"))

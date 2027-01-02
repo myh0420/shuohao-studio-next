@@ -27,6 +27,7 @@ sys.path.insert(0, str(ROOT / "webapp"))
 sys.path.insert(0, str(ROOT / "scripts"))
 
 from lanes import talk as tk  # noqa: E402
+from lanes.talk import probe as _tk_probe  # noqa: E402  P185：打桩要打真身
 
 FAILS = []
 CHECKS = [0]
@@ -100,15 +101,15 @@ def main():
     check("不知道应有长度时不冤枉成片", ok is True, note)
 
     print("\n── 降级：没有 ffprobe 时不把能用的片段全废掉 ──")
-    keep_exe = tk._FFPROBE_EXE
+    keep_exe = _tk_probe._FFPROBE_EXE
     try:
-        tk._FFPROBE_EXE = ""          # 伪装成"这台机器没装 ffprobe"
+        _tk_probe._FFPROBE_EXE = ""          # 伪装成"这台机器没装 ffprobe"
         check("没 ffprobe 时 _probe_video 返回 None", tk._probe_video(good) is None)
         check("没 ffprobe 时 _clip_ok 退回「文件在就算」", tk._clip_ok(good, 1.0) is True)
         ok, note = tk._final_ok(good, 1.0)
         check("没 ffprobe 时 _final_ok 返回 None（量不了，不判死）", ok is None, note)
     finally:
-        tk._FFPROBE_EXE = keep_exe
+        _tk_probe._FFPROBE_EXE = keep_exe
 
     print("")
     if FAILS:

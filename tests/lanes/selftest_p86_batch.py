@@ -21,6 +21,8 @@ import tempfile
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
+sys.path.insert(0, str(ROOT / "tests"))
+from _src import src_of  # noqa: E402  P185：talk.py 已拆成 9 个模块
 for p in (str(ROOT / "scripts"), str(ROOT / "webapp")):
     if p not in sys.path:
         sys.path.insert(0, p)
@@ -287,7 +289,7 @@ try:
     # 根本不存在，于是成片底部一直没条，T6 从 P73 起一直在报。
     ok("pil frames.json 报 hud_bar", '"hud_bar": False, "hud_bar_h"' in tr)
     ok("pil 收条高参数", '"--hud-bar-h", type=int' in tr)
-    tk = (ROOT / "webapp" / "lanes" / "talk.py").read_text(encoding="utf-8")
+    tk = src_of("lanes/talk.py")
     ok("pil 分支把条高传下去", '"--hud-bar-h", str(_bh)' in tk)
     ok("T4 账收 hud_bar_h", '"sec_forces", "hud_bar", "hud_bar_h"' in tk)
 
