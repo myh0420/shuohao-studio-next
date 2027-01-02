@@ -27,21 +27,23 @@
 
 | 组 | 行数 | 内容 |
 |---|---:|---|
-| `queue.py` | 141 | 队列序号与「前面还有几个」：`_QUEUE_SEQ_MAX` `_QUEUE_STALE_SEC` `_queue_key` `_next_queue_seq` `_queue_ahead` `_q1` |
-| `cache.py` | 187 | 四张 TTL 缓存与其清空：`_HEALTH_CACHE` `_FLAGS_CACHE` `_TITLE_CACHE` `_cache_get` `_cache_put` `_health_flags_cached` `_flags_cached` `_title_cached` `_cache_clear_all` |
-| `facts.py` | 183 | 任务快照的「真身」：`_facts_live` `_facts_for` `_abs_run_dir` `_rel_fingerprints` `_fix_zombie_steps` `_resolve_doc_base` |
-| `glossary.py` | 215 | 支路口径与时间/job 标记：`lane_of` `lane_match` `_ua_tag` `_tmark` `_ts_job` `_codev_head` `_warm_list_views` |
-| `mixins_delete.py` | 141 | 4 个删除类 handler |
-| `mixins_get.py` | 775 | 15 个 `_h_get_*`（job / jobs / thumb / output / static / log / scenes / props / keyframes / videos / characters / tasks / root / jobs_archived / jobs_scope_log） |
-| `mixins_char.py` | 359 | 人物描述、关键帧提交、单资产重生成（其中一个 207 行的长 handler） |
-| `mixins_video.py` | 464 | 视频段重生、缺段补齐、失败重试、缩略图 |
-| `mixins_run.py` | 980 | 起跑主链：prepare / run / confirm_plan / restart / fallback / gc（`_h_post_run` 单方法 637 行） |
-| `mixins_render.py` | 235 | 画板渲染、动态分镜、投稿包 |
-| `mixins_doc.py` | 416 | 文档读写与上传：doc / staging / storyboard / reconcat / upload_docx |
-| `deps.py` | 32 | 外部活对象的唯一入口（`jobs` `JOBS_DIR` `_save_job` `_delete_jobs_cascade` `_cancel_job_runtime`） |
-| `__init__.py` | 38 | 门面：`class Jobs_Mixin(七个 mixin)` + 导出 12 个辅助符号 |
+| `queue.py` | 146 | 队列序号与「前面还有几个」：`_QUEUE_SEQ_MAX` `_QUEUE_STALE_SEC` `_queue_key` `_next_queue_seq` `_queue_ahead` `_q1` |
+| `cache.py` | 192 | 四张 TTL 缓存与其清空：`_HEALTH_CACHE` `_FLAGS_CACHE` `_TITLE_CACHE` `_cache_get` `_cache_put` `_health_flags_cached` `_flags_cached` `_title_cached` `_cache_clear_all` |
+| `facts.py` | 192 | 任务快照的「真身」：`_facts_live` `_facts_for` `_abs_run_dir` `_rel_fingerprints` `_fix_zombie_steps` `_resolve_doc_base` |
+| `glossary.py` | 228 | 支路口径与时间/job 标记：`lane_of` `lane_match` `_ua_tag` `_tmark` `_ts_job` `_codev_head` `_warm_list_views` |
+| `mixins_delete.py` | 156 | 4 个删除类 handler |
+| `mixins_get.py` | 790 | 15 个 `_h_get_*`（job / jobs / thumb / output / static / log / scenes / props / keyframes / videos / characters / tasks / root / jobs_archived / jobs_scope_log） |
+| `mixins_char.py` | 374 | 人物描述、关键帧提交、单资产重生成（其中一个 207 行的长 handler） |
+| `mixins_video.py` | 479 | 视频段重生、缺段补齐、失败重试、缩略图 |
+| `mixins_run.py` | 995 | 起跑主链：prepare / run / confirm_plan / restart / fallback / gc（`_h_post_run` 单方法 637 行） |
+| `mixins_render.py` | 250 | 画板渲染、动态分镜、投稿包 |
+| `mixins_doc.py` | 431 | 文档读写与上传：doc / staging / storyboard / reconcat / upload_docx |
+| `deps.py` | 37 | 外部活对象的唯一入口（`jobs` `JOBS_DIR` `_save_job` `_delete_jobs_cascade` `_cancel_job_runtime`） |
+| `__init__.py` | 43 | 门面：`class Jobs_Mixin(七个 mixin)` + 导出 12 个辅助符号 |
 
-合计约 4066 行，比原 3346 多 —— 每个文件都带自己的 import 头与 docstring，这是分包必然的膨胀，不是代码变多。
+合计 4313 行，比原 3346 多 967 行，来源两处：① 13 个文件各带自己的 import 头与 docstring；
+② 每个文件 6 行的「⚠ 禁止重跑生成脚本」声明段（本批补回，约 78 行）。**这是分包与补声明的固定
+成本，不是代码变多** —— 行为代码量没有增加。
 
 **类名怎么起**：`JobsDeleteMixin` / `JobsGetMixin` / `JobsCharMixin` / `JobsVideoMixin` / `JobsRunMixin` / `JobsRenderMixin` / `JobsDocMixin`。门面里 `class Jobs_Mixin(...)` 七个父类，MRO 是线性的，没有同名方法冲突（42 个方法名两两不同，切分器算过）。
 
