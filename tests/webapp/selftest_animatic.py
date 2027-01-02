@@ -25,6 +25,7 @@ sys.path.insert(0, str(WEBAPP))
 sys.path.insert(0, str(ROOT / "scripts"))
 
 import delivery_page as dp  # noqa: E402
+from _src import src_norm, src_of, src_path  # noqa: E402  P189：handlers_jobs 已拆子包
 
 FAILS = []
 OKS = []
@@ -148,7 +149,7 @@ def main():
 
     print("\n[4] 后端标记与路由")
     server = _read(ROOT / "webapp" / "server.py")
-    handlers = _read(ROOT / "webapp" / "handlers_jobs.py")
+    handlers = _read(src_path("handlers_jobs.py"))
     check("_job_output_flags 下发 animatic_ready",
           'out["animatic_ready"] = (base / "animatic" / "index.html").is_file()' in server)
     check("默认值里有 animatic_ready（老服务/空目录不出 undefined）",

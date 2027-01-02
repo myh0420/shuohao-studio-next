@@ -20,6 +20,7 @@ from _paths import ROOT, WEBAPP  # noqa: E402
 sys.path.insert(0, str(WEBAPP))
 
 import doc_editor as D  # noqa: E402
+from _src import src_norm, src_of, src_path  # noqa: E402  P189：handlers_jobs 已拆子包
 
 passed = 0
 failed = []
@@ -130,7 +131,7 @@ def main():
 
     # 7. 接线
     srv = (WEBAPP / "server.py").read_text(encoding="utf-8")
-    hjs = (WEBAPP / "handlers_jobs.py").read_text(encoding="utf-8")
+    hjs = (src_path("handlers_jobs.py")).read_text(encoding="utf-8")
     editor_js = (WEBAPP / "static" / "editor.js").read_text(encoding="utf-8")
     idx = (WEBAPP / "static" / "index.html").read_text(encoding="utf-8")
     jobs = (WEBAPP / "static" / "jobs.js").read_text(encoding="utf-8")

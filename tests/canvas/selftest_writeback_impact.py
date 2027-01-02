@@ -20,14 +20,14 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from _paths import ROOT  # noqa: E402
-from _src import src_of  # noqa: E402  P186：board 拆子包后源码走 src_of 拼接
+from _src import src_of, src_path# noqa: E402  P186：board 拆子包后源码走 src_of 拼接
 
 WEBAPP = ROOT / "webapp"
 sys.path.insert(0, str(WEBAPP))
 from storyboard_impact import compute_writeback_impact  # noqa: E402
 
 SERVER = WEBAPP / "server.py"
-JOBS = WEBAPP / "handlers_jobs.py"
+JOBS = src_path("handlers_jobs.py")
 # P186：board.py 已拆成 webapp/board/ 子包，源码经 src_of("board.py") 拼接
 GRADE = ROOT / "scripts" / "grade_concat.py"
 MAIN = ROOT / "apps" / "canvas" / "src" / "main.js"

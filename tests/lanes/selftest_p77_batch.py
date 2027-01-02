@@ -82,6 +82,7 @@ check("超大文件当读坏（不解析）", list_view.load(jd)["entries"] == {
 print("[3] _rel_fingerprints：索引是目录的事实，不是行的事实")
 import server  # noqa: E402  （测试进程内导入；不改它的全局，下面直接打 handlers_jobs 的属性）
 import handlers_jobs as HJ  # noqa: E402
+from _src import src_norm  # noqa: E402  P189：handlers_jobs 已拆子包，断言按原字面比
 
 jobs_map = {
     "j1": {"output_rel": r"output\a", "finished_at": "2026-01-01 10:00:00", "status": "done"},
@@ -104,8 +105,8 @@ def _fake_live(rel):
     return ({"report_ready": True}, "现场算的书名", {"opened": 1})
 
 
-HJ._facts_live = _fake_live
-HJ._abs_run_dir = lambda rel: (Path(tmp) if rel else None)
+HJ.facts._facts_live = _fake_live
+HJ.facts._abs_run_dir = lambda rel: (Path(tmp) if rel else None)
 
 idx = {"v": 1, "entries": {}}
 dirty = []
@@ -128,7 +129,7 @@ f, t, h, src = HJ._facts_for("run2", {"status": "running"}, idx=idx, fin="t3",
                              terminal=False, dirty=dirty)
 check("非终态不读索引", src == "live" and calls["n"] == before + 1)
 check("非终态不写索引", "run2" not in (idx.get("entries") or {}))
-HJ._abs_run_dir = lambda rel: None
+HJ.facts._abs_run_dir = lambda rel: None
 before = calls["n"]
 HJ._facts_for("run3", {"status": "done"}, idx=idx, fin="t4", terminal=True, dirty=dirty)
 check("目录不存在的行照样真算", calls["n"] == before + 1)
@@ -137,9 +138,9 @@ check("目录不存在不写索引（写了也没人读）", "run3" not in (idx.
 print("[5] 预热：只补缺的、跳过在跑的、顺手剪枝")
 imported = list_view.load
 jd2 = Path(tempfile.mkdtemp(prefix="p77_warm_"))
-HJ.JOBS_DIR = jd2
-HJ._abs_run_dir = lambda rel: (Path(tmp) if rel else None)
-HJ._facts_live = lambda rel: ({"report_ready": rel.endswith("a")}, "T-" + rel, {})
+HJ.deps.JOBS_DIR = jd2
+HJ.facts._abs_run_dir = lambda rel: (Path(tmp) if rel else None)
+HJ.facts._facts_live = lambda rel: ({"report_ready": rel.endswith("a")}, "T-" + rel, {})
 
 idx0 = {"v": 1, "entries": {}}
 list_view.put(idx0, r"output\a", "2026-01-01 10:05:00", {"old": True}, "旧", {})
@@ -161,7 +162,7 @@ check("老目录保持原指纹", after[r"output\a"]["fin"] == "2026-01-01 10:05
 check("已删目录不在索引里", r"output\gone" not in after)
 
 print("[6] 接线：列表接口、启动自愈、报告生成器")
-hj = (ROOT / "webapp" / "handlers_jobs.py").read_text(encoding="utf-8")
+hj = src_norm("handlers_jobs.py")  # P189：剥掉 _deps./_facts. 别名前缀
 # P79 起：fresh 不再从空索引重建（那样配合支路过滤会把别的支路条目整批剪掉），
 # 一律载入旧索引、本行强制真算后盖回去。断言改成新口径。
 check("列表请求读一次汇总索引", "_idx = list_view.load(JOBS_DIR)" in hj)

@@ -27,6 +27,7 @@ sys.path.insert(0, str(ROOT / "webapp"))
 import voice_track                      # noqa: E402
 from lanes import talk as tl            # noqa: E402
 import handlers_lanes as hl             # noqa: E402
+from _src import src_norm, src_of, src_path  # noqa: E402  P189：handlers_jobs 已拆子包
 
 _ok = _bad = 0
 
@@ -117,7 +118,7 @@ def main():
     check("build() 里调了 norm_voice", "voice = norm_voice(voice)" in vsrc)
 
     print("⑤ 提交口真的有这段拦截")
-    src = (ROOT / "webapp" / "handlers_jobs.py").read_text(encoding="utf-8")
+    src = (src_path("handlers_jobs.py")).read_text(encoding="utf-8")
     check("提交口 import 了 voice_status", "from lanes.talk import voice_status" in src)
     check("提交口用 400 挡回并给 engine", '"语音引擎不可用：%s" % _vmsg' in src
           and '"engine": str(_eng)' in src)

@@ -18,7 +18,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "tests"))
-from _src import src_of  # noqa: E402  P184：codev.py 已拆成 7 个模块
+from _src import src_of, src_norm# noqa: E402  P184：codev.py 已拆成 7 个模块
 sys.path.insert(0, str(ROOT / "scripts"))
 sys.path.insert(0, str(ROOT / "webapp"))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -35,7 +35,7 @@ import voice_track as VT  # noqa: E402
 JS = (ROOT / "webapp" / "static" / "lanes.js").read_text(encoding="utf-8")
 CO = src_of("lanes/codev.py")
 SRV = (ROOT / "webapp" / "server.py").read_text(encoding="utf-8")
-BE = (ROOT / "webapp" / "handlers_jobs.py").read_text(encoding="utf-8")
+BE = src_norm("handlers_jobs.py")
 
 OK = [0, 0]
 

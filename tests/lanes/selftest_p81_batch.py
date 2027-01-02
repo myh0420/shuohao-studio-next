@@ -84,6 +84,7 @@ finally:
 import handlers_jobs as hj
 import handlers_lanes as hl
 import server
+from _src import src_of, src_norm# noqa: E402  P189：handlers_jobs 已拆子包
 
 
 class _H:
@@ -171,12 +172,12 @@ def _job(lane, status="done"):
             "steps": [], "errors": [], "warnings": [], "config": {}}
 
 
-_old = (hj.jobs, hl.jobs, hj.JOBS_DIR, server.JOBS_DIR)
+_old = (hj.deps.jobs, hl.jobs, hj.deps.JOBS_DIR, server.JOBS_DIR)
 _tmp3 = Path(tempfile.mkdtemp(prefix="p81_handler_"))
 try:
-    hj.jobs = {"d1": dict(_job("drama"), started_at="2026-01-01 00:00:00")}
-    hl.jobs = hj.jobs
-    hj.JOBS_DIR = _tmp3
+    hj.deps.jobs = {"d1": dict(_job("drama"), started_at="2026-01-01 00:00:00")}
+    hl.jobs = hj.deps.jobs
+    hj.deps.JOBS_DIR = _tmp3
     server.JOBS_DIR = _tmp3
     def _mk(ua):
         """造一个只带 headers 的 handler（self 是 handler 本身，不是 fake）。"""
@@ -203,7 +204,7 @@ try:
     eq("换口径立刻多 1 行", len(ls.read_journal(_tmp3, 10)), 2)
 finally:
     os.environ.pop("SHUOHAO_SCOPE_LOG_SEC", None)
-    hj.jobs, hl.jobs, hj.JOBS_DIR, server.JOBS_DIR = _old
+    hj.deps.jobs, hl.jobs, hj.deps.JOBS_DIR, server.JOBS_DIR = _old
     shutil.rmtree(_tmp3, ignore_errors=True)
 
 # ── 5. 支路列表也带指纹与账（回程口径那一侧）─────────────────────────
@@ -211,7 +212,7 @@ _hl_src = (WEBAPP / "handlers_lanes.py").read_text(encoding="utf-8", errors="rep
 ok("lanes.jobs 记账带 ua", 'lane_scope.journal(_jd, "lanes.jobs"' in _hl_src
    and 'hashlib.sha1(_ua.encode' in _hl_src)
 ok("handlers_jobs 有 _ua_tag", "def _ua_tag(handler)" in
-   (WEBAPP / "handlers_jobs.py").read_text(encoding="utf-8", errors="replace"))
+   src_norm("handlers_jobs.py"))
 
 # ── 6. 切支路的残留行（真机验收撞出来的）─────────────────────────────
 # 拆片页签点开，量到的却是口播的 215 行、详情也是口播版式。原因是换支路时

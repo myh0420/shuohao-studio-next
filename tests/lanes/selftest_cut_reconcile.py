@@ -22,6 +22,7 @@ sys.path.insert(0, str(ROOT / "webapp"))
 sys.path.insert(0, str(ROOT / "scripts"))
 
 import handlers_lanes as HL  # noqa: E402
+from _src import src_norm, src_of, src_path  # noqa: E402  P189：handlers_jobs 已拆子包
 
 SAMPLE = ROOT / "output" / "_tests" / "p33-src" / "E01_36s.mp4"
 GOOD = "0-3.2\n7.8-12\n20.4-end"
@@ -274,7 +275,7 @@ def main():
               rec["summary"] == "有 1 条没兑现", rec["summary"])
 
         print("\n── 8. 接线：快照要落、接口要给、页面要画 ──────────")
-        sj = (ROOT / "webapp" / "handlers_jobs.py").read_text(encoding="utf-8")
+        sj = (src_path("handlers_jobs.py")).read_text(encoding="utf-8")
         check("提交时给 cut 存体检快照",
               'if lane == "cut":' in sj and 'job["precheck"] = {' in sj, "handlers_jobs")
         check("快照失败也照常提交（try/except 包住）",

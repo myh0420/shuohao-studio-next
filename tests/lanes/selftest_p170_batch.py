@@ -152,6 +152,7 @@ ok("开关名在源码里", "SHUOHAO_NO_COVER_INDEX" in
 print()
 print("[4] 摘要账落盘：字符串也要能读回来")
 import handlers_lanes as HL  # noqa: E402
+from _src import src_norm, src_of, src_path  # noqa: E402  P189：handlers_jobs 已拆子包
 
 src_hl = (ROOT / "webapp" / "handlers_lanes.py").read_text(encoding="utf-8")
 ok("有盘上那一层的版本号", "_SUM_DISK_VER" in src_hl)
@@ -208,7 +209,7 @@ ok("memo 命中比首调便宜", warm < (first * 200.0))
 
 print()
 print("[6] 账要能看见：三个 header / 五个 timing 字段")
-src_hj = (ROOT / "webapp" / "handlers_jobs.py").read_text(encoding="utf-8")
+src_hj = (src_path("handlers_jobs.py")).read_text(encoding="utf-8")
 ok("主站列表有 build 账", "X-List-Build-Ms" in src_hj)
 ok("主站列表有装饰账", "X-List-Decor" in src_hj)
 ok("索引读盘在请求内复用（循环外 load 一次）", "_alive_idx" in src_hj and "_cover_idx" in src_hj)

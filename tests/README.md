@@ -149,7 +149,7 @@ from _paths import ROOT, SCRIPTS as HERE, WEBAPP  # noqa: E402
 且各技能 `SKILL.md` 里写的都是包内相对路径。所以只把「项目级」测试集中到这里，
 `run_all.py` 用子进程就地调用它们（会自动设置 `SHUOHAO_SKILLS_DIR`）。
 
-## 六个常踩的坑
+## 十个常踩的坑
 
 - **`--only` 分类名拼错**：`--only webap` 不会报错，它会挑出 0 项然后打印「全通过」。
   拼之前先 `--list` 看分类名（`pipeline / script / stage / image / video / finalize / model / webapp / canvas / lanes / skills`）。
@@ -187,6 +187,18 @@ P187（`logs/p187_runall.log`）实测 **287 项 / 280 通过 / 7 失败**，
 
 P188 的基线写在 `docs/P188-provider_gen拆分与三层收敛.md` 第九节（本 README 不再抄第二份数字）。
 
+**P189（`logs/p189_runall.log`）实测 287 项 / 278 通过 / 9 失败**，汇总行原文：
+「汇总：278 通过，9 失败，0 已知失败（共 287）」。9 个失败与 P188 **逐条相同**
+（`outline_token_budget` / `model_manifest` / `p15_fallback` / `selftest_api` /
+`canvas_writeback` 五个历史项 + `p140` / `p141` / `p147` 三个真打接口，需先起
+`server.py --port 8799`），**新增 0 / 消失 0**。起服务后单跑 `p140` 107/0、
+`p141` 60/0、`p147` 91/0 全绿 → 折算 **281 通过 / 6 失败**，与 P188 一致。
+
+**这一轮的教训值得单记**：`handlers_jobs.py` 改成子包后，第一轮全量跑出 **17 个红**，
+全是同一根因（文件不存在 / 路径表达式拿到的不是文本），但**单测跑绿了 6 个就以为完事**。
+「改完一批测试就跑全量」这个顺序不能反 —— 局部绿只能证明局部对。
+
+
 P186（`logs/p186_runall.log`）实测 **287 项 / 277 通过 / 10 失败**，
 与 P184b / P185b（均 276 / 11）逐条比对为**新增 0 / 消失 1**（`selftest_qc_timeout_resume` 转绿）。
 
@@ -211,4 +223,67 @@ P186 那一轮的 11 项里有 2 项是上面「环境要求」第 2 条的假�
 `selftest_video_async_e2e`、`selftest_p178_batch` 后来都已通过；
 `selftest_qc_timeout_resume` 会在负载重的时候红、负载轻的时候绿（P186 收尾那轮转绿），
 所以它红不红只能当参考。
+
+## P189 补的两个坑（六个 → 八个）
+
+### 坑七：给收敛层起别名，别名撞上原文局部变量
+
+拆类时为少打字，把 `deps` / `facts` 缩成 `_d` / `_f`。但原文件里 `_d` 与 `_f` **本来就是局部变量名**（`_d = _spans.get(seg_id)` 在 `_h_get_job` 里）。改成模块级别名后，该函数里的 `_d` 从「局部变量」变成「模块级 import」，Python 抛：
+
+```
+UnboundLocalError: cannot access local variable '_d' where it is not associated with a value
+```
+
+**规程**：起别名前先 `Select-String` 一遍正文，确认这个名字 0 次出现；或直接用作用域绑定集查有没有函数在 shadow。本批最终用 `_deps` / `_facts`（原文均未出现）。
+
+### 坑八：源码文本断言会因为「改名」变红，而不是因为掉功能
+
+`tests/_src.py` 的 `FRAGMENTS` + `src_of` 解决的是「文件被拆了、读不到了」（P182）。P189 撞上第二种情况：**文件读到了，但代码里的名字被改了** —— 切分器把 `jobs` 换成 `_deps.jobs`，于是断言写死的
+
+```python
+'_keep_rels = {(j.get("output_rel") or "") for j in jobs.values()}' in _hj_src
+```
+
+对不上，报 `✗ 剪枝用全量 jobs.values()`。**这不是掉功能，是改名。**
+
+解法是 `_src.src_norm()`：读源码后把 `\b(?:_deps|_facts)\.` 前缀剥掉再返回。
+
+```python
+from _src import src_norm
+_hj_src = src_norm("handlers_jobs.py")   # 断言仍按原字面写
+```
+
+**不要**改成 `"for j in _deps.jobs.values()"` —— 那会把断言锁死在别名这个实现细节上，下次换别名又要改一遍，与「文本契约只锁行为」的初衷相反。
+
+**顺带记一条**：洗测试的打桩引用时要先确认别名指向哪个模块。本批批量把 `X.jobs` → `X.deps.jobs`，把 `selftest_p120` 里的 `H.jobs` 也改了，而 `H` 是 `handlers_lanes`（没有 `deps`）→ `AttributeError`。
+
+### 坑九：`WEBAPP.glob("*.py")` 这种「扫目录找符号」会因为子包变假红
+
+`selftest_gallery_handlers` 原来遍历 `WEBAPP.glob("*.py")` 找 `_h_get_job_*` 的定义。文件拆进 `webapp/handlers_jobs/` 后，顶层 glob 扫不到子目录，5 个 handler 报「不存在」—— 不是 handler 没了，是扫描范围没跟着走。
+
+**修法**：改成 `WEBAPP.rglob("*.py")` 并剪掉明显不含 handler 的重目录（`electron` / `static` / `node_modules` / `__pycache__` / `.git`）。**别用 `rglob` 不剪枝**：`webapp/electron/` 下面有几万个前端文件，直接 rglob 会跑到超时。
+
+**判据**：拆完一个文件后，凡是「按目录搜集符号」的测试都要回头看一遍 —— 它们对位置敏感，但对**目录层级**的敏感往往被忽略（P189 之前只防了「按文件名读」这一种）。
+
+### 坑十：路径表达式统一成 `src_path()`，而不是把 `src_of` 铺到三十个文件里
+
+P189 的实情：**32 个测试文件、36 处**都是「拿 `handlers_jobs.py` 的路径去 read_text」，写法五花八门 ——
+
+```python
+(ROOT / "webapp" / "handlers_jobs.py").read_text(...)     # 最常见
+(WEBAPP / "handlers_jobs.py").read_text(...)
+_read(ROOT / "webapp" / "handlers_jobs.py")               # 自己的 helper 收 Path
+("handlers_jobs.py", "_h_post_run", "…")                  # 元组第一项当路径
+for fname in ("server.py", "handlers_jobs.py"):           # 循环里拼路径
+src("webapp/handlers_jobs.py")                            # 又一个 helper
+```
+
+把这些统统改成 `src_of(...)`（拿文本）要同时改三种 helper 签名，容易改错。`_src.src_path(rel)` 反过来做：**返回一个真实存在的 Path**，内容是碎片拼接（且已剥别名前缀）。于是上述六种写法**只换路径表达式这一个 token**、其余一字不动：
+
+```python
+from _src import src_path
+src = src_path("handlers_jobs.py").read_text(encoding="utf-8")
+```
+
+实现落在系统临时目录（`shuohao_src_frag/`，按 rel 的哈希前缀隔离同名），内容变了才重写。**注意**：它给的是「归一化后的拼接文本」，适合 `in` 判断与 `ast.parse`；**不适合**需要原始行号的场合。
 

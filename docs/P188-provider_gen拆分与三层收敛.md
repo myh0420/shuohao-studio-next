@@ -142,9 +142,17 @@ Python 的 import 语义——所以收敛只能靠属性访问。
 
 ## 八、判据与文档
 
-- **R11 范围加上 `scripts/provider_gen`**：跑出来 **0 个名字有多副本**——R11 现有的五个包里
-  唯一做到这点的一个（board 8 个、board_video 2 个、codev 11 个、talk 17 个都是"有多副本但
-  测试没直打"，属 soft）。
+- **R11 范围加上 `scripts/provider_gen`**：跑出来 **14 个名字有多副本**（`AsyncSubmitted`
+  `ImageProvider` `KeyPool` `MODELS_FILE` `QuotaExhausted` `_async_record_submitted` …）。
+  这条结论 P189 复核时更正过一次：本报告初稿写的是「0 个名字有多副本、是唯一做到这点的一个」，
+  那是**只看 7 个可打桩面**得出的，没覆盖 R11 的完整口径。
+  据实说清两件事，别混：
+  - **可打桩面**（`_DEADLINE` / `_ASYNC_CFG` / `_ASYNC_ASSET` / `_P10_BASES` / `time` / `_http`）
+    确实每个只定义一份，打桩打得到、不打空副本 —— 这是 P188 真正达成的目标，仍然成立。
+  - **普通符号**（类、模块常量、内部小函数）被兄弟子模块按需 import，因此出现多份**引用副本**。
+    这类副本的共同点是：测试侧不赋值打桩（走表或压根没打），所以 R11 按 soft 处理、不判红。
+    对比 board 8 / board_video 2 / codev 11 / talk 17，`provider_gen` 的 14 处在数量上居中，
+    **不是「唯一 0 多副本」的那个**。
 - R7 待拆队列 **5 → 4**（`provider_gen` 出队）；R9 待拆打桩风险 **3/5 → 2/4**。
 - 六份文档已更新：`docs/README.md`（P188 条目 + 把"R9 还剩 3 个文件"改成 2 个）、
   `docs/大文件拆分台账.md`（第十二节，含这刀的五个坑与队列变化）、

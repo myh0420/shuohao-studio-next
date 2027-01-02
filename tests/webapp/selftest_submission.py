@@ -27,6 +27,7 @@ sys.path.insert(0, str(ROOT / "scripts"))
 
 import delivery_page as dp  # noqa: E402
 import submission as sb  # noqa: E402
+from _src import src_norm, src_of, src_path  # noqa: E402  P189：handlers_jobs 已拆子包
 
 FAILS = []
 OKS = []
@@ -198,7 +199,7 @@ def main():
 
     print("\n[5] 后端标记 / 路由 / 入口 / 自动生成")
     server = _read(ROOT / "webapp" / "server.py")
-    handlers = _read(ROOT / "webapp" / "handlers_jobs.py")
+    handlers = _read(src_path("handlers_jobs.py"))
     steps = _read(ROOT / "webapp" / "pipeline_steps.py")
     jobs = _read(WEBAPP / "static" / "jobs.js")
     check("下发 submission_ready",

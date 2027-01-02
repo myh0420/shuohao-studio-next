@@ -30,7 +30,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from _paths import ROOT, SCRIPTS as HERE, WEBAPP  # noqa: E402
 sys.path.insert(0, str(ROOT / "webapp"))
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))  # tests/（P187：让 _src 可 import）
-from _src import src_of  # noqa: E402  P187：拆包后按碎片拼回原文件文本
+from _src import src_of, src_norm# noqa: E402  P187：拆包后按碎片拼回原文件文本
 import board                                  # noqa: E402
 import board_video                        # noqa: E402
 from job_runtime import _PipelineCancelled    # noqa: E402
@@ -375,7 +375,7 @@ for k in ("video_tail_frame", "video_submit_mode", "video_max_inflight"):
 # import 后循环用，见 handlers_jobs L21/L2346/L2532 的注释：手抄表漏过 aspect_ratio）。
 # 所以现在验的是**同一份白名单**：三键在 _PIPELINE_CFG_KEYS 里（上面已验），
 # 且 handlers_jobs 的入站与持久化两处都用它循环 —— 只验字面在哪个文件里，验不出手抄表复发。
-hj = src_of("handlers_jobs.py")
+hj = src_norm("handlers_jobs.py")
 check(hj.count("for k in _PIPELINE_CFG_KEYS") >= 2,
       "handlers_jobs 入站与持久化都用 _PIPELINE_CFG_KEYS（不是手抄白名单）")
 

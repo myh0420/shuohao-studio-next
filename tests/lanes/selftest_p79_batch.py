@@ -126,6 +126,7 @@ ok("重启闸在 _do_restart_locked 里（函数体内出现）",
 
 # ── 4. 质量趋势跳过支路 run ──────────────────────────────────────────
 import quality_trend as qt
+from _src import src_norm, src_of  # noqa: E402  P189：handlers_jobs 已拆子包
 
 tmp = Path(tempfile.mkdtemp(prefix="p79_trend_"))
 try:
@@ -181,12 +182,12 @@ _fake_jobs = {
     "t1": dict(_job("talk"), output_rel="", started_at="2026-01-03 00:00:00"),
     "c1": dict(_job("cut"), output_rel="", started_at="2026-01-04 00:00:00"),
 }
-_hj_jobs = hj.jobs
-_hj_dir = hj.JOBS_DIR
+_hj_jobs = hj.deps.jobs
+_hj_dir = hj.deps.JOBS_DIR
 _idx_dir = Path(tempfile.mkdtemp(prefix="p79_idx_"))
 try:
-    hj.jobs = _fake_jobs
-    hj.JOBS_DIR = _idx_dir
+    hj.deps.jobs = _fake_jobs
+    hj.deps.JOBS_DIR = _idx_dir
     f = _call_jobs({"lane": ["drama"]})
     eq("lane=drama 行数", sorted(x["id"] for x in f.sent), ["d1", "d2"])
     eq("lane=drama 响应头", f.headers.get("X-Jobs-Lane"), "drama")
@@ -212,7 +213,7 @@ try:
         (_d / "run.json").write_text(json.dumps({"created_at": "2026-01-01 00:00:00"}),
                                      encoding="utf-8")
     try:
-        hj.jobs = {
+        hj.deps.jobs = {
             "d1": dict(_job("drama"), output_rel="output\\_tests\\p79\\idx_a",
                        started_at="2026-01-01 00:00:00", finished_at="2026-01-01 01:00:00"),
             "t1": dict(_job("talk"), output_rel="output\\_tests\\p79\\idx_b",
@@ -227,7 +228,7 @@ try:
         eq("fresh=drama 后 talk 条目仍在（剪枝按全量）", sorted(_ent2), sorted(["output\\_tests\\p79\\idx_a",
                                                                      "output\\_tests\\p79\\idx_b"]))
         # 反过来：任务真被删了，条目就该被剪掉，语义不能缩水
-        hj.jobs = {"d1": dict(_job("drama"), output_rel="output\\_tests\\p79\\idx_a",
+        hj.deps.jobs = {"d1": dict(_job("drama"), output_rel="output\\_tests\\p79\\idx_a",
                               started_at="2026-01-01 00:00:00", finished_at="2026-01-01 01:00:00")}
         _call_jobs({"lane": ["drama"], "fresh": ["1"]})
         _ent3 = (json.loads(ipath.read_text(encoding="utf-8")).get("entries") or {})
@@ -240,13 +241,13 @@ try:
             except Exception:
                 pass
 finally:
-    hj.jobs = _hj_jobs
-    hj.JOBS_DIR = _hj_dir
+    hj.deps.jobs = _hj_jobs
+    hj.deps.JOBS_DIR = _hj_dir
     import shutil
     shutil.rmtree(_idx_dir, ignore_errors=True)
 
 # 索引剪枝用的是全量 jobs（源码级锁定：防止以后有人改回"按过滤后结果剪"）
-_hj_src = (WEBAPP / "handlers_jobs.py").read_text(encoding="utf-8", errors="replace")
+_hj_src = src_norm("handlers_jobs.py")  # P189：剥别名前缀
 ok("剪枝用全量 jobs.values()",
    '_keep_rels = {(j.get("output_rel") or "") for j in jobs.values()}' in _hj_src)
 ok("fresh 不再从空索引重建",

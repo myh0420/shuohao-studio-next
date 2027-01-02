@@ -23,6 +23,7 @@ from _paths import ROOT, WEBAPP  # noqa: E402
 sys.path.insert(0, str(WEBAPP))
 
 import asset_reuse as A  # noqa: E402
+from _src import src_norm, src_of, src_path  # noqa: E402  P189：handlers_jobs 已拆子包
 
 passed = 0
 failed = []
@@ -129,7 +130,7 @@ def main():
     check("_assets_reused" in steps_src, "③识别 cast.lock.json 跳过已复制角色")
     pipe_src = (ROOT / "webapp" / "pipeline.py").read_text(encoding="utf-8")
     check("import_assets" in pipe_src, "build_context 调用 import_assets")
-    jobs_src = (ROOT / "webapp" / "handlers_jobs.py").read_text(encoding="utf-8")
+    jobs_src = (src_path("handlers_jobs.py")).read_text(encoding="utf-8")
     check('"reuse_from"' in jobs_src, "/api/run 合并 reuse_from")
     server_src = (ROOT / "webapp" / "server.py").read_text(encoding="utf-8")
     check('"cast_ready"' in server_src and '"art_ready"' in server_src,

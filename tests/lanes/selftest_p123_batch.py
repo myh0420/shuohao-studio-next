@@ -23,7 +23,7 @@ import numpy as np
 
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "tests"))
-from _src import src_of  # noqa: E402  P184：codev.py 已拆成 7 个模块
+from _src import src_of, src_path# noqa: E402  P184：codev.py 已拆成 7 个模块
 sys.path.insert(0, str(ROOT / "scripts"))
 sys.path.insert(0, str(ROOT / "webapp"))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -38,7 +38,7 @@ JS = (ROOT / "webapp" / "static" / "lanes.js").read_text(encoding="utf-8")
 HTML = (ROOT / "webapp" / "static" / "lanes.html").read_text(encoding="utf-8")
 SRV = (ROOT / "webapp" / "server.py").read_text(encoding="utf-8")
 COD = src_of("lanes/codev.py")
-HJOB = (ROOT / "webapp" / "handlers_jobs.py").read_text(encoding="utf-8")
+HJOB = (src_path("handlers_jobs.py")).read_text(encoding="utf-8")
 HLANE = (ROOT / "webapp" / "handlers_lanes.py").read_text(encoding="utf-8")
 DRAFT_SRC = (ROOT / "scripts" / "codev_draft.py").read_text(encoding="utf-8")
 

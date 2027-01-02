@@ -26,6 +26,7 @@ from _paths import ROOT, WEBAPP  # noqa: E402
 sys.path.insert(0, str(WEBAPP))
 
 import run_params as rp  # noqa: E402
+from _src import src_norm, src_of, src_path  # noqa: E402  P189：handlers_jobs 已拆子包
 
 FAILS = []
 OKS = []
@@ -151,7 +152,7 @@ def main():
               str(snap.get("board_episodes")))
 
     print("\n[5] 前后端接线")
-    hsrc = (WEBAPP / "handlers_jobs.py").read_text(encoding="utf-8")
+    hsrc = (src_path("handlers_jobs.py")).read_text(encoding="utf-8")
     check("GET /api/job 附 params", 'pub["params"] = _run_params.effective' in hsrc)
     check("/api/run 继承带 run.json 兜底", "fallback_cfg=_run_seed" in hsrc)
     ssrc = (WEBAPP / "server.py").read_text(encoding="utf-8")

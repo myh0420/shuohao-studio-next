@@ -16,7 +16,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "webapp"))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from _src import src_of  # noqa: E402  P186：board 拆子包后源码走 src_of 拼接
+from _src import src_of, src_path# noqa: E402  P186：board 拆子包后源码走 src_of 拼接
 
 import lanes.circuit as C
 import upstream_health as UH
@@ -226,7 +226,7 @@ def t_board_wires():
     js = (ROOT / "webapp" / "static" / "jobs.js").read_text(encoding="utf-8")
     ck("前端有渲染函数", "function upstreamHealthHtml(" in js)
     ck("详情弹窗调用了它", "${upstreamHealthHtml(job.upstream)}" in js)
-    hj = (ROOT / "webapp" / "handlers_jobs.py").read_text(encoding="utf-8")
+    hj = (src_path("handlers_jobs.py")).read_text(encoding="utf-8")
     ck("接口挂 upstream 字段", 'pub["upstream"]' in hj)
 
 

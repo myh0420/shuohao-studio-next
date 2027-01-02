@@ -20,6 +20,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from _paths import ROOT, WEBAPP  # noqa: E402
+from _src import src_path  # noqa: E402  P189：handlers_jobs 已拆子包
 sys.path.insert(0, str(WEBAPP))
 
 FAILS = []
@@ -60,8 +61,9 @@ def main():
     print("=" * 62)
 
     print("\n[1] 调用点必须写明来源")
-    for fname in ("server.py", "handlers_jobs.py"):
-        calls = _cancel_calls(WEBAPP / fname)
+    for fname, fpath in (("server.py", WEBAPP / "server.py"),
+                          ("handlers_jobs.py", src_path("handlers_jobs.py"))):
+        calls = _cancel_calls(fpath)
         check("%s 有调用点" % fname, bool(calls), "未找到 _cancel_job_runtime 调用")
         missing = [c for c in calls if not c]
         check("%s 每个调用点都传 source" % fname, not missing,

@@ -26,7 +26,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from _paths import ROOT, WEBAPP  # noqa: E402
-from _src import src_of  # noqa: E402  P186：board 拆子包后源码走 src_of 拼接
+from _src import src_of, src_path# noqa: E402  P186：board 拆子包后源码走 src_of 拼接
 
 sys.path.insert(0, str(ROOT / "scripts"))
 sys.path.insert(0, str(WEBAPP))
@@ -167,7 +167,7 @@ def main():
           re.search(r'_PIPELINE_CFG_KEYS = \[[^\]]*"aspect_ratio"', ssrc, re.S) is not None)
     # 入站（_h_post_run 合并请求）与持久化（_sanitize_cfg）必须是同一份白名单。
     # 这两处曾各抄一份，aspect_ratio 只进了后者 → 表单选竖屏、cfg 仍是 16:9。
-    hsrc = (WEBAPP / "handlers_jobs.py").read_text(encoding="utf-8")
+    hsrc = (src_path("handlers_jobs.py")).read_text(encoding="utf-8")
     check("_h_post_run 按 _PIPELINE_CFG_KEYS 合并请求",
           "for k in _PIPELINE_CFG_KEYS:" in hsrc
           and "_normalize_lane_enum(k, data[k])" in hsrc

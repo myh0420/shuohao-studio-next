@@ -22,6 +22,7 @@ from _paths import ROOT, WEBAPP  # noqa: E402
 sys.path.insert(0, str(WEBAPP))
 
 import server  # noqa: E402
+from _src import src_norm, src_of, src_path  # noqa: E402  P189：handlers_jobs 已拆子包
 
 FAILED = []
 PASS = 0
@@ -72,7 +73,7 @@ with tempfile.TemporaryDirectory(dir=str(ROOT / "output")) as td:
 ok(f("../outside") == "", "越界路径返回空串（_is_within 拦）")
 
 print("\n[2] 源码形状锁：后端下发 + 前端渲染 + 签名")
-src_h = (WEBAPP / "handlers_jobs.py").read_text(encoding="utf-8")
+src_h = (src_path("handlers_jobs.py")).read_text(encoding="utf-8")
 ok('novel_title_from_output' in src_h, "handlers_jobs.py import 了纯函数")
 # P75：下发改走 3 秒 TTL 缓存（列表是轮询接口，名字取自稿子、run 结束就不再变），
 # 但纯函数仍是唯一的读稿实现 —— 两条一起锁，避免"改了缓存把读稿实现也搬走"。

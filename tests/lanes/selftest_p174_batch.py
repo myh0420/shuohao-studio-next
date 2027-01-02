@@ -51,6 +51,7 @@ ok("档位是白名单，不是任意数字", isinstance(thumbs.SIZES, tuple) an
 ok("编码方法用 2（method=4 实测 443 ms，2 只要 9 ms）", thumbs.METHOD == 2)
 
 from PIL import Image  # noqa: E402
+from _src import src_norm, src_of, src_path  # noqa: E402  P189：handlers_jobs 已拆子包
 
 src = TMP / "shot.png"
 Image.new("RGB", (1200, 675), (40, 60, 90)).save(str(src))
@@ -96,7 +97,7 @@ ok("stat 有账可查", set(["made", "reused", "failed"]) <= set(thumbs.stat()))
 
 print("[2] 服务端：路由与防线")
 SERVER = (ROOT / "webapp" / "server.py").read_text(encoding="utf-8")
-HJ = (ROOT / "webapp" / "handlers_jobs.py").read_text(encoding="utf-8")
+HJ = (src_path("handlers_jobs.py")).read_text(encoding="utf-8")
 ok("路由表里有 /api/thumb/", "'/api/thumb/', '_h_get_thumb'" in SERVER)
 ok("_send_file 能接调用方给的缓存头", "def _send_file(self, path, mime=\"application/octet-stream\", cache=None)" in SERVER)
 ok("默认缓存头还是 P173 的 60 秒（没被改掉）",

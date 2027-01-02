@@ -49,6 +49,7 @@ def eq(name, got, want):
 
 import codev_plan as cp
 import codev_render as cr
+from _src import src_norm, src_of, src_path  # noqa: E402  P189：handlers_jobs 已拆子包
 
 TMP = Path(tempfile.mkdtemp(prefix="p89_"))
 
@@ -279,7 +280,7 @@ try:
     # P92 起白名单是 132 键（P91 的 130 + codev_gate + codev_gate_wait）
     ok("白名单至少 135 键且含 P105/P110 新键", len(keys) >= 135 and "codev_probe_floor" in keys and "talk_art_max" in keys, "got=%d" % len(keys))
 
-    hj = (ROOT / "webapp" / "handlers_jobs.py").read_text(encoding="utf-8")
+    hj = (src_path("handlers_jobs.py")).read_text(encoding="utf-8")
     ok("codev 允许空稿提交", "_codev_in" in hj and "lane==\"codev\"" in hj.replace(" ", ""))
     hl = (ROOT / "webapp" / "handlers_lanes.py").read_text(encoding="utf-8")
     ok("列表有 codev 分支", "elif lane == \"codev\":" in hl)

@@ -607,6 +607,31 @@ def main():
         checks.append(("red" if dup_hard else "ok", "R11",
                        f"包内多副本复核：{dup_hard} 处赋值打桩只打到一份副本", dup_detail))
 
+    # ---- R12 子包内「裸名未定义」（P189 新增）----
+    # 拆包最典型的故障：文件能编译、能 import，调到时才 NameError。
+    # P188 在 scripts/provider_gen/errors.py 上真踩到一次（模块级 try 块漏 import
+    # PROJECT_ROOT，导致同因熔断静默不生效），当时靠一次性脚本抓到，本批固化成判据。
+    # 扫描器独立在 scripts/undef_scan.py，自带 `--selftest` 七个正反用例。
+    try:
+        if str(ROOT / "scripts") not in sys.path:
+            sys.path.insert(0, str(ROOT / "scripts"))
+        import undef_scan
+        sub_total, sub_bad = undef_scan.scan(ROOT)
+        r12_detail = [f"{rel}：{', '.join(und[:4])}{' …' if len(und) > 4 else ''}"
+                      for rel, und in sub_bad[:12]]
+        if sub_bad:
+            checks.append(("red", "R12",
+                           f"子包内裸名未定义：{len(sub_bad)}/{sub_total} 个子模块有名字没 import",
+                           r12_detail))
+        else:
+            checks.append(("ok", "R12",
+                           f"子包内裸名未定义：{sub_total} 个子模块全部干净", r12_detail))
+    except Exception as e:                                    # noqa: BLE001
+        # 扫描器自己跑不起来时**不许静默放过**（P186 的教训：判据变松比变红更危险）
+        checks.append(("info", "R12",
+                       f"子包内裸名未定义：扫描器没跑起来（{type(e).__name__}: {e}），本轮跳过",
+                       []))
+
     if "--json" in sys.argv:
         print(json.dumps({
             "root": str(ROOT),

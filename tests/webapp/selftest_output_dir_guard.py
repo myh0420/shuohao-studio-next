@@ -18,6 +18,7 @@ from _paths import WEBAPP  # noqa: E402
 sys.path.insert(0, str(WEBAPP))
 
 from server import PROJECT_ROOT, resolve_output_dir  # noqa: E402
+from _src import src_norm, src_of, src_path  # noqa: E402  P189：handlers_jobs 已拆子包
 
 FAILS = []
 OKS = []
@@ -100,9 +101,9 @@ def main():
     print("\n[2] 四个入口都接线 resolve_output_dir")
     entries = [
         (WEBAPP / "server.py", "_handle_regen_episode", "单集重跑"),
-        (WEBAPP / "handlers_jobs.py", "_h_post_regen_asset", "单项资产重出"),
-        (WEBAPP / "handlers_jobs.py", "_h_post_run", "新建/续跑任务"),
-        (WEBAPP / "handlers_jobs.py", "_spawn_video_seg_job", "视频段补跑"),
+        (src_path("handlers_jobs.py"), "_h_post_regen_asset", "单项资产重出"),
+        (src_path("handlers_jobs.py"), "_h_post_run", "新建/续跑任务"),
+        (src_path("handlers_jobs.py"), "_spawn_video_seg_job", "视频段补跑"),
     ]
     for path, name, label in entries:
         node = method_tree(path, name)

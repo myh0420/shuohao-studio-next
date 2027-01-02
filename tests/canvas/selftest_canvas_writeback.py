@@ -16,9 +16,10 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from _paths import ROOT  # noqa: E402
+from _src import src_norm, src_of, src_path  # noqa: E402  P189：handlers_jobs 已拆子包
 
 SERVER = ROOT / "webapp" / "server.py"
-JOBS = ROOT / "webapp" / "handlers_jobs.py"
+JOBS = src_path("handlers_jobs.py")
 MAIN = ROOT / "apps" / "canvas" / "src" / "main.js"
 HTML = ROOT / "apps" / "canvas" / "index.html"
 CORE = ROOT / "apps" / "canvas" / "src" / "canvas-core.js"

@@ -20,7 +20,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from _paths import ROOT, WEBAPP, STATIC  # noqa: E402
 sys.path.insert(0, str(WEBAPP))
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))  # tests/（P187：让 _src 可 import）
-from _src import src_of  # noqa: E402  P187：拆包后按碎片拼回原文件文本
+from _src import src_of, src_path# noqa: E402  P187：拆包后按碎片拼回原文件文本
 import board_video as board  # noqa: E402
 
 passed = 0
@@ -97,7 +97,7 @@ server = (WEBAPP / "server.py").read_text(encoding="utf-8")
 check("regen-missing-videos" in server and "regen-video-seg" in server
       and "/videos$'" in server and "_h_get_job_videos" in server,
       "三个新路由已注册")
-handlers = (WEBAPP / "handlers_jobs.py").read_text(encoding="utf-8")
+handlers = (src_path("handlers_jobs.py")).read_text(encoding="utf-8")
 for name in ("_spawn_video_seg_job", "_h_post_regen_missing_videos",
              "_h_post_regen_video_seg", "_h_get_job_videos"):
     check(("def " + name) in handlers, "handler 存在: " + name)

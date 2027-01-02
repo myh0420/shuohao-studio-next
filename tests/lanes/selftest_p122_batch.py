@@ -272,7 +272,7 @@ ok("行上状态词按长词优先匹配", "rows.sort((a, b) => b[0].length - a[
 print("\n── 3. 单删与批删的入参（级联打成桩，不写真任务库）──")
 
 _seen = {}
-_origin = (HJ._delete_jobs_cascade, getattr(HJ, "_cancel_job_runtime", None),
+_origin = (HJ.deps._delete_jobs_cascade, getattr(HJ, "_cancel_job_runtime", None),
            getattr(HJ, "_save_job", None))
 
 
@@ -308,13 +308,13 @@ def _call(fn, jid="", data=None):
 
 
 try:
-    HJ._delete_jobs_cascade = _stub_cascade
-    HJ._cancel_job_runtime = lambda *a, **k: None
+    HJ.deps._delete_jobs_cascade = _stub_cascade
+    HJ.deps._cancel_job_runtime = lambda *a, **k: None
     if hasattr(HJ, "_save_job"):
-        HJ._save_job = lambda *a, **k: None
+        HJ.deps._save_job = lambda *a, **k: None
 
-    HJ.jobs._cache["t_p122done"] = {"id": "t_p122done", "status": "done", "lane": "cut"}
-    HJ.jobs._cache["t_p122run"] = {"id": "t_p122run", "status": "running", "lane": "codev"}
+    HJ.deps.jobs._cache["t_p122done"] = {"id": "t_p122done", "status": "done", "lane": "cut"}
+    HJ.deps.jobs._cache["t_p122run"] = {"id": "t_p122run", "status": "running", "lane": "codev"}
 
     _hd = getattr(HJ.Jobs_Mixin, "_h_delete_job", None)
     _hs = getattr(HJ.Jobs_Mixin, "_h_delete_jobs", None)
@@ -363,13 +363,13 @@ try:
         eq("空 body 不会误删", _seen.get("ids"), [])
         eq("空 body 也不算清空", _seen.get("clear_all"), False)
 finally:
-    HJ._delete_jobs_cascade, HJ._cancel_job_runtime, _old_save = _origin
+    HJ.deps._delete_jobs_cascade, HJ.deps._cancel_job_runtime, _old_save = _origin
     if _old_save is not None:
-        HJ._save_job = _old_save
-    HJ.jobs._cache.pop("t_p122done", None)
-    HJ.jobs._cache.pop("t_p122run", None)
+        HJ.deps._save_job = _old_save
+    HJ.deps.jobs._cache.pop("t_p122done", None)
+    HJ.deps.jobs._cache.pop("t_p122run", None)
 
-ok("假任务已从缓存里清掉", "t_p122done" not in HJ.jobs._cache)
+ok("假任务已从缓存里清掉", "t_p122done" not in HJ.deps.jobs._cache)
 
 
 # ── 4. 汇总 ───────────────────────────────────────────────────────

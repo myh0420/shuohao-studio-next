@@ -19,6 +19,7 @@ sys.path.insert(0, str(ROOT / "scripts"))
 sys.path.insert(0, str(ROOT / "webapp"))
 
 from lanes import talk  # noqa: E402
+from _src import src_norm, src_of, src_path  # noqa: E402  P189：handlers_jobs 已拆子包
 
 PASS = FAIL = 0
 FAILS = []
@@ -69,7 +70,7 @@ def main():
     src = (ROOT / "webapp" / "server.py").read_text(encoding="utf-8")
     ck("chrome_pool 在白名单里", '"chrome_pool"' in src)
     ck("talk_motion 仍在白名单里", '"talk_motion"' in src)
-    hs = (ROOT / "webapp" / "handlers_jobs.py").read_text(encoding="utf-8")
+    hs = (src_path("handlers_jobs.py")).read_text(encoding="utf-8")
     ck("提交处按支路取上限", "max_concurrent_lanes" in hs)
     ck("支路满额走排队而不是 429", "queue_me" in hs and '"queued"' in hs)
 
@@ -111,7 +112,7 @@ def main():
     ck("队首还活着就仍要排在它后面",
        H._queue_ahead(dict(_stale, j1=dict(_stale["j1"], last_update=_now)),
                       "me", "talk") == 2)
-    hs2 = (ROOT / "webapp" / "handlers_jobs.py").read_text(encoding="utf-8")
+    hs2 = (src_path("handlers_jobs.py")).read_text(encoding="utf-8")
     ck("排队放行要求队首（ahead == 0）", "_alive < _cap and _ahead == 0" in hs2)
     ck("提交时给排队任务定序号", 'job["queue_seq"] = _next_queue_seq(jobs)' in hs2)
     js = (ROOT / "webapp" / "static" / "lanes.js").read_text(encoding="utf-8")

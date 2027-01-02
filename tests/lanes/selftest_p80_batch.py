@@ -192,12 +192,12 @@ def _call_lanes(qs):
     return fake
 
 
-_old = (hj.jobs, hl.jobs, hj.JOBS_DIR, server.JOBS_DIR)
+_old = (hj.deps.jobs, hl.jobs, hj.deps.JOBS_DIR, server.JOBS_DIR)
 _tmp2 = Path(tempfile.mkdtemp(prefix="p80_handlers_"))
 try:
-    hj.jobs = _fake
+    hj.deps.jobs = _fake
     hl.jobs = _fake
-    hj.JOBS_DIR = _tmp2
+    hj.deps.JOBS_DIR = _tmp2
     server.JOBS_DIR = _tmp2
 
     f = _call_jobs({})
@@ -277,11 +277,12 @@ try:
         server._reparent_orphans = _or
         server.jobs = {}
 finally:
-    hj.jobs, hl.jobs, hj.JOBS_DIR, server.JOBS_DIR = _old
+    hj.deps.jobs, hl.jobs, hj.deps.JOBS_DIR, server.JOBS_DIR = _old
     shutil.rmtree(_tmp2, ignore_errors=True)
 
 # ── 5. 质量趋势：只算主线 ────────────────────────────────────────────
 import quality_trend as qt
+from _src import src_norm, src_of  # noqa: E402  P189：handlers_jobs 已拆子包
 
 _tmp3 = Path(tempfile.mkdtemp(prefix="p80_trend_"))
 try:
@@ -302,7 +303,7 @@ finally:
 
 # ── 6. 守卫：每个消费点都必须"表过态"（防第六处漏）────────────────────
 def _src(rel):
-    return (WEBAPP / rel).read_text(encoding="utf-8", errors="replace")
+    return src_norm(rel)  # P189：分包后走垫层，且剥掉 _deps./_facts. 别名前缀
 
 
 _hj = _src("handlers_jobs.py")

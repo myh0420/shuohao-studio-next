@@ -20,7 +20,7 @@ ROOT = Path(__file__).resolve().parents[2]
 for p in (ROOT / "scripts", ROOT / "webapp"):
     sys.path.insert(0, str(p))
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))  # tests/（P187：让 _src 可 import）
-from _src import src_of  # noqa: E402  P187：拆包后按碎片拼回原文件文本
+from _src import src_norm, src_of, src_path  # noqa: E402  P187：拆包后按碎片拼回原文件文本
 
 _ok = 0
 _bad = []
@@ -172,7 +172,7 @@ else:
     ck("③ p73 取样目录缺失", False)
 
 # ── ④ 列表行健康小标 ─────────────────────────────────────────────────────
-hj = src("webapp/handlers_jobs.py")
+hj = src_norm("handlers_jobs.py")
 ck("④ 有 _health_flags", "def _health_flags(" in hj)
 ck("④ 只读 sidecar 不扫目录", 'upstream_health.json' in hj and "rglob" not in hj)
 ck("④ 全 0 时返回空（常态不占位）", "if not (o or s):" in hj)

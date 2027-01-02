@@ -34,6 +34,9 @@
 """
 
 import pathlib
+import re
+import hashlib
+import tempfile
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
 WEBAPP = ROOT / "webapp"
@@ -155,6 +158,28 @@ FRAGMENTS = {
         "scripts/provider_gen/cli.py",
         "scripts/provider_gen/__init__.py",
     ],
+    # P189：handlers_jobs.py（3346 行 / 25 辅助函数 + 7 常量 + 一个 2801 行的 Jobs_Mixin
+    # 42 方法）拆成子包 webapp/handlers_jobs/。
+    # 这一批与前几批形态不同：不是「若干函数模块」，而是「4 个辅助模块 + 7 个 mixin 类 +
+    # 门面把一个空壳类多重继承组合起来」——方法必须留在类里，所以切方法就是切类。
+    # 顺序 = 原文件里**每个文件最早那段代码**的行号（queue L103 → facts L170 →
+    # glossary L207 → cache L219 → delete L549 → char L602 → get L630 → run L1332 →
+    # render L1594 → video L1744 → doc L3014），deps 与门面是新增的、垫在最后。
+    "handlers_jobs.py": [
+        "webapp/handlers_jobs/queue.py",
+        "webapp/handlers_jobs/facts.py",
+        "webapp/handlers_jobs/glossary.py",
+        "webapp/handlers_jobs/cache.py",
+        "webapp/handlers_jobs/mixins_delete.py",
+        "webapp/handlers_jobs/mixins_char.py",
+        "webapp/handlers_jobs/mixins_get.py",
+        "webapp/handlers_jobs/mixins_run.py",
+        "webapp/handlers_jobs/mixins_render.py",
+        "webapp/handlers_jobs/mixins_video.py",
+        "webapp/handlers_jobs/mixins_doc.py",
+        "webapp/handlers_jobs/deps.py",
+        "webapp/handlers_jobs/__init__.py",
+    ],
 }
 
 # 相对路径的兜底搜索目录，按优先级：相对 webapp/ 找，找不到再相对仓库根找。
@@ -198,3 +223,46 @@ def src_of(rel, encoding="utf-8"):
 def has(rel, needle, encoding="utf-8"):
     """`needle in src_of(rel)` 的简写，省得每个测试都写三行。"""
     return needle in src_of(rel, encoding=encoding)
+
+
+# P189：拆包时为了让 mixin 模块能拿到 server 的活对象，把 `jobs` / `JOBS_DIR` /
+# `_save_job` 等换成了 `_deps.jobs` / `_deps.JOBS_DIR` 这类带别名前缀的写法。
+# 于是「源码文本契约」里写死的原字面（`for j in jobs.values()`）就对不上了——
+# 这不是掉功能，是改名。归一化把前缀剥掉再比，断言就不用知道别名叫什么。
+_ALIAS = re.compile(r"\b(?:_deps|_facts)\.")
+
+
+def src_norm(rel, encoding="utf-8"):
+    """读源码并剥掉 `_deps.` / `_facts.` 别名前缀，供按原字面写的静态断言用。"""
+    return _ALIAS.sub("", src_of(rel, encoding=encoding))
+
+
+# P189：还有一大批测试不是 `src_of(x)` 这种「拿文本」的写法，而是
+#   `(ROOT / "webapp" / "handlers_jobs.py").read_text(...)`
+#   `_read(ROOT / "webapp" / "handlers_jobs.py")`
+#   `("webapp/handlers_jobs.py", "_h_post_run", "…")` 这种元组第一项当路径
+# 它们只吃「一个能 read_text 的 Path」。让它们每个都改成 src_of，等于改三十个文件、
+# 三种 helper 签名，容易改错。这里反过来做：**造一个真实存在的路径**，内容就是碎片
+# 拼接（并已归一化别名），于是这些测试的路径表达式原地换成 src_path(...) 就全兼容。
+_FRAG_CACHE = pathlib.Path(tempfile.gettempdir()) / "shuohao_src_frag"
+
+
+def src_path(rel):
+    """返回一个可 `read_text()` 的真实路径；登记过碎片的，内容 = 归一化后的碎片拼接。"""
+    key = pathlib.PurePath(rel).as_posix()
+    frags = FRAGMENTS.get(key)
+    if not frags and key.startswith("webapp/"):
+        frags = FRAGMENTS.get(key[len("webapp/"):])
+    if not frags:
+        p = _resolve(rel)
+        if not p.exists():
+            raise FileNotFoundError(f"_src.src_path: 找不到 {rel}")
+        return p
+    text = _ALIAS.sub("", src_of(rel))
+    _FRAG_CACHE.mkdir(parents=True, exist_ok=True)
+    # 不同 rel 可能同名，用路径哈希前缀隔离，避免互相覆盖
+    tag = hashlib.sha1(key.encode("utf-8")).hexdigest()[:8]
+    out = _FRAG_CACHE / ("%s_%s" % (tag, pathlib.PurePath(key).name))
+    if not out.exists() or out.read_text(encoding="utf-8") != text:
+        out.write_text(text, encoding="utf-8")
+    return out

@@ -25,7 +25,7 @@ import _js  # noqa: E402
 
 ROOT = Path(os.environ.get("LANES_ROOT") or Path(__file__).resolve().parents[2])
 sys.path.insert(0, str(ROOT / "tests"))
-from _src import src_of  # noqa: E402  P184：codev.py 已拆成 7 个模块
+from _src import src_of, src_path# noqa: E402  P184：codev.py 已拆成 7 个模块
 for _p in (str(ROOT / "webapp"), str(ROOT / "scripts"), str(ROOT / "tests" / "lanes")):
     if _p not in sys.path:
         sys.path.insert(0, _p)
@@ -35,7 +35,7 @@ HTML = (ROOT / "webapp" / "static" / "lanes.html").read_text(encoding="utf-8")
 HLANE = (ROOT / "webapp" / "handlers_lanes.py").read_text(encoding="utf-8")
 SRV = (ROOT / "webapp" / "server.py").read_text(encoding="utf-8")
 CODEV = src_of("lanes/codev.py")
-JOBS = (ROOT / "webapp" / "handlers_jobs.py").read_text(encoding="utf-8")
+JOBS = (src_path("handlers_jobs.py")).read_text(encoding="utf-8")
 TMP = Path(tempfile.mkdtemp(prefix="p132ut_"))
 OK = [0, 0]
 

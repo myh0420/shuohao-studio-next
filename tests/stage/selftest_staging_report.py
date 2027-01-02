@@ -16,6 +16,7 @@ import sys
 # 统一路径锚点：tests/_paths.py 按标志文件向根，测试挪到更深层级也不会断。
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from _paths import ROOT, SCRIPTS as HERE, WEBAPP  # noqa: E402
+from _src import src_norm, src_of, src_path  # noqa: E402  P189：handlers_jobs 已拆子包
 SERVER = ROOT / "webapp" / "server.py"
 PIPELINE = ROOT / "webapp" / "pipeline_steps.py"
 STAGING = ROOT / "skills" / "novel-staging" / "scripts" / "novel-staging.mjs"
@@ -39,7 +40,7 @@ def main():
     server = SERVER.read_text(encoding="utf-8")
     # handler 在 P7 拆分后落在 handlers_jobs.py；写回校验的 AST 断言要看那份源码。
     # 路由表仍在 server.py（所以上面的路由断言继续扫 server）。
-    hj = SERVER.parent / "handlers_jobs.py"
+    hj = src_path("handlers_jobs.py")
     server_handlers = hj.read_text(encoding="utf-8") if hj.exists() else server
     pipeline = PIPELINE.read_text(encoding="utf-8")
     staging = STAGING.read_text(encoding="utf-8")

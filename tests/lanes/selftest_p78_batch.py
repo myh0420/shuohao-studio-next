@@ -18,7 +18,7 @@ ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "webapp"))
 sys.path.insert(0, str(ROOT / "scripts"))
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))  # tests/（P187：让 _src 可 import）
-from _src import src_of  # noqa: E402  P187：拆包后按碎片拼回原文件文本
+from _src import src_of, src_path# noqa: E402  P187：拆包后按碎片拼回原文件文本
 
 N = 0
 BAD = []
@@ -192,7 +192,7 @@ shutil.rmtree(tmp, ignore_errors=True)
 
 
 print("[3] fresh=1 拆两笔账：算多少、写多少分开报")
-src_h = (ROOT / "webapp" / "handlers_jobs.py").read_text(encoding="utf-8")
+src_h = (src_path("handlers_jobs.py")).read_text(encoding="utf-8")
 check("有 X-List-Compute-Ms", '"X-List-Compute-Ms"' in src_h)
 check("有 X-List-Write-Ms", '"X-List-Write-Ms"' in src_h)
 check("写回成功/失败也报（不再静默 try/except）", '"X-List-Write-OK"' in src_h)

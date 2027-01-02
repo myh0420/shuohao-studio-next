@@ -40,7 +40,13 @@ def _names(node, ctx_type):
 def main():
     handlers = {}
     src_by_name = {}
-    for py in sorted(WEBAPP.glob("*.py")):
+    # P189：handler 已从顶层 handlers_jobs.py 拆进 webapp/handlers_jobs/ 子包，
+    # glob("*.py") 扫不到子目录 → 会「全都不存在」而假红。改成递归扫，
+    # 只跳过明显不含 handler 的重目录（electron 里有几万个前端文件）。
+    skip = {"electron", "static", "node_modules", "__pycache__", ".git"}
+    pyfiles = [q for q in sorted(WEBAPP.rglob("*.py"))
+               if not (set(q.relative_to(WEBAPP).parts[:-1]) & skip)]
+    for py in pyfiles:
         src = py.read_text(encoding="utf-8")
         tree = ast.parse(src, filename=str(py))
         for node in ast.walk(tree):

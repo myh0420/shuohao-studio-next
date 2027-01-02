@@ -18,7 +18,7 @@ ROOT = Path(__file__).resolve().parents[2]
 for p in (ROOT / "scripts", ROOT / "webapp", ROOT):
     sys.path.insert(0, str(p))
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))  # tests/（P187：让 _src 可 import）
-from _src import src_of  # noqa: E402  P187：拆包后按碎片拼回原文件文本
+from _src import src_norm, src_of, src_path  # noqa: E402  P187：拆包后按碎片拼回原文件文本
 
 _ok = 0
 _bad = []
@@ -163,7 +163,7 @@ _a2 = HJ._health_flags_cached(demo, now=2019.0)
 _a3 = HJ._health_flags_cached(demo, now=2021.0)
 ck("② 19 秒内命中同一对象", _a1 is _a2)
 ck("② 21 秒后重新读（对象不同）", _a3 is not _a2)
-s_hj = src("webapp/handlers_jobs.py")
+s_hj = src_norm("handlers_jobs.py")
 ck("② 接口里认 fresh 参数", 'qs.get("fresh"' in s_hj)
 ck("② fresh 分支调 _cache_clear_all", "_cache_clear_all()" in s_hj)
 

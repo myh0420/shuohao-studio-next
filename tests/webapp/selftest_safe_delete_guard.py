@@ -33,6 +33,7 @@ from pathlib import Path
 # 统一路径锚点：tests/_paths.py 按标志文件向根，测试挪到更深层级也不会断。
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from _paths import ROOT, SCRIPTS as HERE, WEBAPP  # noqa: E402
+from _src import src_norm, src_of, src_path  # noqa: E402  P189：handlers_jobs 已拆子包
 sys.path.insert(0, str(WEBAPP))
 
 FAILS = []
@@ -132,8 +133,8 @@ def main():
     # run_job（worker）在 P7 Handler 拆分后落到 handlers_jobs.py；
     # 只扫 server.py 会「找不到函数」而假红 —— 这里两处都查，定位与守卫意图不变。
     ok, why = False, "server.py / handlers_jobs.py 均未找到 run_job"
-    for _f in ("server.py", "handlers_jobs.py"):
-        _p = WEBAPP / _f
+    for _f, _p in (("server.py", WEBAPP / "server.py"),
+                   ("handlers_jobs.py", src_path("handlers_jobs.py"))):
         if not _p.exists():
             continue
         _ok, _why = has_except_systemexit(read(_p), "run_job")
@@ -148,8 +149,8 @@ def main():
     print("\n[3b] 重启续跑 / 单项重出 / 视频补跑 worker 的 SystemExit 终态")
     checks = [
         (srv, "_restart_run", "重启续跑 worker"),
-        (read(WEBAPP / "handlers_jobs.py"), "_run_regen", "单项重出 worker"),
-        (read(WEBAPP / "handlers_jobs.py"), "_spawn_video_seg_job", "视频补跑 worker"),
+        (read(src_path("handlers_jobs.py")), "_run_regen", "单项重出 worker"),
+        (read(src_path("handlers_jobs.py")), "_spawn_video_seg_job", "视频补跑 worker"),
     ]
     for _src, _marker, _label in checks:
         _ok, _why = has_except_systemexit(_src, _marker)
@@ -247,8 +248,9 @@ def main():
               src.index("SHUOHAO_ALLOW_HANDLER_REGEN") > src.index("def main():"))
     else:
         check("生成脚本已移除（一次性迁移完成）", True)
-    for fnm in ("handlers_jobs.py", "handlers_config.py"):
-        head = read(WEBAPP / fnm)[:600]
+    for fnm, fpath in (("handlers_jobs.py", src_path("handlers_jobs.py")),
+                        ("handlers_config.py", WEBAPP / "handlers_config.py")):
+        head = read(fpath)[:600]
         check("%s 头部注明禁止重跑生成脚本" % fnm,
               "禁止重跑" in head and "_split_handler_mixin.py" in head)
 

@@ -21,7 +21,7 @@ ROOT = Path(__file__).resolve().parents[2]
 for p in (ROOT / "scripts", ROOT / "webapp"):
     sys.path.insert(0, str(p))
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))  # tests/（P187：让 _src 可 import）
-from _src import src_of  # noqa: E402  P187：拆包后按碎片拼回原文件文本
+from _src import src_norm, src_of, src_path  # noqa: E402  P187：拆包后按碎片拼回原文件文本
 
 _ok = 0
 _bad = []
@@ -186,7 +186,7 @@ try:
     ck("④ 空 rel 不缓存也不炸", HJ._health_flags_cached("") == {})
     HJ._HEALTH_CACHE.clear()
     ck("④ 缓存有上限常量", HJ._HEALTH_MAX >= 500, str(HJ._HEALTH_MAX))
-    src_h = src("webapp/handlers_jobs.py")
+    src_h = src_norm("handlers_jobs.py")
     # 列表循环用 `_rel` 提出一次，三样都走缓存版。
     # P77：三样被收敛进 `_facts_for()`（L2 索引 + L1 缓存的唯一入口），所以锁两件事——
     # ① 真算那一层（`_facts_live`）必须是三个缓存版，不许直调慢函数；
