@@ -214,13 +214,33 @@ def breakdown(boot, total_sec, submit=None):
 # ── 预热 ──────────────────────────────────────────────────────────────
 # 目的只有一个：把"新进程第一次导入模块 / 第一次跑 ffprobe/ffmpeg"的
 # 冷成本挪到服务启动时（那时反正没人用），别让第一条任务替它买单。
-_WARM = {"state": "idle", "ms": 0, "at": "", "err": "", "detail": {}}
+_WARM = {"state": "idle", "ms": 0, "at": "", "err": "", "detail": {},
+         "step": "", "wait": "", "step_at": 0.0}
 _WARM_LOCK = threading.Lock()
+
+# P194：预热的四步（加上线程开始前那步 env，共五步）。页面在 `running` 时就有话可说，
+# 而不是只能显示一句「正在预热…」干等 3–14 秒 —— 那 14 秒里人分不清"在干活"和"卡死了"。
+_WARM_STEPS = ("env", "import", "voice", "render", "probe", "encode")
 
 
 def warm_state():
     with _WARM_LOCK:
         return dict(_WARM)
+
+
+def _warm_step(name):
+    """记下"现在到哪一步"，并清掉上一次的等待标记。"""
+    with _WARM_LOCK:
+        _WARM["step"] = name
+        _WARM["wait"] = ""
+        _WARM["step_at"] = time.time()
+
+
+def _warm_wait(tag):
+    """P168 那道门让路时标一下（`wait` 非空 = 正在等页面安静），页面据此换一句人话。"""
+    with _WARM_LOCK:
+        _WARM["wait"] = tag
+        _WARM["step_at"] = time.time()
 
 
 def warm_snapshot():
@@ -313,33 +333,41 @@ def warm_once(ffprobe=None, ffmpeg=None, quick=False, gate=None):
     def _gate(tag):
         if gate is None:
             return
+        _warm_wait(tag)
         try:
             gate(idle=2.0, cap=20.0, tag=tag)
         except Exception:
             pass
+        finally:
+            _warm_wait("")
 
     t0 = time.time()
     detail = {}
     err = ""
     try:
+        _warm_step("import")
         from lanes import registry                      # noqa: F401
         _ = registry.checks_for("cut")
         from lanes import cut as CUT
         detail["import_ms"] = round((time.time() - t0) * 1000.0, 1)
         # P48：口播的语音探测也在这里付掉（失败不影响服务，记在 detail 里）
+        _warm_step("voice")
         _gate("warm-voice")
         vms, vdet = warm_voice()
         detail["voice_ms"] = vms
         detail["voice"] = vdet
         # P50：图板渲染要用的 numpy / PIL（P49 盘点出来的第二笔）
+        _warm_step("render")
         _gate("warm-render")
         rms, rdet = warm_render()
         detail["render_ms"] = rms
         detail["render"] = rdet
         if not quick:
+            _warm_step("probe")
             _gate("warm-probe")
             exe = ffmpeg or CUT._exe("ffmpeg")
             prb = ffprobe or CUT._exe("ffprobe")
+            _warm_step("encode")
             _gate("warm-encode")
             t1 = time.time()
             subprocess.run([prb, "-version"], capture_output=True, timeout=120)
@@ -364,7 +392,8 @@ def warm_once(ffprobe=None, ffmpeg=None, quick=False, gate=None):
     with _WARM_LOCK:
         _WARM.update({"state": "done" if not err else "fail", "ms": ms,
                       "at": time.strftime("%Y-%m-%d %H:%M:%S"), "err": err,
-                      "detail": detail})
+                      "detail": detail, "step": "", "wait": "",
+                      "step_at": time.time()})
     return warm_state()
 
 
@@ -378,6 +407,12 @@ def start_warmup(delay=0.0, log_path=None, gate=None):
         try:
             if delay:
                 time.sleep(delay)
+            # P194：故障注入。预热失败这条路（页面那格显示「✗ 预热失败 …」）原来只在单测里
+            # 断言过文本，真机上一次都没看过 —— 要制造一次真失败得磁盘满或权限不对，不可控。
+            # 所以给一个只在验证时用的开关：设 LANES_WARM_FAULT=1 时线程第一步就抛，
+            # 用来把 fail 分支和文案在真机上验一遍。不设 = 零影响（默认走的还是原路）。
+            if str(os.environ.get("LANES_WARM_FAULT") or "") in ("1", "true", "yes"):
+                raise RuntimeError("故障注入：LANES_WARM_FAULT 已开（只为验证页面 fail 分支）")
             # 先刷 run.json 的环境快照（git/版本/skills）：这一步只写便宜的那半张，
             # 之后第一条任务不必在开跑前现算，重的那半在后台慢慢补。
             env_note = ""
@@ -412,6 +447,9 @@ def start_warmup(delay=0.0, log_path=None, gate=None):
     # 于是永远停在"正在预热"。delay=0 时这个窗口真实存在。
     with _WARM_LOCK:
         _WARM["state"] = "running"
+        _WARM["step"] = "env"
+        _WARM["wait"] = ""
+        _WARM["step_at"] = time.time()
     t = threading.Thread(target=_run, name="lanes-warmup", daemon=True)
     t.start()
     return t

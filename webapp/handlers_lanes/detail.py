@@ -14,6 +14,7 @@ from urllib.parse import quote
 import io
 import json
 import os
+import re
 import sys
 import threading
 import time
@@ -125,7 +126,95 @@ def _warm_final_verdict(mp4, total):
         with _FINAL_WARM["lock"]:
             _FINAL_WARM["busy"].discard(key)
         return False
-_LANES_HTML_CACHE = {"mtime": 0.0, "text": ""}
+_LANES_HTML_CACHE = {"mtime": 0.0, "text": "", "raw": "", "stamp_key": None, "stamp_at": 0.0}
+
+# ── P194：静态资源的版本戳由服务端算 ──────────────────────────────────
+# 起因：响应头是 `cache-control: private, max-age=60, must-revalidate`，改完一片 JS
+# 立刻刷新，浏览器 60 秒内直接吃缓存 —— 看到的一直是旧行为，白排查一轮（P193 踩了两次）。
+# `skin.js?v=163` 那种手工版本号证明"靠人记"不行：它已经停在 163 很久了。
+# 所以把这件事挪到服务端：读 lanes.html 时，把每个 `/static/xxx.js|css` 的 `?v=`
+# 一律改写成该文件的 mtime。文件一改 → URL 变 → 浏览器的 60 秒缓存放行。
+_STATIC_DIR = Path(__file__).resolve().parents[1] / "static"
+_STAMP_RE = re.compile(r'\b(src|href)="(/static/[^"?#]+)(?:\?[^"]*)?"')
+_STAMP_TTL = 1.0                         # 版本戳的重算间隔（秒）：改完片最多 1 秒生效
+_MISSING_PAGE = "<h1>支路工作台缺失：webapp/static/lanes.html</h1>"
+
+
+def _file_v(path):
+    """一个文件的版本号 = 它的 mtime（十六进制）。取不到就给 0，不让页面因此 500。"""
+    try:
+        return format(int(path.stat().st_mtime), "x")
+    except Exception:                       # noqa: BLE001
+        return "0"
+
+
+def _stamp_key_of(html, base):
+    """先把"引用了哪些文件、各自什么 mtime"做成键。
+
+    这一步不构造字符串，只 finditer + stat：页面每请求一次都要过，得便宜
+    （实测 15 个引用 ≈ 1–2ms；拼字符串那一步只在键变了才做）。
+    """
+    out = []
+    for m in _STAMP_RE.finditer(html):
+        url = m.group(2)
+        out.append((url, _file_v(base / url[len("/static/"):])))
+    return tuple(out)
+
+
+def _apply_stamp(html, key, base):
+    """按算好的键把 `?v=` 一个个换上去。"""
+    del base                                 # 键里已经是"文件 → 版本"，这里不再 stat
+    vmap = dict(key)
+
+    def _one(m):
+        attr, url = m.group(1), m.group(2)
+        return '%s="%s?v=%s"' % (attr, url, vmap.get(url, "0"))
+
+    return _STAMP_RE.sub(_one, html)
+
+
+def stamp_static_urls(html, static_dir=None):
+    """把 HTML 里 `/static/*.js|css` 的 `?v=` 换成文件 mtime。
+
+    返回 (新文本, key)：key 就是缓存键 —— 只要这串不变，拼好的 HTML 不必重做。
+    用正则在"读页面"这一层做，而不是让每个 `<script>` 手写版本号：片数会变（12 片就是
+    一次变），手写的号迟早对不上（`skin.js?v=163` 就是活证据）。
+    """
+    base = Path(static_dir) if static_dir else _STATIC_DIR
+    key = _stamp_key_of(html, base)
+    return _apply_stamp(html, key, base), key
+
+
+def lanes_page_text():
+    """lanes.html 的正文 + 版本戳。两级缓存：原文按 HTML mtime，戳按被引用文件的 mtime 串。
+
+    调用方（`_h_get_lanes_page`）本来就在持 `jobs_lock`，这里不再加锁。
+    """
+    try:
+        hmt = LANES_PAGE_PATH.stat().st_mtime
+    except Exception:                       # noqa: BLE001
+        return _LANES_HTML_CACHE["text"] or _MISSING_PAGE
+    if hmt != _LANES_HTML_CACHE["mtime"] or not _LANES_HTML_CACHE["raw"]:
+        try:
+            _LANES_HTML_CACHE["raw"] = LANES_PAGE_PATH.read_text(encoding="utf-8")
+            _LANES_HTML_CACHE["mtime"] = hmt
+            _LANES_HTML_CACHE["stamp_key"] = None   # 原文变了，戳必须重算
+        except Exception:                   # noqa: BLE001
+            if not _LANES_HTML_CACHE["text"]:
+                _LANES_HTML_CACHE["text"] = _MISSING_PAGE
+            return _LANES_HTML_CACHE["text"]
+    # 戳本身有 1 秒 TTL：Windows 上一次 stat 约 0.5ms，15 个引用就是 7–8ms，
+    # 每来一个页面请求都量一遍不值得。HTML 原文仍按 mtime 实时判（那一次 stat 便宜）。
+    now = time.time()
+    if (_LANES_HTML_CACHE["stamp_key"] is not None
+            and now - _LANES_HTML_CACHE["stamp_at"] < _STAMP_TTL):
+        return _LANES_HTML_CACHE["text"]
+    key = _stamp_key_of(_LANES_HTML_CACHE["raw"], _STATIC_DIR)
+    if key != _LANES_HTML_CACHE["stamp_key"]:
+        _LANES_HTML_CACHE["stamp_key"] = key
+        _LANES_HTML_CACHE["text"] = _apply_stamp(_LANES_HTML_CACHE["raw"], key, _STATIC_DIR)
+    _LANES_HTML_CACHE["stamp_at"] = now
+    return _LANES_HTML_CACHE["text"]
 
 # P50：冷成本盘点（scripts/cold_cost.py）的后台状态 + 缓存在 logs 里的最近一次结果。
 # 为什么放后台线程：一轮 14 条探针要 30–60 秒，而这是 HTTP 接口——前台等着只会超时；

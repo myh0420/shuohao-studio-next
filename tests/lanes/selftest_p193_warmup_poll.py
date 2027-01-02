@@ -81,8 +81,10 @@ ok("上限按 60 秒折算（1.5s × 40）",
    and re.search(r"const WARM_POLL_MAX = (\d+);", JS).group(1) == "40")
 ok("重复调用 startWarmPoll 不会叠第二个定时器",
    "if (warmPollTimer) return;" in JS, "叠了就会越开越多，关页面才停")
+# P194：轮询从"自己 setInterval"收成通用 pollUntil，断言随实现换形态（语义同一条：
+# 轮询回调里只能用"只画"的 paintWarm，不能回调 warmLine，否则 60 秒预算会被清零）。
 ok("轮询里用 paintWarm 重画（而不是回调 warmLine）",
-   "paintWarm(w);" in JS.split("warmPollTimer = setInterval", 1)[1],
+   "paintWarm(w);" in JS.split("warmPollTimer = pollUntil(", 1)[1],
    "回调里再走 warmLine 会把 60 秒预算清零")
 # warmLine 的收尾必须在**任何状态**都追，只在终态才停。
 # 注意：全文里 "if (st === 'done') {" 先出现在**列表行状态渲染**那一带，
@@ -94,8 +96,9 @@ ok("warmLine 到终态才停轮询",
 ok("warmLine 其余状态（含 idle）都起轮询",
    re.search(r"^\s*else startWarmPoll\(\);", WARMLINE, re.M) is not None,
    "idle 不追的话，服务刚起那几百毫秒会把页面钉在「没预热」")
+# P194：签名从"只记 state"扩成"state|step|wait"，因为 running 期间步进也要重画。
 ok("warmLine 把当前状态记给轮询用（变了才重画）",
-   "warmLastState = st;" in WARMLINE)
+   "warmLastState = warmSig(w);" in WARMLINE)
 ok("paintWarm 的 done 分支带语音/图板两笔（页面能说清钱花在哪）",
    "voice_ms" in JS and "render_ms" in JS)
 ok("超时后有明说，不再假装还在正常预热",

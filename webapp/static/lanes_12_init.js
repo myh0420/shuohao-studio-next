@@ -850,36 +850,83 @@ function useBaseline() {
 // 所以规矩改成：**没到终态（done / fail）就一直追**，每 1.5 秒问一次
 // /api/lanes/warmup（极轻，只抄内存里那份状态，不读盘）；到终态立刻停，
 // 60 秒还没结论就直说「没结论 + 当前状态 + 看日志」，不再让一个假状态无限挂着。
+// ── P194：通用「追到终态」轮询（pollUntil）─────────────────────────
+// 冷成本盘点（P50）与启动预热（P193）本来各写了一份手抄：每 N 秒问一次、拿到终态就停、
+// 超预算说一句人话。两份的差别只有终态集合与预算，于是收成一份 ——
+// 以后再加第三个"后台跑、页面等"的东西，不用再抄第三遍。
+// 用 setTimeout 链而不是 setInterval：上一轮没回来时不会再开一轮（慢响应不会叠请求）。
+// 返回 { stop() }：调用方在"换了一条任务 / 关页面"时主动停，别让定时器自己跑完预算。
+function pollUntil(fetchFn, opts) {
+  const o = opts || {};
+  const ms = Math.max(200, Number(o.ms || 1500));
+  const maxMs = Number(o.maxMs || 60000);
+  let tries = 0;
+  let timer = 0;
+  let stopped = false;
+  const t0 = Date.now();
+  const meta = () => ({ tries: tries, elapsedMs: Date.now() - t0 });
+  function stop() {
+    stopped = true;
+    if (timer) { clearTimeout(timer); timer = 0; }
+  }
+  async function step() {
+    if (stopped) return;
+    tries += 1;
+    let d = null;
+    try { d = await fetchFn(); } catch (e) { if (o.onError) o.onError(e, meta()); }
+    if (stopped) return;
+    const end = !!(d && o.isTerminal && o.isTerminal(d));
+    if (end) stop();
+    if (o.onTick) o.onTick(d, meta());
+    if (end) return;
+    if (Date.now() - t0 >= maxMs) { stop(); if (o.onTimeout) o.onTimeout(meta()); return; }
+    timer = setTimeout(step, ms);
+  }
+  timer = setTimeout(step, 0);
+  return { stop: stop };
+}
+
 const WARM_POLL_MS = 1500;
 const WARM_POLL_MAX = 40;
-let warmPollTimer = 0;
-let warmPollTries = 0;
-let warmLastState = '';
+// P194：预热六步的中文名与顺序。服务端每进下一步就往 warm_state 里写一个 `step`，
+// 页面在 running 时据此说「第 2/6 步 · 语音探测」——那 3–14 秒里人才分得清
+// "在干活"和"卡死了"（只能显示一句「正在预热…」时，两者看起来一样）。
+const WARM_STEP_ORDER = ['env', 'import', 'voice', 'render', 'probe', 'encode'];
+const WARM_STEP_LABEL = {
+  env: '读环境快照', import: '导入支路内核', voice: '语音探测',
+  render: '图板大件（numpy/PIL）', probe: 'ffprobe 探源片', encode: '试编 0.2s 空片',
+};
+let warmPollTimer = 0;            // pollUntil 的句柄（0 = 没在追）
+let warmLastState = '';           // 上一轮「状态 + 步 + 等待」的签名，变了才重画
+
+function warmSig(w) {
+  const o = w || {};
+  return String(o.state || 'idle') + '|' + String(o.step || '') + '|' + String(o.wait || '');
+}
 function stopWarmPoll() {
-  if (warmPollTimer) { clearInterval(warmPollTimer); warmPollTimer = 0; }
-  warmPollTries = 0;
+  if (warmPollTimer) { try { warmPollTimer.stop(); } catch (e) {} warmPollTimer = 0; }
 }
 function startWarmPoll() {
   if (warmPollTimer) return;          // 已经在追就别叠第二个定时器
-  warmPollTries = 0;
-  warmPollTimer = setInterval(async () => {
-    warmPollTries += 1;
-    let w = null;
-    try { w = await jget('/api/lanes/warmup'); } catch (e) { w = null; }
-    const st = (w && w.state) || '';
-    if (st && st !== warmLastState) { warmLastState = st; paintWarm(w); }
-    if (st === 'done' || st === 'fail') { stopWarmPoll(); return; }
-    if (warmPollTries >= WARM_POLL_MAX) {
-      stopWarmPoll();
+  warmPollTimer = pollUntil(() => jget('/api/lanes/warmup'), {
+    ms: WARM_POLL_MS,
+    maxMs: WARM_POLL_MS * WARM_POLL_MAX,
+    isTerminal: (w) => { const s = (w && w.state) || ''; return s === 'done' || s === 'fail'; },
+    onTick: (w) => {
+      const sig = warmSig(w);
+      if (sig !== warmLastState) { warmLastState = sig; paintWarm(w); }
+      const s = (w && w.state) || '';
+      if (s === 'done' || s === 'fail') stopWarmPoll();
+    },
+    onTimeout: () => {
       const el = $('sysWarm');
-      if (el) {
-        el.innerHTML = '<span class="warn">预热还没结论</span>'
-          + ' <span style="color:var(--fg4,#6b7280)">已等 '
-          + Math.round(WARM_POLL_MS * WARM_POLL_MAX / 1000)
-          + ' 秒（当前 ' + esc(st || '不知道') + '）· 进度看 logs/warmup.log</span>';
-      }
-    }
-  }, WARM_POLL_MS);
+      if (!el) return;
+      el.innerHTML = '<span class="warn">预热还没结论</span>'
+        + ' <span style="color:var(--fg4,#6b7280)">已等 '
+        + Math.round(WARM_POLL_MS * WARM_POLL_MAX / 1000)
+        + ' 秒（当前 ' + esc(String(warmLastState || 'unknown').split('|')[0]) + '）· 进度看 logs/warmup.log</span>';
+    },
+  });
 }
 // 只负责画，不碰定时器（轮询回调里也用它，避免互相调用把预算清零）
 function paintWarm(w) {
@@ -897,7 +944,18 @@ function paintWarm(w) {
       + (bits.length ? ' · ' + bits.join(' · ') : '')
       + (w.at ? ' · <span style="color:var(--fg4,#6b7280)">' + esc(w.at) + '</span>' : '');
   } else if (st === 'running') {
-    el.innerHTML = '<span class="warn">正在预热…</span>';
+    // P194：running 也说出"到哪一步了"（服务端每进下一步写一个 step）
+    const step = String((w && w.step) || '');
+    const ix = WARM_STEP_ORDER.indexOf(step);
+    let line = '<span class="warn">正在预热…</span>';
+    if (ix >= 0) {
+      line += ' <span style="color:var(--fg3)">第 ' + (ix + 1) + '/' + WARM_STEP_ORDER.length
+        + ' 步 · ' + esc(WARM_STEP_LABEL[step] || step) + '</span>';
+    }
+    if (w && w.wait) {
+      line += ' <span style="color:var(--fg4,#6b7280)">（等页面安静）</span>';
+    }
+    el.innerHTML = line;
   } else if (st === 'fail') {
     el.innerHTML = '<span class="bad">预热失败</span> ' + esc(w.err || '');
   } else {
@@ -908,7 +966,7 @@ function paintWarm(w) {
 function warmLine(w) {
   if (!$('sysWarm')) return;
   const st = (w && w.state) || 'idle';
-  warmLastState = st;
+  warmLastState = warmSig(w);
   paintWarm(w);
   // 没到终态就追：idle 也要追（进程刚起时它是 idle，过几百毫秒才变 running）
   if (st === 'done' || st === 'fail') stopWarmPoll();
@@ -1000,28 +1058,31 @@ async function runColdCost() {
     if (btn) btn.disabled = false;
     return;
   }
-  const t0 = Date.now();
-  const tick = async () => {
-    let d = null;
-    try { d = await jget('/api/lanes/coldcost'); } catch (e) {}
-    const st = d && d.state;
-    if (st === 'done' || st === 'fail' || st === 'cached' || st === 'idle') {
+  // P194：这一段的轮询与启动预热共用 pollUntil（原来这里自己抄了一套 1500ms / 180s）。
+  // 终态集合是它自己的：done / fail / cached / idle，四者都算"不用再等了"。
+  const ended = (d) => {
+    const s = d && d.state;
+    return s === 'done' || s === 'fail' || s === 'cached' || s === 'idle';
+  };
+  pollUntil(() => jget('/api/lanes/coldcost'), {
+    ms: 1500,
+    maxMs: 180000,
+    isTerminal: ended,
+    onTick: (d) => {
+      if (!ended(d)) return;
+      const st = d && d.state;
       if (btn) btn.disabled = false;
       if (msg) {
         msg.className = 'msg ' + (st === 'done' ? 'ok' : 'bad');
-        msg.textContent = st === 'done' ? '盘点完成' : (st === 'fail' ? ('失败：' + (d.err || '')) : '');
+        msg.textContent = st === 'done' ? '盘点完成' : (st === 'fail' ? ('失败：' + ((d && d.err) || '')) : '');
       }
       if (st === 'done' || st === 'cached') paintCold(d);
-      return;
-    }
-    if (Date.now() - t0 > 180000) {
+    },
+    onTimeout: () => {
       if (btn) btn.disabled = false;
       if (msg) { msg.className = 'msg bad'; msg.textContent = '等太久了，先放下（后台还在跑，稍后刷新可看）'; }
-      return;
-    }
-    setTimeout(tick, 1500);
-  };
-  setTimeout(tick, 1200);
+    },
+  });
 }
 
 // P96：把门的账那一行抄成文字。报告、复盘、跟人交代"这条片改了几次"都要用它，

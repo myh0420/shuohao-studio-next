@@ -1046,21 +1046,36 @@ _LAST_PAGE_HIT = [0.0]
 # 而本门判的就是"页面安静满 3 秒"，于是这条 1.5 秒一次的探测**自己把门顶住了** ——
 # 预热一路等到 90 秒上限才照跑，页面那头看起来就是"一直没预热"。
 # 只读探测不代表有人在操作，豁免掉；真正会打断人的那些（列表、明细、提交）照记。
-_QUIET_EXEMPT = ("/api/lanes/warmup",)
+#
+# P194：把"一条白名单"收成"两条通道"。之前 `_note_page_hit` 里写死一个元组的比对，
+# 下次加自动轮询就得改这个函数本体 —— 现在只登记路径，函数不用动：
+#   · 自动探测（_AUTO_PROBE / _AUTO_PROBE_PREFIX）：页面自己定时发、无人操作 → 不记
+#   · 人操作（其余全部）：列表、明细、提交、删除、点按钮 → 记
+# 判据只有一句：**没有这条请求，用户会觉得"我点了没反应"吗？** 不会 → 自动探测。
+_AUTO_PROBE = ("/api/lanes/warmup",)        # 精确路径（P193 那条单格探测）
+_AUTO_PROBE_PREFIX = ()                     # 前缀族：成族出现时登记，如 "/api/jobs/progress"
+_QUIET_EXEMPT = _AUTO_PROBE                 # 旧名保留：P193 的测试与注释按这个名字读
+
+
+def _is_auto_probe(path):
+    """这条请求是不是"页面自己发的探测"（不算有人在用页面）。"""
+    try:
+        p = urlparse(str(path)).path.rstrip("/") or "/"
+    except Exception:
+        return False
+    if p in _AUTO_PROBE:
+        return True
+    return any(p.startswith(x) for x in _AUTO_PROBE_PREFIX)
 
 
 def _note_page_hit(path=None):
     """记一笔"刚有人在用页面"。在所有请求入口调一次，几乎零成本。
 
-    P193：`path` 命中 `_QUIET_EXEMPT` 时不记（见上面的原因）。
+    P194：自动探测不记（走 `_is_auto_probe`），其余一律记。新增自动轮询只需在
+    `_AUTO_PROBE` 里加一条路径，不必再改这个函数。
     """
-    if path:
-        try:
-            _p = urlparse(str(path)).path.rstrip("/") or "/"
-            if _p in _QUIET_EXEMPT:
-                return
-        except Exception:
-            pass
+    if path and _is_auto_probe(path):
+        return
     _LAST_PAGE_HIT[0] = time.time()
 
 

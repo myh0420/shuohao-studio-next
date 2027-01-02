@@ -15,7 +15,7 @@ import time
 from . import deps as _deps
 from .costbook import _cost_test_path, codev_cost_doc, cost_absorb_rows, cost_merge_hist, cost_where_trace
 from .cutcheck import _precheck
-from .detail import LANES_PAGE_PATH, _LANES_HTML_CACHE, _job_out_dir
+from .detail import _job_out_dir, lanes_page_text
 from .roweigh import roweight_doc, roweight_record, voice_engine_probe, voice_probe_doc
 from .sumcache import _sum_disk_stat, _sum_drop, _sum_many, _sum_stat, _sum_ttl_of
 from .summaries import _codev_summary, _reverse_summary, _script_head_of, _talk_summary
@@ -31,16 +31,10 @@ class LanesPagesMixin:
     """
 
     def _h_get_lanes_page(self, ctx):
+        # P194：正文与版本戳都交给 detail.lanes_page_text()——它按 HTML 的 mtime 读原文、
+        # 按 12 片各自的 mtime 拼 `?v=`，改完片刷新页面必拿到新版（原先是 60 秒吃缓存）。
         with _deps.jobs_lock:
-            try:
-                mtime = LANES_PAGE_PATH.stat().st_mtime
-                if mtime != _LANES_HTML_CACHE["mtime"]:
-                    _LANES_HTML_CACHE["text"] = LANES_PAGE_PATH.read_text(encoding="utf-8")
-                    _LANES_HTML_CACHE["mtime"] = mtime
-            except Exception:
-                if not _LANES_HTML_CACHE["text"]:
-                    _LANES_HTML_CACHE["text"] = "<h1>支路工作台缺失：webapp/static/lanes.html</h1>"
-        self._send_html(_LANES_HTML_CACHE["text"])
+            self._send_html(lanes_page_text())
         return
 
     # ── 支路注册表 ────────────────────────────────────────
