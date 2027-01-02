@@ -841,7 +841,48 @@ function useBaseline() {
 // 预热的账以前只活在 logs/warmup.log 里：页面上既不知道它跑没跑、花了多少，
 // 也没法从页面发起一次盘点。这里只做两件薄事——把 /api/lanes 的 warmup 显示出来，
 // 以及给 cold_cost.py 一个按钮（后台跑，页面轮询状态）。
-function warmLine(w) {
+// P193：预热的状态**一直画完就不管**，是真机上那条「正在预热…」挂死的原因。
+// 两处撞法都实测到了：
+//   ① 首屏那次 /api/lanes 撞在 running（开着页面等冷启最常见）→ 画「正在预热…」，
+//      而预热跑完不会主动通知页面，那句话就挂到手动刷新；
+//   ② 服务刚起、预热线程还没动的那几百毫秒是 idle → 画「这个进程没预热」，
+//      随后真的开始预热了，页面也永远不知道。
+// 所以规矩改成：**没到终态（done / fail）就一直追**，每 1.5 秒问一次
+// /api/lanes/warmup（极轻，只抄内存里那份状态，不读盘）；到终态立刻停，
+// 60 秒还没结论就直说「没结论 + 当前状态 + 看日志」，不再让一个假状态无限挂着。
+const WARM_POLL_MS = 1500;
+const WARM_POLL_MAX = 40;
+let warmPollTimer = 0;
+let warmPollTries = 0;
+let warmLastState = '';
+function stopWarmPoll() {
+  if (warmPollTimer) { clearInterval(warmPollTimer); warmPollTimer = 0; }
+  warmPollTries = 0;
+}
+function startWarmPoll() {
+  if (warmPollTimer) return;          // 已经在追就别叠第二个定时器
+  warmPollTries = 0;
+  warmPollTimer = setInterval(async () => {
+    warmPollTries += 1;
+    let w = null;
+    try { w = await jget('/api/lanes/warmup'); } catch (e) { w = null; }
+    const st = (w && w.state) || '';
+    if (st && st !== warmLastState) { warmLastState = st; paintWarm(w); }
+    if (st === 'done' || st === 'fail') { stopWarmPoll(); return; }
+    if (warmPollTries >= WARM_POLL_MAX) {
+      stopWarmPoll();
+      const el = $('sysWarm');
+      if (el) {
+        el.innerHTML = '<span class="warn">预热还没结论</span>'
+          + ' <span style="color:var(--fg4,#6b7280)">已等 '
+          + Math.round(WARM_POLL_MS * WARM_POLL_MAX / 1000)
+          + ' 秒（当前 ' + esc(st || '不知道') + '）· 进度看 logs/warmup.log</span>';
+      }
+    }
+  }, WARM_POLL_MS);
+}
+// 只负责画，不碰定时器（轮询回调里也用它，避免互相调用把预算清零）
+function paintWarm(w) {
   const el = $('sysWarm');
   if (!el) return;
   const st = (w && w.state) || 'idle';
@@ -863,6 +904,15 @@ function warmLine(w) {
     el.innerHTML = '<span style="color:var(--fg3)">这个进程没预热（或还没开始）</span>'
       + ' <span style="color:var(--fg4,#6b7280)">首次任务会替它现付</span>';
   }
+}
+function warmLine(w) {
+  if (!$('sysWarm')) return;
+  const st = (w && w.state) || 'idle';
+  warmLastState = st;
+  paintWarm(w);
+  // 没到终态就追：idle 也要追（进程刚起时它是 idle，过几百毫秒才变 running）
+  if (st === 'done' || st === 'fail') stopWarmPoll();
+  else startWarmPoll();
 }
 
 // P168：冷成本盘点卡默认收成一行。

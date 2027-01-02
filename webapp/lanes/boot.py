@@ -397,11 +397,21 @@ def start_warmup(delay=0.0, log_path=None, gate=None):
                 except Exception:
                     pass
             print("   ⓘ 预热完成：%s %.0fms（env %s）" % (st["state"], st["ms"], env_note))
-        except Exception:
-            pass
+        except Exception as e:
+            # P193：原来这里是 `pass` —— 横幅抛异常（磁盘满、权限、编码）时状态会**永远停在
+            # running**，页面那头就是"一直显示正在预热"，而 logs 里连一行都没有。
+            # 异常必须落地成 fail，让按钮那格说得出话。
+            with _WARM_LOCK:
+                _WARM.update({"state": "fail", "ms": 0,
+                              "at": time.strftime("%Y-%m-%d %H:%M:%S"),
+                              "err": "预热线程异常：%s" % str(e)[:200]})
+            print("   ⚠ 预热线程异常：%s" % str(e)[:200])
 
-    t = threading.Thread(target=_run, name="lanes-warmup", daemon=True)
-    t.start()
+    # P193：先把状态置 running 再起线程。反过来的话，一个跑得极快的预热
+    # （缓存全命中时 3.9 秒）可能已经写完 done，主线程再把 state 覆盖回 running，
+    # 于是永远停在"正在预热"。delay=0 时这个窗口真实存在。
     with _WARM_LOCK:
         _WARM["state"] = "running"
+    t = threading.Thread(target=_run, name="lanes-warmup", daemon=True)
+    t.start()
     return t

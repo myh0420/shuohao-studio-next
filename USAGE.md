@@ -39,7 +39,7 @@
 | `FFMPEG_BIN` / `FFMPEG_PATH`（及 `FFPROBE_BIN` / `FFPROBE_PATH`） | ffmpeg / ffprobe 可执行路径                         | 可选                            | 不设则按 `vendor/ffmpeg/` → `ffmpeg-static` → 系统 PATH 查找                                                                                            |
 | `FONT_PATH`                                                    | 中文字体路径（合成字幕 / 水印用）                             | 可选                            | 不设则按系统（Win msyh/simhei、mac PingFang、Linux Noto CJK / 文泉驿）                                                                                       |
 | `TEN_VIEW_REFS`                                                | 角色十视图「参考图模式」开关（`both`/`expr`/`mid`/`back`）     | 可选，覆盖 config                  | `skills/character-refs/references/ten-view-prompt.md`                                                                                           |
-| `TTS_GATEWAY`                                                  | `finalize.py` 合成有声成片时的 TTS 网关基址（环境变量级覆盖）       | 可选，默认 `http://127.0.0.1:8796` | 独立 enhanced-tts-gateway；配置页「模型选择 → TTS 配音模型」选的 profile 优先（`--gateway-base`），环境变量仅在 `gateway` 引擎且未传 `--gateway-base` 时兜底。见 `scripts/finalize.py` |
+| `TTS_GATEWAY`                                                  | `finalize.py` 合成有声成片时的 TTS 网关基址（环境变量级覆盖）       | 可选，默认 `http://localhost:8796` | 独立 enhanced-tts-gateway；配置页「模型选择 → TTS 配音模型」选的 profile 优先（`--gateway-base`），环境变量仅在 `gateway` 引擎且未传 `--gateway-base` 时兜底。见 `scripts/finalize.py` |
 | `CHAR_REFS_DIR`                                                | `fix_char_face_consistency.py` 的角色参考图目录        | 可选，默认 `character-refs`        | —                                                                                                                                               |
 | `CHARACTER_REFS_CONFIG`                                        | character-refs 配置文件路径                          | 自测用，默认 `config.local.json`    | —                                                                                                                                               |
 | `HTTPS_PROXY`                                                  | 出网代理（部分网络需要）                                   | 可选                            | 失效端口会拖死全流程，见 `scripts/README.md`                                                                                                                |
@@ -215,7 +215,7 @@ python ../character-refs/scripts/agnes_sceneprops.py \
 | 请求体（仅在启用时）          | 追加 `task_id` / `sync_callback_url` / `sync_callback_token` / `mode`；`max_sync_seconds` 只在显式配置时发（默认不发，让网关用它自己的 `sync_budget_sec` 判「够快就同步、否则 202」）   |
 | 网关 200 带图           | 照旧同步落盘，**与旧版完全一致**                                                                                                                                 |
 | 网关 202 + `poll_url` | 抛 `AsyncSubmitted`（**不算失败**，不切下一个模型、不换桶重试），调用方记一条 `.img-async/<task_id>.json` 后继续下一张/格                                                             |
-| 网关回调                | `POST http://127.0.0.1:<port>/api/image-callback`，`Authorization: Bearer <HMAC>`；8765 校验后**原子写记录里的 `dest`**（不是猜 `scene-props/`），把记录改 `done/failed` |
+| 网关回调                | `POST http://localhost:<port>/api/image-callback`，`Authorization: Bearer <HMAC>`；8765 校验后**原子写记录里的 `dest`**（不是猜 `scene-props/`），把记录改 `done/failed` |
 | 收口                  | ④b / ③ / ⑧ 各自在子进程退 0 后轮询记录，**全部终态或预算耗尽**才放行下一步                                                                                                     |
 | 晚到的图                | ④b 补回 `image.sheetImage`；③ composite 重拼贴、direct 走 `--settle` 后处理；⑧ 重跑一遍补 thumb/manifest                                                            |
 | 网关不认新字段             | 400 → 自动摘字段同请求重试一次，本进程后续改走纯同步（**网关没升级也不会挂**）                                                                                                       |
@@ -243,7 +243,7 @@ direct 整卡另有一条专属约定：`studio_direct.py` 撞 202 时返回**�
 # 手动单跑（补图）也可用同一套异步参数；不传则纯同步、payload 一字不改
 python scripts/provider_gen.py image --profile agnes --art "$WORK/art/art.json" \
   --outdir "$WORK/scene-props" --only S01 \
-  --callback-base "http://127.0.0.1:8765/api/image-callback" \
+  --callback-base "http://localhost:8765/api/image-callback" \
   --callback-key "<与 webapp/.jobs/img-callback.key 相同>" \
   --run-id "$(basename "$WORK")" --async-dir "$WORK/.img-async"
 
@@ -499,7 +499,7 @@ done
 
 **退出码 3 是约定，不是失败**：`provider_gen.py video` 只有在「已成功提交异步」时才退 3。board 的 `_step()` 把 `(0, 3)` 都算 ok 并打 `queued` 标；任何把 3 当失败的调用方都会误杀已提交的段。反过来，退 3 的段**不能**跑质感（还没有文件）、**不能**进合集。
 
-**回调体字段**（P11 §5.1，`inline_video` 默认 `false`，视频不内嵌 base64）：`video.local_path`（同机直读，优先）/ `video.local_url`（`http://127.0.0.1:8799/files/<name>`，同机不同盘时走这个）/ `video.file` / `video.url`（上游临时地址，会过期，最后才试）。回调端实现只有一份 —— `img_cb._decode_cb_image()`，`handlers_image_cb._icb_png_bytes()` 直接委托给它，避免两处漂移。
+**回调体字段**（P11 §5.1，`inline_video` 默认 `false`，视频不内嵌 base64）：`video.local_path`（同机直读，优先）/ `video.local_url`（`http://localhost:8799/files/<name>`，同机不同盘时走这个）/ `video.file` / `video.url`（上游临时地址，会过期，最后才试）。回调端实现只有一份 —— `img_cb._decode_cb_image()`，`handlers_image_cb._icb_png_bytes()` 直接委托给它，避免两处漂移。
 
 **参数与配置**：
 
@@ -544,14 +544,14 @@ done
 # 手动单段补视频（同一套异步参数）
 python scripts/provider_gen.py video --profile media-gateway \
   --prompt-file prompt.txt --out "$WORK/frames/E01-01.mp4" --duration 10 \
-  --callback-base "http://127.0.0.1:8765/api/image-callback" \
+  --callback-base "http://localhost:8765/api/image-callback" \
   --callback-key "<webapp/.jobs/img-callback.key>" \
   --run-id "$(basename "$WORK")" --async-dir "$WORK/.img-async"
 # 退出码 3 → 已提交，别当失败；成品会由回调写入 frames/E01-01.mp4
 
 # 网关侧自检（P11）
-curl -s --noproxy '*' 127.0.0.1:8799/status              # key 池 / 队满统计
-curl -s --noproxy '*' 127.0.0.1:8799/v1/tasks/<task_id>   # 回调库视图（含 push.state）
+curl -s --noproxy '*' localhost:8799/status              # key 池 / 队满统计
+curl -s --noproxy '*' localhost:8799/v1/tasks/<task_id>   # 回调库视图（含 push.state）
 ```
 
 **网关侧前提**：`EnhancedGatewaysPlus/video/video-config.json` 的 `async_callback.enabled` 必须为 `true`（2026-11-26 已改）。这个开关**不需要重启网关**：`_async_video_hook()` 在每次任务终态都 `AP.load_cfg(CFG)` **现读**磁盘配置（启动时只缓存 store/pusher，推送参数没改就无影响）。
@@ -1044,8 +1044,12 @@ P129（4K 降噪）都在这个坑里摔过。加键顺手加白名单，别只�
 
 **8. 支路任务在主管线列表里看不见 / 混进来一堆** → 这是口径问题，不是数据丢了：`/api/lanes/jobs` 缺省不含 `drama`，`/api/jobs` 缺省全量。看 `list_scope.jsonl` 那一笔账。
 
-**9. 想加一条新支路** → `registry.py` + `lane_scope.py` + `handlers_lanes.py` + `static/lanes.js`，
+**9. 想加一条新支路** → `registry.py` + `lane_scope.py` + `handlers_lanes.py` + `static/lanes_*.js`，
 再把新键写进 `server.py` 白名单；顺序别倒，中间缺一步页面会拿 400 而不是渲染空壳。
+
+> P192 追记：前端不是单文件了。`static/lanes.js` 已切成 12 片（`lanes_01_boot.js` … `lanes_12_init.js`），
+> 按职责找片 —— 首屏与状态条在 `lanes_12_init.js`，列表在 `lanes_0x_*` 的列表那一片，别往 `core.js` 里塞业务。
+> 改完跑 `python scripts\check_js_parts.py`（J1–J7，J5 比的是入库基线，纯改代码不会红）。
 
 ## 运行可回溯与磁盘清理（2026-12-06）
 
@@ -1092,7 +1096,7 @@ python scripts/runs_gc.py delete --keep 5 --older-than 30d --yes
 
 - **Range / ETag**：`/api/output` 与 `/static/` 返回 `Accept-Ranges: bytes` 和 `ETag`；视频支持单段 `Range`（206 + `Content-Range`，可拖进度条），`If-None-Match` 命中返回 304。非法 Range 返回 416，不再整文件读进内存。
 - **请求体上限**：JSON 8MB、multipart 64MB；超限 413 且不读 body，非法 `Content-Length` 返回 400。
-- **非 loopback 鉴权**：默认 `127.0.0.1` 不变；`--host 0.0.0.0` / 局域网绑定才启用。优先读 `SHUOHAO_ACCESS_TOKEN`，否则启动时生成并打印。首次用 `/?token=...` 打开会种 HttpOnly Cookie，也支持 `X-Auth-Token` 与 `Authorization: Bearer`；`/api/image-callback` 继续走原 HMAC。
+- **非 loopback 鉴权**：默认 `localhost` 不变；`--host 0.0.0.0` / 局域网绑定才启用。优先读 `SHUOHAO_ACCESS_TOKEN`，否则启动时生成并打印。首次用 `/?token=...` 打开会种 HttpOnly Cookie，也支持 `X-Auth-Token` 与 `Authorization: Bearer`；`/api/image-callback` 继续走原 HMAC。
 - **并发闸门**：`max_concurrent_jobs` 默认 1，超限返回 429；配置页“并发设置”可改为 0 关闭，或 2–8 允许并行。概览页已有“运行中”计数。
 
 ---
@@ -1542,7 +1546,7 @@ IP-Adapter 是「事前」锁身份：给扩散模型加一条独立的图像特
 - `webapp/` — Web UI（浏览器界面，纯 stdlib，零依赖）
   - `server.py` — HTTP 服务器，端口 8765
   - `start-webapp.bat` / `start-webapp.sh` — 一键启动脚本
-  - 访问 http://127.0.0.1:8765
+  - 访问 http://localhost:8765
   - **单项资产重出（报告页/详情弹窗画廊）**：任务详情底部有 关键帧/场景/道具/**角色** 画廊，每张图挂「↻ 重出」按钮，只重出这一项、不碰其他。`POST /api/regen-asset`（`output_dir`/`kind`/`id`，可选 `prompt`/`description`/`cascade`/`view`），返回后台任务 id 可查进度
     - **角色改描述（2026-11-18）**：角色「重出」会先弹一个可编辑文本框（预填当前英文描述，按【身份】【面容】【发型】【上身】【下身与鞋】【鞋履细节】等分行）。改完保存 → `description` 随重出提交，后端 `webapp/char_desc.py` 把它**同时写回** `resolvedDescription`（composite 路线读）与 `layers`/`outfits`（direct 路线读）对应字段，两条生成路线都吃到；取消则用原描述直接重出。只认【】后的英文（出图吃英文），中文 `.text` 不动；`hash` 会失效清空（无代码消费）
     - **修复（Failed to fetch）**：角色画廊加载曾因 `_h_get_job_characters` 漏解包 `ctx.m` 抛 NameError → `Failed to fetch`（`tests/webapp/selftest_gallery_handlers.py` AST 锁）
@@ -1631,7 +1635,7 @@ assert server.init_runtime(jobs_dir=<临时目录>) is True
 > 方案里建议的 `app/` 子包与 `handlers_*.py` 物理拆分**未实施**（保持平铺模块 + 零框架），留待后续。
 > P4/P5/P6 未改任何对外契约：`stage_plan` / `resume` / `mode` / `.gates.jsonl` 与所有 HTTP 接口行为一致。
 
-## Web 控制台功能（http://127.0.0.1:8765）
+## Web 控制台功能（http://localhost:8765）
 
 以上「相关文件」列的是 webapp 的基础能力；下面是近期加的控制台功能速览，全部向后兼容。
 
@@ -1726,7 +1730,7 @@ assert server.init_runtime(jobs_dir=<临时目录>) is True
 字幕时间轴与音轨来源无关：按分镜 `board.json` 的台词标签顺序 + `frames/E0x-0N.mp4` 实际分段时长排布，再按成片总时长缩放；不是逐帧 forced alignment，所以沿用模型原声时字幕与语音起点可能有零点几秒偏差。TTS 引擎可插拔、可配置：
 
 - `edge-tts`（免费免密钥）、`gateway`（本机 8796 TTS 网关）、`kokoro`（本机 8880，按角色选音色）、`none`（仅烧录字幕、不出声）。Agnes 云端 TTS 不存在（实测 `https://apihub.agnes-ai.com/v1/audio/speech` GET → 404 `Invalid URL`），旧 `--tts agnes` 现会明确告警并整集跳过配音，不再对每行对白发注定失败的请求。
-- **角色音色（2026-12-09）**：⑫ 读 `characters/cast.json`，按 `speaker` 给每个角色分配音色（C01 陆沉 `zh-CN-YunxiNeural`、C02 苏晓 `zh-CN-XiaoxiaoNeural` …；未知角色按性别轮流取池），不再让整集所有台词由同一个音色念完。⑫ 默认优先 `edge-tts`（清晰度明显好于 Kokoro 中文小模型）；未安装 edge-tts 时，配置页选 `tts-gateway` 且本机 `127.0.0.1:8880` Kokoro 在跑，会自动切到 `kokoro`。启动时会用 `edge_tts.list_voices()` 核对线上 zh-CN 音色，角色表里已下线/不可用的音色（如 `zh-CN-XiaochenNeural`）会按性别回落默认音色；同音色复用的角色再叠加轻微 `pitch` 偏移（如老吴 -18Hz、周成 +18Hz），避免两个角色听起来完全一样；按角色基础语速和句尾语气做单句 rate/pitch 微调（问句略快上扬、省略号放慢下压），减少匀速播音腔；单行偶发 1007/限流会退避重试，并在整集合成后再补配一次失败行。因为 8796 网关首选 `bosonai` 且 `omit_voice=true`，会忽略传入的 voice。要强制走网关，可显式在任务 `config.json` 写 `tts_engine: "gateway"` 并停掉 8880（或在网关侧改引擎链）。
+- **角色音色（2026-12-09）**：⑫ 读 `characters/cast.json`，按 `speaker` 给每个角色分配音色（C01 陆沉 `zh-CN-YunxiNeural`、C02 苏晓 `zh-CN-XiaoxiaoNeural` …；未知角色按性别轮流取池），不再让整集所有台词由同一个音色念完。⑫ 默认优先 `edge-tts`（清晰度明显好于 Kokoro 中文小模型）；未安装 edge-tts 时，配置页选 `tts-gateway` 且本机 `localhost:8880` Kokoro 在跑，会自动切到 `kokoro`。启动时会用 `edge_tts.list_voices()` 核对线上 zh-CN 音色，角色表里已下线/不可用的音色（如 `zh-CN-XiaochenNeural`）会按性别回落默认音色；同音色复用的角色再叠加轻微 `pitch` 偏移（如老吴 -18Hz、周成 +18Hz），避免两个角色听起来完全一样；按角色基础语速和句尾语气做单句 rate/pitch 微调（问句略快上扬、省略号放慢下压），减少匀速播音腔；单行偶发 1007/限流会退避重试，并在整集合成后再补配一次失败行。因为 8796 网关首选 `bosonai` 且 `omit_voice=true`，会忽略传入的 voice。要强制走网关，可显式在任务 `config.json` 写 `tts_engine: "gateway"` 并停掉 8880（或在网关侧改引擎链）。
 - **配置页「模型选择 → TTS 配音模型」**：写的是 `config/models.json` 的 `defaults.tts_profile`。可选 `tts-edge`（本地 edge-tts，免费免 Key）/ `tts-gateway`（8796 网关）。⑫ 自动把选中 profile 的 `tts.engine` / `voice` / `model_id` 与 profile 的 `api_base` 映射成 `--tts` / `--voice` / `--tts-model` / `--gateway-base`；`--tts-model` 会进 TTS 请求体的 `model` 字段（缺省仍是 `tts-1`）。**`model_id` 不是引擎选择器**：8796 网关 `synthesize()` 按固定引擎链（`bosonai → edge-tts → kokoro`）取首个成功者，`model` 不参与选择；bosonai 的 `model_override=higgs-tts-v3` 会覆盖传入的 model、`omit_voice=true` 会忽略 voice，edge-tts 引擎则忽略 model、用 voice 定音色。
 - **优先级与已知错配**：任务 `config.json` 显式写的 `tts_engine` / `tts_voice` / `tts_key` > 配置中心 `tts_profile` > 代码默认 `edge-tts`；但 `--tts-model` 只从配置中心取，若任务级覆盖了 `tts_engine`，会出现「A 引擎 + B 模型 ID」的组合（本地 edge-tts 下 model 无效、网关下也只是占位）。旧版只认 `config.json` 的做法保留为兼容路径。另：网关远端引擎偶发慢响应（实测一次 60s 超时、重试 2.4s 成功），`_tts_http` 单行 `timeout=60` 且失败只跳该行，可能出现个别对白缺声。
 - 其余配置项：`skip_finalize_audio`（只出字幕版）、`final_audio_source`（`auto`/`model`/`tts`/`none`，见上文音轨来源）。
@@ -1792,7 +1796,7 @@ webapp\start-desktop.bat      # 首次会自动 npm install electron（npmmirror
 ```
 
 - 8765 已有服务 → **复用**（但若不是本桌面拉起的进程，关窗时也会一并清理，避免旧 server 残留导致下次又复用旧代码）；没有 → 自动用 `python server.py --port 8765` 拉起，退出时连带清理。
-- **报告/分镜报告/合集链接开独立报告窗口**（2026-11-06 修复）：Electron 的 `setWindowOpenHandler` 对 `target="_blank"` 返回 `deny` 就是「什么都不发生」，旧版只把外链交给系统浏览器、站内链接全 deny，于是点「📄 报告」没有任何反应。现 `routeWindowOpen()` 把 `http://127.0.0.1:8765/...` 交给 `openAuxWindow()` 开子窗口（子窗口自身的外链仍走系统浏览器），关主窗口时一并关闭所有报告窗口；日志新增 `[AUX]` 频道。
+- **报告/分镜报告/合集链接开独立报告窗口**（2026-11-06 修复）：Electron 的 `setWindowOpenHandler` 对 `target="_blank"` 返回 `deny` 就是「什么都不发生」，旧版只把外链交给系统浏览器、站内链接全 deny，于是点「📄 报告」没有任何反应。现 `routeWindowOpen()` 把 `http://localhost:8765/...` 交给 `openAuxWindow()` 开子窗口（子窗口自身的外链仍走系统浏览器），关主窗口时一并关闭所有报告窗口；日志新增 `[AUX]` 频道。
 - 关掉桌面时 8765 也会被清理，若浏览器里还开着旧页面，列表是缓存、报告链接必然打不开。现任务列表顶部会在连续 2 次轮询失败后显示红字提示，说明需要重新启动服务。
 - 解释器锁定：`startServer()` 优先用已验证的 `<本地 Python 3.13 解释器（路径因机而异，运行时从环境变量/本地配置读取）>`，PATH 上的 Python 3.14 仅作兜底（避免 3.14 起不来导致 40s 超时）。
 - 控制台日志带**实例标识 + 角色频道**：每行形如 `[shuohao-electron shuohao-studio-next@5664#a1b2c3] [MAIN] …` / `[SERVER pid=12345] …`；`[MAIN]`=主进程、`[SERVER]`=python 服务、`[REUSE]`=复用外部服务、`[RENDERER]`=网页窗口。多桌面/多 electron 同时跑时靠 PID+SID 区分谁是谁。完整日志落 `<repo-root>/../.electron-logs\run-<ts>.log`（不占 C 盘）。
@@ -1892,7 +1896,7 @@ webapp\start-desktop.bat      # 首次会自动 npm install electron（npmmirror
 >   修复：`start-desktop.bat` 注释全部改纯 ASCII 且不含元字符、trace 用 `%DATE:~0,10%` 去掉中文星期；`launch-desktop.vbs` 注释同样 ASCII 化；
 >   `electron/main.js` 改为 `bootstrap()` 开头就 `createWindow()`（`show:true` + data URL 启动页），服务就绪后 `loadApp()` 再切 8765 主页；
 >   冒烟判定从 `ready-to-show` 挪到主页面 `did-finish-load`。实测 bat 控制台 stderr **3 行 → 0 字节**，窗口可见 ~7s、启动页 ~10s、主页 ~13s（原 ~19s），
->   主页 `did-finish-load http://127.0.0.1:8765/` 成功。剩余 ~7s 是 Electron + SwiftShader 软件渲染冷启动（本机 Pascal GPU 兼容限制），不再叠加服务等待。
+>   主页 `did-finish-load http://localhost:8765/` 成功。剩余 ~7s 是 Electron + SwiftShader 软件渲染冷启动（本机 Pascal GPU 兼容限制），不再叠加服务等待。
 > - **视频三上游低耗探测（2026-11-06，每个上游仅 1 次提交请求）**：密钥取自 `gateways/shared/env.local.bat`，直连上游、不轮询、不改配置。
 >   `zhipu-video` → **429「该模型当前访问量过大」**（1.25s，凌晨仍限流，历史 250 次仅 40 次成功）；
 >   `agnes-video-2.5-flash` → **503 video_queue_full**（43s，历史 1108 次仅 8 次成功、97.6% 队列满）；

@@ -71,6 +71,26 @@ class LanesPagesMixin:
         self._send_json({"items": items, "caps": caps, "warmup": warm})
         return
 
+    # ── 启动预热状态（单格，供页面轮询）────────────────────
+    def _h_get_lanes_warmup(self, ctx):
+        """GET /api/lanes/warmup —— P193：只回「启动预热跑到哪了」，给页面轮询用。
+
+        起因是一条真机上一直挂着的缺陷：首屏那次 /api/lanes 如果在预热还没跑完时
+        到达（开着页面等冷启最常见），前端拿到的 state 就是 running，而预热跑完
+        **不会自己通知页面** —— 于是「正在预热…」那一格会一直挂到用户手动刷新，
+        哪怕后台早在十几秒前就 done 了。
+
+        这条接口刻意做得极轻：不读盘、不扫目录、不算冷成本，只把 boot 模块里那份
+        内存状态抄一份出去。前端在 running 时每 1.5 秒问一次，拿到 done/fail 立刻停。
+        """
+        try:
+            from lanes import boot as _bmod
+            st = _bmod.warm_state()
+        except Exception as e:
+            st = {"state": "idle", "err": "warm_state 读取失败：%s" % str(e)[:120]}
+        self._send_json(st)
+        return
+
     # ── 任务列表 ──────────────────────────────────────────
     def _h_get_lanes_weight_hist(self, ctx):
         """GET /api/lanes/weight-hist?days=7 —— P131：预热权重的逐日曲线。

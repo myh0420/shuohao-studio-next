@@ -27,16 +27,21 @@ J1–J7 一条一条对应上面四类。跑法：
 
 from __future__ import annotations
 
+import hashlib
 import json
 import re
 import subprocess
 import sys
+import time
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 STATIC = ROOT / "webapp" / "static"
 HTML = STATIC / "lanes.html"
 SNAP = ROOT / "archive" / "2027-01-02_p192" / "lanes.js.before_split"
+# P193：拼接指纹基线。入库在 scripts/ 下（快照在 archive/ 不入仓，基线必须入仓，
+# 否则换一台机器 J5 就退化成 skip，"防漂移"这件事等于没有）。
+BASELINE = ROOT / "scripts" / "lanes_parts_baseline.json"
 
 PART_MAX = 1500          # 单片行数上限：再大就该继续拆
 DECL = re.compile(r"^(?:async\s+)?(function|const|let|var|class)\s+([A-Za-z_$][\w$]*)")
@@ -56,6 +61,49 @@ def parts() -> list[Path]:
 def html_order() -> list[str]:
     text = HTML.read_text(encoding="utf-8")
     return [m.group(1) for m in SCRIPT.finditer(text)]
+
+
+# ── J5 用的三件套（拼回 / 指纹 / 基线落盘）────────────────
+def _snap_body() -> list[str]:
+    """切前快照里 IIFE 的体：去掉外层包裹与 2 空格缩进。"""
+    lines = SNAP.read_text(encoding="utf-8").splitlines()
+    end = max(i for i, ln in enumerate(lines) if ln.strip() == "})();")
+    return [ln[2:] if ln.startswith("  ") else ln for ln in lines[11:end]]
+
+
+def _rebuild() -> list[str]:
+    """把 12 片按文件名顺序拼回一份（剥掉片头块注释 / 'use strict'; / 分隔空行）。"""
+    out: list[str] = []
+    for p in parts():
+        text = p.read_text(encoding="utf-8").splitlines()
+        i = 0
+        if text and text[0].startswith("/*"):
+            while i < len(text) and "*/" not in text[i]:
+                i += 1
+            i += 1
+        while i < len(text) and text[i].strip() == "'use strict';":
+            i += 1
+        if i < len(text) and not text[i].strip():
+            i += 1
+        out.extend(text[i:])
+    while out and not out[-1].strip():
+        out.pop()
+    return out
+
+
+def _fingerprint(lines: list[str]) -> str:
+    h = hashlib.sha256()
+    for ln in lines:
+        h.update(ln.encode("utf-8"))
+        h.update(b"\n")
+    return h.hexdigest()
+
+
+def _write_baseline(lines: list[str]) -> None:
+    BASELINE.write_text(json.dumps(
+        {"lines": len(lines), "sha256": _fingerprint(lines),
+         "at": time.strftime("%Y-%m-%d %H:%M:%S"), "about": "12 片拼回（J5 基线，P193 起）"},
+        ensure_ascii=False, indent=1) + "\n", encoding="utf-8")
 
 
 def main() -> int:
@@ -111,41 +159,50 @@ def main() -> int:
     add("J4", "ok" if not problems else "red",
         f"HTML 按序加载 {len(order)} 片，{ '顺序一致' if not problems else '有问题'}", problems)
 
-    # ---- J5 拼接等价（vs 切前快照）----
-    if not SNAP.exists():
-        add("J5", "skip", "切前快照不在（archive/ 不入仓），拼接等价无法验证", [])
-    else:
-        lines = SNAP.read_text(encoding="utf-8").splitlines()
-        end = max(i for i, ln in enumerate(lines) if ln.strip() == "})();")
-        body = [ln[2:] if ln.startswith("  ") else ln for ln in lines[11:end]]
-
-        rebuilt: list[str] = []
-        for p in ps:
-            text = p.read_text(encoding="utf-8").splitlines()
-            # 跳过片头块注释（以 "/*" 起、以 "*/" 止）、随后的 'use strict'; 与
-            # 那一个空行（它是 p192_split.py 里 head 与 content 之间的分隔）；
-            # 之后的所有行**原样收下**（含 content 自己的首行空行）。
-            i = 0
-            if text and text[0].startswith("/*"):
-                while i < len(text) and "*/" not in text[i]:
-                    i += 1
-                i += 1
-            while i < len(text) and text[i].strip() == "'use strict';":
-                i += 1
-            if i < len(text) and not text[i].strip():
-                i += 1
-            rebuilt.extend(text[i:])
-        while rebuilt and not rebuilt[-1].strip():
-            rebuilt.pop()
-        while body and not body[-1].strip():
-            body.pop()
-        if rebuilt == body:
-            add("J5", "ok", f"12 片拼回 {len(rebuilt)} 行，逐字等于切前快照（IIFE 体去 2 空格）", [])
+    # ---- J5 拼接基线（P193：从"等于切前快照"改成"等于入库基线"）----
+    # P192 建这条规则时的口径是「12 片拼回 == 切前 lanes.js 的 IIFE 体」，用来证明
+    # 切分是纯搬运、一行没动。但片一旦被正常迭代（P193 就先改了 lanes_12_init.js），
+    # 这个等式必然不成立 —— 若继续拿它当红线，等于禁止改代码。
+    # 所以改成两级：
+    #   ① 基线不存在但有切前快照 → 用快照建立基线，此时仍要求**逐字等于快照**（首次最强）；
+    #   ② 基线存在 → 拼回的 sha256 必须等于基线；有意改片就跑 `--refresh` 刷新基线，
+    #      并在 commit message 里写明「哪片因何而改」。既防悄悄漂移，又不挡正常迭代。
+    if "--refresh" in sys.argv:
+        # 人主动刷新：先把「旧基线 → 新拼回」的差异记进 detail，别让刷新变成无声动作。
+        rebuilt = _rebuild()
+        old = json.loads(BASELINE.read_text(encoding="utf-8")) if BASELINE.exists() else {}
+        _write_baseline(rebuilt)
+        add("J5", "ok",
+            f"基线已刷新：{len(rebuilt)} 行 / 指纹 {_fingerprint(rebuilt)[:12]}…"
+            f"（旧指纹 {str(old.get('sha256') or '无')[:12]}… / 旧行数 {old.get('lines', '无')}）")
+    elif not BASELINE.exists():
+        if not SNAP.exists():
+            add("J5", "skip", "既无基线也无切前快照，拼接等价无法验证", [])
         else:
-            k = next((i for i, (a, b) in enumerate(zip(rebuilt, body)) if a != b), None)
-            detail = f"拼回 {len(rebuilt)} 行 vs 快照 {len(body)} 行"
-            items = [f"首个不等在第 {k+1} 行：新 {rebuilt[k]!r} / 旧 {body[k]!r}"] if k is not None else []
-            add("J5", "red", detail, items)
+            body = _snap_body()
+            rebuilt = _rebuild()
+            if rebuilt == body:
+                _write_baseline(rebuilt)
+                add("J5", "ok", f"基线已按切前快照建立：{len(rebuilt)} 行逐字等于快照（IIFE 体去 2 空格）")
+            else:
+                k = next((i for i, (a, b) in enumerate(zip(rebuilt, body)) if a != b), None)
+                items = [f"首个不等在第 {k+1} 行：新 {rebuilt[k]!r} / 旧 {body[k]!r}"] if k is not None else []
+                add("J5", "red", f"拼回 {len(rebuilt)} 行 vs 快照 {len(body)} 行，基线未建立", items)
+    else:
+        rebuilt = _rebuild()
+        want = json.loads(BASELINE.read_text(encoding="utf-8"))
+        got = _fingerprint(rebuilt)
+        if got == want.get("sha256") and len(rebuilt) == want.get("lines"):
+            add("J5", "ok", f"12 片拼回 {len(rebuilt)} 行，指纹等于基线（{got[:12]}…）")
+        elif "--refresh" in sys.argv:
+            _write_baseline(rebuilt)
+            add("J5", "ok", f"基线已刷新：{len(rebuilt)} 行 / 指纹 {_fingerprint(rebuilt)[:12]}…")
+        else:
+            add("J5", "red",
+                f"拼回指纹与基线不符：现 {got[:12]}… / 基线 {str(want.get('sha256'))[:12]}…"
+                f"（行数 {len(rebuilt)} vs {want.get('lines')}）",
+                ["若这次是有意改片：跑 `python scripts/check_js_parts.py --refresh` 刷新基线，"
+                 "并在 commit message 里写明哪片因何而改"])
 
     # ---- J6 整片不许被 IIFE 包起来（片内局部的 (function(){})() 是正常写法，不算）----
     OPEN = re.compile(r"^\(function\b")

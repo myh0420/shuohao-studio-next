@@ -1041,9 +1041,26 @@ def _start_mirror_sync_bg():
 # 静默阈值取 3 秒，是因为列表自己 15 秒轮询一次，两次之间的空档足够插进来。
 _LAST_PAGE_HIT = [0.0]
 
+# P193：这几条是页面"只看不用"的探测，不该算"有人在用页面"。
+# 起因是一次真机闭环：P193 加了「未到终态每 1.5 秒问一次预热状态」的轮询，
+# 而本门判的就是"页面安静满 3 秒"，于是这条 1.5 秒一次的探测**自己把门顶住了** ——
+# 预热一路等到 90 秒上限才照跑，页面那头看起来就是"一直没预热"。
+# 只读探测不代表有人在操作，豁免掉；真正会打断人的那些（列表、明细、提交）照记。
+_QUIET_EXEMPT = ("/api/lanes/warmup",)
 
-def _note_page_hit():
-    """记一笔"刚有人在用页面"。在所有请求入口调一次，几乎零成本。"""
+
+def _note_page_hit(path=None):
+    """记一笔"刚有人在用页面"。在所有请求入口调一次，几乎零成本。
+
+    P193：`path` 命中 `_QUIET_EXEMPT` 时不记（见上面的原因）。
+    """
+    if path:
+        try:
+            _p = urlparse(str(path)).path.rstrip("/") or "/"
+            if _p in _QUIET_EXEMPT:
+                return
+        except Exception:
+            pass
     _LAST_PAGE_HIT[0] = time.time()
 
 
@@ -3038,6 +3055,9 @@ _GET_ROUTES = [
     # 全部只读；提交仍走既有 POST /api/run。新增 adapter 见 handlers_lanes.py。
     ('exact', '/lanes', '_h_get_lanes_page'),
     ('exact', '/api/lanes', '_h_get_lanes'),
+    # P193：启动预热状态单格。页面在 running 时轮询它，避免「正在预热…」一直挂着
+    # 等用户手动刷新（预热跑完不会主动通知页面）。不读盘，只抄内存里那份。
+    ('exact', '/api/lanes/warmup', '_h_get_lanes_warmup'),
     ('exact', '/api/lanes/jobs', '_h_get_lanes_jobs'),
     # P128：列表耗时账（启动时自己量的六支路冷/热耗时）+ 退化告警。
     # 页面顶部那条"哪一支慢了三倍"就从这里读，只读账、不现量。
@@ -3359,7 +3379,7 @@ class Handler(BaseHTTPRequestHandler):
         self._send_auth_cookie()
         self.end_headers()
         self.wfile.write(body)
-        _note_page_hit()
+        _note_page_hit(self.path)     # P193：探测路径（/api/lanes/warmup）在这里也被豁免
 
     def _send_json(self, data, status=200, headers=None):
         # default=str 兜底：将来再有不可序列化对象混进响应，降级成字符串而不是整个接口 500
@@ -3386,7 +3406,7 @@ class Handler(BaseHTTPRequestHandler):
         self.wfile.write(body)
         # P168：请求"结束"也算一次动静。只在入口记一笔的话，一个跑了 3 秒的请求
         # 在后 2 秒里就不算活跃了，预热正好在这段插进来接着抢盘。
-        _note_page_hit()
+        _note_page_hit(self.path)     # P193：同上，探测路径豁免
 
     def do_OPTIONS(self):
         # 画布从 8087 跨域 POST /api/storyboard/save 的预检；只放行本机来源。
@@ -3662,7 +3682,7 @@ class Handler(BaseHTTPRequestHandler):
         path = parsed.path.rstrip("/") or "/"
         qs = parse_qs(parsed.query)
         ctx = _Req(path=path, qs=qs, command=self.command)
-        _note_page_hit()          # P168：有人在用页面，预热先靠边
+        _note_page_hit(path)      # P168：有人在用页面，预热先靠边（P193：只读探测豁免）
         if self._dispatch(_GET_ROUTES, ctx):
             return
         self._send_json({"error": "Not found"}, 404)
@@ -3695,7 +3715,7 @@ class Handler(BaseHTTPRequestHandler):
     def do_POST(self):
         if not self._check_access():
             return
-        _note_page_hit()          # P168：有人在用页面，预热先靠边
+        _note_page_hit(self.path)  # P168：有人在用页面，预热先靠边（P193：只读探测豁免）
         parsed = urlparse(self.path)
         path = parsed.path.rstrip("/")
         content_type = self.headers.get("Content-Type", "")

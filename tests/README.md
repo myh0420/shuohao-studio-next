@@ -6,26 +6,26 @@
 ## 一键跑
 
 ```bash
-python tests/run_all.py                          # 全跑：287 项，约 30 分钟
+python tests/run_all.py                          # 全跑：288 项，约 18 分钟
 python tests/run_all.py --only webapp,finalize   # 改过后端/成片代码最常跑的两类（55 项）
-python tests/run_all.py --only lanes             # 支路内核那 166 项（改 talk/codev/reverse/cut 必跑）
+python tests/run_all.py --only lanes             # 支路内核那 167 项（改 talk/codev/reverse/cut 必跑）
 python tests/run_all.py --only video             # 只跑一类（可逗号分隔：video,image）
 python tests/run_all.py --list                   # 只看清单（不跑，秒级）
-python tests/run_all.py --skip-skills            # 跳过 skills/ 内自测（287 → 275 项）
+python tests/run_all.py --skip-skills            # 跳过 skills/ 内自测（288 → 276 项）
 python tests/run_all.py -q                       # 安静模式（只打失败明细 + 汇总）
 python tests/run_all.py --timeout 900            # 单个测试超时秒数（默认 600）
 ```
 
-**规模（2026-01-01 核对，以 `--list` 为准）**：287 项 / 约 30 分钟。
+**规模（2027-01-03 复核，以 `--list` 为准）**：288 项 / 约 18 分钟。
 
 | 分类 | 项数 | 分类 | 项数 |
 |---|---|---|---|
 | `pipeline` | 2 | `model` | 3 |
 | `script` | 10 | `webapp` | 49 |
 | `stage` | 4 | `canvas` | 4 |
-| `image` | 8 | `lanes` | 166 |
+| `image` | 8 | `lanes` | 167 |
 | `video` | 23 | `skills` | 12 |
-| `finalize` | 6 | **合计** | **287** |
+| `finalize` | 6 | **合计** | **288** |
 
 （旧版这里写的是「80 项，约 1.6 分钟」，那是支路之前的规模，早已过期。）
 
@@ -511,3 +511,61 @@ P192 这一刀之后，20 条红里有 16 条是「输入不在」，只有 4 �
 **新写测试时的规矩**：凡是读 `output/_tests/**` 的，都在 import 之后加一行 `need(...)`；
 夹具必须是**能在本机重造的东西**（样片、试片），或者干脆别依赖它 —— 用手写的 `sample_board()`
 这类构造函数造输入，比读历史产物稳。
+
+### 坑二十三：状态类接口的测试，断言「一次画对」是不够的
+
+P193 修「启动预热一直显示正在预热…」，第一版改了 `warmLine` 的 `running` 分支，让它起轮询。
+单测当时是绿的 —— 它只断言了「`running` 分支里出现了 `startWarmPoll()`」。真机上手一验就露了：
+页面刷新后 0.8 秒画的是「这个进程没预热（或还没开始）」，那是 `idle` 分支，**那一支没起轮询**，
+于是页面停在 `idle` 上不动，11 秒后仍原话。
+
+**教训**：状态显示类功能，测试要断言的是**状态机**，不是某个分支的某一句话。P193 最后落成三条：
+
+1. 终态才停：`if (st === 'done' || st === 'fail') stopWarmPoll();`
+2. 其余（含 `idle`）都追：`else startWarmPoll();`
+3. 轮询里用「只画」的 `paintWarm`，**不许回调 `warmLine`** —— 否则每轮都重新进状态机，
+   60 秒预算被清零，等于没有上限。
+
+写这类断言时还有一个真实陷阱：`JS.split("if (st === 'done') {", 1)[1]` 会切到**别人的代码**上。
+全文里 `if (st === 'done') {` 第一次出现在列表行状态渲染那一带，必须先
+`JS.split("function warmLine(w) {", 1)[1]` 把范围收进目标函数体内再切分支。P193 第一版就吃了这个，
+断言红得莫名其妙（切出来的是列表行那段 5313 个字符）。
+
+### 坑二十四：页面上的自动探测请求，会把「页面安静」类判据顶死
+
+`server.py` 的 `_warm_quiet(idle=3.0, cap=90.0)` 判「页面安静满 3 秒才让预热动手」，
+依据是 `_LAST_PAGE_HIT`，而 `_note_page_hit()` 在**所有请求入口**都记一笔。
+
+P193 加了一条 1.5 秒一次的探测 `/api/lanes/warmup`，于是这条探测自己把门顶住了：
+3 秒安静窗口永远等不到，预热一路被推到 90 秒上限，页面看起来就是「一直没预热」。
+实测证据是网络面板里 50 多条探测全 200、服务端一直回 `idle`。
+
+修法不是放慢探测，而是**概念上分开**：只读探测不算「有人在用页面」。
+`_note_page_hit(path)` 现在会先剥 query 再比对 `_QUIET_EXEMPT`，命中就不记；
+四处调用点（GET 入口 / POST 入口 / `_send_html` 结尾 / `_send_json` 结尾）都补了 `path`。
+
+**以后再加任何自动轮询**（列表 15 秒、明细轮询、心跳），都要先问一句：
+它会不会把某道「安静才动手」的门顶住？会，就进豁免名单；不会，才按人操作计。
+
+## 本轮基线（P193 收尾实测，2027-01-03）
+
+`logs/p193_runall.out`，全量 `tests/run_all.py`，**17.8 分钟**：
+
+```
+汇总：267 通过，5 失败，0 已知失败，16 跳过（共 288）
+```
+
+对照 P192（266 / 5 / 0 / 16 / 287）：**净 +1 通过**（新增 `selftest_p193_warmup_poll`）、
+**0 新增失败**。5 条红与 P192 逐条同名，是历史基线不是回归：
+
+| 测试 | 卡在哪一句 |
+|---|---|
+| `selftest_outline_token_budget` | `episodes 在 adaptation 之前（截断时关键字段先落地）` |
+| `selftest_model_manifest` | `13 个 profile` 实为 17 |
+| `selftest_p15_fallback` | `_llm_chat` 内触发点应 2 处，实为 0 |
+| `selftest_api` | 本机无完整真实 run（`segments+frames>0`），run 级断言跑不了 |
+| `selftest_canvas_writeback` | 同上，`GET /api/runs/<id>` 拿不到真实 run → 404 |
+
+16 条跳过也仍是 P192 那 16 条（缺真实 run / 缺 fixture / 缺外部工具），本批未动。
+
+
