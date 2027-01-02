@@ -211,7 +211,7 @@ def main():
     cjs = (WEBAPP / "static" / "config.js").read_text(encoding="utf-8")
     check("配置页回填 aspect_ratio", "cfgAspectRatio" in cjs and "cfg.aspect_ratio" in cjs)
     check("配置页保存 aspect_ratio", "cfg.aspect_ratio = aspEl.value" in cjs)
-    jjs = (WEBAPP / "static" / "jobs.js").read_text(encoding="utf-8")
+    jjs = src_of("static/jobs.js")
     check("详情参数渲染画幅行", "'画幅'" in jjs)
     rp = (WEBAPP / "run_params.py").read_text(encoding="utf-8")
     check("run_params 有 ASPECT_LABELS", "ASPECT_LABELS = {" in rp)

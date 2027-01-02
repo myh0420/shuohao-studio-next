@@ -48,8 +48,8 @@ console.log('\n[2] 各轮询回调都接了守卫');
 const checks = [
   ['core.js::startJobsPolling', slice(core, 'function startJobsPolling', 'function stopJobsPolling')],
   ['config.js::startDashboardPolling', slice(read('config.js'), 'function startDashboardPolling', 'function stopDashboardPolling')],
-  ['jobs.js::startDetailPolling', slice(read('jobs.js'), 'function startDetailPolling', 'function stopDetailPolling')],
-  ['jobs.js::scheduleLogPoll', slice(read('jobs.js'), 'function scheduleLogPoll', 'function closeJobLog')],
+  ['jobs-actions-modal.js::startDetailPolling', slice(read('jobs-actions-modal.js'), 'function startDetailPolling', 'function stopDetailPolling')],
+  ['jobs-log.js::scheduleLogPoll', slice(read('jobs-log.js'), 'function scheduleLogPoll', 'function closeJobLog')],
   ['wizard.js::_wizWatch', slice(read('wizard.js'), 'function _wizWatch', 'function _wizRestartStage')],
   ['gallery.js::_pollRegenDone', slice(read('gallery.js'), 'function _pollRegenDone', 'function refreshGalleries')],
   ['gallery.js::regenMissingVideos', slice(read('gallery.js'), 'function regenMissingVideos', 'function _pollRegenDone')],
@@ -64,7 +64,7 @@ const gallery = read('gallery.js');
 const pollSeg = slice(gallery, 'function _pollRegenDone', 'function refreshGalleries');
 ok('按钮脱离 DOM 即 clearInterval', pollSeg.includes('isConnected') && pollSeg.includes('clearInterval(t)'));
 ok('仍保留 1800 次兜底', pollSeg.includes('1800'));
-const logSeg = slice(read('jobs.js'), 'function scheduleLogPoll', 'function closeJobLog');
+const logSeg = slice(read('jobs-log.js'), 'function scheduleLogPoll', 'function closeJobLog');
 ok('日志后台暂停时保留调度链', logSeg.includes('scheduleLogPoll(delay)'));
 
 console.log('\n[4] 构建号两处一致（不硬编码具体值）');

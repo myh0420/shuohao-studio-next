@@ -287,3 +287,36 @@ src = src_path("handlers_jobs.py").read_text(encoding="utf-8")
 
 实现落在系统临时目录（`shuohao_src_frag/`，按 rel 的哈希前缀隔离同名），内容变了才重写。**注意**：它给的是「归一化后的拼接文本」，适合 `in` 判断与 `ast.parse`；**不适合**需要原始行号的场合。
 
+## P190 补的坑（十一个）
+
+### 坑十一：拆前端全局脚本，测试要么读碎片、要么读清单
+
+`static/jobs.js` 拆成 6 个文件后，测试侧出现两型代价，处理方式完全不同：
+
+- **读源码做断言**（`src` 里 `"某段字面" in src`、AST 解析、关键字扫描）→ 走 `src_of("static/jobs.js")`，
+  它按 `FRAGMENTS` 里登记的 6 个碎片、按原文件行号顺序拼回一份文本。**顺序必须与 `<script>` 一致**，
+  否则「A 在 B 之前」这类隐含依赖的断言会假红。本批在 `FRAGMENTS["static/jobs.js"]` 的注释里写明了这点。
+- **把文件名当循环项做 `node --check`** → 不能用 `src_of`（那是文本不是文件）。改成引用
+  `_src.JOBS_PARTS` 元组逐个 check。四处（`animatic` / `board_entry` / `run_params` / `submission`）
+  统一改完，下一刀只改元组。
+
+本批实测的分布（据实数，不是 R8 报的 8 处）：
+
+| 型 | 文件数 | 处理 |
+|---|---|---|
+| `(WEBAPP/…/"jobs.js").read_text()` 直读 | 9 个 `.py` | `src_of("static/jobs.js")` |
+| `_read(...)` / `_src(...)` 自有 helper | 3 个 `.py` | `_read(src_path(...))` / 保持本地 helper |
+| 先赋路径、后 `read_text()` | 1 个 `.py` | `src_path("static/jobs.js")` |
+| 文件名当循环项做 `node --check` | 4 个 `.py` | `JOBS_PARTS` 元组 |
+| `.mjs` vm 沙箱数组加载 | 3 个 `.mjs` | 数组扩成七个文件名 |
+| `.mjs` `slice(read('jobs.js'), 'function A', 'function B')` | 1 个 `.mjs` | 源文件改成函数实际所在文件 |
+
+合计 **23 处 / 17 个文件**（13 个 `.py` 的 17 处 + 4 个 `.mjs` 的 6 处）。
+
+后两类（`.mjs`）**只有跑全量才会红** —— `pytest` 收不到 `.mjs`，`run_all.py` 才收。
+本批 4 个 `.mjs` 全是在 13 个 `.py` 单跑全绿之后才冒出来的。所以「改完先单跑」之后
+必须紧跟一次全量，中间不要插别的改动。
+
+另一个坑：**别在浏览器工具的隔离世界里用 `typeof window.xxx` 验证拆完还在不在**。
+页面主世界的全局变量在隔离世界看不见，十个函数全报 `undefined`，看着像全炸了。
+有效的验法是走界面（点列表、点详情、点日志、点清理浮层），看 DOM 里出来的是不是那几个文件生成的。

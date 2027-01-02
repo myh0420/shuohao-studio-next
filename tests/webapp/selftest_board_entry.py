@@ -19,7 +19,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from _paths import ROOT, WEBAPP  # noqa: E402
-from _src import src_of, src_path# noqa: E402  P186：board 拆子包后源码走 src_of 拼接
+from _src import JOBS_PARTS, src_of, src_path  # noqa: E402  P186/P190
 sys.path.insert(0, str(WEBAPP))
 
 import delivery_page as dp  # noqa: E402
@@ -46,7 +46,7 @@ def main():
     handlers = _read(src_path("handlers_jobs.py"))
     board = src_of("board.py")
     core = _read(WEBAPP / "static" / "core.js")
-    jobs = _read(WEBAPP / "static" / "jobs.js")
+    jobs = _read(src_path("static/jobs.js"))
 
     print("\n[1] 后端标记与路由")
     check("_job_output_flags 下发 board_ready",
@@ -104,7 +104,7 @@ def main():
         except Exception:
             continue
     if node:
-        for f in ("core.js", "jobs.js"):
+        for f in ("core.js",) + JOBS_PARTS:
             r = subprocess.run([node, "--check", str(WEBAPP / "static" / f)],
                                capture_output=True, text=True, timeout=60)
             check("%s 语法通过" % f, r.returncode == 0, (r.stderr or "")[:200])

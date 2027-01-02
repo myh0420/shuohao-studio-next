@@ -139,7 +139,7 @@ def main():
     check('id="reuseFromRun"' in html, "新建任务页有复用下拉")
     core = (ROOT / "webapp" / "static" / "core.js").read_text(encoding="utf-8")
     check("reuse_from" in core, "collectRunParams 带 reuse_from")
-    jobsjs = (ROOT / "webapp" / "static" / "jobs.js").read_text(encoding="utf-8")
+    jobsjs = src_of("static/jobs.js")
     check("loadReuseCandidates" in jobsjs, "任务页加载复用候选")
 
     if failed:

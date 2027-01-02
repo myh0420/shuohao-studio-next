@@ -18,6 +18,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from _paths import WEBAPP  # noqa: E402
+from _src import src_of  # noqa: E402  P190：jobs.js 已拆 6 个
 sys.path.insert(0, str(WEBAPP))
 
 import script_regen as R  # noqa: E402
@@ -178,7 +179,7 @@ def main():
             check("if script_only:" in srv and "单集剧本重生" in srv, "server 应有 script_only 分支")
             check("script_only: true" in (WEBAPP / "static" / "wizard.js").read_text(encoding="utf-8"),
                   "前端应有 script_only 请求")
-            check("regenScriptEp" in (WEBAPP / "static" / "jobs.js").read_text(encoding="utf-8"),
+            check("regenScriptEp" in src_of("static/jobs.js"),
                   "任务详情应有剧本重生按钮")
     finally:
         (R._generate_script_agnes, R._fix_script_gates, R._cli_fix, R._script_validate) = orig

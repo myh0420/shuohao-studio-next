@@ -255,7 +255,7 @@ ok("fresh 不再从空索引重建",
 
 # ── 6. 前端接线（静态检查：没有浏览器也要能挡住"改回去"）──────────────
 _core = (WEBAPP / "static" / "core.js").read_text(encoding="utf-8", errors="replace")
-_jobs = (WEBAPP / "static" / "jobs.js").read_text(encoding="utf-8", errors="replace")
+_jobs = src_of("static/jobs.js")
 _cfg = (WEBAPP / "static" / "config.js").read_text(encoding="utf-8", errors="replace")
 _idx_html = (WEBAPP / "static" / "index.html").read_text(encoding="utf-8", errors="replace")
 _css = (WEBAPP / "static" / "app.css").read_text(encoding="utf-8", errors="replace")

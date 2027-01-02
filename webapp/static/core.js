@@ -438,7 +438,7 @@ async function refreshJobs() {
 }
 
 // 任务列表页轮询：每 2s 只刷新列表卡片。详情弹窗的步骤刷新已独立成
-// _detailTimer（见 jobs.js::startDetailPolling）——浮层可从任意页签打开，
+// _detailTimer（见 jobs-actions-modal.js::startDetailPolling）——浮层可从任意页签打开，
 // 不再依赖本定时器，避免概览页/向导打开时弹窗「开着不更新、重开才更新」。
 function startJobsPolling() {
   if (jobsTimer) return;
@@ -504,7 +504,7 @@ function stepRegenTarget(s) {
 // /「生成预算 240s」/「使用模型[1/3]」/「尝试 Key」/「POST ...」），真正的错误
 // 藏在后面。前端曾取第一行当摘要，把无害提示显示在步骤行上，真实 HTTP 503 被吞。
 // 统一口径：失败/告警步骤优先挑带错误特征的行；找不到再回落首行（不改变普通步骤行为）。
-// jobs.js:_plogRows 也调这个函数，避免两处展示口径分叉。
+// jobs-progress.js::_plogRows 也调这个函数，避免两处展示口径分叉。
 const STEP_ERROR_HINT_RE = /\[(?:warn|fallback|error|fail|fatal)\]|HTTP\s+[45]\d{2}|\b(?:Error|Exception|Traceback|failed|failure|invalid_request|upstream_queue_full|queue_full|timeout)\b|失败|错误|异常|超时/i;
 function stepDetailLine(s, limit) {
   const max = Number(limit) > 0 ? Number(limit) : 60;

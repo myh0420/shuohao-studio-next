@@ -180,10 +180,33 @@ FRAGMENTS = {
         "webapp/handlers_jobs/deps.py",
         "webapp/handlers_jobs/__init__.py",
     ],
+    # P190：webapp/static/jobs.js（1868 行）按职责切成 6 个全局脚本。
+    # 前端没有 import，靠 index.html 的 <script> 顺序串起来；这里登记的顺序
+    # 就是原文件里的先后，也是 <script> 的顺序 —— 断言里若有「A 在 B 之前」的
+    # 隐含依赖，靠的就是它。
+    "static/jobs.js": [
+        "webapp/static/jobs.js",
+        "webapp/static/jobs-progress.js",
+        "webapp/static/jobs-list-detail.js",
+        "webapp/static/jobs-actions-modal.js",
+        "webapp/static/jobs-log.js",
+        "webapp/static/jobs-params-misc.js",
+    ],
 }
 
 # 相对路径的兜底搜索目录，按优先级：相对 webapp/ 找，找不到再相对仓库根找。
 _SEARCH = (WEBAPP, ROOT)
+
+# 需要 node --check 的任务面板脚本清单（P190：jobs.js 1868 行已按职责切成 6 个）。
+# 顺序 = index.html 里 <script> 的加载顺序；将来再拆只改这里，测试不用动。
+JOBS_PARTS = (
+    "jobs.js",
+    "jobs-progress.js",
+    "jobs-list-detail.js",
+    "jobs-actions-modal.js",
+    "jobs-log.js",
+    "jobs-params-misc.js",
+)
 
 
 def _resolve(rel):

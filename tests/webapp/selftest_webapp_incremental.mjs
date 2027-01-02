@@ -230,7 +230,9 @@ const sandbox = {
 };
 sandbox.globalThis = sandbox;
 vm.createContext(sandbox);
-for (const f of ['core.js', 'jobs.js', 'wizard.js']) {
+// P190：jobs.js 已拆 6 个文件（顺序 = index.html 的 <script> 顺序）
+for (const f of ['core.js', 'jobs.js', 'jobs-progress.js', 'jobs-list-detail.js',
+                 'jobs-actions-modal.js', 'jobs-log.js', 'jobs-params-misc.js', 'wizard.js']) {
   const code = fs.readFileSync(path.join(STATIC, f), 'utf8');
   vm.runInContext(code, sandbox, { filename: f });
 }

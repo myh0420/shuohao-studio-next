@@ -103,7 +103,7 @@ for name in ("_spawn_video_seg_job", "_h_post_regen_missing_videos",
     check(("def " + name) in handlers, "handler 存在: " + name)
 check("keep_other_manifest=True" in handlers, "重拼受影响集时保留其它集清单")
 
-jobs_js = (STATIC / "jobs.js").read_text(encoding="utf-8")
+jobs_js = src_of("static/jobs.js")
 gal_js = (STATIC / "gallery.js").read_text(encoding="utf-8")
 css = (STATIC / "app.css").read_text(encoding="utf-8")
 check("regenMissingVideos" in jobs_js and "只补缺失视频" in jobs_js, "详情弹窗有「只补缺失视频」按钮")

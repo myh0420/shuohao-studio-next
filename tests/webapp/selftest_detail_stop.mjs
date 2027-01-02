@@ -50,7 +50,9 @@ const sandbox = {
 };
 sandbox.globalThis = sandbox;
 vm.createContext(sandbox);
-for (const f of ['core.js', 'jobs.js']) {
+// P190：jobs.js 已拆 6 个文件，detailStopHtml 在 jobs-list-detail.js
+for (const f of ['core.js', 'jobs.js', 'jobs-progress.js', 'jobs-list-detail.js',
+                 'jobs-actions-modal.js', 'jobs-log.js', 'jobs-params-misc.js']) {
   vm.runInContext(fs.readFileSync(path.join(STATIC, f), 'utf8'), sandbox, { filename: f });
 }
 // 生产 toast 要操作页面节点，这里只收集文案；函数声明是可覆盖的全局属性。
@@ -70,7 +72,7 @@ const job = (status, steps = [], extra = {}) => Object.assign({ id: 'j1', status
 console.log('\n[1] detailStopHtml —— 只在任务仍活着时显示停止入口');
 {
   const f = sandbox.detailStopHtml;
-  ok(typeof f === 'function', 'jobs.js 暴露 detailStopHtml 纯函数');
+  ok(typeof f === 'function', 'jobs-list-detail.js 暴露 detailStopHtml 纯函数');
   const h = f(job('running'));
   ok(h.includes('stopJobFromDetail'), 'running 详情渲染出停止按钮');
   ok(h.includes('停止本任务'), 'running 按钮文案为「停止本任务」');

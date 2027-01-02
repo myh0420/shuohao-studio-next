@@ -134,7 +134,7 @@ def main():
     hjs = (src_path("handlers_jobs.py")).read_text(encoding="utf-8")
     editor_js = (WEBAPP / "static" / "editor.js").read_text(encoding="utf-8")
     idx = (WEBAPP / "static" / "index.html").read_text(encoding="utf-8")
-    jobs = (WEBAPP / "static" / "jobs.js").read_text(encoding="utf-8")
+    jobs = src_of("static/jobs.js")
     check("'/api/doc'" in srv and "'/api/doc/save'" in srv, "路由已注册")
     check("_h_get_doc" in hjs and "_h_post_doc_save" in hjs, "handler 已定义")
     check("openDocEditor" in editor_js and "saveDocEditor" in editor_js, "editor.js 入口")

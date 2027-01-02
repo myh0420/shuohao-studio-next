@@ -25,7 +25,7 @@ sys.path.insert(0, str(WEBAPP))
 sys.path.insert(0, str(ROOT / "scripts"))
 
 import delivery_page as dp  # noqa: E402
-from _src import src_norm, src_of, src_path  # noqa: E402  P189：handlers_jobs 已拆子包
+from _src import JOBS_PARTS, src_norm, src_of, src_path  # noqa: E402  P189/P190
 
 FAILS = []
 OKS = []
@@ -163,7 +163,7 @@ def main():
 
     print("\n[5] 三处前端入口")
     core = _read(WEBAPP / "static" / "core.js")
-    jobs = _read(WEBAPP / "static" / "jobs.js")
+    jobs = _read(src_path("static/jobs.js"))
     check("列表卡片有「动态预览」按钮",
           "'/animatic/index.html', '🎞 动态预览'" in core and "j.animatic_ready" in core)
     check("卡片重绘签名含 animatic_ready", "j.animatic_ready ? 1 : 0" in core)
@@ -190,7 +190,7 @@ def main():
     check("取消照常向上抛", "except _PipelineCancelled:" in mfn and "raise" in mfn)
 
     print("\n[7] 语法")
-    for f in ("core.js", "jobs.js"):
+    for f in ("core.js",) + JOBS_PARTS:
         node = shutil.which("node") or shutil.which("node.exe")
         if not node:
             print("  · 跳过：环境里没有 node")

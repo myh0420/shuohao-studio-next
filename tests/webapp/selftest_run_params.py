@@ -26,7 +26,7 @@ from _paths import ROOT, WEBAPP  # noqa: E402
 sys.path.insert(0, str(WEBAPP))
 
 import run_params as rp  # noqa: E402
-from _src import src_norm, src_of, src_path  # noqa: E402  P189：handlers_jobs 已拆子包
+from _src import JOBS_PARTS, src_norm, src_of, src_path  # noqa: E402  P189/P190
 
 FAILS = []
 OKS = []
@@ -158,7 +158,7 @@ def main():
     ssrc = (WEBAPP / "server.py").read_text(encoding="utf-8")
     check("_inherit_run_params 支持兜底", "fallback_cfg=None" in ssrc
           and "pcfg = dict(fallback_cfg or {})" in ssrc)
-    js = (WEBAPP / "static" / "jobs.js").read_text(encoding="utf-8")
+    js = src_of("static/jobs.js")
     check("详情用 jobParamsBlock", "jobParamsBlock(job)" in js)
     check("回填传 params", "syncFormFromJobCfg(job.config, job.params)" in js)
     core = (WEBAPP / "static" / "core.js").read_text(encoding="utf-8")
@@ -174,7 +174,7 @@ def main():
     import subprocess
     node = shutil.which("node")
     if node:
-        for f in ("jobs.js", "core.js", "wizard.js", "boot.js"):
+        for f in JOBS_PARTS + ("core.js", "wizard.js", "boot.js"):
             p = WEBAPP / "static" / f
             r = subprocess.run([node, "--check", str(p)], capture_output=True, text=True)
             check("%s 语法通过" % f, r.returncode == 0, (r.stderr or "")[:200])

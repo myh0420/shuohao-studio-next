@@ -27,7 +27,7 @@ sys.path.insert(0, str(ROOT / "scripts"))
 
 import delivery_page as dp  # noqa: E402
 import submission as sb  # noqa: E402
-from _src import src_norm, src_of, src_path  # noqa: E402  P189：handlers_jobs 已拆子包
+from _src import JOBS_PARTS, src_norm, src_of, src_path  # noqa: E402  P189/P190
 
 FAILS = []
 OKS = []
@@ -201,7 +201,7 @@ def main():
     server = _read(ROOT / "webapp" / "server.py")
     handlers = _read(src_path("handlers_jobs.py"))
     steps = _read(ROOT / "webapp" / "pipeline_steps.py")
-    jobs = _read(WEBAPP / "static" / "jobs.js")
+    jobs = _read(src_path("static/jobs.js"))
     check("下发 submission_ready",
           'out["submission_ready"] = (base / "submission" / "index.html").is_file()' in server)
     check("默认值含 submission_ready", '"submission_ready": False' in server)
@@ -229,9 +229,10 @@ def main():
     print("\n[6] 语法")
     node = shutil.which("node") or shutil.which("node.exe")
     if node:
-        r = subprocess.run([node, "--check", str(WEBAPP / "static" / "jobs.js")],
-                           capture_output=True, text=True, timeout=60)
-        check("jobs.js 语法通过", r.returncode == 0, (r.stderr or "")[:200])
+        for _f in JOBS_PARTS:
+            r = subprocess.run([node, "--check", str(WEBAPP / "static" / _f)],
+                               capture_output=True, text=True, timeout=60)
+            check("%s 语法通过" % _f, r.returncode == 0, (r.stderr or "")[:200])
     else:
         print("  · 跳过：环境里没有 node")
     r = subprocess.run([sys.executable, "-m", "py_compile",

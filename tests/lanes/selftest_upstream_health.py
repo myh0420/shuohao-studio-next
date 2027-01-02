@@ -223,7 +223,7 @@ def t_board_wires():
     src = src_of("board.py")
     ck("board 引入 write_upstream_health", "from upstream_health import write_upstream_health" in src)
     ck("board 调用落盘", "write_upstream_health(output_path)" in src)
-    js = (ROOT / "webapp" / "static" / "jobs.js").read_text(encoding="utf-8")
+    js = src_of("static/jobs.js")
     ck("前端有渲染函数", "function upstreamHealthHtml(" in js)
     ck("详情弹窗调用了它", "${upstreamHealthHtml(job.upstream)}" in js)
     hj = (src_path("handlers_jobs.py")).read_text(encoding="utf-8")

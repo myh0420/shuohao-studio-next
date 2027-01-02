@@ -21,7 +21,7 @@ SERVER = ROOT / "webapp" / "server.py"
 PIPELINE = ROOT / "webapp" / "pipeline_steps.py"
 STAGING = ROOT / "skills" / "novel-staging" / "scripts" / "novel-staging.mjs"
 WIZARD = ROOT / "webapp" / "static" / "wizard.js"
-JOBS = ROOT / "webapp" / "static" / "jobs.js"
+JOBS = src_path("static/jobs.js")
 CORE = ROOT / "webapp" / "static" / "core.js"
 BUILD = ROOT / "webapp" / "static" / "app-build.json"
 
