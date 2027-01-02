@@ -17,7 +17,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "tests"))
-from _src import src_of  # noqa: E402  P184：codev.py 已拆成 7 个模块
+from _src import src_of, src_path      # noqa: E402  P184：codev.py 已拆成 7 个模块；P191 拆包后读碎片拼接；P191 拆包后读碎片拼接
 sys.path.insert(0, str(ROOT / "scripts"))
 sys.path.insert(0, str(ROOT / "webapp"))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -261,8 +261,8 @@ _b_dir.mkdir(parents=True, exist_ok=True)
 (_a_dir / "nosplit_block.json").write_text(json.dumps(
     {"words": ["续渲"], "src": {"续渲": "hand"}}, ensure_ascii=False), encoding="utf-8")
 
-H.jobs._cache["t_a"] = {"id": "t_a", "lane": "codev", "output_dir": str(_a_dir)}
-H.jobs._cache["t_b"] = {"id": "t_b", "lane": "codev", "output_dir": str(_b_dir)}
+H.deps.jobs._cache["t_a"] = {"id": "t_a", "lane": "codev", "output_dir": str(_a_dir)}
+H.deps.jobs._cache["t_b"] = {"id": "t_b", "lane": "codev", "output_dir": str(_b_dir)}
 
 
 def _call(jid, data):
@@ -312,7 +312,7 @@ _fake = _tmp / "big"
 _fake.mkdir()
 (_fake / "nosplit_block.json").write_text(json.dumps(
     {"words": ["词%d" % i for i in range(59)]}, ensure_ascii=False), encoding="utf-8")
-H.jobs._cache["t_c"] = {"id": "t_c", "lane": "codev", "output_dir": str(_fake)}
+H.deps.jobs._cache["t_c"] = {"id": "t_c", "lane": "codev", "output_dir": str(_fake)}
 _s7 = _call("t_c", {"from_job": "t_b", "dry": True})
 ok("会超上限时预览就把 over 摆出来（不拦，只是先说）",
    (_s7.sent or {}).get("preview", {}).get("over") is True, (_s7.sent or {}).get("preview"))

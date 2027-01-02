@@ -24,6 +24,7 @@ ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "webapp"))
 sys.path.insert(0, str(ROOT / "scripts"))
 
+from _src import src_path      # noqa: E402  (P191 拆包后读碎片拼接)；P191 拆包后读碎片拼接；P191 拆包后读碎片拼接
 import handlers_lanes as HL  # noqa: E402
 
 FAILS = []
@@ -70,7 +71,7 @@ def real_job():
 
 def main():
     print("\n── 1. 阶段账：能对上墙钟 ───────────────────────────")
-    tl = HL._cut_timeline(real_job())
+    tl = HL.timeline._cut_timeline(real_job())
     check("读得出 ok", tl["ok"] is True, tl)
     check("墙钟 35s", tl["wall"] == 35, tl["wall"])
     check("启动到 C1 = 5s", (row(tl, "boot") or {}).get("sec") == 5, tl["rows"])
@@ -94,7 +95,7 @@ def main():
         step("C1 校验剪辑单", "2026-12-22 10:00:01", "2026-12-22 10:00:02"),
         step("C2 切段", "2026-12-22 10:00:02", "2026-12-22 10:00:09"),
     ], finished="2026-12-22 10:00:10")
-    tl2 = HL._cut_timeline(only_group)
+    tl2 = HL.timeline._cut_timeline(only_group)
     check("没有子步骤时，组步骤自己算 7s", (row(tl2, "c2") or {}).get("sec") == 7, tl2["rows"])
 
     print("\n── 3. 未归类：对不上的时间要单列 ───────────────────")
@@ -104,7 +105,7 @@ def main():
         step("C3 拼成片", "2026-12-22 10:00:02", "2026-12-22 10:00:04"),
         step("C4 素材包", "2026-12-22 10:00:11", "2026-12-22 10:00:12"),
     ], finished="2026-12-22 10:00:12")
-    tlg = HL._cut_timeline(gapjob)
+    tlg = HL.timeline._cut_timeline(gapjob)
     check("未归类 7s 摆出来了", (row(tlg, "gap") or {}).get("sec") == 7, tlg["rows"])
     check("残差为 0（已经被算进未归类）", tlg["residual"] == 0, tlg["residual"])
     check("未归类行不冒充成任何具体阶段",
@@ -115,7 +116,7 @@ def main():
         step("C1 校验剪辑单", "2026-12-22 10:00:00", "2026-12-22 10:00:01"),
         step("C3 拼成片", "2026-12-22 10:00:02", "2026-12-22 10:00:03"),
     ], finished="2026-12-22 10:00:04")
-    tlr = HL._cut_timeline(roundy)
+    tlr = HL.timeline._cut_timeline(roundy)
     check("差 1s 不单列未归类", row(tlr, "gap") is None, tlr["rows"])
     check("残差仍如实给出", tlr["residual"] == 1, tlr["residual"])
 
@@ -123,12 +124,12 @@ def main():
     pend = {"id": "p", "status": "running", "started_at": "2026-12-22 10:00:00",
             "finished_at": "", "steps": [step("C1 校验剪辑单", "2026-12-22 10:00:01",
                                              "2026-12-22 10:00:02")]}
-    tlp = HL._cut_timeline(pend)
+    tlp = HL.timeline._cut_timeline(pend)
     check("没跑完：ok=False", tlp["ok"] is False, tlp)
     check("没跑完：说清是缺时刻而不是 0 秒", "时刻" in (tlp["note"] or ""), tlp["note"])
     old = {"id": "o", "status": "done", "started_at": "2026-12-22 10:00:00",
            "finished_at": "2026-12-22 10:00:20", "steps": [{"name": "C1", "status": "ok"}]}
-    tlo = HL._cut_timeline(old)
+    tlo = HL.timeline._cut_timeline(old)
     check("旧任务没有步骤时间戳：仍给出墙钟", tlo["ok"] is False and tlo["wall"] == 20, tlo)
     check("旧任务明说只有墙钟", "只有墙钟" in (tlo["note"] or ""), tlo["note"])
     failjob = job([
@@ -136,12 +137,12 @@ def main():
         step("C2 切段 · 第 1 段", "2026-12-22 10:00:02", "2026-12-22 10:00:03", "fail"),
         step("C3 拼成片", "2026-12-22 10:00:03", "2026-12-22 10:00:03", "skip"),
     ], finished="2026-12-22 10:00:04", status="failed")
-    tlf = HL._cut_timeline(failjob)
+    tlf = HL.timeline._cut_timeline(failjob)
     check("失败落在 C2：那行注明了",
           "失败在这条" in ((row(tlf, "c2") or {}).get("note") or ""), tlf["rows"])
 
     print("\n── 6. 接线：接口要给、页面要画、步骤要给真区间 ──────")
-    sl = (ROOT / "webapp" / "handlers_lanes.py").read_text(encoding="utf-8")
+    sl = src_path("handlers_lanes.py").read_text(encoding="utf-8")
     check("详情接口返回 timeline", '"timeline": _timeline(job' in sl, "handlers_lanes")   # P49 起走 _timeline() 包一层
     cu = (ROOT / "webapp" / "lanes" / "cut.py").read_text(encoding="utf-8")
     check("C1 用进入时刻当 started_at", '"name": name, "status": "ok", "started_at": t0' in cu, "")
@@ -168,7 +169,7 @@ def main():
         "cpu_ms": {"cut 体检": 93.8},
     }), encoding="utf-8")
     withrec = dict(real_job(), output_dir=str(tmpd))
-    tlw = HL._cut_timeline(withrec)
+    tlw = HL.timeline._cut_timeline(withrec)
     brow = row(tlw, "boot") or {}
     check("有 .submit.json 时时间账写「提交期」", "提交期" in (brow.get("note") or ""), brow)
     check("明细里点出体检", "体检" in (brow.get("note") or ""), brow.get("note"))
@@ -181,7 +182,7 @@ def main():
     check("行里带回提交期合计", brow.get("submit_total_ms") == 207.6, brow.get("submit_total_ms"))
 
     (tmpd / ".submit.json").unlink()
-    tlwo = HL._cut_timeline(dict(real_job(), output_dir=str(tmpd)))
+    tlwo = HL.timeline._cut_timeline(dict(real_job(), output_dir=str(tmpd)))
     check("没有 .submit.json 时退回三段式口径（退到「取任务前」，不空着）",
           "取任务前" in ((row(tlwo, "boot") or {}).get("note") or ""),
           (row(tlwo, "boot") or {}).get("note"))
@@ -203,7 +204,7 @@ def main():
              "cpu_ms": 9.0, "share": 69.3, "verdict": "在等 · CPU 15%"},
         ],
     }), encoding="utf-8")
-    srow = row(HL._cut_timeline(dict(real_job(), output_dir=str(tmpd))), "boot") or {}
+    srow = row(HL.timeline._cut_timeline(dict(real_job(), output_dir=str(tmpd))), "boot") or {}
     ssg = srow.get("submit_segments") or []
     check("行里透传后端 segments", len(ssg) == 2 and ssg[1]["key"] == "口播预备", srow.get("submit_segments"))
     check("透传的判决原样保留", (ssg[1].get("verdict") or "").startswith("在等"), ssg)
@@ -240,7 +241,7 @@ def main():
             "steps": [{"name": "T1 口播稿", "status": "ok"},
                       {"name": "T2 语音轨", "status": "ok"}],
             "output_dir": str(tdir)}
-    ttl = HL._cut_timeline(tjob)
+    ttl = HL.timeline._cut_timeline(tjob)
     trow = row(ttl, "boot") or {}
     check("talk 在跑时也出行（不再整块早退）", bool(trow), ttl)
     check("行里给的是提交期口径", "提交期" in (trow.get("note") or ""), trow.get("note"))
@@ -253,16 +254,16 @@ def main():
           trow.get("submit_lane"))
 
     (tdir / ".submit.json").unlink()
-    ttl2 = HL._cut_timeline(tjob)
+    ttl2 = HL.timeline._cut_timeline(tjob)
     check("没有 .submit.json 时 talk 照旧给「没有时刻」的说明（不编行）",
           not (ttl2.get("rows") or []), ttl2)
     (tdir / ".submit.json").write_text(json.dumps({"lane": "talk", "ms": {}}), encoding="utf-8")
-    check("空壳 .submit.json 也不出行", not (HL._cut_timeline(tjob).get("rows") or []), "")
+    check("空壳 .submit.json 也不出行", not (HL.timeline._cut_timeline(tjob).get("rows") or []), "")
 
     # 三个详情接口都要带 timeline：talk/reverse 以前不发这个键，页面就没这块可画
     # P49：接口层改走 `_timeline()`（在 `_cut_timeline()` 外面挂预热脚注），所以这里
     # 认的是 `_timeline(job`；直连 `_cut_timeline` 的三处就已经绕过了脚注。
-    hl_src = (ROOT / "webapp" / "handlers_lanes.py").read_text(encoding="utf-8")
+    hl_src = src_path("handlers_lanes.py").read_text(encoding="utf-8")
     check("cut/talk/reverse 三个详情都返回 timeline",
           hl_src.count('"timeline": _timeline(job') >= 3,
           hl_src.count('"timeline": _timeline(job'))
@@ -275,7 +276,7 @@ def main():
               step("T4 图板渲染", "2026-12-22 10:00:10", "2026-12-22 10:00:30"),
               step("T6 自检", "2026-12-22 10:00:33", "2026-12-22 10:00:35")],
              started="2026-12-22 10:00:00", finished="2026-12-22 10:00:35", lane="talk")
-    ttl3 = HL._cut_timeline(tj)
+    ttl3 = HL.timeline._cut_timeline(tj)
     keys = [r["key"] for r in (ttl3.get("rows") or [])]
     check("talk 的 T1/T2/T4/T6 各自成行", all(k in keys for k in ("t1", "t2", "t4", "t6")), keys)
     check("talk 不再把整条任务算成「未归类」", (ttl3.get("residual") or 0) <= 3, ttl3.get("residual"))
@@ -289,13 +290,13 @@ def main():
               step("R2 接触表", "2026-12-22 10:00:12", "2026-12-22 10:00:24"),
               step("R3 节奏画像", "2026-12-22 10:00:24", "2026-12-22 10:00:25")],
              started="2026-12-22 10:00:00", finished="2026-12-22 10:00:25", lane="reverse")
-    rtl = HL._cut_timeline(rj)
+    rtl = HL.timeline._cut_timeline(rj)
     check("reverse 的 R1/R2/R3 各自成行",
           [r["label"] for r in (rtl.get("rows") or [])] == ["R1 探测切片", "R2 接触表", "R3 节奏画像"],
           [r["label"] for r in (rtl.get("rows") or [])])
     check("reverse 逐段对得上（残差 ≤1s）", (rtl.get("residual") or 0) <= 1, rtl.get("residual"))
 
-    ctl = HL._cut_timeline(real_job())
+    ctl = HL.timeline._cut_timeline(real_job())
     check("cut 仍走 C1–C4 四桶（没被支路分桶挤掉）",
           any((r.get("label") or "").startswith("C2") for r in (ctl.get("rows") or [])),
           [r.get("label") for r in (ctl.get("rows") or [])])

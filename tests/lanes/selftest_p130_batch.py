@@ -26,10 +26,11 @@ ROOT = Path(os.environ.get("LANES_ROOT") or Path(__file__).resolve().parents[2])
 for _p in (str(ROOT / "webapp"), str(ROOT / "scripts"), str(ROOT / "tests" / "lanes")):
     if _p not in sys.path:
         sys.path.insert(0, _p)
+from _src import src_path  # noqa: E402  P191：读碎片拼接
 
 JS = (ROOT / "webapp" / "static" / "lanes.js").read_text(encoding="utf-8")
 HTML = (ROOT / "webapp" / "static" / "lanes.html").read_text(encoding="utf-8")
-HLANE = (ROOT / "webapp" / "handlers_lanes.py").read_text(encoding="utf-8")
+HLANE = src_path("handlers_lanes.py").read_text(encoding="utf-8")
 SRV = (ROOT / "webapp" / "server.py").read_text(encoding="utf-8")
 PIPE = (ROOT / "webapp" / "pipeline.py").read_text(encoding="utf-8")
 LB = (ROOT / "tests" / "lanes" / "long_baseline.py").read_text(encoding="utf-8")
@@ -84,7 +85,7 @@ print("[1] 访问账：打开 vs 点开、按天记、30 天裁剪")
 def _fresh_visit():
     """把账指到临时文件，并把内存里的那份清掉（否则测的是上一个用例的状态）。"""
     p = TMP / ("visit_%d.json" % (int(time.time() * 1000000) % 1000000))
-    HL._visit_path = lambda: p
+    HL.timebook._visit_path = lambda: p
     HL._VISIT["doc"] = None
     HL._VISIT["dirty"] = 0
     HL._VISIT["t"] = 0.0

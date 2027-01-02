@@ -25,6 +25,7 @@ ROOT = Path(__file__).resolve().parent.parent.parent
 sys.path.insert(0, str(ROOT / "scripts"))
 sys.path.insert(0, str(ROOT / "webapp"))
 
+from _src import src_path      # noqa: E402  (P191 拆包后读碎片拼接)；P191 拆包后读碎片拼接；P191 拆包后读碎片拼接
 import run_manifest as M            # noqa: E402
 
 FAILS = []
@@ -269,7 +270,7 @@ check("老台账被升级到 schema 2", up.get("schema") == 2)
 check("升级时保留老的 job_id", (up.get("run") or {}).get("job_id") == "old", up.get("run"))
 
 srv = (ROOT / "webapp" / "server.py").read_text(encoding="utf-8")
-hnd = (ROOT / "webapp" / "handlers_lanes.py").read_text(encoding="utf-8")
+hnd = src_path("handlers_lanes.py").read_text(encoding="utf-8")
 check("run_lane 收尾一定写台账（含异常路径）",
       "from run_manifest import finish_run" in srv and "finally:" in srv)
 check("路由注册了 /api/job/<id>/manifest",

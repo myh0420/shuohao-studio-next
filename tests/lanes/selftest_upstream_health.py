@@ -16,7 +16,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "webapp"))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from _src import src_of, src_path# noqa: E402  P186：board 拆子包后源码走 src_of 拼接
+from _src import src_of, src_path  # noqa: E402  P186：board 拆子包后源码走 src_of 拼接；P191 拆包后读碎片拼接
 
 import lanes.circuit as C
 import upstream_health as UH

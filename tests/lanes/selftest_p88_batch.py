@@ -25,7 +25,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "tests"))
-from _src import src_of  # noqa: E402  P185：talk.py 已拆成 9 个模块
+from _src import src_of, src_path    # noqa: E402  P185：talk.py 已拆成 9 个模块；P191 拆包后读碎片拼接
 for p in (str(ROOT / "scripts"), str(ROOT / "webapp")):
     if p not in sys.path:
         sys.path.insert(0, p)
@@ -231,7 +231,7 @@ try:
     ok("T4 账里带 scene", "\"scene\")" in tl or '"scene")' in tl)
     # 详情页的 job 是白名单式合并，漏一个键那行 HTML 就永远拼不出来——
     # P86 的插图、P88 的氛围底都在这里栽过，所以直接盯住那个元组。
-    hl_src = (ROOT / "webapp" / "handlers_lanes.py").read_text(encoding="utf-8")
+    hl_src = src_path("handlers_lanes.py").read_text(encoding="utf-8")
     ok("详情 job 合并键里带着 scene",
        '("art_n", "art_scrim", "art_auto", "art_fb", "scene")' in hl_src)
 finally:

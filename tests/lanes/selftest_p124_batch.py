@@ -20,7 +20,7 @@ import numpy as np
 
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "tests"))
-from _src import src_of  # noqa: E402  P184：codev.py 已拆成 7 个模块
+from _src import src_of, src_path      # noqa: E402  P184：codev.py 已拆成 7 个模块；P191 拆包后读碎片拼接；P191 拆包后读碎片拼接
 sys.path.insert(0, str(ROOT / "scripts"))
 sys.path.insert(0, str(ROOT / "webapp"))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -35,7 +35,7 @@ JS = (ROOT / "webapp" / "static" / "lanes.js").read_text(encoding="utf-8")
 HTML = (ROOT / "webapp" / "static" / "lanes.html").read_text(encoding="utf-8")
 SRV = (ROOT / "webapp" / "server.py").read_text(encoding="utf-8")
 COD = src_of("lanes/codev.py")
-HLANE = (ROOT / "webapp" / "handlers_lanes.py").read_text(encoding="utf-8")
+HLANE = src_path("handlers_lanes.py").read_text(encoding="utf-8")
 DRAFT_SRC = (ROOT / "scripts" / "codev_draft.py").read_text(encoding="utf-8")
 SFX_SRC = (ROOT / "scripts" / "codev_sfx.py").read_text(encoding="utf-8")
 ART_SRC = (ROOT / "scripts" / "codev_export_art.py").read_text(encoding="utf-8")
@@ -298,11 +298,11 @@ def _call(fn, jid="", data=None):
     return s
 
 
-HL.jobs._cache["t_p124zoom"] = {"id": "t_p124zoom", "lane": "codev",
+HL.deps.jobs._cache["t_p124zoom"] = {"id": "t_p124zoom", "lane": "codev",
                                 "status": "done", "output_dir": str(ZOOMDIR)}
-HL.jobs._cache["t_p124cut2"] = {"id": "t_p124cut2", "lane": "cut",
+HL.deps.jobs._cache["t_p124cut2"] = {"id": "t_p124cut2", "lane": "cut",
                                 "status": "done", "output_dir": str(ZOOMDIR)}
-HL.jobs._cache["t_p124none"] = {"id": "t_p124none", "lane": "codev",
+HL.deps.jobs._cache["t_p124none"] = {"id": "t_p124none", "lane": "codev",
                                 "status": "done", "output_dir": str(NOOUT)}
 if _mp4_ok and _zm:
     s = _call(_zm, "t_p124zoom", {"box": [0.2, 0.3, 0.4, 0.25]})
@@ -504,8 +504,8 @@ ok("清单里带上 png 后仍列出全部文件", 'files = sorted(p.name for p 
 
 print("\n── 收尾 ──")
 for _k in ("t_p124zoom", "t_p124cut2", "t_p124none"):
-    HL.jobs._cache.pop(_k, None)
-ok("假任务已从缓存里清掉", all(k not in HL.jobs._cache
+    HL.deps.jobs._cache.pop(_k, None)
+ok("假任务已从缓存里清掉", all(k not in HL.deps.jobs._cache
                             for k in ("t_p124zoom", "t_p124cut2", "t_p124none")))
 shutil.rmtree(TMP, ignore_errors=True)
 shutil.rmtree(ZOOMDIR, ignore_errors=True)

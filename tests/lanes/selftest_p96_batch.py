@@ -14,7 +14,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "tests"))
-from _src import src_of  # noqa: E402  P184：codev.py 已拆成 7 个模块
+from _src import src_of, src_path    # noqa: E402  P184：codev.py 已拆成 7 个模块；P191 拆包后读碎片拼接
 sys.path.insert(0, str(ROOT / "scripts"))
 sys.path.insert(0, str(ROOT / "webapp"))
 
@@ -212,7 +212,7 @@ def main():
 
     # ── 7. 接线静态守卫 ─────────────────────────────────────────
     js = (ROOT / "webapp" / "static" / "lanes.js").read_text(encoding="utf-8")
-    hl_src = (ROOT / "webapp" / "handlers_lanes.py").read_text(encoding="utf-8")
+    hl_src = src_path("handlers_lanes.py").read_text(encoding="utf-8")
     cv_src = src_of("lanes/codev.py")
     rn_src = (ROOT / "scripts" / "codev_render.py").read_text(encoding="utf-8")
     for name, cond in [

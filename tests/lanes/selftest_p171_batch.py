@@ -25,6 +25,7 @@ ROOT = Path(__file__).resolve().parents[2]
 for _p in (str(ROOT / "webapp"), str(ROOT / "scripts"), str(ROOT / "webapp" / "lanes")):
     if _p not in sys.path:
         sys.path.insert(0, _p)
+from _src import src_path    # noqa: E402  (P191 拆包后读碎片拼接)；P191 拆包后读碎片拼接
 os.environ.setdefault("LANES_ROOT", str(ROOT))
 
 PASS, FAIL = [], []
@@ -126,12 +127,12 @@ os.environ["SHUOHAO_DETAIL_DIR"] = str(TMP / "detail_账")   # 单测不许动�
 import detail_cache as DC   # noqa: E402
 
 ok("缓存搬进 detail_cache 模块（不再挂在 handler 上）", not hasattr(HL, "_DETAIL_CACHE"))
-ok("handler 里引用的是 detail_cache", getattr(HL, "_detaicache", None) is DC)
+ok("handler 里引用的是 detail_cache", getattr(HL.deps, "_detaicache", None) is DC)
 ok("内存上限按字节算、不是按条数", isinstance(DC.MEM_MAX_BYTES, int) and DC.MEM_MAX_BYTES >= (4 << 20))
 ok("盘上也有一本账、且有上限", isinstance(DC.DISK_MAX_BYTES, int) and DC.DISK_MAX_BYTES >= DC.MEM_MAX_BYTES)
 ok("落盘带节流（不是每次 put 都写盘）", isinstance(DC.DISK_EVERY, (int, float)) and DC.DISK_EVERY >= 0.5)
 ok("有 get/put/stats/clear 四个口子", all(hasattr(DC, n) for n in ("get", "put", "stats", "clear", "clear_disk")))
-_src = (ROOT / "webapp" / "handlers_lanes.py").read_text(encoding="utf-8")
+_src = src_path("handlers_lanes.py").read_text(encoding="utf-8")
 _src_for_warm = _src
 ok("只缓 running/queued 之外的任务", 'if _st not in ("running", "queued")' in _src)
 ok("命中/未命中各有标记", '"hit"' in _src and '"miss"' in _src)
@@ -213,8 +214,8 @@ for i in (0, 10, 25):
     {"mode": "html", "count": 3, "fps": 10, "ext": "jpg"}), encoding="utf-8")
 
 HL._FH_META.clear()
-_real_root = HL.PROJECT_ROOT
-HL.PROJECT_ROOT = TMP
+_real_root = HL.deps.PROJECT_ROOT
+HL.deps.PROJECT_ROOT = TMP
 _scan = {"n": 0}
 _real_scandir = os.scandir
 
@@ -267,7 +268,7 @@ ok("shot 自己带了 image 就直接用（不走帧表）",
     {"mode": "html", "count": 2, "fps": 10, "ext": "jpg"}), encoding="utf-8")
 ok("frames.json 改了会重读（不吃旧帧表）", HL._html_frame_meta(OUT2).get("count", 2) is not None)
 
-HL.PROJECT_ROOT = _real_root
+HL.deps.PROJECT_ROOT = _real_root
 
 print()
 print("[6] 发字节：已经序列化好的东西不再过一次 json")

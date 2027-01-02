@@ -5,7 +5,7 @@
     python tests/lanes/selftest_p120_batch.py
 
 这一批七条都尽量真跑：语速挑档走真函数、念法覆盖表走真文件、三个接口走真 handler
-（任务库用 `H.jobs._cache` 造假任务，绝不写进真任务库）、`--against` 的判据用真账比、
+（任务库用 `H.deps.jobs._cache` 造假任务，绝不写进真任务库）、`--against` 的判据用真账比、
 接触表的格子账用真 `build` 出不带图的一轮。只有页面那两段（念法块 / 按镜折）抽进
 node 用假 DOM 真渲染，因为"存完那一行状态要变"这种事实只有在真渲染里才看得见。
 """
@@ -18,7 +18,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "tests"))
-from _src import src_of, src_norm# noqa: E402  P184：codev.py 已拆成 7 个模块
+from _src import src_of, src_norm, src_path    # noqa: E402  P184：codev.py 已拆成 7 个模块；P191 拆包后读碎片拼接；P191 拆包后读碎片拼接
 sys.path.insert(0, str(ROOT / "scripts"))
 sys.path.insert(0, str(ROOT / "webapp"))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -190,8 +190,8 @@ class _Srv:
 _out = Path(tempfile.mkdtemp(prefix="p120_job_"))
 (_out / "edit.json").write_text(json.dumps(_ed, ensure_ascii=False), encoding="utf-8")
 (_out / "audio").mkdir(exist_ok=True)
-H.jobs._cache["t_vt"] = {"id": "t_vt", "lane": "codev", "output_dir": str(_out)}
-H.jobs._cache["t_talk"] = {"id": "t_talk", "lane": "talk", "output_dir": str(_out)}
+H.deps.jobs._cache["t_vt"] = {"id": "t_vt", "lane": "codev", "output_dir": str(_out)}
+H.deps.jobs._cache["t_talk"] = {"id": "t_talk", "lane": "talk", "output_dir": str(_out)}
 
 
 def _call(fn, jid, data):
@@ -282,7 +282,7 @@ eq("账里有格子尺寸", _info.get("tile"), [300, 533])
 eq("每镜一格", len(_info.get("cells") or []), 2)
 ok("缺帧的格子在 missing 里", len(_info.get("missing") or []) == 2,
    _info.get("missing"))
-_HS = (ROOT / "webapp" / "handlers_lanes.py").read_text(encoding="utf-8")
+_HS = src_path("handlers_lanes.py").read_text(encoding="utf-8")
 ok("详情把 tile / label_h / cells 都给出去",
    ('"tile": c.get("tile")' in _HS) and ('"label_h": c.get("label_h")' in _HS)
    and ('"cells": c.get("cells") or []' in _HS))
@@ -300,7 +300,7 @@ _nd = Path(tempfile.mkdtemp(prefix="p120_ns_"))
     "words": ["续渲", "这那", "所以"],
     "src": {"续渲": "hand", "这那": "copy:d76d46c5", "所以": "copy:d76d46c5"}},
     ensure_ascii=False), encoding="utf-8")
-H.jobs._cache["t_ns"] = {"id": "t_ns", "lane": "codev", "output_dir": str(_nd)}
+H.deps.jobs._cache["t_ns"] = {"id": "t_ns", "lane": "codev", "output_dir": str(_nd)}
 _fnn = getattr(H.Lanes_Mixin, "_h_post_job_codev_nosplit_block", None)
 ok("名单接口挂得上", _fnn is not None)
 if _fnn:
@@ -414,7 +414,7 @@ out.lvl3 = (b.match(/镜3/g) || []).length;
 print("\n── 10. 新键登记与页面接线 ──")
 for k in ("codev_music_bed", "codev_voice_fit", "codev_voice_gap_ms"):
     ok("白名单有 %s" % k, k in SRV, k)
-_pipe = (ROOT / "webapp" / "handlers_lanes.py").read_text(encoding="utf-8")
+_pipe = src_path("handlers_lanes.py").read_text(encoding="utf-8")
 import server as SV  # noqa: E402  import 不启服务；只是拿白名单那张表
 for k in ("codev_music_bed", "codev_voice_fit", "codev_voice_gap_ms"):
     ok("_PIPELINE_CFG_KEYS 有 %s" % k, k in SV._PIPELINE_CFG_KEYS, k)

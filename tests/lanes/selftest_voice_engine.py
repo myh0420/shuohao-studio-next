@@ -27,7 +27,7 @@ sys.path.insert(0, str(ROOT / "webapp"))
 import voice_track                      # noqa: E402
 from lanes import talk as tl            # noqa: E402
 import handlers_lanes as hl             # noqa: E402
-from _src import src_norm, src_of, src_path  # noqa: E402  P189：handlers_jobs 已拆子包
+from _src import src_norm, src_of, src_path    # noqa: E402  P189：handlers_jobs 已拆子包；P191 拆包后读碎片拼接
 
 _ok = _bad = 0
 

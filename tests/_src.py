@@ -18,12 +18,8 @@
     js  = src_of("static/lanes.js")          # webapp/static/ 下的前端
     pg  = src_of("scripts/provider_gen.py")  # scripts/ 下的一次性/子进程脚本
 
-    # 拆成多文件后（示例，实际拆完才登记）：
-    # FRAGMENTS["handlers_lanes.py"] = [
-    #     "webapp/handlers_lanes.py",
-    #     "webapp/handlers_lanes_list.py",
-    #     "webapp/handlers_lanes_cost.py",
-    # ]
+    # 拆成多文件后（P191 已登记，见下面 FRAGMENTS 最后一条）：
+    # FRAGMENTS["handlers_lanes.py"] = [...20 个碎片...]
 
 ## 口径
 
@@ -191,6 +187,34 @@ FRAGMENTS = {
         "webapp/static/jobs-actions-modal.js",
         "webapp/static/jobs-log.js",
         "webapp/static/jobs-params-misc.js",
+    ],
+    # P191：handlers_lanes.py（10053 行 / 157 辅助函数 / 54 个模块级常量 / 一个 4213 行
+    # 62 方法的 Lanes_Mixin）拆成子包 webapp/handlers_lanes/。
+    # 形态与 P189 的 handlers_jobs 同构：13 个辅助模块 + 6 个 mixin 类 + deps 收敛层 + 门面。
+    # 顺序 = 原文里每组**第一行**的先后（即连续切块顺序），不是拓扑序、也不是字母序：
+    # index / 「A 在 B 之前」这类断言靠的就是它。deps 与门面是新增的，垫在最后（同 P189）。
+    "handlers_lanes.py": [
+        "webapp/handlers_lanes/detail.py",
+        "webapp/handlers_lanes/rerun.py",
+        "webapp/handlers_lanes/sumcache.py",
+        "webapp/handlers_lanes/timebook.py",
+        "webapp/handlers_lanes/costbook.py",
+        "webapp/handlers_lanes/roweigh.py",
+        "webapp/handlers_lanes/weighthist.py",
+        "webapp/handlers_lanes/warmup.py",
+        "webapp/handlers_lanes/summaries.py",
+        "webapp/handlers_lanes/views.py",
+        "webapp/handlers_lanes/voices.py",
+        "webapp/handlers_lanes/cutcheck.py",
+        "webapp/handlers_lanes/timeline.py",
+        "webapp/handlers_lanes/mixins_lanes.py",
+        "webapp/handlers_lanes/mixins_codev.py",
+        "webapp/handlers_lanes/mixins_rerun.py",
+        "webapp/handlers_lanes/mixins_codev2.py",
+        "webapp/handlers_lanes/mixins_talk.py",
+        "webapp/handlers_lanes/mixins_voice.py",
+        "webapp/handlers_lanes/deps.py",
+        "webapp/handlers_lanes/__init__.py",
     ],
 }
 

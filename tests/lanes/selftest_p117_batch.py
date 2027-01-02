@@ -17,7 +17,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "tests"))
-from _src import src_of  # noqa: E402  P184：codev.py 已拆成 7 个模块
+from _src import src_of, src_path      # noqa: E402  P184：codev.py 已拆成 7 个模块；P191 拆包后读碎片拼接；P191 拆包后读碎片拼接
 sys.path.insert(0, str(ROOT / "scripts"))
 sys.path.insert(0, str(ROOT / "webapp"))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -32,7 +32,7 @@ JS = (ROOT / "webapp" / "static" / "lanes.js").read_text(encoding="utf-8")
 HTML = (ROOT / "webapp" / "static" / "lanes.html").read_text(encoding="utf-8")
 SCENE = (ROOT / "scenes" / "codev.js").read_text(encoding="utf-8")
 CODEV = src_of("lanes/codev.py")
-HL = (ROOT / "webapp" / "handlers_lanes.py").read_text(encoding="utf-8")
+HL = src_path("handlers_lanes.py").read_text(encoding="utf-8")
 SRV = (ROOT / "webapp" / "server.py").read_text(encoding="utf-8")
 TRY = (ROOT / "scripts" / "try_aspect.py").read_text(encoding="utf-8")
 
@@ -145,7 +145,7 @@ _tmp = Path(tempfile.mkdtemp(prefix="p117_blk_"))
 _jid = "__p117_probe__"
 # 直接写内存缓存，不走 JobStore.__setitem__ —— 那个会顺手落库（SQLite + .jobs/*.json 镜像），
 # 单测塞一条假任务进去就等于把测试垃圾写进真任务表（P117 现场踩到过一次）。
-H.jobs._cache[_jid] = {"id": _jid, "lane": "codev", "output_dir": str(_tmp)}
+H.deps.jobs._cache[_jid] = {"id": _jid, "lane": "codev", "output_dir": str(_tmp)}
 _fn = getattr(H.Lanes_Mixin, "_h_post_job_codev_nosplit_block", None)
 ok("接口函数在", _fn is not None)
 
@@ -202,19 +202,19 @@ try:
         ok("不在名单里的撤回不算 changed", (s or {}).get("changed") is False)
 
         # 非 codev 任务
-        H.jobs._cache["__p117_talk__"] = {"id": "__p117_talk__", "lane": "talk",
+        H.deps.jobs._cache["__p117_talk__"] = {"id": "__p117_talk__", "lane": "talk",
                                           "output_dir": str(_tmp)}
         srv = _Srv()
         _fn(srv, _Ctx("__p117_talk__", {"word": "x"}))
         eq("别的支路报 400", srv.code, 400)
-        H.jobs._cache.pop("__p117_talk__", None)
+        H.deps.jobs._cache.pop("__p117_talk__", None)
 
         # 任务不存在
         srv = _Srv()
         _fn(srv, _Ctx("__p117_none__", {"word": "x"}))
         eq("任务不存在报 404", srv.code, 404)
 finally:
-    H.jobs._cache.pop(_jid, None)
+    H.deps.jobs._cache.pop(_jid, None)
     shutil.rmtree(_tmp, ignore_errors=True)
 
 ok("C1 把名单塞进 edit", 'edit["nosplit_block"]' in CODEV)

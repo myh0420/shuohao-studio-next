@@ -21,6 +21,7 @@ ROOT = Path(__file__).resolve().parent.parent.parent
 sys.path.insert(0, str(ROOT / "webapp"))
 sys.path.insert(0, str(ROOT / "scripts"))
 
+from _src import src_path      # noqa: E402  (P191 拆包后读碎片拼接)；P191 拆包后读碎片拼接；P191 拆包后读碎片拼接
 import handlers_lanes as hl               # noqa: E402
 
 FAILS = []
@@ -204,7 +205,7 @@ def main():
     print("④ 前端/接口接线")
     html = (ROOT / "webapp" / "static" / "lanes.html").read_text(encoding="utf-8")
     js = (ROOT / "webapp" / "static" / "lanes.js").read_text(encoding="utf-8")
-    py = (ROOT / "webapp" / "handlers_lanes.py").read_text(encoding="utf-8")
+    py = src_path("handlers_lanes.py").read_text(encoding="utf-8")
     sv = (ROOT / "webapp" / "server.py").read_text(encoding="utf-8")
     check("口播表单有输出目录框", 'id="outDir"' in html)
     check("拆片表单有输出目录框", 'id="revOutDir"' in html)

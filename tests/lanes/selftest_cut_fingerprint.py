@@ -25,6 +25,7 @@ ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "webapp"))
 sys.path.insert(0, str(ROOT / "scripts"))
 
+from _src import src_path      # noqa: E402  (P191 拆包后读碎片拼接)；P191 拆包后读碎片拼接；P191 拆包后读碎片拼接
 from lanes import cut as CUT  # noqa: E402
 
 FAILS = []
@@ -183,7 +184,7 @@ def main():
         check("plan 存指纹代价", 'plan["src_fp_cost"]' in cu, "")
         check("None 时步骤是 warn 而不是 ok", 'if zero_write is None:' in cu, "")
         check("自检也不把 None 说成零写入", "源目录零写入没验成" in cu, "")
-        hl = (ROOT / "webapp" / "handlers_lanes.py").read_text(encoding="utf-8")
+        hl = src_path("handlers_lanes.py").read_text(encoding="utf-8")
         check("接口给 zero_note", '"zero_note": plan.get("src_zero_write_note")' in hl, "")
         check("接口给 fp_cost", '"fp_cost": plan.get("src_fp_cost")' in hl, "")
         check("详情页把 None 归到 warns", "源目录零写入没验成" in hl, "")

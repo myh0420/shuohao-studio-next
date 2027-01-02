@@ -35,7 +35,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent.parent
 sys.path.insert(0, str(ROOT / "tests"))
-from _src import src_of  # noqa: E402  P185：talk.py 已拆成 9 个模块
+from _src import src_of, src_path    # noqa: E402  P185：talk.py 已拆成 9 个模块；P191 拆包后读碎片拼接
 sys.path.insert(0, str(ROOT / "webapp"))
 sys.path.insert(0, str(ROOT / "scripts"))
 sys.path.insert(0, str(ROOT / "webapp" / "lanes"))
@@ -150,7 +150,7 @@ check("_hud_cfg 四元组（默认 0/不限长/竖屏 7px）",
 check("_hud_cfg 互锁仍在（画布画条 + 不限长 → 压回 0.2s）",
       TK._hud_cfg(FakeCtx(talk_hud_bar=1, aspect_ratio="9:16"))[1] == 0)
 
-ht = _src("webapp/handlers_lanes.py")
+ht = src_path("handlers_lanes.py").read_text(encoding="utf-8")  # P191：原单文件已拆 21 碎片
 check("T4 行多了机器可读的 data（capped/sec_forces 不进列表行）",
       "def _t4_data(job):" in ht and 'r["data"] = extra' in ht)
 check("_t4_data 抽这六个数",

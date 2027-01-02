@@ -20,6 +20,7 @@ ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "scripts"))
 sys.path.insert(0, str(ROOT / "webapp"))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+from _src import src_path  # noqa: E402  P191：读碎片拼接
 os.environ.setdefault("LANES_ROOT", str(ROOT))
 
 import _js  # noqa: E402
@@ -29,7 +30,7 @@ import try_aspect as TA  # noqa: E402
 import warn_history as WH  # noqa: E402
 
 JS = (ROOT / "webapp" / "static" / "lanes.js").read_text(encoding="utf-8")
-HL = (ROOT / "webapp" / "handlers_lanes.py").read_text(encoding="utf-8")
+HL = src_path("handlers_lanes.py").read_text(encoding="utf-8")
 TRY = (ROOT / "scripts" / "try_aspect.py").read_text(encoding="utf-8")
 P112 = (ROOT / "tests" / "lanes" / "selftest_p112_batch.py").read_text(encoding="utf-8")
 
@@ -181,7 +182,7 @@ ok("页面照实说这两句", "从盘上那条全局账" in JS and "全局账�
 
 _wh_jid = "__p118_wh__"
 _out = ROOT / "output" / "_tests" / "p96" / "gate3_9x16"
-H.jobs._cache[_wh_jid] = {"id": _wh_jid, "lane": "codev", "output_dir": str(_out)}
+H.deps.jobs._cache[_wh_jid] = {"id": _wh_jid, "lane": "codev", "output_dir": str(_out)}
 try:
     _fn = getattr(H.Lanes_Mixin, "_h_get_job_codev_warn_history", None)
     ok("warn-history 接口在", _fn is not None)
@@ -233,7 +234,7 @@ try:
     else:
         ok("（缺 output/_tests/p96/gate3_9x16，这一条跳过）", False, str(_out))
 finally:
-    H.jobs._cache.pop(_wh_jid, None)
+    H.deps.jobs._cache.pop(_wh_jid, None)
 
 # ── 3. 页面那块真渲染：8 条折叠 → 12 条展开 ─────────────────────────────
 print("\n── 3. 往回翻那块页面：折叠 8 条、展开 12 条 ──")
@@ -377,8 +378,8 @@ _b.mkdir()
     {"words": ["续渲", "这那", "所以", "其实"], "at": "2026-12-26 18:00:00"},
     ensure_ascii=False), encoding="utf-8")
 _ja, _jb = "__p118_a__", "__p118_b__"
-H.jobs._cache[_ja] = {"id": _ja, "lane": "codev", "output_dir": str(_a)}
-H.jobs._cache[_jb] = {"id": _jb, "lane": "codev", "output_dir": str(_b)}
+H.deps.jobs._cache[_ja] = {"id": _ja, "lane": "codev", "output_dir": str(_a)}
+H.deps.jobs._cache[_jb] = {"id": _jb, "lane": "codev", "output_dir": str(_b)}
 _fn2 = getattr(H.Lanes_Mixin, "_h_post_job_codev_nosplit_block", None)
 ok("抄名单接口在", _fn2 is not None)
 
@@ -441,8 +442,8 @@ try:
     _ws2, _ = H._nosplit_words(_broken)
     eq("裸数组也读得出来，空串剔掉", _ws2, ["续渲"])
 finally:
-    H.jobs._cache.pop(_ja, None)
-    H.jobs._cache.pop(_jb, None)
+    H.deps.jobs._cache.pop(_ja, None)
+    H.deps.jobs._cache.pop(_jb, None)
     shutil.rmtree(_base, ignore_errors=True)
 
 ok("页面用页内输入框，不弹原生 prompt", 'id="nosplitFrom"' in JS and "window.prompt" not in JS)

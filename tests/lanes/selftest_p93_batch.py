@@ -22,7 +22,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "tests"))
-from _src import src_of  # noqa: E402  P184：codev.py 已拆成 7 个模块
+from _src import src_of, src_path    # noqa: E402  P184：codev.py 已拆成 7 个模块；P191 拆包后读碎片拼接
 for p in (str(ROOT / "scripts"), str(ROOT / "webapp")):
     if p not in sys.path:
         sys.path.insert(0, p)
@@ -228,7 +228,7 @@ try:
     ok("C5 配乐有 abort 守卫", src.count("_aborted(ctx)") >= 5, src.count("_aborted(ctx)"))
 
     # ── 5. 接口与页面能说出"看的是哪张表、整段渲了几帧" ────────────
-    hl = (ROOT / "webapp" / "handlers_lanes.py").read_text(encoding="utf-8")
+    hl = src_path("handlers_lanes.py").read_text(encoding="utf-8")
     for key in ('"contact_sample"', '"sample_ready"', '"rendered_frames"', '"sheet"'):
         ok("详情接口带 %s" % key, key in hl)
     js = (ROOT / "webapp" / "static" / "lanes.js").read_text(encoding="utf-8")

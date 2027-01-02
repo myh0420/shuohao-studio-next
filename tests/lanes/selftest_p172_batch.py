@@ -23,6 +23,7 @@ ROOT = Path(__file__).resolve().parents[2]
 for _p in (str(ROOT / "webapp"), str(ROOT / "scripts"), str(ROOT / "webapp" / "lanes")):
     if _p not in sys.path:
         sys.path.insert(0, _p)
+from _src import src_path    # noqa: E402  (P191 拆包后读碎片拼接)；P191 拆包后读碎片拼接
 os.environ.setdefault("LANES_ROOT", str(ROOT))
 
 PASS, FAIL = [], []
@@ -120,7 +121,7 @@ DC.clear()
 
 print()
 print("[5] 三条支路接的是同一本账（不各建一套）")
-_src = (ROOT / "webapp" / "handlers_lanes.py").read_text(encoding="utf-8")
+_src = src_path("handlers_lanes.py").read_text(encoding="utf-8")
 ok("口播查的是这本账", '_detaicache.get("talk"' in _src)
 ok("拆片查的是这本账", '_detaicache.get("reverse"' in _src)
 ok("代码视频查的是这本账", '_detaicache.get("codev"' in _src)

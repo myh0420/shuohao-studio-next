@@ -28,14 +28,14 @@ import _js  # noqa: E402
 
 ROOT = Path(os.environ.get("LANES_ROOT") or Path(__file__).resolve().parents[2])
 sys.path.insert(0, str(ROOT / "tests"))
-from _src import src_of  # noqa: E402  P184：codev.py 已拆成 7 个模块
+from _src import src_of, src_path      # noqa: E402  P184：codev.py 已拆成 7 个模块；P191 拆包后读碎片拼接；P191 拆包后读碎片拼接
 for _p in (str(ROOT / "webapp"), str(ROOT / "scripts"), str(ROOT / "tests" / "lanes")):
     if _p not in sys.path:
         sys.path.insert(0, _p)
 
 JS = (ROOT / "webapp" / "static" / "lanes.js").read_text(encoding="utf-8")
 HTML = (ROOT / "webapp" / "static" / "lanes.html").read_text(encoding="utf-8")
-HLANE = (ROOT / "webapp" / "handlers_lanes.py").read_text(encoding="utf-8")
+HLANE = src_path("handlers_lanes.py").read_text(encoding="utf-8")
 SRV = (ROOT / "webapp" / "server.py").read_text(encoding="utf-8")
 CODEV = src_of("lanes/codev.py")
 VOICE = (ROOT / "scripts" / "codev_voice.py").read_text(encoding="utf-8")
@@ -169,7 +169,7 @@ if HL:
 
     # 相对路径按项目根拼（同一份 config 两处解析出两个路径是经典坑）
     eq("相对路径解析到项目根", str(HL._rerun_src_path("output/a.mp4")),
-       str(Path(HL.PROJECT_ROOT) / "output" / "a.mp4"))
+       str(Path(HL.deps.PROJECT_ROOT) / "output" / "a.mp4"))
     eq("绝对路径原样保留", str(HL._rerun_src_path(str(_src))), str(_src))
     eq("带引号的路径去引号", str(HL._rerun_src_path('"%s"' % _src)), str(_src))
 

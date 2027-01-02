@@ -19,6 +19,7 @@ ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "webapp"))
 sys.path.insert(0, str(ROOT / "scripts"))
 
+from _src import src_path      # noqa: E402  (P191 拆包后读碎片拼接)；P191 拆包后读碎片拼接；P191 拆包后读碎片拼接
 from lanes import cutlist as CL          # noqa: E402
 from lanes.cut import parse_edits        # noqa: E402
 
@@ -163,7 +164,7 @@ def main():
 
         # ── 8. 接口契约：handler 存在、路由在表里、明写没提交 ────
         srv = (ROOT / "webapp" / "server.py").read_text(encoding="utf-8")
-        hd = (ROOT / "webapp" / "handlers_lanes.py").read_text(encoding="utf-8")
+        hd = src_path("handlers_lanes.py").read_text(encoding="utf-8")
         check("接口：路由已注册", "'/api/lanes/cut/plan', '_h_post_cut_plan'" in srv)
         check("接口：handler 存在", "def _h_post_cut_plan" in hd)
         check("接口：返回体里明写 submitted=False / wrote_video=False",

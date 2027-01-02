@@ -29,10 +29,11 @@ ROOT = Path(os.environ.get("LANES_ROOT") or Path(__file__).resolve().parents[2])
 for _p in (str(ROOT / "webapp"), str(ROOT / "scripts"), str(ROOT / "tests" / "lanes")):
     if _p not in sys.path:
         sys.path.insert(0, _p)
+from _src import src_path  # noqa: E402  P191：读碎片拼接
 
 JS = (ROOT / "webapp" / "static" / "lanes.js").read_text(encoding="utf-8")
 HTML = (ROOT / "webapp" / "static" / "lanes.html").read_text(encoding="utf-8")
-HLANE = (ROOT / "webapp" / "handlers_lanes.py").read_text(encoding="utf-8")
+HLANE = src_path("handlers_lanes.py").read_text(encoding="utf-8")
 SRV = (ROOT / "webapp" / "server.py").read_text(encoding="utf-8")
 TMP = Path(tempfile.mkdtemp(prefix="p140ut_"))
 OK = [0, 0]
@@ -240,13 +241,13 @@ if HL:
     jid_ok = "ut-p140-ok"
     jid_bad = "ut-p140-bad"
     jid_noout = "ut-p140-noout"
-    HL.jobs[jid_ok] = {"id": jid_ok, "lane": "codev", "status": "done",
+    HL.deps.jobs[jid_ok] = {"id": jid_ok, "lane": "codev", "status": "done",
                        "output_dir": str(good), "output_rel": str(good)}
     # 目录不存在：派得出去、读不出东西 → 必须报"没补上"
-    HL.jobs[jid_bad] = {"id": jid_bad, "lane": "codev", "status": "done",
+    HL.deps.jobs[jid_bad] = {"id": jid_bad, "lane": "codev", "status": "done",
                         "output_dir": str(TMP / "output" / "nope-dir")}
     # 连产出目录都没有：连派都派不出去，也不能从"要补几条"里悄悄消失
-    HL.jobs[jid_noout] = {"id": jid_noout, "lane": "codev", "status": "done"}
+    HL.deps.jobs[jid_noout] = {"id": jid_noout, "lane": "codev", "status": "done"}
     try:
         r = HL.warm_screen(lane="codev", ids=[jid_ok, jid_bad, jid_noout])
         eq("派出去两段（有目录的两条都派了）", r.get("n"), 2)
@@ -261,7 +262,7 @@ if HL:
         eq("ids 与 warm 一致", sorted(r.get("ids") or []), [jid_ok])
     finally:
         for k in (jid_ok, jid_bad, jid_noout):
-            HL.jobs.pop(k, None)
+            HL.deps.jobs.pop(k, None)
 
 
 # ── 6. 骨架行按支路给高 + 前端各处的接线 ─────────────────────

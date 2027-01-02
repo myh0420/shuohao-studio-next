@@ -100,7 +100,7 @@ def _tmark(tag, jid=""):
     if os.environ.get("LANES_TIMING") != "1":
         return
     try:
-        with open(Path(__file__).resolve().parent.parent / "logs" / "lane_timing.log", "a",
+        with open(Path(__file__).resolve().parents[2] / "logs" / "lane_timing.log", "a",
                   encoding="utf-8") as f:
             f.write("%s\t%s\t%s\n" % (time.strftime("%H:%M:%S"), tag, jid))
     except Exception:

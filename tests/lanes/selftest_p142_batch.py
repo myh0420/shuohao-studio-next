@@ -28,6 +28,7 @@ for _p in (str(ROOT / "webapp"), str(ROOT / "scripts"), str(ROOT / "tests" / "la
     if _p not in sys.path:
         sys.path.insert(0, _p)
 
+from _src import src_path      # noqa: E402  (P191 拆包后读碎片拼接)；P191 拆包后读碎片拼接；P191 拆包后读碎片拼接
 JS = (ROOT / "webapp" / "static" / "lanes.js").read_text(encoding="utf-8")
 HTML = (ROOT / "webapp" / "static" / "lanes.html").read_text(encoding="utf-8")
 SRV = (ROOT / "webapp" / "server.py").read_text(encoding="utf-8")
@@ -163,12 +164,12 @@ if HL is not None:
     j2 = {"id": "ut-p142-gone", "output_dir": str(od1)}
     j3 = {"id": "ut-p142-empty", "output_dir": str(od2)}
     old_jobs = getattr(HL, "jobs", None)
-    HL.jobs = {"ut-p142-noout": j1, "ut-p142-gone": j2, "ut-p142-empty": j3}
+    HL.deps.jobs = {"ut-p142-noout": j1, "ut-p142-gone": j2, "ut-p142-empty": j3}
     try:
         r = HL.warm_screen(lane="codev", ids=["ut-p142-noout", "ut-p142-gone", "ut-p142-empty"])
     finally:
         if old_jobs is not None:
-            HL.jobs = old_jobs
+            HL.deps.jobs = old_jobs
     why = {str(x.get("id")): str(x.get("why") or "") for x in (r.get("fail") or [])}
     eq("三条都算没补上", r.get("fail_n"), 3)
     eq("没有产出目录的说成没有目录", why.get("ut-p142-noout"), "这条任务没有产出目录")
@@ -350,7 +351,7 @@ if _js.node_exe():
 print("[7] 两条 roweight 路由都登记在 server.py 上")
 ok("GET /api/lanes/roweight 已登记", "'/api/lanes/roweight', '_h_get_lanes_roweight'" in SRV)
 ok("POST /api/lanes/roweight 已登记", "'/api/lanes/roweight', '_h_post_lanes_roweight'" in SRV)
-ok("账文件叫 roweight.json", "roweight.json" in (ROOT / "webapp" / "handlers_lanes.py").read_text(encoding="utf-8"))
+ok("账文件叫 roweight.json", "roweight.json" in src_path("handlers_lanes.py").read_text(encoding="utf-8"))
 if HL is not None:
     p = TMP / "roweight.json"
     r1 = HL.roweight_record(lane="codev", heights=[147, 118, 147, 118, 147], path=p)

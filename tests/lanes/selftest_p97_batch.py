@@ -14,7 +14,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "tests"))
-from _src import src_of  # noqa: E402  P184：codev.py 已拆成 7 个模块
+from _src import src_of, src_path    # noqa: E402  P184：codev.py 已拆成 7 个模块；P191 拆包后读碎片拼接
 for p in (ROOT / "scripts", ROOT / "webapp"):
     if str(p) not in sys.path:
         sys.path.insert(0, str(p))
@@ -162,7 +162,7 @@ with tempfile.TemporaryDirectory(prefix="p97_rot_") as td:
 
 # ── 5. 接线静态守卫 ─────────────────────────────────────────
 print("── 5. 接线守卫 ──")
-hl = (ROOT / "webapp" / "handlers_lanes.py").read_text(encoding="utf-8")
+hl = src_path("handlers_lanes.py").read_text(encoding="utf-8")
 sv = (ROOT / "webapp" / "server.py").read_text(encoding="utf-8")
 js = (ROOT / "webapp" / "static" / "lanes.js").read_text(encoding="utf-8")
 for name, cond in [

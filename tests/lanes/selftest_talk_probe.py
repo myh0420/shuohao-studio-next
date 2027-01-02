@@ -26,7 +26,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent.parent
 sys.path.insert(0, str(ROOT / "tests"))
-from _src import src_of  # noqa: E402  P185：talk.py 已拆成 9 个模块
+from _src import src_of, src_path    # noqa: E402  P185：talk.py 已拆成 9 个模块；P191 拆包后读碎片拼接
 sys.path.insert(0, str(ROOT / "webapp"))
 sys.path.insert(0, str(ROOT / "scripts"))
 
@@ -255,12 +255,12 @@ def main():
         (out / "frames" / "t4.json").write_text(json.dumps({
             "mode": "html", "probe_ms": 6100.0, "probe_cached": False, "wall_ms": 22000.0,
             "child": {"import_ms": 460.0, "work_ms": 21300.0}}), encoding="utf-8")
-        real_cut = hl._cut_timeline
-        hl._cut_timeline = lambda job, tally=None: json.loads(json.dumps(tl))
+        real_cut = hl.timeline._cut_timeline
+        hl.timeline._cut_timeline = lambda job, tally=None: json.loads(json.dumps(tl))
         try:
             got = hl._timeline(jobs)
         finally:
-            hl._cut_timeline = real_cut
+            hl.timeline._cut_timeline = real_cut
         t4 = [r for r in got["rows"] if r["key"] == "t4"][0]
         t5 = [r for r in got["rows"] if r["key"] == "t5"][0]
         check("t4 行有脚注", "探针" in (t4.get("note") or ""), str(t4))
@@ -269,7 +269,7 @@ def main():
     print("⑦ 前端：时间账那一行本来就渲染 note（这批不用改 UI）")
     js = (ROOT / "webapp" / "static" / "lanes.js").read_text(encoding="utf-8")
     check("行 note 有渲染位置", "${esc(r.note || '')}" in js)
-    py = (ROOT / "webapp" / "handlers_lanes.py").read_text(encoding="utf-8")
+    py = src_path("handlers_lanes.py").read_text(encoding="utf-8")
     check("_t4_note 只有一处定义", py.count("def _t4_note(") == 1)
     check("_timeline 里挂了 _t4_note", "_t4_note(job)" in py)
     tk = src_of("lanes/talk.py")

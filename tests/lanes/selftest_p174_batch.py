@@ -51,7 +51,7 @@ ok("档位是白名单，不是任意数字", isinstance(thumbs.SIZES, tuple) an
 ok("编码方法用 2（method=4 实测 443 ms，2 只要 9 ms）", thumbs.METHOD == 2)
 
 from PIL import Image  # noqa: E402
-from _src import src_norm, src_of, src_path  # noqa: E402  P189：handlers_jobs 已拆子包
+from _src import src_norm, src_of, src_path    # noqa: E402  P189：handlers_jobs 已拆子包；P191 拆包后读碎片拼接
 
 src = TMP / "shot.png"
 Image.new("RGB", (1200, 675), (40, 60, 90)).save(str(src))
@@ -109,7 +109,7 @@ ok("缩图发 immutable（内容不变，一天免验证）", "max-age=86400, im
 ok("缩不出来就 404 让前端回落", "缩图不可用" in HJ)
 
 print("[3] 列表响应：三个支路都多给了 thumb_url")
-HL = (ROOT / "webapp" / "handlers_lanes.py").read_text(encoding="utf-8")
+HL = src_path("handlers_lanes.py").read_text(encoding="utf-8")
 ok("有 _thumb_url 这个出口", "def _thumb_url(abs_path, w=320)" in HL)
 ok("_thumb_url 只从 /api/output/ 派（越权的给空串）", 'u.startswith("/api/output/")' in HL)
 ok("口播行带 thumb_url", '"thumb_url": _thumb_url(poster)' in HL)

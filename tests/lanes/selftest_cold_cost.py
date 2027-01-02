@@ -107,9 +107,9 @@ def main():
         def __init__(self, qs=None):
             self.qs = qs or {}
 
-    real_path = HL._cold_cache_path
+    real_path = HL.detail._cold_cache_path
     try:
-        HL._cold_cache_path = lambda: tmp_cache
+        HL.detail._cold_cache_path = lambda: tmp_cache
         with HL._COLD_LOCK:
             HL._COLD.update({"state": "idle", "at": "", "ms": 0, "err": "", "result": None})
         f = _Fake()
@@ -137,13 +137,13 @@ def main():
         check("缓存里的口径字段也透传（noise_ms / worth_ms）",
               f2.out.get("noise_ms") == 30.0 and f2.out.get("worth_ms") == 300.0, f2.out)
     finally:
-        HL._cold_cache_path = real_path
+        HL.detail._cold_cache_path = real_path
 
     # 起一轮：只验"起了线程且立刻回 running"，不真跑 14 条探针（那要 30–60 秒）
     with HL._COLD_LOCK:
         HL._COLD.update({"state": "idle", "result": None})
-    _real_worker = HL._cold_worker
-    HL._cold_worker = lambda: None       # 换掉真活，只验调度
+    _real_worker = HL.detail._cold_worker
+    HL.detail._cold_worker = lambda: None       # 换掉真活，只验调度
     try:
         f3 = _Fake()
         HL.Lanes_Mixin._h_get_lanes_coldcost(f3, _Ctx({"run": ["1"]}))
@@ -152,7 +152,7 @@ def main():
         HL.Lanes_Mixin._h_get_lanes_coldcost(f4, _Ctx({"run": ["1"]}))
         check("已经在跑时不再起第二轮（started=False）", f4.out.get("started") is False, f4.out)
     finally:
-        HL._cold_worker = _real_worker
+        HL.detail._cold_worker = _real_worker
         with HL._COLD_LOCK:
             HL._COLD.update({"state": "idle", "result": None})
 

@@ -49,7 +49,7 @@ def eq(name, got, want):
 
 import codev_plan as cp
 import codev_render as cr
-from _src import src_norm, src_of, src_path  # noqa: E402  P189：handlers_jobs 已拆子包
+from _src import src_norm, src_of, src_path    # noqa: E402  P189：handlers_jobs 已拆子包；P191 拆包后读碎片拼接
 
 TMP = Path(tempfile.mkdtemp(prefix="p89_"))
 
@@ -282,7 +282,7 @@ try:
 
     hj = (src_path("handlers_jobs.py")).read_text(encoding="utf-8")
     ok("codev 允许空稿提交", "_codev_in" in hj and "lane==\"codev\"" in hj.replace(" ", ""))
-    hl = (ROOT / "webapp" / "handlers_lanes.py").read_text(encoding="utf-8")
+    hl = src_path("handlers_lanes.py").read_text(encoding="utf-8")
     ok("列表有 codev 分支", "elif lane == \"codev\":" in hl)
     ok("摘要函数读两个小 JSON", "def _codev_summary" in hl and "frames.json" in hl)
     # 详情页的 edit 包漏 total_sec/ar/style/fps 的话，页面只能拼出「6 镜 · —s」

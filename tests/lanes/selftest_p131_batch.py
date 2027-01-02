@@ -14,6 +14,7 @@ import json
 import os
 import subprocess
 import sys
+import time
 import tempfile
 from pathlib import Path
 
@@ -24,10 +25,11 @@ ROOT = Path(os.environ.get("LANES_ROOT") or Path(__file__).resolve().parents[2])
 for _p in (str(ROOT / "webapp"), str(ROOT / "scripts"), str(ROOT / "tests" / "lanes")):
     if _p not in sys.path:
         sys.path.insert(0, _p)
+from _src import src_path  # noqa: E402  P191：读碎片拼接
 
 JS = (ROOT / "webapp" / "static" / "lanes.js").read_text(encoding="utf-8")
 HTML = (ROOT / "webapp" / "static" / "lanes.html").read_text(encoding="utf-8")
-HLANE = (ROOT / "webapp" / "handlers_lanes.py").read_text(encoding="utf-8")
+HLANE = src_path("handlers_lanes.py").read_text(encoding="utf-8")
 SRV = (ROOT / "webapp" / "server.py").read_text(encoding="utf-8")
 LB = (ROOT / "tests" / "lanes" / "long_baseline.py").read_text(encoding="utf-8")
 TMP = Path(tempfile.mkdtemp(prefix="p131ut_"))
@@ -138,8 +140,8 @@ ok("折线挂在列表刷新里", "weightHistBar();" in JS)
 
 if HL is not None:
     today = HL._visit_today()
-    y1 = HL.time.strftime("%Y-%m-%d", HL.time.localtime(
-        HL.time.mktime(HL.time.strptime(today, "%Y-%m-%d")) - 86400.0))
+    y1 = time.strftime("%Y-%m-%d", time.localtime(
+        time.mktime(time.strptime(today, "%Y-%m-%d")) - 86400.0))
     doc = {"codev": {"n": 99, "last": today,
                      "days": {today: {"v": 8, "o": 3}, y1: {"v": 2, "o": 0}}},
            "talk": {"n": 1, "last": y1, "days": {}},          # 老账式：只有 days 空

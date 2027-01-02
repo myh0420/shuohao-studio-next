@@ -20,7 +20,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from _paths import ROOT, WEBAPP, STATIC  # noqa: E402
 sys.path.insert(0, str(WEBAPP))
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))  # tests/（P187：让 _src 可 import）
-from _src import src_of, src_path# noqa: E402  P187：拆包后按碎片拼回原文件文本
+from _src import src_of, src_path  # noqa: E402  P187：拆包后按碎片拼回原文件文本；P191 拆包后读碎片拼接
 import board_video as board  # noqa: E402
 
 passed = 0

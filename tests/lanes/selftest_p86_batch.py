@@ -22,7 +22,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "tests"))
-from _src import src_of  # noqa: E402  P185：talk.py 已拆成 9 个模块
+from _src import src_of, src_path    # noqa: E402  P185：talk.py 已拆成 9 个模块；P191 拆包后读碎片拼接
 for p in (str(ROOT / "scripts"), str(ROOT / "webapp")):
     if p not in sys.path:
         sys.path.insert(0, p)
@@ -295,7 +295,7 @@ try:
 
     # ── 16. 摘要要能从"每镜清单"折出单值 ─────────────────────────────
     # T4 只写 art_scrims（每镜一份），行上要的是"这一片压到多暗" → 取中位数。
-    hl = (ROOT / "webapp" / "handlers_lanes.py").read_text(encoding="utf-8")
+    hl = src_path("handlers_lanes.py").read_text(encoding="utf-8")
     ok("摘要认每镜清单", 't4.get("art_scrims")' in hl)
     ok("摘要对清单取中位", "sorted(_ss)[len(_ss) // 2]" in hl)
 finally:

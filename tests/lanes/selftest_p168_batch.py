@@ -28,13 +28,13 @@ for _p in (str(ROOT / "webapp"), str(ROOT / "scripts"), str(ROOT / "webapp" / "l
         sys.path.insert(0, _p)
 os.environ.setdefault("LANES_ROOT", str(ROOT))
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))  # tests/（P189：让 _src 可 import）
-from _src import src_norm, src_of, src_path  # noqa: E402  P189：handlers_jobs 已拆子包
+from _src import src_norm, src_of, src_path      # noqa: E402  P189：handlers_jobs 已拆子包；P191 拆包后读碎片拼接；P191 拆包后读碎片拼接
 
 HTML = (ROOT / "webapp" / "static" / "lanes.html").read_text(encoding="utf-8")
 JS = (ROOT / "webapp" / "static" / "lanes.js").read_text(encoding="utf-8")
 SERVER = (ROOT / "webapp" / "server.py").read_text(encoding="utf-8")
 JOBS_PY = (src_path("handlers_jobs.py")).read_text(encoding="utf-8")
-LANES_PY = (ROOT / "webapp" / "handlers_lanes.py").read_text(encoding="utf-8")
+LANES_PY = src_path("handlers_lanes.py").read_text(encoding="utf-8")
 MANIFEST = (ROOT / "webapp" / "run_manifest.py").read_text(encoding="utf-8")
 REVERSE = (ROOT / "webapp" / "lanes" / "reverse.py").read_text(encoding="utf-8")
 BOOT = (ROOT / "webapp" / "lanes" / "boot.py").read_text(encoding="utf-8")

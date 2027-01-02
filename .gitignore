@@ -125,3 +125,6 @@ docs/**/*.mov
 /scripts/_*.py
 /webapp/_*.py
 
+
+# P191：子包内运行时缓存（拆包后 .cache 跟着子包走，旧的 /webapp/.cache/ 锚不到里面）
+**/.cache/

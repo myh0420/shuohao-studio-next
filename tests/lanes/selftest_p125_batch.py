@@ -20,6 +20,7 @@ ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "scripts"))
 sys.path.insert(0, str(ROOT / "webapp"))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+from _src import src_path  # noqa: E402  P191：读碎片拼接
 
 import _js  # noqa: E402
 import codev_draft as CD  # noqa: E402
@@ -30,7 +31,7 @@ import handlers_lanes as HL  # noqa: E402
 
 JS = (ROOT / "webapp" / "static" / "lanes.js").read_text(encoding="utf-8")
 HTML = (ROOT / "webapp" / "static" / "lanes.html").read_text(encoding="utf-8")
-HLANE = (ROOT / "webapp" / "handlers_lanes.py").read_text(encoding="utf-8")
+HLANE = src_path("handlers_lanes.py").read_text(encoding="utf-8")
 DRAFT_SRC = (ROOT / "scripts" / "codev_draft.py").read_text(encoding="utf-8")
 VOICE_SRC = (ROOT / "scripts" / "codev_voice.py").read_text(encoding="utf-8")
 MUSIC_SRC = (ROOT / "scripts" / "codev_music.py").read_text(encoding="utf-8")

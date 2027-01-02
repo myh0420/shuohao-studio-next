@@ -25,6 +25,7 @@ ROOT = Path(__file__).resolve().parent.parent.parent
 sys.path.insert(0, str(ROOT / "webapp"))
 sys.path.insert(0, str(ROOT / "scripts"))
 
+from _src import src_path    # noqa: E402  (P191 拆包后读碎片拼接)；P191 拆包后读碎片拼接
 from lanes import snapshot as sn          # noqa: E402
 from lanes import reverse as rv           # noqa: E402
 import handlers_lanes as hl               # noqa: E402
@@ -134,7 +135,7 @@ def main():
           str(len(r4["items"][0]["note"])))
 
     print("⑤ 详情接口真的带上了 reuse")
-    src = (ROOT / "webapp" / "handlers_lanes.py").read_text(encoding="utf-8")
+    src = src_path("handlers_lanes.py").read_text(encoding="utf-8")
     check("talk 详情有 reuse 字段", src.count('"reuse": _reuse_summary(marks') == 1)
     check("reverse 详情有 reuse 字段", src.count('"reuse": _reuse_summary(view.get("marks")') == 1)
 

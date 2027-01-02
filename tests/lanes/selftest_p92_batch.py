@@ -21,6 +21,7 @@ ROOT = Path(__file__).resolve().parents[2]
 for p in (str(ROOT / "scripts"), str(ROOT / "webapp")):
     if p not in sys.path:
         sys.path.insert(0, p)
+from _src import src_path    # noqa: E402  (P191 拆包后读碎片拼接)；P191 拆包后读碎片拼接
 os.environ.setdefault("LANES_ROOT", str(ROOT))
 
 PASS, FAIL = [], []
@@ -210,8 +211,8 @@ try:
     # 这个 handler 用的是 `from server import jobs, jobs_lock` 拿到的**同一本账**。
     # 单测里换了一本新账，就必须把它也指过来，否则接口看到的永远是空表
     # （真实服务里两处本来就是同一个 dict，不用指）。
-    hl.jobs = store
-    hl.jobs_lock = lock
+    hl.deps.jobs = store
+    hl.deps.jobs_lock = lock
 
     class FakeHandler:
         def __init__(self):
@@ -250,7 +251,7 @@ try:
     ok("服务端注册了确认路由", "/confirm$" in srv and "_h_post_job_confirm" in srv)
     ok("确认路由挂在 POST 表", "('regex', '^/api/job/([^/]+)/confirm$'" in srv)
 
-    hls = (ROOT / "webapp" / "handlers_lanes.py").read_text(encoding="utf-8")
+    hls = src_path("handlers_lanes.py").read_text(encoding="utf-8")
     ok("详情出 gate 块", '"gate": {' in hls)
     ok("详情 gate 给 required", '"required": _gate_on(job)' in hls)
     ok("详情 gate 给 waiting", '"waiting": _jr._job_gate_state(jid) == "waiting"' in hls)

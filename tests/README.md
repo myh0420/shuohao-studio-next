@@ -320,3 +320,79 @@ src = src_path("handlers_jobs.py").read_text(encoding="utf-8")
 另一个坑：**别在浏览器工具的隔离世界里用 `typeof window.xxx` 验证拆完还在不在**。
 页面主世界的全局变量在隔离世界看不见，十个函数全报 `undefined`，看着像全炸了。
 有效的验法是走界面（点列表、点详情、点日志、点清理浮层），看 DOM 里出来的是不是那几个文件生成的。
+
+## P191 补的坑（十二个）
+
+### 坑十二：拆完之后，打桩要改「两处」，不是一处
+
+`handlers_lanes.py` 拆成 21 个文件、可打桩面收进 `deps.py` 之后，测试侧要做的不是「把打得响的桩改个地方」，
+而是**两个动作**：
+
+1. **写**：`HL.jobs = fake` → `HL.deps.jobs = fake`（桩打到真身上）；
+2. **读**：同一文件里为了「事毕恢复原状」而先存一份真身 —— `real = HL.jobs` ——
+   这行**也是属性访问**，也要改成 `HL.deps.jobs`。
+
+只改第 1 个，`finally` 里 `HL.jobs = real` 或者 `real and HL.jobs(...)` 那一句就是
+`AttributeError: module 'handlers_lanes' has no attribute 'jobs'`。本批先只改了赋值，
+四处 `selftest_*` 集体报这个错，才补的读取。
+
+固化成规程：**门面收敛之后，测试侧凡是 `ALIAS.NAME` 形态（读也一样）都要按 `ALIAS.HOME.NAME` 改一遍**，
+替换规则写成幂等的（`ALIAS.detail._cold_cache_path` 不会再被二次替换）。
+
+### 坑十三：给测试补 import，要插在 `#` 前面
+
+批量脚本常这么干：找到 `from _src import a, b` 这行，在行尾追加 `, src_path`。
+但真实文件里这行常带注释：
+
+```python
+from _src import src_of, src_norm# noqa: E402  P189：handlers_jobs 已拆子包
+```
+
+追加到行尾等于写进注释 —— 语法合法、`compileall` 不报错、`import` 里没有 `src_path`，
+一直到 `NameError: name 'src_path' is not defined` 才现形。
+正确做法：**按 import 语句解析，把新名字插进名字列表，注释原样保留在行尾**。
+
+### 坑十四：批量改测试之后先做「改动面归因」
+
+一次机械替换会顺手改到与本批无关的文件（本批 43 个：它们也有同样的 `from _src import` 行，
+被追加了用不到的名字与一句注释）。提交前用
+
+```
+git status --porcelain   # 逐文件判断是否出现新 helper 调用 / 是否出现被拆文件名
+```
+
+筛出「两者都不涉及」的文件，`git checkout --` 还原。**先归因再跑测试** ——
+否则跑出来的红项里混着噪声改动，定位成本翻倍。
+
+### 坑十五：映射表里的「名字 → 归属模块」必须 grep 确认
+
+本批把 `_cut_timeline` 的归属按「行号落在哪个区间」猜成了 `cutcheck`，真身在 `timeline`
+（L5235 落在 5173–5839）。测试报的是
+`AttributeError: module 'handlers_lanes.cutcheck' has no attribute '_cut_timeline'`，
+一看就知道猜错，但如果名字在两个模块里都存在（跨组 `from .x import y` 引同一对象），
+猜错也**不会报错**，只会静默打到一个没人在用的名字上 —— 那类只能靠 R10/R11 兜。
+
+
+### 坑十六：`.tmp` 不是纯临时区，删之前先 grep
+
+P191 清空间时把 `.tmp` 下 26 个历史探测目录整批删了，其中 `p17` 里放着
+`E01_36s.mp4` —— 它是 `selftest_lanes_predict.py` 与 `selftest_reverse_force.py`
+**共用的真实片样本**。删完这两条立刻红：
+
+```
+FileNotFoundError: [WinError 3] ...\tmpj9oao6pi\final\E01.mp4
+```
+
+崩在 `(out/"final"/"E01.mp4").unlink()`，看起来像测试自己的时序问题，
+实际是「造片那一步 `if with_mp4 and SAMPLE.is_file()` 静默跳过了」。
+
+判据：删 `.tmp` 下任何目录前，先跑
+
+```powershell
+cd <repo>
+Select-String -Path tests\*.py,tests\lanes\*.py,tests\image\*.py -Pattern '\.tmp' | Select-Object Filename,LineNumber,Line
+```
+
+凡是 `ROOT / ".tmp" / "<名字>"` 出现在测试里的，那个名字就是样本，不能删。
+已知的固定样本：`.tmp/p17/E01_36s.mp4`（36 秒 1280×720，`ffmpeg -f lavfi -i testsrc2=…`
+重建即可）、`.tmp/p115_aspect.json`、`.tmp/p124ut_zoomrun`、`.tmp/p28_thumbs`。

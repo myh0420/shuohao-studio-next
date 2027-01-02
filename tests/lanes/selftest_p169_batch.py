@@ -15,7 +15,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "tests"))
-from _src import src_of  # noqa: E402  P185：talk.py 已拆成 9 个模块
+from _src import src_of, src_path      # noqa: E402  P185：talk.py 已拆成 9 个模块；P191 拆包后读碎片拼接；P191 拆包后读碎片拼接
 for _p in (str(ROOT / "webapp"), str(ROOT / "scripts"), str(ROOT / "webapp" / "lanes")):
     if _p not in sys.path:
         sys.path.insert(0, _p)
@@ -110,8 +110,8 @@ import handlers_lanes as HL  # noqa: E402
 
 ok("_dir_index_cached 存在", callable(getattr(HL, "_dir_index_cached", None)))
 ok("clear_dir_index_cache 存在", callable(getattr(HL, "clear_dir_index_cache", None)))
-ok("TTL 是 20 秒", "_DIR_IX_TTL = 20.0" in (ROOT / "webapp" / "handlers_lanes.py").read_text(encoding="utf-8"))
-ok("缓存按目录 mtime 校验", "dmt" in (ROOT / "webapp" / "handlers_lanes.py").read_text(encoding="utf-8"))
+ok("TTL 是 20 秒", "_DIR_IX_TTL = 20.0" in src_path("handlers_lanes.py").read_text(encoding="utf-8"))
+ok("缓存按目录 mtime 校验", "dmt" in src_path("handlers_lanes.py").read_text(encoding="utf-8"))
 if True:
     # 挑一个真有 html 通道帧的 run（一万三千多个 jpg 那种），这才是缓存要救的目录
     big = None
@@ -142,7 +142,7 @@ if True:
 
 print()
 print("[4] 明细那 8 个关键文件仍旧逐个真 stat（不许拿快照报字节）")
-LANES_SRC = (ROOT / "webapp" / "handlers_lanes.py").read_text(encoding="utf-8")
+LANES_SRC = src_path("handlers_lanes.py").read_text(encoding="utf-8")
 seg = LANES_SRC.split("def _talk_disk")[1].split("def ")[0]
 ok("f_mp4 走 _fs_stat 而不是 _stat_in", "_fs_stat(out / \"final\" / \"E01.mp4\")" in seg)
 ok("成片字节不从快照读", "_stat_in(ix_final" not in seg)

@@ -27,7 +27,7 @@ sys.path.insert(0, str(ROOT / "scripts"))
 
 import delivery_page as dp  # noqa: E402
 import submission as sb  # noqa: E402
-from _src import JOBS_PARTS, src_norm, src_of, src_path  # noqa: E402  P189/P190
+from _src import JOBS_PARTS, src_norm, src_of, src_path    # noqa: E402  P189/P190；P191 拆包后读碎片拼接
 
 FAILS = []
 OKS = []

@@ -22,6 +22,7 @@ ROOT = Path(__file__).resolve().parent.parent.parent
 sys.path.insert(0, str(ROOT / "webapp"))
 sys.path.insert(0, str(ROOT / "scripts"))
 
+from _src import src_path    # noqa: E402  (P191 拆包后读碎片拼接)；P191 拆包后读碎片拼接
 import handlers_lanes as hl               # noqa: E402
 
 FAILS = []
@@ -188,7 +189,7 @@ def main():
           str(js.count("${diskBlock(d)}")))
     check("调用点紧跟口播 reuseBlock",
           js.index("${reuseBlock(d.reuse)}\n          ${diskBlock(d)}") > 0)
-    py = (ROOT / "webapp" / "handlers_lanes.py").read_text(encoding="utf-8")
+    py = src_path("handlers_lanes.py").read_text(encoding="utf-8")
     # P23 起 disk 外面包了一层 _with_predict（目录块要带「照上次再跑会怎样」）。
     # P166：那一层从明细里拆走了 —— 它要起 ffprobe 验片（本机 1.6s/次、一次算三项），
     # 把明细拖到 20–36 秒，而页面上它只是 diskBlock 里一行字。现在改走

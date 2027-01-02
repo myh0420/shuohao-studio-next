@@ -20,7 +20,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "tests"))
-from _src import src_of  # noqa: E402  P184：codev.py 已拆成 7 个模块
+from _src import src_of, src_path    # noqa: E402  P184：codev.py 已拆成 7 个模块；P191 拆包后读碎片拼接
 for p in (str(ROOT / "scripts"), str(ROOT / "webapp")):
     if p not in sys.path:
         sys.path.insert(0, p)
@@ -318,7 +318,7 @@ try:
        isinstance(gdoc.get("events"), list), type(gdoc.get("events")))
 
     # ── 6. 接线：接口与页面都要真的用上这些字段 ─────────────────────
-    hl_src = (ROOT / "webapp" / "handlers_lanes.py").read_text(encoding="utf-8")
+    hl_src = src_path("handlers_lanes.py").read_text(encoding="utf-8")
     js = (ROOT / "webapp" / "static" / "lanes.js").read_text(encoding="utf-8")
     for key in ('"compare_url"', '"dupes"', '"hint"', '"renewals"'):
         ok("接口带 %s" % key, key in hl_src, key)

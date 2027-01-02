@@ -485,3 +485,95 @@ R7 待拆 **4 → 3**：`jobs.js` 1868 行（0 打桩、8 处文本断言，最�
 python 有 R12（裸名未定义）查「拆完还有没有引用不到的名字」。JS 全局脚本没有对应工具能便宜做到
 （要真解析作用域得引 eslint）。本批的替代是 `node --check` 逐文件语法 + 真机四步（列表 / 详情 / 日志 / 浮层）。
 **登记为未证实项**：同名函数后加载覆盖前加载这类静默故障，本批没有判据。
+
+---
+
+## 15. P191：「辅助函数 + 一个薄 mixin」混装的大文件怎么落位（`handlers_lanes.py` 10053 行 → 21 文件）
+
+### 15.1 判据：先看主体是「一个类」还是「一堆函数 + 薄类」
+
+前面三刀的对象各不相同，落位规矩也不同：
+
+| 原文件形态 | 判据 | 落位 | 先例 |
+|---|---|---|---|
+| 纯函数集合 | 顶层全是 `def` | 辅助模块按职责切，门面 re-export | `board.py` |
+| **一个厚类** | 顶层只有一个 `class`，方法占绝大多数 | `deps` 收敛层 + 辅助模块 + mixin 分片，门面组装 | `handlers_jobs.py` |
+| **一堆函数 + 一个薄类** | 函数几百行、类只有几百行且方法不读外部名 | 先按职责切函数，再把薄类的 `def` 按同样的区间切成 mixin，门面把六个 mixin 拼回一个类 | 本批 |
+
+`handlers_lanes.py` 属于第三类：157 个顶层 `def` 是主体，`class Lanes_Mixin` 只有 62 个薄方法
+（转发到上面那些函数），所以**不需要像 P189 那样为类方法单独设计 `facts` 层**，
+只需一个 `deps.py` 收 8 个被打桩的外部名字。
+
+### 15.2 落位：一个子包三层，顺序照抄原文件行号
+
+`webapp/handlers_lanes/` 里 21 个文件的顺序 = 原文件首次出现行号顺序：
+
+1. **13 个辅助模块**（`detail` / `rerun` / `sumcache` / `timebook` / `costbook` / `roweigh` /
+   `weighthist` / `warmup` / `summaries` / `views` / `voices` / `cutcheck` / `timeline`）——
+   每个模块头注释写明「原 Lx–Ly / 职责一句话 / 依赖哪个模块 / 禁止重跑切分器」。
+2. **6 个 mixin**（`mixins_lanes` / `mixins_codev` / `mixins_rerun` / `mixins_codev2` / `mixins_talk` / `mixins_voice`）——
+   与辅助模块**同一批区间**切下来，只是区间里恰好是类方法，所以单独成文件、保持原顺序。
+3. **`deps.py`**（8 个可打桩面）+ **`__init__.py`**（门面 + `class Lanes_Mixin(六个 mixin)`）。
+
+规矩：**辅助模块在前、mixin 在后、`deps` 与门面垫底**。这个顺序同时是 `tests/_src.py` 的
+`FRAGMENTS["handlers_lanes.py"]` 顺序 —— 三处（目录、`FRAGMENTS`、原文件行号）同源，改一处要改三处。
+
+### 15.3 搬运层只做一件事：把裸 server 名换成 `_deps.`，别的字符都不许动
+
+「逐字等价」这句话要能验。本批的验法是：拿 archive 里的切前快照，对同一区间跑**同一套改写**，
+再与新文件比 `endswith` —— 19/19 通过、只有 `_deps.` 前缀 159 处差异。
+
+要守住的两条：
+- **替换必须跳过 import 语句行**（用 `tokenize` 拿 `NAME`/`OP` token 而不是正则扫全文），
+  否则 `from server import jobs as _J` 会被改成 `from server import _deps.jobs as _J`，直接 SyntaxError。
+- **跨组共享的模块级变量用 `from .<home> import name` 引同一对象，不搬定义**。
+  只有在该变量**同时**被多个组使用、且其中一处会 rebind 时才需要小心（本文件两处 `global` 都在同一组内，所以安全）。
+
+### 15.3.1 铁律：`__file__` 的深度变了，路径解析必须同批改
+
+**拆进子包 = 所有 `Path(__file__)` 的相对层级 +1**。这不是风格问题，是必然失效：
+
+| 原位置 `webapp/handlers_lanes.py` | 拆后 `webapp/handlers_lanes/x.py` |
+|---|---|
+| `Path(__file__).resolve().parent` = `webapp/` | = `webapp/handlers_lanes/` |
+| `Path(__file__).resolve().parent.parent` = 仓库根 | = `webapp/` |
+
+所以拆完必须：
+1. 全包 grep `__file__`，把 `parent.parent` 改成 `parents[2]`、单级 `parent` 改成 `parents[1]`；
+2. 每个命中的行都要确认**目标目录真实存在**（`logs/` / `output/` / `.cache/` / `static/` 在仓库根还是 `webapp/` 下）；
+3. 这类错误**不会**在 import 时报，只会表现为「账读不到 / 文件不存在」，所以拆完必须立刻跑带真实数据路径的测试。
+   本批还用它揪出 P189 的 `handlers_jobs/glossary.py` 一处同类漏改。
+
+
+### 15.4 门面不导出可打桩面（P189 纪律，继续沿用）
+
+`jobs` / `jobs_lock` / `PROJECT_ROOT` / `load_config` / `_json_safe` / `publish` / `_jr` / `_detaicache` /
+`_cold_cache_path` / `_cold_worker` / `_voices_cache_file` / `_voices_live` / `_cut_timeline`
+**一律不挂在 `handlers_lanes` 门面上**。测试要打桩写 `hl.deps.xxx` 或 `hl.<子模块>.xxx`。
+
+### 15.5 测试侧规程：批量改完必须做「四轮补刀」和「改动面归因」
+
+这是本批最贵的一课。换完 82 处路径之后，测试依然连炸四轮，每一轮都长在同一个盲区上：
+
+| 轮 | 症状 | 根因 |
+|---|---|---|
+| 1 | `NameError: src_path` | 换了调用点、没补 import |
+| 2 | 插入无效 / SyntaxError | 名字被追加到**行尾注释之后**，等于写进注释里 |
+| 3 | `AttributeError: ... has no attribute '_cold_cache_path'` | 只改**赋值**打桩，没改同文件的**读取**（取回真身处） |
+| 4 | 属性不存在（如在 `cutcheck` 里找 `_cut_timeline`） | 按行号区间**猜**归属，猜错组 |
+
+固化成规程：
+
+1. **改打桩时，「写」和「读」一起改** —— 打桩面收敛后，测试侧有两个动作：
+   桩打到哪（赋值）+ 事毕取回真身（读取）。只做前者，`finally` 恢复那一步必炸。
+2. **补 import 要看行尾有没有注释**，有注释就插到 `#` 之前，别重排成 `from x import a, b# comment, c`。
+3. **映射表里的「名字 → 归属模块」必须 grep 确认真身行号落在哪个区间**，不靠印象。
+4. **批量改完先做改动面归因**：`git status --porcelain` 筛出「既不出现新 helper 调用、也不出现被拆文件名」的文件，
+   `git checkout --` 还原 —— 本批有 43 个无关测试被误伤，靠这一步才没把噪声带进提交。
+
+### 15.6 本批之后的队列
+
+R7 待拆 **2 → 1**，只剩 `static/lanes.js`（13803 行 / 99 处文本断言 / 0 打桩）；R9 待拆风险 **1/2 → 0/1**；
+R12 覆盖子模块 **82 → 102**；判据红项 **2 → 1**。`lanes.js` 的切法（全局平铺 vs `window.Lanes` 命名空间）
+尚未拍板，拍板前不动刀。
+

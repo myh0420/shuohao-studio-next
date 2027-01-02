@@ -23,7 +23,7 @@ import numpy as np
 
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "tests"))
-from _src import src_of, src_path# noqa: E402  P184：codev.py 已拆成 7 个模块
+from _src import src_of, src_path    # noqa: E402  P184：codev.py 已拆成 7 个模块；P191 拆包后读碎片拼接；P191 拆包后读碎片拼接
 sys.path.insert(0, str(ROOT / "scripts"))
 sys.path.insert(0, str(ROOT / "webapp"))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -39,7 +39,7 @@ HTML = (ROOT / "webapp" / "static" / "lanes.html").read_text(encoding="utf-8")
 SRV = (ROOT / "webapp" / "server.py").read_text(encoding="utf-8")
 COD = src_of("lanes/codev.py")
 HJOB = (src_path("handlers_jobs.py")).read_text(encoding="utf-8")
-HLANE = (ROOT / "webapp" / "handlers_lanes.py").read_text(encoding="utf-8")
+HLANE = src_path("handlers_lanes.py").read_text(encoding="utf-8")
 DRAFT_SRC = (ROOT / "scripts" / "codev_draft.py").read_text(encoding="utf-8")
 
 TMP = Path(tempfile.mkdtemp(prefix="p123ut_"))
@@ -457,9 +457,9 @@ def _call(fn, jid="", data=None):
 _exp = getattr(HL.Lanes_Mixin, "_h_post_job_codev_export", None)
 ok("导分轨接口挂得上", _exp is not None)
 
-HL.jobs._cache["t_p123exp"] = {"id": "t_p123exp", "lane": "codev",
+HL.deps.jobs._cache["t_p123exp"] = {"id": "t_p123exp", "lane": "codev",
                                "status": "done", "output_dir": str(OUTD)}
-HL.jobs._cache["t_p123cut"] = {"id": "t_p123cut", "lane": "cut",
+HL.deps.jobs._cache["t_p123cut"] = {"id": "t_p123cut", "lane": "cut",
                                "status": "done", "output_dir": str(OUTD)}
 try:
     if _exp:
@@ -491,10 +491,10 @@ try:
         s = _call(_exp, "nope_p123")
         eq("不存在的任务 404", s.code, 404)
 finally:
-    HL.jobs._cache.pop("t_p123exp", None)
-    HL.jobs._cache.pop("t_p123cut", None)
+    HL.deps.jobs._cache.pop("t_p123exp", None)
+    HL.deps.jobs._cache.pop("t_p123cut", None)
 
-ok("假任务已从缓存里清掉", "t_p123exp" not in HL.jobs._cache)
+ok("假任务已从缓存里清掉", "t_p123exp" not in HL.deps.jobs._cache)
 
 
 # ── 11. 两个新接口的入参边界（不联网）────────────────────────────

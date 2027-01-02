@@ -22,7 +22,7 @@ sys.path.insert(0, str(ROOT / "webapp"))
 sys.path.insert(0, str(ROOT / "scripts"))
 
 import handlers_lanes as HL  # noqa: E402
-from _src import src_norm, src_of, src_path  # noqa: E402  P189：handlers_jobs 已拆子包
+from _src import src_norm, src_of, src_path      # noqa: E402  P189：handlers_jobs 已拆子包；P191 拆包后读碎片拼接；P191 拆包后读碎片拼接
 
 SAMPLE = ROOT / "output" / "_tests" / "p33-src" / "E01_36s.mp4"
 GOOD = "0-3.2\n7.8-12\n20.4-end"
@@ -283,7 +283,7 @@ def main():
         check("快照里带 prev_final（覆盖对账要用）", '"prev_final": _prev_final' in sj, "")
         check("快照也落产出目录（任务表没有这一列，重启会丢）",
               'os.path.join(output_dir, "precheck.json")' in sj, "handlers_jobs")
-        sl = (ROOT / "webapp" / "handlers_lanes.py").read_text(encoding="utf-8")
+        sl = src_path("handlers_lanes.py").read_text(encoding="utf-8")
         check("详情接口返回 reconcile",
               '"reconcile": _cut_reconcile(' in sl, "")
         check("详情页读不到内存快照时读盘上的 precheck.json",

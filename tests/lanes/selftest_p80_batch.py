@@ -192,11 +192,11 @@ def _call_lanes(qs):
     return fake
 
 
-_old = (hj.deps.jobs, hl.jobs, hj.deps.JOBS_DIR, server.JOBS_DIR)
+_old = (hj.deps.jobs, hl.deps.jobs, hj.deps.JOBS_DIR, server.JOBS_DIR)
 _tmp2 = Path(tempfile.mkdtemp(prefix="p80_handlers_"))
 try:
     hj.deps.jobs = _fake
-    hl.jobs = _fake
+    hl.deps.jobs = _fake
     hj.deps.JOBS_DIR = _tmp2
     server.JOBS_DIR = _tmp2
 
@@ -277,12 +277,12 @@ try:
         server._reparent_orphans = _or
         server.jobs = {}
 finally:
-    hj.deps.jobs, hl.jobs, hj.deps.JOBS_DIR, server.JOBS_DIR = _old
+    hj.deps.jobs, hl.deps.jobs, hj.deps.JOBS_DIR, server.JOBS_DIR = _old
     shutil.rmtree(_tmp2, ignore_errors=True)
 
 # ── 5. 质量趋势：只算主线 ────────────────────────────────────────────
 import quality_trend as qt
-from _src import src_norm, src_of  # noqa: E402  P189：handlers_jobs 已拆子包
+from _src import src_norm, src_of, src_path    # noqa: E402  P189：handlers_jobs 已拆子包；P191 拆包后读碎片拼接
 
 _tmp3 = Path(tempfile.mkdtemp(prefix="p80_trend_"))
 try:

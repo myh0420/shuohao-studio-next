@@ -30,10 +30,11 @@ ROOT = Path(os.environ.get("LANES_ROOT") or Path(__file__).resolve().parents[2])
 for _p in (str(ROOT / "webapp"), str(ROOT / "scripts"), str(ROOT / "tests" / "lanes")):
     if _p not in sys.path:
         sys.path.insert(0, _p)
+from _src import src_path  # noqa: E402  P191：读碎片拼接
 
 JS = (ROOT / "webapp" / "static" / "lanes.js").read_text(encoding="utf-8")
 HTML = (ROOT / "webapp" / "static" / "lanes.html").read_text(encoding="utf-8")
-HLANE = (ROOT / "webapp" / "handlers_lanes.py").read_text(encoding="utf-8")
+HLANE = src_path("handlers_lanes.py").read_text(encoding="utf-8")
 SRV = (ROOT / "webapp" / "server.py").read_text(encoding="utf-8")
 TMP = Path(tempfile.mkdtemp(prefix="p139ut_"))
 OK = [0, 0]
@@ -210,7 +211,7 @@ if HL:
         "ar": "16:9", "style": "dark", "shots": [{"text": "一"}, {"text": "二"}]},
         ensure_ascii=False), encoding="utf-8")
     jid = "ut-p139-warm"
-    HL.jobs[jid] = {"id": jid, "lane": "codev", "status": "done",
+    HL.deps.jobs[jid] = {"id": jid, "lane": "codev", "status": "done",
                     "output_dir": str(fake_dir), "output_rel": str(fake_dir)}
     try:
         r1 = HL.warm_screen(lane="codev", ids=[jid, "not-exist-id"])
@@ -220,7 +221,7 @@ if HL:
         ok("摘要是个对象", isinstance((r1.get("warm") or {}).get(jid), dict),
            r1.get("warm"))
     finally:
-        HL.jobs.pop(jid, None)
+        HL.deps.jobs.pop(jid, None)
     # 走的是在线池（人在等），不是预热池
     ok("按屏补走在线池", "pool or _sum_pool()" in HLANE)
 

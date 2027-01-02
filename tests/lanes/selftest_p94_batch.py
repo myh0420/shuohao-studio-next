@@ -23,6 +23,7 @@ ROOT = Path(__file__).resolve().parents[2]
 for p in (str(ROOT / "scripts"), str(ROOT / "webapp")):
     if p not in sys.path:
         sys.path.insert(0, p)
+from _src import src_path    # noqa: E402  (P191 拆包后读碎片拼接)；P191 拆包后读碎片拼接
 os.environ.setdefault("LANES_ROOT", str(ROOT))
 
 PASS, FAIL = [], []
@@ -220,7 +221,7 @@ try:
     # ── 9. 接线守卫（接口、页面、场景三处都得在）────────────────
     srv = (ROOT / "webapp" / "server.py").read_text(encoding="utf-8")
     ok("有 /codev/patch 路由", "/codev/patch" in srv)
-    hl = (ROOT / "webapp" / "handlers_lanes.py").read_text(encoding="utf-8")
+    hl = src_path("handlers_lanes.py").read_text(encoding="utf-8")
     ok("门没在等就拒（409）", "门现在没在等" in hl and "409" in hl)
     ok("不是 codev 就拒（400）", "没有可改的剪辑表" in hl)
     ok("can_patch 只在 waiting 时为真", '(_jr._job_gate_state(jid) == "waiting")' in hl)

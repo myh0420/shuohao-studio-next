@@ -28,7 +28,7 @@ from PIL import Image
 
 ROOT = Path(__file__).resolve().parent.parent.parent
 sys.path.insert(0, str(ROOT / "tests"))
-from _src import src_of  # noqa: E402  P185：talk.py 已拆成 9 个模块
+from _src import src_of, src_path    # noqa: E402  P185：talk.py 已拆成 9 个模块；P191 拆包后读碎片拼接
 sys.path.insert(0, str(ROOT / "webapp"))
 sys.path.insert(0, str(ROOT / "scripts"))
 
@@ -177,7 +177,7 @@ def main():
     check("talk.py 传 --reuse-static", '"--reuse-static"' in tk)
     check("talk.py 有 talk_static_reuse 开关", 'talk_static_reuse' in tk)
     check("talk.py 有 talk_static_diff 阈值", 'talk_static_diff' in tk)
-    hl = (ROOT / "webapp" / "handlers_lanes.py").read_text(encoding="utf-8")
+    hl = src_path("handlers_lanes.py").read_text(encoding="utf-8")
     check("页面脚注写每帧毫秒", '每帧 %s" % _fmt_ms(' in hl)
     check("页面脚注写复制了多少帧", "（复制 %d/%d 帧）" in hl)
     check("页面脚注把起浏览器单独列出来", "起浏览器 %s" in hl)

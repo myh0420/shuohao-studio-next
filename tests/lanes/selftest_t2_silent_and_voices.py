@@ -154,14 +154,14 @@ def main():
     print("② 音色表：live → 缓存 → 兜底")
     with tempfile.TemporaryDirectory() as td:
         cache = Path(td) / "voices.json"
-        real_file, real_live = hl._voices_cache_file, hl._voices_live
-        hl._voices_cache_file = lambda: cache
+        real_file, real_live = hl.voices._voices_cache_file, hl.voices._voices_live
+        hl.voices._voices_cache_file = lambda: cache
         try:
             fake = [{"id": "zh-CN-YunxiNeural", "label": "云希 · 男声（zh-CN-YunxiNeural）",
                      "gender": "Male", "locale": "zh-CN", "recommended": True},
                     {"id": "zh-CN-liaoning-XiaobeiNeural", "label": "Xiaobei（zh-CN-liaoning-XiaobeiNeural）",
                      "gender": "Female", "locale": "zh-CN-liaoning", "recommended": False}]
-            hl._voices_live = lambda: (fake, "")
+            hl.voices._voices_live = lambda: (fake, "")
             d1 = hl._voices(refresh=True)
             check("第一次是 live", d1["source"] == "live", d1["source"])
             check("条数对", d1["count"] == 2, d1["count"])
@@ -170,7 +170,7 @@ def main():
             check("第二次吃缓存", d2["source"] == "cache", d2["source"])
             check("缓存也带出处文案", "缓存于" in d2.get("text", ""), d2.get("text"))
 
-            hl._voices_live = lambda: (None, "URLError: 断网")
+            hl.voices._voices_live = lambda: (None, "URLError: 断网")
             d3 = hl._voices(refresh=True)
             check("在线失败但有缓存 → cache-stale", d3["source"] == "cache-stale", d3["source"])
             check("文案点名断网", "断网" in d3.get("text", ""), d3.get("text"))
@@ -181,7 +181,7 @@ def main():
                   "%s/%s" % (d4["source"], d4["count"]))
             check("兜底文案说『内置』", "内置 4 个" in d4.get("text", ""), d4.get("text"))
         finally:
-            hl._voices_cache_file, hl._voices_live = real_file, real_live
+            hl.voices._voices_cache_file, hl.voices._voices_live = real_file, real_live
 
     print("②-2 形状：4 个老音色保留说明，其余用「名字 · 性别」，都不塞 id")
     lb = hl._voice_label({"id": "zh-CN-YunxiNeural", "gender": "Male"})

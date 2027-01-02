@@ -21,6 +21,7 @@ ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "webapp"))
 sys.path.insert(0, str(ROOT / "scripts"))
 
+from _src import src_path    # noqa: E402  (P191 拆包后读碎片拼接)；P191 拆包后读碎片拼接
 from lanes import reverse_read as R   # noqa: E402
 
 OUT = ROOT / "output" / "_tests" / "p33"
@@ -224,7 +225,7 @@ def main():
         check("GET /api/lanes/reverse/read 已注册", "/api/lanes/reverse/read" in gets)
         check("POST /api/lanes/reverse/read 已注册", "/api/lanes/reverse/read" in posts)
         check("POST /api/lanes/reverse/preview 已注册", "/api/lanes/reverse/preview" in posts)
-        hs = (ROOT / "webapp" / "handlers_lanes.py").read_text(encoding="utf-8")
+        hs = src_path("handlers_lanes.py").read_text(encoding="utf-8")
         for name in ("_h_get_reverse_read", "_h_post_reverse_read", "_h_post_reverse_preview"):
             check("handler %s 在（Lanes_Mixin）" % name, ("def %s(self" % name) in hs)
         js = (ROOT / "webapp" / "static" / "lanes.js").read_text(encoding="utf-8")

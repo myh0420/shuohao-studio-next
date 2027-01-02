@@ -22,6 +22,7 @@ ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "webapp"))
 sys.path.insert(0, str(ROOT / "scripts"))
 
+from _src import src_path      # noqa: E402  (P191 拆包后读碎片拼接)；P191 拆包后读碎片拼接；P191 拆包后读碎片拼接
 from lanes import cut as CUT  # noqa: E402
 from handlers_lanes import _union_sec, _max_overlap  # noqa: E402
 
@@ -172,7 +173,7 @@ def main():
           'plan["c2"] = {"workers"' in cu and '"filter": bool(use_filter)' in cu, "")
     check("单路时退回逐段，不空开线程池", "else:\n        for r in ranges:" in cu, "")
     check("probe 会给 SAR（判合规要用）", '"sar": str(v.get("sample_aspect_ratio")' in cu, "")
-    hl = (ROOT / "webapp" / "handlers_lanes.py").read_text(encoding="utf-8")
+    hl = src_path("handlers_lanes.py").read_text(encoding="utf-8")
     check("时间账用 _union_sec 而不是相加", 'd["sec"] = _union_sec(d["iv"])' in hl, "")
     check("并说明并发路数与相加值", "%d 路并发（并集 %.1fs，相加要 %.1fs）" in hl, "")
 

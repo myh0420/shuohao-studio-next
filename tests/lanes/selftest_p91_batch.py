@@ -25,6 +25,7 @@ ROOT = Path(__file__).resolve().parents[2]
 for p in (str(ROOT / "scripts"), str(ROOT / "webapp")):
     if p not in sys.path:
         sys.path.insert(0, p)
+from _src import src_path    # noqa: E402  (P191 拆包后读碎片拼接)；P191 拆包后读碎片拼接
 os.environ.setdefault("LANES_ROOT", str(ROOT))
 
 PASS, FAIL = [], []
@@ -281,7 +282,7 @@ try:
     eq("preview 区间 0–6", num.get("codev_preview"), (0.0, 6.0))
     eq("强度区间 0–1", num.get("codev_music_intensity"), (0.0, 1.0))
 
-    hl = (ROOT / "webapp" / "handlers_lanes.py").read_text(encoding="utf-8")
+    hl = src_path("handlers_lanes.py").read_text(encoding="utf-8")
     ok("摘要出 preview_sec", '"preview_sec": pv if pv else None' in hl)
     ok("摘要出 preview_mp4", '"preview_mp4"' in hl)
     ok("详情按报告里的成片名找文件", 'report.get("info") or {}).get("final")' in hl)

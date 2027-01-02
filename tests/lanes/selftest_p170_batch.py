@@ -152,9 +152,9 @@ ok("开关名在源码里", "SHUOHAO_NO_COVER_INDEX" in
 print()
 print("[4] 摘要账落盘：字符串也要能读回来")
 import handlers_lanes as HL  # noqa: E402
-from _src import src_norm, src_of, src_path  # noqa: E402  P189：handlers_jobs 已拆子包
+from _src import src_norm, src_of, src_path      # noqa: E402  P189：handlers_jobs 已拆子包；P191 拆包后读碎片拼接；P191 拆包后读碎片拼接
 
-src_hl = (ROOT / "webapp" / "handlers_lanes.py").read_text(encoding="utf-8")
+src_hl = src_path("handlers_lanes.py").read_text(encoding="utf-8")
 ok("有盘上那一层的版本号", "_SUM_DISK_VER" in src_hl)
 ok("有 write 节流", "_SUM_DISK_EVERY" in src_hl)
 ok("有上限", "_SUM_DISK_MAX" in src_hl)

@@ -26,6 +26,7 @@ ROOT = Path(__file__).resolve().parents[2]
 for p in (str(ROOT / "scripts"), str(ROOT / "webapp")):
     if p not in sys.path:
         sys.path.insert(0, p)
+from _src import src_path    # noqa: E402  (P191 拆包后读碎片拼接)；P191 拆包后读碎片拼接
 os.environ.setdefault("LANES_ROOT", str(ROOT))
 
 PASS, FAIL = [], []
@@ -295,7 +296,7 @@ try:
     num = getattr(server, "_LANE_NUM_CFG", {}) or {}
     ok("配乐种子有区间", "codev_music_seed" in num, sorted(num)[:4])
 
-    hl = (ROOT / "webapp" / "handlers_lanes.py").read_text(encoding="utf-8")
+    hl = src_path("handlers_lanes.py").read_text(encoding="utf-8")
     ok("摘要读 contact.json 与 music.json",
        'contact.json' in hl and '"audio" / "music.json"' in hl)
     ok("摘要出 music 与 contact 两个短语",

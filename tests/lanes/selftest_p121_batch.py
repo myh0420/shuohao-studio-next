@@ -6,7 +6,7 @@
 
 两条原则和上一批一致：
   * 能真跑的绝不读源码猜：对比度用真公式算、断句用真函数切、模板用真文件存读、
-    名单来源表走真 handler（任务库用 `H.jobs._cache` 造假任务，不写进真任务库）；
+    名单来源表走真 handler（任务库用 `H.deps.jobs._cache` 造假任务，不写进真任务库）；
   * 只有"模板字符串拼出来长什么样"这种事实抽进 node 真拼一遍，因为拼歪了源码里看不出来。
 """
 import json
@@ -18,7 +18,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "tests"))
-from _src import src_of  # noqa: E402  P184：codev.py 已拆成 7 个模块
+from _src import src_of, src_path      # noqa: E402  P184：codev.py 已拆成 7 个模块；P191 拆包后读碎片拼接；P191 拆包后读碎片拼接
 sys.path.insert(0, str(ROOT / "scripts"))
 sys.path.insert(0, str(ROOT / "webapp"))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -36,7 +36,7 @@ JS = (ROOT / "webapp" / "static" / "lanes.js").read_text(encoding="utf-8")
 HTML = (ROOT / "webapp" / "static" / "lanes.html").read_text(encoding="utf-8")
 CO = src_of("lanes/codev.py")
 SRV = (ROOT / "webapp" / "server.py").read_text(encoding="utf-8")
-HL = (ROOT / "webapp" / "handlers_lanes.py").read_text(encoding="utf-8")
+HL = src_path("handlers_lanes.py").read_text(encoding="utf-8")
 MUS = (ROOT / "scripts" / "codev_music.py").read_text(encoding="utf-8")
 VOI = (ROOT / "scripts" / "codev_voice.py").read_text(encoding="utf-8")
 
@@ -313,7 +313,7 @@ _jd = Path(tempfile.mkdtemp(prefix="p121_vtj_"))
 (_jd / "audio" / "voice_text.json").write_text(json.dumps({
     "texts": {"0": "这一片这么念", "1": ""}, "at": "2026-12-26 21:00:00"},
     ensure_ascii=False), encoding="utf-8")
-H.jobs._cache["t_vtp"] = {"id": "t_vtp", "lane": "codev", "output_dir": str(_jd)}
+H.deps.jobs._cache["t_vtp"] = {"id": "t_vtp", "lane": "codev", "output_dir": str(_jd)}
 _fv = getattr(H.Lanes_Mixin, "_h_post_job_codev_voice_tpl", None)
 ok("模板接口挂得上", _fv is not None)
 if _fv:
@@ -333,7 +333,7 @@ if _fv:
     (_jd2 / "audio" / "voice_text.json").write_text(json.dumps({"texts": {"2": "本片写的"}},
                                                                ensure_ascii=False),
                                                     encoding="utf-8")
-    H.jobs._cache["t_vtp2"] = {"id": "t_vtp2", "lane": "codev", "output_dir": str(_jd2)}
+    H.deps.jobs._cache["t_vtp2"] = {"id": "t_vtp2", "lane": "codev", "output_dir": str(_jd2)}
     s = _call(_fv, "t_vtp2", {"apply": _id, "dry": True})
     eq("套用预览不写盘", (s.code, (s.sent or {}).get("act")), (200, "apply-dry"))
     eq("预览说会补几处", ((s.sent or {}).get("acct") or {}).get("filled"), 2)
@@ -352,7 +352,7 @@ if _fv:
     _jd3 = Path(tempfile.mkdtemp(prefix="p121_vtj3_"))
     (_jd3 / "audio").mkdir(parents=True, exist_ok=True)
     (_jd3 / "edit.json").write_text(json.dumps({"shots": [{"type": "title"}]}), encoding="utf-8")
-    H.jobs._cache["t_vtp3"] = {"id": "t_vtp3", "lane": "codev", "output_dir": str(_jd3)}
+    H.deps.jobs._cache["t_vtp3"] = {"id": "t_vtp3", "lane": "codev", "output_dir": str(_jd3)}
     s = _call(_fv, "t_vtp3", {"apply": _id, "dry": True})
     eq("超出镜数的键被跳过", ((s.sent or {}).get("acct") or {}).get("skipped"), 1)
     ok("回话说清了跳过几个", "超出这一片" in ((s.sent or {}).get("note") or ""),
@@ -438,7 +438,7 @@ _nd = Path(tempfile.mkdtemp(prefix="p121_ns_"))
     "src": {"续渲": "hand", "这那": "copy:d76d46c5", "所以": "copy:d76d46c5",
             "另外": "copy:836ff678"},
     "at": "2026-12-26 21:10:00"}, ensure_ascii=False), encoding="utf-8")
-H.jobs._cache["t_ns2"] = {"id": "t_ns2", "lane": "codev", "output_dir": str(_nd)}
+H.deps.jobs._cache["t_ns2"] = {"id": "t_ns2", "lane": "codev", "output_dir": str(_nd)}
 _fn = getattr(H.Lanes_Mixin, "_h_post_job_codev_nosplit_block", None)
 if _fn:
     s = _call(_fn, "t_ns2", {})
