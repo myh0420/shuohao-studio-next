@@ -89,20 +89,22 @@ webapp 看起来乱，不是因为文件多，是因为 **66 个文件全摊在�
 
 ## 5. 判据：十条规则（R1–R10）
 
-| 规则 | 管什么 | 阈值 | 现状（P186） |
+| 规则 | 管什么 | 阈值 | 现状（P187） |
 |---|---|---|---|
 | R1 | webapp 顶层**族**数（P183 从「文件数」改口径） | ≤ 55 | **绿**（55） |
-| R1b | webapp 顶层文件数（只报数，不判红） | — | 64 个 |
+| R1b | webapp 顶层文件数（只报数，不判红） | — | 63 个 |
 | R2 | 备份/残留文件不得入库（`.bak`/`.old`/`.orig`/`.rej`/`~`/`bak_`） | 0 | 绿 |
 | R3 | webapp 顶层不得有 `.`/`_` 开头的一次性脚本 | 0 | 绿 |
 | R4 | 被 import 但不可 import 的命名（连字符） | 0 | 绿 |
 | R4b | 顶层独立命令行工具（提示挪 `webapp/tools/`） | 提示 | **0 个**（P183 挪走 `model-config.py`） |
-| R5 | 超 3000 行文件必须在台账登记 | 0 未登记 | 绿（**4 个**全登记，codev / talk / board 已退出） |
+| R5 | 超 3000 行文件必须在台账登记 | 0 未登记 | 绿（**4 个**全登记，codev / talk / board / board_video 已退出） |
 | R6 | 最大单文件行数硬上限 | ≤ 8000 | **红**（13803，`lanes.js`） |
-| R7 | 台账"待拆队列"还剩几个没拆（P184 改成按队列全量） | 不判红 | **6 个**（P186 拆掉 board） |
-| R8 | 拆前成本：tests 里把文件位置当契约的断言数（P182 加，P184 改按队列全量） | 只报数 | lanes.js 99 / handlers_lanes 82 / handlers_jobs 24 / board_video 16 / provider_gen 11 / jobs.js 8 |
-| R9 | 拆前打桩清点：待拆文件里多少桩会被拆开打断（P184 加，P185 补别名写法，P186 补「同名多副本」） | 0 处风险 | **红 4/6**（board_video 29、provider_gen 13、handlers_jobs 15、handlers_lanes 6；lanes.js / jobs.js 为 0） |
+| R7 | 台账"待拆队列"还剩几个没拆（P184 改成按队列全量） | 不判红 | **5 个**（P187 拆掉 board_video） |
+| R8 | 拆前成本：tests 里把文件位置当契约的断言数（P182 加，P184 改按队列全量） | 只报数 | lanes.js 99 / handlers_lanes 82 / handlers_jobs 23 / provider_gen 11 / jobs.js 8 |
+| R9 | 拆前打桩清点：待拆文件里多少桩会被拆开打断（P184 加，P185 补别名写法，P186 补「同名多副本」） | 0 处风险 | **红 3/5**（provider_gen 13、handlers_jobs 15、handlers_lanes 6；lanes.js / jobs.js 为 0） |
 | R10 | 拆后复核：赋值打桩打在门面副本上（P184 加，P185 分 hard / soft 两档） | 0 处必然失效 | 绿（0 处 hard，另 4 处 soft；反向注入一处即报红，见 P184 第六节） |
+| R11 | 包内多副本复核：本包自己定义的符号里，被 ≥2 子模块裸名 LOAD，而测试只直打到一份（P187 加） | 0 处 | 绿（4 个包 0 处；反向注入一处即报红） |
+
 
 **为什么 R1 从「文件数」改成「族数」**：拆大文件必然让文件数变多（`creative.py` 一刀 1 → 5），
 拿文件数当闸门等于「拆得越对越红」，还会与本该奖励它的 R6 互相打架。族的定义见第 1 节。
@@ -273,3 +275,64 @@ P186 拆 `webapp/board.py`（2031 行）成子包 `webapp/board/`——七块按
 **判据不能因为拆分而变松**：`selftest_safe_delete_guard` 扫运行期模块裸 `.unlink()` 时写的是
 `if not p.exists(): continue`——`board.py` 拆成包之后这条检查会静默跳过。已改成逐个子模块扫。
 同类隐患（`creative.py`、`lanes/codev/`、`lanes/talk/` 都不在那张列表里）记在台账 9.5，本批没动。
+
+---
+
+## 11. P187：给被打桩的外部名字单开一层 `deps`，并补上 R11
+
+这一批拆的是 `board_video.py`（1909 行 / 41 个顶层符号）。切法与 P186 的 board 一致
+（按职责切、不按连续块切、组级 DAG 单向），但**多了一步前置动作**：
+
+### 11.1 先收敛，再拆
+
+`board_video` 的 29 处打桩全部打在**从别的模块 import 进来的名字**上（`time`、`_beat_job`、
+`_check_cancelled`、`run_checked`、`_find_ffmpeg`、`_find_ffprobe`）。原来是
+`board_video.time = 假时钟` 这种整体替换模块级全局，一次换完全场生效；一旦拆成 7 个模块，
+同一个名字会在 4 个子模块各有一份副本，打门面等于没打。
+
+所以这批先建 `board_video/deps.py`：**这六个名字只在这里 import 一次**，其余子模块一律
+`from . import deps as _deps` 后用 `_deps.time` / `_deps._beat_job`。测试的打桩入口随之变成
+`board_video.deps.time = 假时钟`，一处改、全场生效。
+
+**这条写成规矩**：
+
+> 被打桩的外部名字，只允许在包的 `deps.py` 里 import 一次。新增依赖加到 `deps.py`，
+> 不要在子模块里另起一份——这一层的全部价值就是「只有一份」。
+
+代价是多一层属性访问与一个 41 行的文件；换来的是打桩面**不随子模块数量扩散**。
+
+### 11.2 新文件落位：`deps.py` 放包内，不放顶层
+
+它属于这个包的实现细节（只有 `board_video/*` 用它），所以放 `webapp/board_video/deps.py`。
+不要做成 `webapp/board_video_deps.py` —— 那会让顶层族数 +1 撞 R1 上限，也会被别的包误用。
+
+### 11.3 R11：包内多副本复核
+
+R10 抓「打在门面」，抓不到「打在某个子模块但别处还有副本」。P186 的 `_ep_cut_count`
+就是后者（打 core，episodes 与 generate 各持一份），当时靠人肉发现。
+R11 把这件事做成判据：
+
+- 对每个已拆的包（`board` / `board_video` / `lanes.codev` / `lanes.talk`），算「**本包自己定义**的
+  符号里，有哪些被 ≥2 个子模块裸名 LOAD」；
+- 若测试对这些名字做了**直接赋值打桩**（`别名为某子模块.名字 = …`）且打到的子模块数少于
+  有副本的子模块数 → **判红**；
+- 间接写法（`setattr(m, name, v)` 走一张表，如 board 的 `_STUB_MODS`）不算漏 —— 那是已经
+  收敛过的形态，比正则能看见的东西更严格。
+
+首版 R11 把标准库名字（`Path` / `Exception` / `ValueError`）也算进多副本，`board` 包一次报 131 个，
+其中 120 个是这类必然多份、也没人打桩的名字，判据被淹。现在只看本包自己定义的符号。
+
+### 11.4 判据补齐后自己浮出来的 13 处裸删除
+
+`safe_delete_guard` 的 `runtime_modules` 在 P183/P184/P185 三批拆分时都没跟着登记，
+`creative` 的四块平铺碎片、`lanes/codev/`、`lanes/talk/` 从拆分那天起就没被扫过。
+本批补上后**一次抓出 13 处运行期裸 `.unlink()`**（codev/prev 7、render 1、steps 1、
+talk/finalcache 2、finalize 1、motion 1），外加本批拆出来的 `board_video/generate.py` 1 处。
+
+统一改成 `app_state.safe_unlink()`：它 catch 的不止 `OSError`，还有 `SystemExit`——
+WorkBuddy 的 sitecustomize 在删除计数撞阈值时用 `raise SystemExit(1)` 表达「需要确认」，
+而 SystemExit 不是 Exception 的子类，`except Exception` 挡不住，穿透过去就是线程静默死亡
+（与 `runlock._safe_unlink` 同因，那个只 catch OSError，本批没有合并两处，理由见报告第十节）。
+
+**规矩**：运行期删除一律走 `app_state.safe_unlink()`；启动期/一次性的删除不受此限，
+但一旦被 `safe_delete_guard` 扫到就是红。

@@ -120,7 +120,7 @@ def main():
     check("parse_size 全角 ×", kfm.parse_size("720×1280") == (720, 1280))
     check("parse_size 非法回落", kfm.parse_size("") == (1280, 720)
           and kfm.parse_size("abc") == (1280, 720))
-    bv = (WEBAPP / "board_video.py").read_text(encoding="utf-8")
+    bv = src_of("board_video.py")
     check("⑨ 视频命令带 --aspect", 'VIDEO_ASPECT' in bv and '"--aspect"' in bv)
     ps = (WEBAPP / "pipeline_steps.py").read_text(encoding="utf-8")
     check("⑦ stage 的 --aspect 来自 cfg", 'aspect_ratio' in ps and '_AU.norm' in ps)

@@ -12,6 +12,7 @@
 
 本文件由 ARCHITECTURE.md 的 P3a 阶段从 server.py 抽出，定义与原处逐字一致。
 """
+import os
 import random
 import threading
 from pathlib import Path
@@ -35,6 +36,34 @@ JOBS_DIR = HERE / ".jobs"          # 任务记录目录；mkdir 由 server.py �
 # ── 凭据常量 ──────────────────────────────────────────
 MASTER_KEY_ENV = "SHUOHAO_MASTER_KEY"
 PLACEHOLDER_KEYS = {"", "test", "sk-test123", "fal-test"}
+
+
+# ── 运行期删除的安全封装（P187）────────────────────────
+def safe_unlink(path):
+    """运行期删除：删不掉就留着，绝不让删除把调用方线程带走。
+
+    为什么需要它（与 ``runlock._safe_unlink`` 同因，但这里守的是另一头）：
+    WorkBuddy 通过 ``PYTHONPATH`` 注入 ``sitecustomize.py``，把 ``os.unlink`` 劫持成
+    safe-delete（移入回收站）；同一 session 的删除计数撞到阈值后，守卫用
+    ``raise SystemExit(1)`` 表达「需要确认」。**SystemExit 不是 Exception 的子类**，
+    所以 `try: p.unlink() except Exception: pass` 挡不住它 —— 撞上就是「某个线程静默消失」，
+    任务永远挂在 running。
+
+    P187 之前 webapp 只有部分模块被 ``tests/webapp/selftest_safe_delete_guard.py`` 扫到，
+    拆成子包的那几处（lanes/codev、lanes/talk）从拆分那天起就漏检，累积了 13 处裸 unlink。
+    本批把判据补齐后一并改成调这里：临时文件删不掉留着也无害，比线程死掉强。
+
+    返回 True 仅表示「尝试过」，不代表文件一定没了 —— 调用方不要拿返回值做逻辑分支。
+    """
+    try:
+        os.unlink(path)
+    except OSError:
+        pass
+    except SystemExit:
+        # sitecustomize 的「需要确认」：上下文是后台线程，没人会来确认；放弃删除。
+        pass
+    return True
+
 
 # ── 出站代理存活探测缓存 ──────────────────────────────
 # config.json 里的 https_proxy 曾写死一个「偶尔才开」的本地代理端口，

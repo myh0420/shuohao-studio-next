@@ -32,6 +32,7 @@ from .gate import (  # noqa: F401  P184 拆分后按依赖图引用
     patch_min_shot,
     prefix_missing,
 )
+from app_state import safe_unlink  # noqa: F401  P187 运行期安全删除
 
 def render_plan(out_dir, edit, frames, ext="jpg", scene=None, detail=None):
     """这一趟从第几帧起渲，以及为什么（P99 / P100）。
@@ -234,7 +235,7 @@ def _render_hi_mixed(ctx, edit, frames, out, hi, shot, reuse, max_copy):
     for p in frames.glob("*.*"):
         if p.suffix.lower() in (".jpg", ".jpeg", ".png"):
             try:
-                p.unlink()
+                safe_unlink(p)
             except Exception:                     # noqa: BLE001
                 pass
     doc = codev_hi.promote(edit, hi, lo_dir, frames, ext=shot,

@@ -39,6 +39,7 @@ from .probe import (  # noqa: F401  P185 拆分后按依赖图引用
     _probe_video_cached,
     _stat_key,
 )
+from app_state import safe_unlink  # noqa: F401  P187 运行期安全删除
 
 # ── P169：验片结论落盘 ────────────────────────────────────────────────────
 # 进程内那份（`_PROBE_CACHE`）只管"这次运行"。可"重启之后再打开同一条记录"是
@@ -135,7 +136,7 @@ def _final_cache_write(key, res):
         try:
             fs = sorted(d.glob("*.json"), key=lambda p: p.stat().st_mtime)
             for old in fs[:max(0, len(fs) - _FINAL_CACHE_CAP)]:
-                old.unlink()
+                safe_unlink(old)
         except Exception:                    # noqa: BLE001
             pass
     except Exception:                        # noqa: BLE001
@@ -146,7 +147,7 @@ def clear_final_cache():
     """给单测用：清空验片结论的盘上缓存。"""
     try:
         for f in _final_cache_dir().glob("*.json"):
-            f.unlink()
+            safe_unlink(f)
     except Exception:                        # noqa: BLE001
         pass
 

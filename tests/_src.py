@@ -110,6 +110,27 @@ FRAGMENTS = {
         "webapp/board/generate.py",
         "webapp/board/__init__.py",
     ],
+    # P187：board_video.py（1909 行 / 41 个符号）拆成子包 webapp/board_video/
+    # （budget / probe / refs / progress / catalog / asyncflow / generate + deps + 门面）。
+    # 顺序 = 各组在原文件里**首次出现**的行号（deps 最前，因为它承接原文 L9-34 的 import 区）：
+    #   deps（原 L9-34 的 import）→ progress L39 → probe L43 → refs L70 → budget L86 →
+    #   catalog L439 → generate L564 → asyncflow L1560。
+    # 为什么不是纯原文顺序：budget 的常量（L86/L89/L136/L137）与 progress/probe/refs 的
+    # 定义在原文里是交织的，任何组顺序都还原不出原文，只能取「最接近」的排列。
+    # 实测这批断言不依赖跨模块先后：`selftest_aspect_guard` 那处唯一的 index 比较
+    # （aspect-changed.json 在 out_video 之前）两个串都在 reuse_existing_video 函数体内，
+    # 同属 budget.py，局部成立；其余都是 `"某段字面" in src` 或 AST 取函数体。
+    "board_video.py": [
+        "webapp/board_video/deps.py",
+        "webapp/board_video/progress.py",
+        "webapp/board_video/probe.py",
+        "webapp/board_video/refs.py",
+        "webapp/board_video/budget.py",
+        "webapp/board_video/catalog.py",
+        "webapp/board_video/generate.py",
+        "webapp/board_video/asyncflow.py",
+        "webapp/board_video/__init__.py",
+    ],
 }
 
 # 相对路径的兜底搜索目录，按优先级：相对 webapp/ 找，找不到再相对仓库根找。

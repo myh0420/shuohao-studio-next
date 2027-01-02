@@ -29,6 +29,8 @@ from _paths import ROOT  # noqa: E402
 
 sys.path.insert(0, str(ROOT / "webapp"))
 sys.path.insert(0, str(ROOT / "scripts"))
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))  # tests/（P187：让 _src 可 import）
+from _src import src_of  # noqa: E402  P187：拆包后按碎片拼回原文件文本
 import board_video as board  # noqa: E402
 
 passed = 0
@@ -115,7 +117,7 @@ def test_assemble_trim():
 
 
 def test_structure_lock():
-    src = (ROOT / "webapp" / "board_video.py").read_text(encoding="utf-8")
+    src = src_of("board_video.py")
     check("_bseg = _board_segs.get(seg_id) or {}" in src,
           "⑨ 角色图取自 board 段（_bseg），不再迭代 manifest 的 cuts")
     check("for _cut in _cuts:" in src, "迭代归一后的 _cuts 列表")

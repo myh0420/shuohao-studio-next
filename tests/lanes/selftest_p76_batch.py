@@ -17,6 +17,8 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[2]
 for p in (ROOT / "scripts", ROOT / "webapp", ROOT):
     sys.path.insert(0, str(p))
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))  # tests/（P187：让 _src 可 import）
+from _src import src_of  # noqa: E402  P187：拆包后按碎片拼回原文件文本
 
 _ok = 0
 _bad = []
@@ -31,7 +33,7 @@ def ck(name, cond, detail=""):
 
 
 def src(rel):
-    return (ROOT / rel).read_text(encoding="utf-8")
+    return src_of(rel)  # P187：统一走 _src.src_of
 
 
 # ── ① 镜像对账延后到 bind 之后 ──────────────────────────────────────────

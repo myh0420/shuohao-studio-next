@@ -23,6 +23,8 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from _paths import ROOT, SCRIPTS as HERE, WEBAPP  # noqa: E402
 sys.path.insert(0, str(HERE))
 sys.path.insert(0, str(ROOT / "webapp"))
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))  # tests/（P187：让 _src 可 import）
+from _src import src_of  # noqa: E402  P187：拆包后按碎片拼回原文件文本
 
 import provider_gen as pg          # noqa: E402
 import board                        # noqa: E402
@@ -117,7 +119,7 @@ _ok3, _ = board._video_ref_capable("minimax_h3", "minimax_h3", models_cfg=_cfg)
 check(_ok3 is True, "H3 配 ref_field 后 board 侧放行")
 
 # ── E. 源码级守门：⑨ 的分支齐全 ──────────────────────────
-_src = (ROOT / "webapp" / "board_video.py").read_text(encoding="utf-8")
+_src = src_of("board_video.py")
 check("_prompt_kind == \"agnes\"" in _src, "⑨ 保留 agnes 零扰动分支")
 check("_prompt_kind == \"h3\"" in _src, "⑨ 有 H3 分支")
 check("缺 h3Prompt" in _src, "⑨ H3 回落时告警")

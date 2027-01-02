@@ -52,6 +52,7 @@ from .motion import (  # noqa: F401  P185 拆分后按依赖图引用
     _motion_stale,
     _pil_motion,
 )
+from app_state import safe_unlink  # noqa: F401  P187 运行期安全删除
 
 def _t5_assemble(ctx):
     name = "T5 合成"
@@ -271,7 +272,7 @@ def _t5_assemble(ctx):
     if _ok is False:
         try:
             if out_mp4.exists():
-                out_mp4.unlink()      # 半成品删掉：留在 final/ 会被当成成品拿走
+                safe_unlink(out_mp4)      # 半成品删掉：留在 final/ 会被当成成品拿走
         except Exception:
             pass
         if _st5 is not None and _st5.get("status") in ("ok", "warn"):

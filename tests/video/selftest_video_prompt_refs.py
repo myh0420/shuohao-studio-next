@@ -27,6 +27,8 @@ from _paths import ROOT  # noqa: E402
 
 sys.path.insert(0, str(ROOT / "webapp"))
 sys.path.insert(0, str(ROOT / "scripts"))
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))  # tests/（P187：让 _src 可 import）
+from _src import src_of  # noqa: E402  P187：拆包后按碎片拼回原文件文本
 import board_video as board  # noqa: E402
 
 passed = 0
@@ -201,7 +203,7 @@ def test_pj_set_prompt():
 
 
 def test_source_lock():
-    src = (ROOT / "webapp" / "board_video.py").read_text(encoding="utf-8")
+    src = src_of("board_video.py")
     check("_refs_from_args(_ref_args" in src,
           "结构锁：回填用的是实际参考图参数 _ref_args")
     check("_pj_update_refs(" in src, "结构锁：回填走 _pj_update_refs")

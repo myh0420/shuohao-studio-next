@@ -522,6 +522,90 @@ def main():
                        f"拆后复核：{len(hard)} 处赋值打桩打在门面副本上必然失效"
                        f"（另 {len(soft)} 处打在门面但无子模块调用点）", detail))
 
+    # ---- R11 包内多副本复核：一个名字在 ≥2 个子模块各有一份（P187 新增）----
+    # R10 管「打在门面」；R11 管「打在**某个子模块**，但名字在别的子模块还有副本」。
+    # P186 在 board 包里踩到：_ep_cut_count 定义在 core、被 episodes 与 generate 各自
+    # import 一份，测试只打 core 时 _assemble_episode 拿的还是真身，假切镜算出 0 个 cut。
+    # 那一轮靠人肉发现，R10 抓不到（它不是门面打桩），所以补这一条。
+    #
+    # 判定：包内某个名字被 ≥2 个子模块裸名 LOAD → 它就有多份副本；
+    #       若测试对这个名字做了**直接赋值打桩**（`别名为某子模块.名字 = …`），
+    #       打到的子模块数少于有副本的子模块数 → 判红（打不全）。
+    # 间接写法（`setattr(m, name, v)` 走一张表）不在此列：那是已经收敛过的形态，
+    # board 的 `_STUB_MODS` 就是这种，它比正则能看见的东西更严格，别把它当漏。
+    if test_files:
+        dup_detail = []
+        dup_hard = 0
+        for pkg_rel in ("webapp/board", "webapp/board_video", "webapp/lanes/codev", "webapp/lanes/talk"):
+            pkg = ROOT / pkg_rel
+            if not pkg.is_dir():
+                continue
+            subs = [q for q in sorted(pkg.glob("*.py")) if q.name != "__init__.py"]
+            loads, owned = {}, {}
+            for q in subs:
+                try:
+                    t = ast.parse(q.read_text(encoding="utf-8", errors="replace"))
+                except (OSError, SyntaxError):
+                    continue
+                loads[q.stem] = {n.id for n in ast.walk(t)
+                                 if isinstance(n, ast.Name) and isinstance(n.ctx, ast.Load)}
+                own = set()
+                for node in t.body:
+                    if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+                        own.add(node.name)
+                    elif isinstance(node, ast.Assign):
+                        own |= {x.id for x in node.targets if isinstance(x, ast.Name)}
+                    elif isinstance(node, ast.AnnAssign) and isinstance(node.target, ast.Name):
+                        own.add(node.target.id)
+                owned[q.stem] = own
+            # 只看**本包自己定义的**名字：`Exception` / `Path` / `ValueError` 这类标准库名字
+            # 在每个子模块都 import 一份，多副本是必然的、也没人打它们的桩，
+            # 混进来只会把这条判据淹掉（首版就是这么吵，131 个名字里 120 个是 Path 类）。
+            mine = set().union(*owned.values()) if owned else set()
+            dup = {}
+            for sub, names in loads.items():
+                for nm in (names & mine):
+                    holders = [s for s in loads if nm in loads[s]]
+                    if len(holders) >= 2:
+                        dup.setdefault(nm, set()).update(holders)
+            if not dup:
+                dup_detail.append(f"{pkg_rel}：无多副本名字（符号分布单一，或已收敛到 deps 一层）")
+                continue
+            # 测试里的直接赋值打桩：别名 → 子模块
+            hits = []
+            for tf in test_files:
+                try:
+                    src = tf.read_text(encoding="utf-8", errors="replace")
+                except OSError:
+                    continue
+                if pkg.name not in src and pkg_rel not in src:
+                    continue
+                alias = {}
+                for m in _IMPORT_AS.finditer(src):
+                    if m.group(1).replace("/", ".").endswith(pkg.name):
+                        alias[m.group(2) or pkg.name] = None
+                for m in re.finditer(
+                        rf"^\s*from\s+{re.escape(pkg.name)}\.(\w+)\s+import\s+(\w+)(?:\s+as\s+(\w+))?", src, re.M):
+                    alias[m.group(3) or m.group(2)] = m.group(1)
+                for m in _STUB_ASSIGN.finditer(src):
+                    sub = alias.get(m.group(1))
+                    if sub and m.group(2) in dup:
+                        hits.append((tf.relative_to(ROOT).as_posix(), m.group(1), m.group(2),
+                                     sorted(dup[m.group(2)])))
+            for tf, al, nm, holders in hits:
+                if len(holders) >= 2:
+                    dup_hard += 1
+                    dup_detail.append(
+                        f"{tf}：`{al}.{nm} = …` 只打到 {al}，但 {nm} 在 {len(holders)} 个"
+                        f"子模块各有一份（{', '.join(holders)}）→ 桩只打一处，其余仍是真身")
+            if not hits:
+                names = sorted(dup)
+                dup_detail.append(
+                    f"{pkg_rel}：{len(names)} 个名字有多份副本（{', '.join(names[:6])}"
+                    f"{' …' if len(names) > 6 else ''}）—— 测试侧未见直打（走表/未打），不判红")
+        checks.append(("red" if dup_hard else "ok", "R11",
+                       f"包内多副本复核：{dup_hard} 处赋值打桩只打到一份副本", dup_detail))
+
     if "--json" in sys.argv:
         print(json.dumps({
             "root": str(ROOT),

@@ -27,6 +27,8 @@ from _paths import ROOT, WEBAPP  # noqa: E402
 
 sys.path.insert(0, str(ROOT / "webapp"))
 sys.path.insert(0, str(ROOT / "scripts"))
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))  # tests/（P187：让 _src 可 import）
+from _src import src_of  # noqa: E402  P187：拆包后按碎片拼回原文件文本
 import provider_gen as pg   # noqa: E402
 import board_video as board  # noqa: E402
 
@@ -197,7 +199,7 @@ def test_seg_poll_budget():
 
 def test_board_wires_env_and_timeout():
     """父进程硬超时必须 ≥ 两份预算之和，且收片预算要下发给子进程。"""
-    src = (WEBAPP / "board_video.py").read_text(encoding="utf-8")
+    src = src_of("board_video.py")
     check("SHUOHAO_VIDEO_POLL_WAIT" in src, "收片预算通过环境变量下发给 provider_gen")
     tree = ast.parse(src)
     fn = next((n for n in ast.walk(tree) if isinstance(n, ast.FunctionDef)

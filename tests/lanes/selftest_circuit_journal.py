@@ -23,6 +23,8 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "webapp"))
 sys.path.insert(0, str(ROOT / "scripts"))
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))  # tests/（P187：让 _src 可 import）
+from _src import src_of  # noqa: E402  P187：拆包后按碎片拼回原文件文本
 
 import circuit_journal as J
 import upstream_health as UH
@@ -321,7 +323,7 @@ def t_gate():
 
 
 def t_gate_wires():
-    bv = (ROOT / "webapp" / "board_video.py").read_text(encoding="utf-8")
+    bv = src_of("board_video.py")
     ck("⑨ 用了闸门", "gate_decision" in bv)
     ck("跳过段单独记账", "_gate_skipped" in bv)
     ck("收尾汇总 warn", "⑨视频·上游开闸跳过" in bv)

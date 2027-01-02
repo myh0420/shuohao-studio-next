@@ -197,6 +197,18 @@ def main():
     _bdir = WEBAPP / "board"
     if _bdir.is_dir():
         _targets += [("board/" + q.name, q) for q in sorted(_bdir.glob("*.py"))]
+    # P187：把上批留下的三处漏检补齐 —— 拆分当时没登记，判据从那天起就在静默跳过：
+    #   ① P183 creative.py 拆成**平铺碎片**（creative_core / _outline / _script / _script_trim），
+    #      runtime_modules 里只有 creative.py 这个门面，四块碎片从来没被扫过；
+    #   ② P184 lanes/codev/ 子包；③ P185 lanes/talk/ 子包。
+    # 外加本批新拆的 board_video/。规矩统一成一句：**文件拆成什么形态，判据就按那个形态扫**。
+    for _stem in ("creative",):
+        _targets += [("%s_*.py → %s" % (_stem, q.name), q)
+                     for q in sorted(WEBAPP.glob(_stem + "_*.py"))]
+    for _sub in ("board_video", "lanes/codev", "lanes/talk"):
+        _d = WEBAPP / _sub
+        if _d.is_dir():
+            _targets += [(_sub + "/" + q.name, q) for q in sorted(_d.glob("*.py"))]
     for fnm, p in _targets:
         if not p.exists():
             continue

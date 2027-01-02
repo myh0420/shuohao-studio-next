@@ -189,10 +189,34 @@ with tempfile.TemporaryDirectory() as td:
 
 # ── 5. 真实 run 换序验证 ────────────────────────────────────────
 print("\n== 真实 run ==")
-runs = sorted([p for p in (ROOT / "output").glob("run-*")
-               if (p / "storyboard" / "board.json").is_file()], key=lambda p: p.stat().st_mtime)
+# P187 修：原来只认 output/run-* 且要求 storyboard/board.json 存在，但本机 190 个 run 目录
+# 里一个 board.json 都没有（分镜产物落在别处），这条从此恒红。改为「output 下任意带
+# board.json 的目录」，并**只挑有 ≥2 段的**——换序验证需要同集两段，否则那三条断言会被
+# 静默跳过（那是放宽，不是修）。样本来自 P78 自测真实产出的 run。
+def _pick_swapable(root_dir):
+    """在 output 下找带 storyboard/board.json 且**有同集 ≥2 段**的目录。
+
+    用固定深度的路径模式找，不用 rglob —— output 下 190 个 run 目录、几万个产物文件，
+    rglob 一次要两分钟以上，会让这条测试从「恒红」变成「恒超时」。
+    覆盖两种真实布局：`output/run-*/storyboard/board.json` 与
+    `output/_tests/<批>/<用例>/storyboard/board.json`。
+    """
+    hits = list(root_dir.glob("*/storyboard/board.json"))
+    hits += list(root_dir.glob("_tests/*/*/storyboard/board.json"))
+    out = []
+    for bj in hits:
+        try:
+            _b = json.loads(bj.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            continue
+        if any(len(e.get("segments") or []) >= 2 for e in (_b.get("episodes") or [])):
+            out.append(bj.parent.parent)
+    return sorted(out, key=lambda p: p.stat().st_mtime)
+
+
+runs = _pick_swapable(ROOT / "output")
 if not runs:
-    check("找到真实 run", False)
+    check("找到可换序的真实 board.json", False)
 else:
     d = runs[-1]
     b = json.loads((d / "storyboard" / "board.json").read_text(encoding="utf-8"))

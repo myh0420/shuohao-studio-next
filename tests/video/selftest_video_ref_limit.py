@@ -26,6 +26,8 @@ from _paths import ROOT, WEBAPP  # noqa: E402
 
 sys.path.insert(0, str(ROOT / "scripts"))
 sys.path.insert(0, str(WEBAPP))
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))  # tests/（P187：让 _src 可 import）
+from _src import src_of  # noqa: E402  P187：拆包后按碎片拼回原文件文本
 import provider_gen as pg  # noqa: E402
 import board_video as bv  # noqa: E402
 
@@ -118,7 +120,7 @@ def test_config_defaults():
     cfg = (WEBAPP / "config.json").read_text(encoding="utf-8")
     m2 = re.search(r'"video_ref_max":\s*(\d+)', cfg)
     check(m2 and m2.group(1) == "5", "config.json video_ref_max=5", m2.group(0) if m2 else "missing")
-    bsrc = (WEBAPP / "board_video.py").read_text(encoding="utf-8")
+    bsrc = src_of("board_video.py")
     check("video_caps" in bsrc and "max_ref_images" in bsrc,
           "board_video 从能力表取上限（不再硬写数字）")
     check("min(_vc_max, max(2, _ref_max))" in bsrc, "board_video 上限夹到能力表上限")

@@ -66,6 +66,7 @@ from .cost import (  # noqa: F401  P184 拆分后按依赖图引用
     cost_append,
     cost_bucket,
 )
+from app_state import safe_unlink  # noqa: F401  P187 运行期安全删除
 
 def _c1_edit(ctx):
     out = ctx.output_path
@@ -1033,7 +1034,7 @@ def _c6_final(ctx):
     if not ok:
         try:
             if mp4.is_file():
-                mp4.unlink()
+                safe_unlink(mp4)
         except Exception:
             pass
         if st is not None and st.get("status") in ("ok", "warn"):

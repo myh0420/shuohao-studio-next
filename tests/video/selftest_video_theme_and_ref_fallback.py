@@ -18,6 +18,7 @@
 纯函数 + 源码形状，不联网、不改任何产物。
 """
 import importlib.util
+import re
 import sys
 from pathlib import Path
 
@@ -77,8 +78,15 @@ def main():
     cli = (SCRIPTS / "convert-to-agnes.py").read_text(encoding="utf-8")
     check("'--genre'" in cli and "'--look'" in cli, "CLI 提供 --genre/--look")
     board_src = src_of("board.py")
-    check("video_style_prefix(_genre, _look)" in board_src,
-          "board.py 把本任务题材传进 prompt 链")
+    # P187 修：原来断言字面 `video_style_prefix(_genre, _look)` 存在，但实现从来不是这个写法
+    # （episodes.py L204-212 是 getattr 探测 + 换行调用，第三个实参是画幅）。断言与实现
+    # 长期不一致，一直是红的。按实现的真实形态验同样的语义：
+    #   ① 先 getattr 探测能力（老版 convert-to-agnes 没有这个函数时不炸）
+    #   ② 调用时真的把 _genre / _look 两个题材实参传进去（这才是「传进 prompt 链」）
+    check('getattr(agn, "video_style_prefix"' in board_src,
+          "board.py 探测 video_style_prefix 能力（老脚本无此函数时不炸）")
+    check(re.search(r"_style\s*=\s*video_style_prefix\(\s*\n?\s*_genre\s*,\s*_look", board_src) is not None,
+          "board.py 把本任务题材（_genre/_look）传进 prompt 链")
 
     # ── C. 首帧回落判据 ──────────────────────────────────────────
     temp_errs = [

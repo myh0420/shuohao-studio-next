@@ -27,6 +27,8 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from _paths import ROOT  # noqa: E402
 sys.path.insert(0, str(ROOT / "webapp"))
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))  # tests/（P187：让 _src 可 import）
+from _src import src_of  # noqa: E402  P187：拆包后按碎片拼回原文件文本
 import board_video as board  # noqa: E402
 
 passed = 0
@@ -80,7 +82,7 @@ check("stdout" not in _step, "纯函数：不修改传入的 step 字典")
 
 
 # ── [2] AST 锁：不许再出现自引用赋值 ─────────────────────────────
-src = (ROOT / "webapp" / "board_video.py").read_text(encoding="utf-8")
+src = src_of("board_video.py")
 tree = ast.parse(src)
 
 # 找形如 `X[...] = X[...] or ...` 且左右是同一个下标目标（自引用先读后写）

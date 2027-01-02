@@ -29,6 +29,8 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from _paths import ROOT, SCRIPTS as HERE, WEBAPP  # noqa: E402
 sys.path.insert(0, str(ROOT / "webapp"))
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))  # tests/（P187：让 _src 可 import）
+from _src import src_of  # noqa: E402  P187：拆包后按碎片拼回原文件文本
 import board                                  # noqa: E402
 import board_video                        # noqa: E402
 from job_runtime import _PipelineCancelled    # noqa: E402
@@ -129,7 +131,7 @@ check([_m_chain.get(f"E01-0{i}") for i in (2, 3, 4)] == ["E01-01", "E01-02", "E0
 # -------------------------------------------------------------- [2] 尾帧抽取
 print("\n[2] 尾帧抽取 _extract_tail_frame（稳健取末帧 / 失败静默）")
 
-_ffmpeg = board_video._find_ffmpeg()
+_ffmpeg = board_video.deps._find_ffmpeg()
 
 
 def _make_video(path, seconds=2, color="red"):
@@ -154,7 +156,7 @@ with tempfile.TemporaryDirectory() as td:
         check(Path(out).parent.name == "E01-01", "落在段目录下而非 frames 根")
 
         # 末帧应该是纯红（取到的是画面而不是黑帧）——用 ffmpeg 读回平均色近似判断
-        _probe = board_video._find_ffprobe()
+        _probe = board_video.deps._find_ffprobe()
         if _probe:
             r = subprocess.run([_ffmpeg, "-v", "error", "-i", out, "-vf",
                                 "scale=1:1", "-f", "rawvideo", "-pix_fmt", "rgb24", "-"],
@@ -165,8 +167,8 @@ with tempfile.TemporaryDirectory() as td:
                       "rgb=(%d,%d,%d)" % (rr, gg, bb))
 
         # 无 ffprobe：必须回退 -sseof 仍能抽到
-        _old_probe = board_video._find_ffprobe
-        board_video._find_ffprobe = lambda: None
+        _old_probe = board_video.deps._find_ffprobe
+        board_video.deps._find_ffprobe = lambda: None
         try:
             frames2 = tdp / "frames2"
             frames2.mkdir()
@@ -174,16 +176,16 @@ with tempfile.TemporaryDirectory() as td:
             check(bool(out2) and Path(out2).exists() and Path(out2).stat().st_size > 0,
                   "无 ffprobe 时回退 -sseof 仍抽到末帧", str(out2))
         finally:
-            board_video._find_ffprobe = _old_probe
+            board_video.deps._find_ffprobe = _old_probe
 
         # 无 ffmpeg：静默 None
-        _old_ff = board_video._find_ffmpeg
-        board_video._find_ffmpeg = lambda: None
+        _old_ff = board_video.deps._find_ffmpeg
+        board_video.deps._find_ffmpeg = lambda: None
         try:
             check(board_video._extract_tail_frame(frames, "E01-03", vid) is None,
                   "无 ffmpeg → None（不阻断出片）")
         finally:
-            board_video._find_ffmpeg = _old_ff
+            board_video.deps._find_ffmpeg = _old_ff
 
     # 文件不存在 / 空文件
     check(board_video._extract_tail_frame(frames, "NOPE", tdp / "nope.mp4") is None,
@@ -209,9 +211,9 @@ def _run_drain(records, limit, budget_s=1800, poll_every=1, job_id=None,
     clk = FakeClock()
     fake = FakeCb(records)
     restore = _swap_module("img_cb", fake)
-    old_time = board_video.time
-    old_check = board_video._check_cancelled
-    old_beat = board_video._beat_job
+    old_time = board_video.deps.time
+    old_check = board_video.deps._check_cancelled
+    old_beat = board_video.deps._beat_job
     beats = {"n": 0}
 
     def _beat(j):
@@ -222,17 +224,17 @@ def _run_drain(records, limit, budget_s=1800, poll_every=1, job_id=None,
             on_poll(fake)
         return None
 
-    board_video.time = clk
-    board_video._beat_job = _beat
-    board_video._check_cancelled = _chk
+    board_video.deps.time = clk
+    board_video.deps._beat_job = _beat
+    board_video.deps._check_cancelled = _chk
     try:
         ret = board_video._inflight_drain(Path("."), limit, job_id,
                                     lambda: None, budget_s=budget_s,
                                     poll_every=poll_every)
     finally:
-        board_video.time = old_time
-        board_video._check_cancelled = old_check
-        board_video._beat_job = old_beat
+        board_video.deps.time = old_time
+        board_video.deps._check_cancelled = old_check
+        board_video.deps._beat_job = old_beat
         restore()
     return ret, clk, beats["n"]
 
@@ -289,10 +291,10 @@ def _run_cancel():
     clk = FakeClock()
     fake = FakeCb([_rec("视频", "processing")] * 5)
     restore = _swap_module("img_cb", fake)
-    old_time, old_check, old_beat = board_video.time, board_video._check_cancelled, board_video._beat_job
-    board_video.time = clk
-    board_video._check_cancelled = _cancel_check
-    board_video._beat_job = lambda j: None
+    old_time, old_check, old_beat = board_video.deps.time, board_video.deps._check_cancelled, board_video.deps._beat_job
+    board_video.deps.time = clk
+    board_video.deps._check_cancelled = _cancel_check
+    board_video.deps._beat_job = lambda j: None
     try:
         board_video._inflight_drain(Path("."), 2, "j1", lambda: None, budget_s=999,
                              poll_every=1)
@@ -300,7 +302,7 @@ def _run_cancel():
     except _PipelineCancelled:
         return True
     finally:
-        board_video.time, board_video._check_cancelled, board_video._beat_job = old_time, old_check, old_beat
+        board_video.deps.time, board_video.deps._check_cancelled, board_video.deps._beat_job = old_time, old_check, old_beat
         restore()
 
 
@@ -317,14 +319,14 @@ def _spy_check(j, name):
 def _run_no_job():
     fake = FakeCb([_rec("视频", "done")])
     restore = _swap_module("img_cb", fake)
-    old_check, old_beat, old_time = board_video._check_cancelled, board_video._beat_job, board_video.time
-    board_video._check_cancelled = _spy_check
-    board_video._beat_job = lambda j: None
-    board_video.time = FakeClock()
+    old_check, old_beat, old_time = board_video.deps._check_cancelled, board_video.deps._beat_job, board_video.deps.time
+    board_video.deps._check_cancelled = _spy_check
+    board_video.deps._beat_job = lambda j: None
+    board_video.deps.time = FakeClock()
     try:
         board_video._inflight_drain(Path("."), 3, None, lambda: None)
     finally:
-        board_video._check_cancelled, board_video._beat_job, board_video.time = old_check, old_beat, old_time
+        board_video.deps._check_cancelled, board_video.deps._beat_job, board_video.deps.time = old_check, old_beat, old_time
         restore()
 
 
@@ -339,13 +341,13 @@ class BoomCb:
 
 def _run_boom():
     restore = _swap_module("img_cb", BoomCb())
-    old_time, old_beat = board_video.time, board_video._beat_job
-    board_video.time = FakeClock()
-    board_video._beat_job = lambda j: None
+    old_time, old_beat = board_video.deps.time, board_video.deps._beat_job
+    board_video.deps.time = FakeClock()
+    board_video.deps._beat_job = lambda j: None
     try:
         return board_video._inflight_drain(Path("."), 2, None, lambda: None, budget_s=5)
     finally:
-        board_video.time, board_video._beat_job = old_time, old_beat
+        board_video.deps.time, board_video.deps._beat_job = old_time, old_beat
         restore()
 
 
@@ -368,9 +370,14 @@ _keys_blob = _m.group(1) if _m else ""
 for k in ("video_tail_frame", "video_submit_mode", "video_max_inflight"):
     check('"%s"' % k in _keys_blob, "_PIPELINE_CFG_KEYS 含 %s" % k)
 
-hj = (ROOT / "webapp" / "handlers_jobs.py").read_text(encoding="utf-8")
-for k in ("video_tail_frame", "video_submit_mode", "video_max_inflight"):
-    check(k in hj, "handlers_jobs 请求合并白名单含 %s" % k)
+# P187：这条原来断言 `video_tail_frame` 等三键的字面出现在 handlers_jobs.py 里，
+# 但那份「请求合并白名单」早已收敛成 `_PIPELINE_CFG_KEYS`（server.py 定义、handlers_jobs
+# import 后循环用，见 handlers_jobs L21/L2346/L2532 的注释：手抄表漏过 aspect_ratio）。
+# 所以现在验的是**同一份白名单**：三键在 _PIPELINE_CFG_KEYS 里（上面已验），
+# 且 handlers_jobs 的入站与持久化两处都用它循环 —— 只验字面在哪个文件里，验不出手抄表复发。
+hj = src_of("handlers_jobs.py")
+check(hj.count("for k in _PIPELINE_CFG_KEYS") >= 2,
+      "handlers_jobs 入站与持久化都用 _PIPELINE_CFG_KEYS（不是手抄白名单）")
 
 core = (ROOT / "webapp" / "static" / "core.js").read_text(encoding="utf-8")
 for k in ("video_tail_frame", "video_submit_mode", "video_max_inflight"):
@@ -391,7 +398,7 @@ check(_mb is not None and _mb.group(1) == app_build.get("build"),
       "构建号两处一致", "%s vs %s" % (_mb.group(1) if _mb else "?", app_build.get("build")))
 
 # 提交模式三态分支形状（AST 锁：防止有人删了 sync/无回调 warn 分支）
-src_b = (ROOT / "webapp" / "board_video.py").read_text(encoding="utf-8")
+src_b = src_of("board_video.py")
 check('if _submit_mode == "sync":' in src_b, "board 有 sync 强制同步分支")
 check('_submit_mode not in ("auto", "sync", "async")' in src_b, "非法模式回落 auto")
 check('video_submit_mode=async 但当前无网关回调' in src_b, "无回调时 async 会告警回落")

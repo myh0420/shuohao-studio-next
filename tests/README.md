@@ -149,7 +149,7 @@ from _paths import ROOT, SCRIPTS as HERE, WEBAPP  # noqa: E402
 且各技能 `SKILL.md` 里写的都是包内相对路径。所以只把「项目级」测试集中到这里，
 `run_all.py` 用子进程就地调用它们（会自动设置 `SHUOHAO_SKILLS_DIR`）。
 
-## 四个常踩的坑
+## 五个常踩的坑
 
 - **`--only` 分类名拼错**：`--only webap` 不会报错，它会挑出 0 项然后打印「全通过」。
   拼之前先 `--list` 看分类名（`pipeline / script / stage / image / video / finalize / model / webapp / canvas / lanes / skills`）。
@@ -158,27 +158,41 @@ from _paths import ROOT, SCRIPTS as HERE, WEBAPP  # noqa: E402
   导致整文件 diff。脚本里写文件后统一 `read_bytes().replace(b'\r\n', b'\n')` 还原。
 - **变量先用后定义**：`pyflakes` 能抓（`tests/script/selftest_undefined_name.py` 已覆盖
   `webapp/*.py`）。这类错误会被流水线的 `except Exception` 吞成「步骤失败」，很难现场定位。
+- **模块拆成子包之后，打桩入口变了**（P187 起）：`board_video` 被拆成 `webapp/board_video/` 后，
+  六个被打桩的外部名字（`time` / `_beat_job` / `_check_cancelled` / `run_checked` /
+  `_find_ffmpeg` / `_find_ffprobe`）**只在 `webapp/board_video/deps.py` 里 import 一次**。
+  打桩写 `board_video.deps.time = 假时钟`，不要再写 `board_video.time = …`（那是门面上的属性，
+  没有任何子模块会用到它，桩静默失效、测试改成跑真函数，症状是"跑得慢但全过"）。
+  同理 `board` / `lanes.codev` / `lanes.talk` 各自有子包，按名字打桩前先用
+  `scripts/check_layout.py` 的 R10 / R11 两条看有没有打在副本上。
 
-## 本轮基线（2026-01-01 实测，供对照）
+
+## 本轮基线（2027-01-02 实测，供对照）
 
 `NODE_PATH` 设好、`PYTHONPATH` 没设的那一轮：**287 项 / 1175 秒（19.6 分钟）/ 276 通过 / 11 失败**。
 
-P186（2027-01-02，`logs/p186_runall.log`）实测 **287 项 / 277 通过 / 10 失败**，
+P186（`logs/p186_runall.log`）实测 **287 项 / 277 通过 / 10 失败**，
 与 P184b / P185b（均 276 / 11）逐条比对为**新增 0 / 消失 1**（`selftest_qc_timeout_resume` 转绿）。
 
-11 项里有 2 项是上面「环境要求」第 2 条的假红（`selftest_p127_batch`、`selftest_p128_batch`，
-补 `PYTHONPATH` 后 163 项全过）。真正红的是 9 项：
+**P187（`logs/p187_runall.log`）实测 287 项 / 280 通过 / 7 失败**，汇总行原文：
+「汇总：280 通过，7 失败，0 已知失败（共 287）」。对照 P186 为**新增 0 / 消失 3**
+（`selftest_video_p1`、`selftest_video_theme_and_ref_fallback`、`selftest_writeback_impact`
+三条长期红，P187 改成按真实形态断言后转绿）。
+
+P186 那一轮的 11 项里有 2 项是上面「环境要求」第 2 条的假红（`selftest_p127_batch`、
+`selftest_p128_batch`，补 `PYTHONPATH` 后 163 项全过）。真正红的一直是下面这一族：
 
 | 分类 | 项 |
 |---|---|
 | script | `selftest_outline_token_budget` |
-| video | `selftest_video_p1`、`selftest_video_theme_and_ref_fallback` |
+| video | `selftest_grade_concat`（「独立 CLI：没有 job_runtime 时不用可取消执行器」） |
 | model | `selftest_model_manifest`、`selftest_p15_fallback` |
-| canvas | `selftest_api`、`selftest_canvas_writeback`、`selftest_writeback_impact` |
+| canvas | `selftest_api`、`selftest_canvas_writeback` |
 | lanes | `selftest_p165_batch`（分段账时序：`parts=1249 total=1770`） |
 
-**这 9 项随机器状态浮动，别把清单当契约。** 判断有没有回归，看「本轮比上轮多了谁」，
+**这 7 项随机器状态浮动，别把清单当契约。** 判断有没有回归，看「本轮比上轮多了谁」，
 而不是「总共红了几个」：上一轮（P179）红的 `selftest_qc_timeout_resume`、
-`selftest_grade_concat`、`selftest_video_async_e2e`、`selftest_p178_batch` 在本轮都已通过；
-P186 那一轮里 `selftest_qc_timeout_resume` 又红了（负载敏感），P186 收尾那轮它转绿。
+`selftest_video_async_e2e`、`selftest_p178_batch` 后来都已通过；
+`selftest_qc_timeout_resume` 会在负载重的时候红、负载轻的时候绿（P186 收尾那轮转绿），
+所以它红不红只能当参考。
 

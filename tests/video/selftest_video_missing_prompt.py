@@ -15,6 +15,8 @@ import sys
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))  # tests/（P187：让 _src 可 import）
+from _src import src_of  # noqa: E402  P187：拆包后按碎片拼回原文件文本
 from _paths import WEBAPP  # noqa: E402
 
 passed = 0
@@ -30,7 +32,7 @@ def check(cond, msg, detail=""):
 
 
 def main():
-    tree = ast.parse((WEBAPP / "board_video.py").read_text(encoding="utf-8"))
+    tree = ast.parse(src_of("board_video.py"))
     fn = next((n for n in ast.walk(tree)
                if isinstance(n, ast.FunctionDef) and n.name == "generate_videos_for_board"), None)
     check(fn is not None, "找到 generate_videos_for_board")

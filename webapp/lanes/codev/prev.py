@@ -24,6 +24,7 @@ import codev_plan
 import codev_render
 import publish
 from pipeline import Step
+from app_state import safe_unlink  # noqa: F401  P187 运行期安全删除
 
 
 def _sibling_prev(job_dir, mp4_name, now=None, max_age_sec=86400.0):
@@ -100,7 +101,7 @@ def _prev_clean(final_dir):
                     _left += 1
                     continue
                 try:
-                    p.unlink()
+                    safe_unlink(p)
                 except Exception:
                     _left += 1
             if not _left:
@@ -180,7 +181,7 @@ def prev_pin_write(final_dir, days=None, off=False):
     if off or (days is not None and float(days or 0) <= 0):
         try:
             if p.is_file():
-                p.unlink()
+                safe_unlink(p)
             return {"ok": True, "off": True, "pin": None}
         except Exception as e:
             return {"ok": False, "why": "解钉没成：%s" % str(e)[:100]}
@@ -289,7 +290,7 @@ def _prev_trim(final_dir, keep=None):
         _free = [r for r in rows if r[0].name not in _pinned]
         for p, _mt in _free[cap:]:
             try:
-                p.unlink()
+                safe_unlink(p)
                 gone.append(p.name)
             except Exception:
                 pass
@@ -343,7 +344,7 @@ def stash_prev(final_dir, mp4_name, keep_sec=3600.0, now=None, job_dir=None, mod
                 pdir.mkdir(parents=True, exist_ok=True)
                 dst = pdir / mp4_name
                 if dst.is_file():
-                    dst.unlink()
+                    safe_unlink(dst)
                 shutil.copy2(str(src), str(dst))
                 # P134：放进去之后整一下目录、量一下体积。账里要能答"prev 现在占多少"，
                 # 否则"留 30 天"这句话在页面上永远只是一个口径，不是一个数。
@@ -366,7 +367,7 @@ def stash_prev(final_dir, mp4_name, keep_sec=3600.0, now=None, job_dir=None, mod
             if newest is None or (t_now - newest) > _keep:
                 for p in olds:
                     try:
-                        p.unlink()
+                        safe_unlink(p)
                     except Exception:
                         pass
                 try:
@@ -380,7 +381,7 @@ def stash_prev(final_dir, mp4_name, keep_sec=3600.0, now=None, job_dir=None, mod
         pdir.mkdir(parents=True, exist_ok=True)
         dst = pdir / mp4_name
         if dst.is_file():
-            dst.unlink()
+            safe_unlink(dst)
         sz = cur.stat().st_size
         os.replace(str(cur), str(dst))
         _trim = _prev_trim(final_dir)
@@ -469,7 +470,7 @@ def remix_voice_only(out_dir, voice=None, rate=None, loud=None, keep_prev=True):
     r = subprocess.run(["ffmpeg"] + argv, capture_output=True, text=True, timeout=900)
     if r.returncode != 0 or not tmp.is_file() or tmp.stat().st_size < 1024:
         try:
-            tmp.unlink()
+            safe_unlink(tmp)
         except OSError:
             pass
         return {"ok": False, "why": "重混没成：%s" % ((r.stderr or "").strip()[-200:] or "ffmpeg 退出 %s" % r.returncode),

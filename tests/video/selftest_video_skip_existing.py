@@ -8,6 +8,8 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
 sys.path[:0] = [str(ROOT / "webapp"), str(ROOT / "scripts")]
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))  # tests/（P187：让 _src 可 import）
+from _src import src_of  # noqa: E402  P187：拆包后按碎片拼回原文件文本
 
 from board_video import reuse_existing_video as R  # noqa: E402
 
@@ -39,7 +41,7 @@ with tempfile.TemporaryDirectory() as td:
     for on in (True, 1, "true", "yes", ""):
         check(R({"video_skip_existing": on}, ok) is True, "video_skip_existing=%r → 仍沿用" % (on,))
 
-src = (ROOT / "webapp" / "board_video.py").read_text(encoding="utf-8")
+src = src_of("board_video.py")
 check("reuse_existing_video(cfg, out_video, _explicit_targets)" in src,
       "⑨ 主循环调用该判定")
 check("_explicit_targets = bool(only_segs or only_eps)" in src,

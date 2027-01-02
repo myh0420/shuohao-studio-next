@@ -44,6 +44,7 @@ from .beats import (  # noqa: F401  P185 拆分后按依赖图引用
 from .probe import (  # noqa: F401  P185 拆分后按依赖图引用
     _clip_ok,
 )
+from app_state import safe_unlink  # noqa: F401  P187 运行期安全删除
 
 # ── T5 合成 ───────────────────────────────────────────────────────────────
 _PIL_ZOOM = 1.03     # 推/拉幅度：3% 线性。再大就会啃掉 _FIT_W 留的那 2% 版心
@@ -154,7 +155,7 @@ def _pil_motion(ctx, frames, size):
     old_sig = stamp.read_text(encoding="utf-8").strip() if stamp.exists() else ""
     if old_sig != sig:
         for p in clips_dir.glob("*.mp4"):
-            p.unlink()
+            safe_unlink(p)
         # P57：原子写。这个指纹是"片段属于哪套配方"的唯一凭据，半截写下去等于指纹乱码，
         # 下一轮就会把所有片段当过期全删重编（白烧一遍）。
         publish.atomic_write_text(stamp, sig)

@@ -2,7 +2,7 @@
 
 只测真代码 + 源码约束，不碰真上游、不烧配额：
 - 复查闭环：造最小 board（2 段、确认段数 2）+ 每段 agnesPrompt + 已开的 `.circuit.jsonl`，
-  把 `board_video.run_checked` 换成替身，**其余全走真代码**（闸门 → 复查段 → 重排 →
+  把 `board_video.deps.run_checked` 换成替身，**其余全走真代码**（闸门 → 复查段 → 重排 →
   跳过 → video_probe.json → 健康表 → `_health_flags`）；
 - fresh 拆账 / 启动小标：接线在 HTTP 层与浏览器里，用源码断言（起服务+开浏览器代价太大）。
 """
@@ -17,6 +17,8 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "webapp"))
 sys.path.insert(0, str(ROOT / "scripts"))
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))  # tests/（P187：让 _src 可 import）
+from _src import src_of  # noqa: E402  P187：拆包后按碎片拼回原文件文本
 
 N = 0
 BAD = []
@@ -67,7 +69,7 @@ def run_case(base, name, video_ok):
     import board_video as BV
 
     d = make_run(base, name)
-    real = BV.run_checked
+    real = BV.deps.run_checked
     calls = []
 
     class R:
@@ -81,7 +83,7 @@ def run_case(base, name, video_ok):
             return R(0, "ok", "") if video_ok else R(1, "", "HTTP 503 队列满")
         return R(0, "ok", "")
 
-    BV.run_checked = fake
+    BV.deps.run_checked = fake
     steps = []
     try:
         BV.generate_videos_for_board(
@@ -91,7 +93,7 @@ def run_case(base, name, video_ok):
                  "video_fail_cooldown_sec": 0, "video_circuit_memory_hours": 0},
             "agnes", {}, steps, lambda: None)
     finally:
-        BV.run_checked = real
+        BV.deps.run_checked = real
     probe = None
     pj = d / "video_probe.json"
     if pj.is_file():
@@ -122,7 +124,7 @@ try:
 
     # 这条是 P78 修的 bug：修之前 fail 路径永远不写 sidecar（要等撞满重试上限，
     # 而默认路径下复查段第二轮就被闸跳过，根本到不了上限）。
-    src = (ROOT / "webapp" / "board_video.py").read_text(encoding="utf-8")
+    src = src_of("board_video.py")
     check("③ 修的是跳过那一刻也记账", "if _gate_probe_seg == seg_id and not _gate_probe_wrote:"
           in src)
     check("③ 结局只写一次（有 wrote 闸）", src.count("_gate_probe_wrote = True") >= 2)

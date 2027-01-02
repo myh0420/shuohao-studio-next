@@ -20,6 +20,7 @@ from pathlib import Path
 # 统一路径锚点：tests/_paths.py 按标志文件向根，测试挪到更深层级也不会断。
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from _paths import ROOT, SCRIPTS as HERE  # noqa: E402
+from _src import src_of  # noqa: E402  P187：拆包后按碎片拼回原文件文本
 sys.path.insert(0, str(HERE))
 
 import provider_gen as pg  # noqa: E402
@@ -183,7 +184,7 @@ g3 = gateway_payload(ref_image=_DATA_URI)
 check(g3.get("image") == _DATA_URI and "mode" not in g3, "网关：单图仍走 image 字符串（零扰动）")
 
 # ── G. 接线守门 ──────────────────────────────────────────
-_src = (ROOT / "webapp" / "board_video.py").read_text(encoding="utf-8")
+_src = src_of("board_video.py")
 check("video_ref_mode" in _src, "⑨ 有 video_ref_mode 开关")
 check("--ref-images" in _src, "⑨ 用 --ref-images 传人物/场景参考图")
 check("video_caps" in _src, "⑨ 对引擎族做多图能力门（读能力表，避免图被静默丢掉）")

@@ -26,6 +26,8 @@ from _paths import ROOT, WEBAPP  # noqa: E402
 
 sys.path.insert(0, str(ROOT / "scripts"))
 sys.path.insert(0, str(WEBAPP))
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))  # tests/（P187：让 _src 可 import）
+from _src import src_of  # noqa: E402  P187：拆包后按碎片拼回原文件文本
 
 FAILS = []
 OKS = []
@@ -67,7 +69,7 @@ check("二次调用幂等返回 0", bv.quarantine_old_aspect_videos(tmp) == 0)
 check("目录不存在返回 0", bv.quarantine_old_aspect_videos(tmp / "nope") == 0)
 
 # 隔离后沿用判定必须失效（这是整个防护的目的）
-src_reuse = (WEBAPP / "board_video.py").read_text(encoding="utf-8")
+src_reuse = src_of("board_video.py")
 check("沿用判定仍是 exists+size（不改原语义）",
       "p.exists() and p.stat().st_size > 0" in src_reuse)
 check("隔离后才进入出片（标记读取在生成段内、逐段循环前）",

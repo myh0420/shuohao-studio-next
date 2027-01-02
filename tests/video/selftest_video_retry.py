@@ -28,6 +28,8 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from _paths import ROOT, SCRIPTS as HERE, WEBAPP  # noqa: E402
 sys.path.insert(0, str(ROOT / "webapp"))
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))  # tests/（P187：让 _src 可 import）
+from _src import src_of  # noqa: E402  P187：拆包后按碎片拼回原文件文本
 import board_video as board             # noqa: E402
 import board_video               # noqa: E402
 from job_runtime import _PipelineCancelled   # noqa: E402
@@ -66,11 +68,11 @@ class FakeClock:
 
 def with_fake_clock(fn):
     clk = FakeClock()
-    board_video.time = clk
+    board_video.deps.time = clk
     try:
         return fn(clk)
     finally:
-        board_video.time = _real_time
+        board_video.deps.time = _real_time
 
 
 print("[1] 冷却时长配置")
@@ -157,13 +159,13 @@ check(notices and len(notices) >= 2, "倒计时进度会通知前端", str(len(n
 
 
 clk = FakeClock()
-board_video.time = clk
+board_video.deps.time = clk
 try:
     board_video._video_cooldown(31, "", [], lambda: None, tick=5,
                                 sleep_fn=clk.sleep, beat_fn=lambda j: None,
                                 cancel_fn=lambda j, w: None)
 finally:
-    board_video.time = _real_time
+    board_video.deps.time = _real_time
 check(clk.sleeps == [5, 5, 5, 5, 5, 5, 1],
       "分片 sleep 不超过 tick（5×6 + 1）", str(clk.sleeps))
 
@@ -194,7 +196,7 @@ check(raised, "停止信号冒泡为 _PipelineCancelled")
 check(csteps[-1]["status"] == "cancelled", "取消时 step 标 cancelled", csteps[-1]["status"])
 
 clk2 = FakeClock()
-board_video.time = clk2
+board_video.deps.time = clk2
 try:
     n = [0]
 
@@ -210,7 +212,7 @@ try:
     except _PipelineCancelled:
         pass
 finally:
-    board_video.time = _real_time
+    board_video.deps.time = _real_time
 check(len(clk2.sleeps) <= 3 and sum(clk2.sleeps) <= 15,
       "几秒内响应停止，不会睡满 20 分钟", str(clk2.sleeps))
 
@@ -261,7 +263,7 @@ check(notified == 1, "上限告警只写一次（不刷屏）")
 check(attempts3.count("S0") >= 2, "放弃前确实重试过", str(attempts3.count("S0")))
 
 print("[7] 结构锁（主循环不再熔断）")
-src = (ROOT / "webapp" / "board_video.py").read_text(encoding="utf-8")
+src = src_of("board_video.py")
 tree = ast.parse(src)
 fn = next(n for n in tree.body
           if isinstance(n, ast.FunctionDef) and n.name == "generate_videos_for_board")
